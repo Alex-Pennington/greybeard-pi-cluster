@@ -1,0 +1,55 @@
+# Readiness review · 2026-12-18
+
+**Decision. Continue single-node synthetic work. Hold distributed acceptance.** One of 30 planned boards has verified evidence. The remaining 29 are unassessed. Both [infrastructure and distributed gates](ROADMAP.md) remain open. This review covers code through f5ad62e and the original mars-suite handoff at 60c8935.
+
+## Infrastructure evidence
+
+The verified Pi 4 Model B Rev 1.1 has four cores, 927,316 KiB visible RAM, ARM64 Trixie, kernel 6.18.65+rpt-rpi-v8 and full-duplex gigabit Ethernet. The live recheck found synchronized NTP, clean throttle flags and an enabled, active queue. Its systemd limits are 512 MiB and 32 tasks. Four concurrent workers are an application limit. CPU isolation and enforced per-experiment memory budgets remain unverified.
+
+The watchdog was active at 60 seconds. Zram has a loop device backed by /var/swap. Both differ from the inherited 10-second and RAM-only preferences. No backing I/O appeared during the trials. Keep the current settings pending recovery and storage testing. A temporary 8 MiB file and three 8 MiB SSH round trips passed integrity checks. Full media endurance and supply margin remain unknown.
+
+## Measured capacity
+
+Each functional run processes 6.4 million uncoded BPSK bits in 64 tasks. Times include task startup and local publication. Each column represents one run per worker count.
+
+| Workers | Initial seconds | Fan connected seconds |
+|---:|---:|---:|
+| 1 | 27.47 | 27.35 |
+| 2 | 14.82 | 14.86 |
+| 3 | 11.04 | 11.13 |
+| 4 | 9.05 | 8.94 |
+
+Four workers achieved 3.06× speedup in the second series. Two complete four-worker queue jobs took 9.41 and 9.40 seconds from scheduler start to finish, about 0.68 million synthetic bits/s excluding queue wait and workstation collection.
+
+| Four-worker in-memory run | Seconds | Repeated batches | Peak °C | Minimum available KiB |
+|---|---:|---:|---:|---:|
+| Cooling changed during trial | 301.15 | 75 | 60.374 | 741,240 |
+| Fan connected throughout | 303.68 | 76 | 58.426 | 751,652 |
+
+The second run processed 486.4 million synthetic bits at about 1.60 million bits/s with a persistent process pool. It omits per-task publication. The two cooling conditions were uncontrolled and fan RPM was unavailable. Neither trial triggered observed throttle flags, swap use, link errors or the selected kernel alerts. Four workers are provisional for short synthetic runs only. No 24-hour rating, modem real-time factor or fleet throughput is established.
+
+## Scheduling and result evidence
+
+The workstation rechecked three completed queue jobs against the source digest and task manifest. Each contained 64 accepted records and 128 distinct seed values on Python 3.13.5. The jobs reused the same streams. This yields 64 distinct experiments across 192 executions. Service restart resumed partial work, duplicate retries preserved the original output, and local tests rejected conflicting records.
+
+| Control | Errors per 1,600,000 compared bits | BER |
+|---|---:|---:|
+| Clean | 0 | 0 |
+| 0 dB Eb/N0 | 125,898 | 0.07868625 |
+| 3 dB Eb/N0 | 36,449 | 0.022780625 |
+| 6 dB Eb/N0 | 3,848 | 0.002405 |
+
+All noisy totals passed the pilot's six-standard-deviation check against 0.5 erfc(√(Eb/N0)) with linear energy ratio. This checks synthetic plumbing only. Production record fields, channel qualification and formal test procedures remain outstanding.
+
+## Distributed decision and next actions
+
+The [submission script](reference/submit.sh) requires four distinct hosts. All inspected records identify one. No sbatch was found on either checked system, no slurmd on the Pi, no Ansible executable on the workstation and no NFS/SMB mount on the worker. The current queue stores local results and fetches private copies over SSH. No shared publication path was demonstrated. No distributed job was launched.
+
+1. Preserve the pilot. Add three designated workers for the first four-host trial, including a Pi 5 canary. Confirm each identity, headless provisioning, hardware inventory and supervised capacity. Complete remaining fleet inventory separately.
+2. Establish controller headroom, configuration management, centralized monitoring, accounting, backup and an isolated scheduler partition. Test shared hard links, resource enforcement and compatible builds before submission.
+3. Follow the [pilot manual](reference/README.md). Check expected host membership separately because the checker counts distinct hosts. Exercise requeue, migration and conflict handling. Extend the fixed 64-task manifest and seed namespace before attempting 1,000 independent tasks.
+4. Complete controlled recovery and 24-hour tests. Do not use short clean runs as acceptance evidence for those gates.
+
+## Reproduction
+
+Use the commands in [README](README.md). Compare each functional/soak pair with compare_station.py. Use cluster/control.py status and fetch for retained jobs. Raw traces, connection details and audit records remain in private local/ storage. Keep generated reports separate. The source [risk review](reference/Review.md) documents statistical and standards limitations.
