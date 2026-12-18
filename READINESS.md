@@ -59,3 +59,7 @@ Use the commands in [README](README.md). Compare each functional/soak pair with 
 Four local processes exercised 1,024 unique experiments with 2,048 streams distinct from the earlier pilot. The ledger reconciled 1,024 scheduled IDs with exactly one publication each. Four concurrent replays preserved the original accepted record. An independent check of saved results passed the synthetic bounds. The clean, 0, 3 and 6 dB groups returned 0, 2,013,622, 585,448 and 60,891 errors respectively over 25,600,000 bits each.
 
 This is workstation evidence only. Distributed retry accounting, shared storage and physical worker diversity remain open. The new on-demand controller check saw three complete jobs with no alerts. Continuous alert delivery and a 24-hour endurance run remain outstanding.
+
+## Endurance evidence pending · 2026-12-18
+
+A single-board trial began at 11:15:26 UTC with an earliest completion of 2026-12-19 11:15:26 UTC. The 86,400-second interval uses a monotonic clock. Require a terminal pass, uninterrupted evidence, healthy endpoints and a reviewed collector report. A restart or early stop cannot count toward the interval. This trial repeats a deterministic workload and cannot establish independent experiment count or fleet capacity.

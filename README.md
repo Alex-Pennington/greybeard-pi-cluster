@@ -63,3 +63,9 @@ Run the expanded synthetic rehearsal on the workstation with a fresh directory u
     python3 -B cluster/rehearse.py check local/new-rehearsal
 
 Run resumes absent IDs under an identical manifest. Use one controller per directory. Check verifies the result set, manifest, stream uniqueness and synthetic controls. Reconcile the separate attempts log against scheduled IDs after interruptions. Reusing a directory or repeating the same manifest does not add independent experiments. The Pi service remains on its 64-task protocol.
+
+## Endurance supervision
+
+The 2026-12-18 campaign runs cluster/endurance.py in a private directory on the designated Pi under the transient user unit greybeard-endurance. It imports the verified deployed pilot. The four-worker pool checks all 64 error counts against a previously accepted digest every batch. Health samples enforce the functional limits, with a 60-second batch timeout. Periodic checkpoints compare Ethernet, zram backing, NTP, watchdog, service health and selected kernel alerts. Counter changes terminate the run conservatively. Keep the station powered, cooled and idle apart from this trial. Queue demand ends the trial. The unit has a 512 MiB memory cap and a 24-hour 10-minute runtime limit.
+
+The workstation user unit greybeard-collect-20261218 polls every two minutes over pinned SSH for up to 26 hours. Private output is under local/endurance-20261218/ with current.json, then trace.jsonl and report.txt after termination. If collection disconnects, the Pi retains its own trace under ~/endurance-20261218/. To recover collection after the original collector stops, run `python3 -B cluster/collect_endurance.py endurance-20261218` from this checkout. An absent final report or stale checkpoint is inconclusive. Neither transient unit survives a reboot.

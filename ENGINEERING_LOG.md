@@ -16,3 +16,7 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Checked the active station read-only. Three prior jobs remain complete and the queue is idle. No deployment or configuration change.
 - Added controller-side health summaries and a separate 1,024-task synthetic rehearsal. Rechecked saved results and reconciled the local attempts log. See [readiness](READINESS.md) for counts and scope.
 - Retain both open milestones. Next gates are controlled endurance evidence and verified additional workers for distributed execution.
+
+## 2026-12-18 · Single-station endurance launch
+
+The 24-hour trial started at 11:15:26 UTC. The Pi user manager runs a transient four-worker service independently of SSH. The original queue remains enabled. The first minute of repeated BPSK controls passed. The workstation collector started and the result checker passed its fixture tests. This entry records launch only. Review the final private trace before changing acceptance status.
