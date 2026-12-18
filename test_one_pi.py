@@ -22,6 +22,13 @@ class AuditTest(unittest.TestCase):
                        "-oIdentitiesOnly=yes", "-oHostKeyAlgorithms=ssh-ed25519"):
             self.assertIn(option, cmd)
 
+    def test_swap_table(self):
+        from reference.audit import swap_devices
+        self.assertIsNone(swap_devices(None))
+        self.assertEqual(swap_devices("Filename Type Size Used Priority\n"), "")
+        self.assertEqual(swap_devices("Filename Type\n/dev/zram0 partition\n/var/swap file"),
+                         "/dev/zram0\n/var/swap")
+
     def test_reject_targets(self):
         for bad in ("-oProxyCommand=x", "one two", "one,two", "pi@-o", "pi*", ""):
             with self.assertRaises(argparse.ArgumentTypeError):

@@ -12,6 +12,7 @@ read -r type pub rest < "$4"
 [[ $type == ssh-ed25519 && $pub =~ ^[a-zA-Z0-9+/=]+$ ]]
 printf '%s %s\n' "$type" "$pub" | ssh-keygen -lf - >/dev/null
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+helper=$(realpath "$(dirname "$0")/seed_host.py")
 [[ $(realpath -m "$5")/ != "$repo/"* ]]
 mkdir -m 700 -- "$5"
 cd -- "$5"
@@ -29,7 +30,8 @@ users:
       - $type $pub
 ssh_pwauth: false
 disable_root: true
-ssh_deletekeys: true
+ssh_deletekeys: false
+ssh_genkeytypes: [ed25519]
 runcmd:
   - [systemctl, enable, --now, ssh.service]
 DATA
@@ -45,5 +47,6 @@ for file in user-data network-config meta-data; do
   mcopy -o -i "$boot" "$file" "::$file"
   mtype -i "$boot" "::$file" | cmp - "$file"
 done
+python3 -B "$helper" "$host"
 sha256sum node.img > node.img.sha256
 sha256sum -c node.img.sha256

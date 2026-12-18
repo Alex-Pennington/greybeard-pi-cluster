@@ -11,7 +11,7 @@ Use the current task and prior operator instructions to establish scope. Start a
 
 Use [Raspberry Pi OS Lite 64-bit Trixie, 2026-12-16](https://downloads.raspberrypi.com/raspios_lite_arm64/images/raspios_lite_arm64-2026-12-16/2026-12-16-raspios-trixie-arm64-lite.img.xz).
 Check the adjacent .sha256 file against the compressed download and expand with xz -dk outside Git.
-The script pins the expanded SHA-256 from the Raspberry Pi Imager v4 catalog and the corresponding FAT offset. It requires Linux, Bash, Git, coreutils, OpenSSH, mtools and cloud-init.
+The script pins the expanded SHA-256 from the Raspberry Pi Imager v4 catalog and the corresponding FAT offset. It requires Linux, Bash, Git, coreutils, OpenSSH, mtools, Python 3, e2fsprogs, diffutils and cloud-init.
 
     ./prepare.sh /private/stock.img HOSTNAME USERNAME /private/operator.pub /private/new-directory
 
@@ -22,6 +22,8 @@ Verify SSH access, identity and password authentication settings on hardware bef
 
 Use Raspberry Pi Imager (2.1.0 staged for this pilot) with the custom node.img and skip additional customization. Follow the card checks and scope above. Keep verification enabled. A file checksum does not establish boot success.
 
-For a headless board, use the public Ed25519 host key from the verified root filesystem after first boot. Store the exact destination hostname and public key in a private OpenSSH known_hosts file outside Git. Never copy the host private key. Use a clean shutdown before removing media. For a direct connection with this dedicated trust file, run
+For newly prepared boards, use the generated known_hosts file with the exact HOSTNAME.local destination. Each build generates a unique Ed25519 host key inside a private staging directory, installs it as root with mode 0600 on the Linux partition, and preserves it through first boot. The builder checks the filesystem, compares the partition bytes and records the public pin. The image contains a private key. Protect it and never reuse it on another board. Discard incomplete builds. Test a single new board before wider deployment. A mismatch must stop the audit.
+
+For older boards without a prepared pin, use the public Ed25519 host key from the verified root filesystem after first boot. Store the exact destination hostname and public key in a private OpenSSH known_hosts file outside Git. Never copy the host private key. Use a clean shutdown before removing media. For a direct connection with this dedicated trust file, run
 
     python3 -B one_pi.py --identity /private/login-key --known-hosts /private/known_hosts user@hostname.local

@@ -12,3 +12,6 @@
 user-data
 network-config
 *.key
+
+known_hosts
+*.ext4
