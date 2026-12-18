@@ -1,0 +1,16 @@
+[Unit]
+Description=Greybeard single-station synthetic job queue
+
+[Service]
+WorkingDirectory=%h/greybeard
+ExecStart=/usr/bin/python3 -B station.py serve
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+MemoryMax=512M
+TasksMax=32
+Nice=5
+
+[Install]
+WantedBy=default.target

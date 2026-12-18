@@ -34,3 +34,21 @@ The functional pass writes and verifies one temporary 8 MiB file on the root fil
 These short trials cannot establish sustained thermal equilibrium, power-loss recovery, full-card integrity, watchdog reset behavior, real modem performance or distributed scheduler capacity.
 
 Run `python3 -B compare_station.py FUNCTIONAL.jsonl SOAK.jsonl` on the two private output paths to compare synthetic totals and check endpoint health and counter changes.
+
+## Single-node queue
+
+The pilot scheduler accepts only the bundled synthetic BPSK workload. Each job has 64 tasks and runs with one to four concurrent workers. The Pi processes one job at a time in submission order. Run these commands from the workstation checkout.
+
+    python3 -B cluster/control.py status
+    python3 -B cluster/control.py submit --workers 4
+    python3 -B cluster/control.py submit --workers 2 --detach
+    python3 -B cluster/control.py wait JOB_ID
+    python3 -B cluster/control.py fetch JOB_ID
+
+Submit waits by default, validates the returned task manifest, code digest, telemetry and aggregate error counts, then writes local/JOB_ID.json privately. A disconnected client can resume with wait. Detached jobs remain on the Pi until collected. Fetch copies a finished result again. Both sides retain records until manually archived. Monitor free space and keep the same pilot and audit source versions for collection.
+
+For a fresh verified Pi only, run the following once from the repository root with absolute paths. Installation creates ~/greybeard on the Pi, enables the user's systemd manager at boot and starts greybeard.service. The private local/station file holds connection settings. Protect this workstation directory.
+
+    ./cluster/install.sh user@board.local /private/login-key /private/known_hosts
+
+The worker uses the single-station temperature, memory, swap and throttle checks above. A failed job remains recorded. Inspect the reason and resolve the cause before submitting again. After a service restart the worker resumes unfinished tasks from published records. Do not run independent load trials while the queue is busy. Service recovery does not guarantee recovery from media failure or sudden power loss.
