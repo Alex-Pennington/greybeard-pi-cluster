@@ -52,3 +52,14 @@ For a fresh verified Pi only, run the following once from the repository root wi
     ./cluster/install.sh user@board.local /private/login-key /private/known_hosts
 
 The worker uses the single-station temperature, memory, swap and throttle checks above. A failed job remains recorded. Inspect the reason and resolve the cause before submitting again. After a service restart the worker resumes unfinished tasks from published records. Do not run independent load trials while the queue is busy. Service recovery does not guarantee recovery from media failure or sudden power loss.
+
+## Workstation readiness checks
+
+Run `python3 -B cluster/health.py` for an on-demand read-only check of the pinned queue. It appends aggregate temperature, memory, job counts and alerts to private local/health.jsonl. A failed status request or alert exits nonzero. This command does not install a timer or send notifications.
+
+Run the expanded synthetic rehearsal on the workstation with a fresh directory under local/.
+
+    python3 -B cluster/rehearse.py run local/new-rehearsal
+    python3 -B cluster/rehearse.py check local/new-rehearsal
+
+Run resumes absent IDs under an identical manifest. Use one controller per directory. Check verifies the result set, manifest, stream uniqueness and synthetic controls. Reconcile the separate attempts log against scheduled IDs after interruptions. Reusing a directory or repeating the same manifest does not add independent experiments. The Pi service remains on its 64-task protocol.

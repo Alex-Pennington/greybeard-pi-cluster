@@ -10,3 +10,9 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - 54528e8 recorded the guarded functional and sustained test tooling. Two series exercised one through four workers. The second used the fan throughout.
 - f5ad62e installed the single-node FIFO, verified collection and exercised a service restart. No cold boot or node failure was induced.
 - Readiness review rechecked two trace pairs, three queue result bundles and live service state. Retained the working configuration. [Measured results and blockers](READINESS.md) support single-board trials. Four-host submission is pending three more verified workers and distributed infrastructure.
+
+## 2026-12-18 · Workstation scale rehearsal
+
+- Checked the active station read-only. Three prior jobs remain complete and the queue is idle. No deployment or configuration change.
+- Added controller-side health summaries and a separate 1,024-task synthetic rehearsal. Rechecked saved results and reconciled the local attempts log. See [readiness](READINESS.md) for counts and scope.
+- Retain both open milestones. Next gates are controlled endurance evidence and verified additional workers for distributed execution.

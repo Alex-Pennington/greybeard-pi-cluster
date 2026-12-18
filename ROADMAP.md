@@ -6,6 +6,7 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 
 - [x] Inventory one Pi 4 and verify ARM64, memory, Ethernet, clock, thermal and throttle telemetry.
 - [x] Verify one-node headless management, persistent service configuration and short guarded trials.
+- [x] Verify on-demand controller health summaries and private append-only reporting for the pilot.
 - [ ] Reconcile all 30 designated boards with private inventory. Include Pi 5, image and kernel, RAM, storage, boot policy, power, cooling, time and network health.
 - [ ] Validate first-boot trust on a fresh board. Demonstrate repeatable provisioning, rollback and a second configuration pass with no unexpected changes.
 - [ ] Establish centralized management, health alerts, durable logging, storage backup and restore. Verify CPU and memory enforcement.
@@ -18,10 +19,11 @@ Exit when the fleet reliably sustains the measured load. Use the [rollout gates]
 
 - [x] Exercise a local FIFO, one through four workers, checked collection and service restart recovery.
 - [x] Validate 64 synthetic tasks, 128 distinct streams per run, theoretical error controls and duplicate replay on one board. Test conflicting publication locally.
+- [x] Rehearse 1,024 distinct IDs, 2,048 streams and four concurrent retries on the workstation.
 - [ ] Establish controller capacity, matched identities, protected scheduler credentials, clock agreement, shared atomic publication and matching Python patch versions.
 - [ ] Run the [four-host pilot](reference/README.md) on an isolated partition. Verify the expected four identities, common manifest, all 64 IDs, 128 streams, health and theoretical controls.
 - [ ] Interrupt, requeue and migrate work. Reject conflicting duplicates and reconcile scheduler accounting with accepted results and unresolved failures.
-- [ ] Scale to at least 1,000 distinct tasks with unique streams, stable retries and a complete acceptance ledger.
+- [ ] Scale the distributed scheduler to at least 1,000 distinct tasks with unique streams, stable retries and a complete acceptance ledger.
 
 Exit when every experiment has exactly one accepted result and all missing, failed and repeated attempts are accounted for.
 

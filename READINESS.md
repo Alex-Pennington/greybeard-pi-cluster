@@ -47,9 +47,15 @@ The [submission script](reference/submit.sh) requires four distinct hosts. All i
 
 1. Preserve the pilot. Add three designated workers for the first four-host trial, including a Pi 5 canary. Confirm each identity, headless provisioning, hardware inventory and supervised capacity. Complete remaining fleet inventory separately.
 2. Establish controller headroom, configuration management, centralized monitoring, accounting, backup and an isolated scheduler partition. Test shared hard links, resource enforcement and compatible builds before submission.
-3. Follow the [pilot manual](reference/README.md). Check expected host membership separately because the checker counts distinct hosts. Exercise requeue, migration and conflict handling. Extend the fixed 64-task manifest and seed namespace before attempting 1,000 independent tasks.
+3. Follow the [pilot manual](reference/README.md). Check expected host membership separately because the checker counts distinct hosts. Exercise requeue, migration and conflict handling. Adapt the expanded workstation manifest to the distributed scheduler before the 1,000-task acceptance run.
 4. Complete controlled recovery and 24-hour tests. Do not use short clean runs as acceptance evidence for those gates.
 
 ## Reproduction
 
 Use the commands in [README](README.md). Compare each functional/soak pair with compare_station.py. Use cluster/control.py status and fetch for retained jobs. Raw traces, connection details and audit records remain in private local/ storage. Keep generated reports separate. The source [risk review](reference/Review.md) documents statistical and standards limitations.
+
+## Workstation expansion rehearsal · 2026-12-18
+
+Four local processes exercised 1,024 unique experiments with 2,048 streams distinct from the earlier pilot. The ledger reconciled 1,024 scheduled IDs with exactly one publication each. Four concurrent replays preserved the original accepted record. An independent check of saved results passed the synthetic bounds. The clean, 0, 3 and 6 dB groups returned 0, 2,013,622, 585,448 and 60,891 errors respectively over 25,600,000 bits each.
+
+This is workstation evidence only. Distributed retry accounting, shared storage and physical worker diversity remain open. The new on-demand controller check saw three complete jobs with no alerts. Continuous alert delivery and a 24-hour endurance run remain outstanding.
