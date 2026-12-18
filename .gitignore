@@ -1,0 +1,14 @@
+/local/
+*.json
+*.jsonl
+*.img*
+*.iso
+*.xz
+*.log
+**/__pycache__/
+
+*.pub
+*.pem
+user-data
+network-config
+*.key
