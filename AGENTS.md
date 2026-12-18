@@ -1,5 +1,6 @@
 # Lab workstation handoff
 
+Complete authorized work unattended, including verification and safe ejection. Use available evidence and established settings to resolve routine decisions. Ask the operator only for physical steps such as moving a card, cabling or powering on a board. If blocked by missing access or ambiguous hardware, stop safely and report the specific blocker. Never guess a target.
 Read README.md here before acting. Start only with one operator-designated Pi 4 or Pi 5 Model B. For an SSH audit only, if the operator has not supplied its exact SSH alias or user@host, ask for it. Do not discover hosts or try other targets.
 
 For image preparation or flashing, follow IMAGE.md directly. Reuse established choices and verified evidence. The following restrictions apply to the SSH audit.
