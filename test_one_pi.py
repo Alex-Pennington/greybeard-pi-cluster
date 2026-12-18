@@ -9,6 +9,19 @@ import one_pi
 
 
 class AuditTest(unittest.TestCase):
+    @patch("one_pi.subprocess.run")
+    def test_pinned(self, run):
+        with self.assertRaises(ValueError):
+            one_pi.collect("pi01", identity="id")
+        run.assert_not_called()
+        run.return_value.stdout = b"{}"
+        with self.assertRaises(ValueError):
+            one_pi.collect("pi01", identity="id", known_hosts="pins")
+        cmd = run.call_args.args[0]
+        for option in ("-oStrictHostKeyChecking=yes", "-oUserKnownHostsFile=pins",
+                       "-oIdentitiesOnly=yes", "-oHostKeyAlgorithms=ssh-ed25519"):
+            self.assertIn(option, cmd)
+
     def test_reject_targets(self):
         for bad in ("-oProxyCommand=x", "one two", "one,two", "pi@-o", "pi*", ""):
             with self.assertRaises(argparse.ArgumentTypeError):

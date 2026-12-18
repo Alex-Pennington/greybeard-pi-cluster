@@ -17,13 +17,21 @@ def destination(value):
     return value
 
 
-def collect(host):
+def collect(host, *, identity=None, known_hosts=None):
     command = [
         "ssh", "-T", "-a", "-x", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
         "-oUpdateHostKeys=no", "-oClearAllForwardings=yes", "-oConnectTimeout=10",
         "-oPermitLocalCommand=no", "-oControlMaster=no", "-oControlPath=none",
         destination(host), "python3 -I -B -",
     ]
+    if identity is not None or known_hosts is not None:
+        if not identity or not known_hosts:
+            raise ValueError("Provide both identity and known_hosts")
+        command[1:1] = [
+            "-F", "/dev/null", "-i", str(identity), "-oIdentitiesOnly=yes",
+            "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile=" + str(known_hosts),
+            "-oHostKeyAlgorithms=ssh-ed25519",
+        ]
     result = subprocess.run(command, input=PROBE.read_bytes(), stdout=subprocess.PIPE,
                             timeout=110, check=True)
     data = json.loads(result.stdout)
@@ -49,10 +57,12 @@ def save(data, folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=destination)
+    parser.add_argument("--identity", type=Path)
+    parser.add_argument("--known-hosts", type=Path)
     args = parser.parse_args()
     try:
         os.umask(0o077)
-        snapshot = collect(args.target)
+        snapshot = collect(args.target, identity=args.identity, known_hosts=args.known_hosts)
         print("Private snapshot:", save(snapshot, HERE / "local"))
         print("Review flags:", json.dumps(snapshot["needs_review"]))
         print("Collection only. Review the evidence before proposing changes.")
