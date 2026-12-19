@@ -4,6 +4,7 @@ import json
 import multiprocessing as mp
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 
@@ -31,20 +32,50 @@ def write(state):
     os.replace('current.tmp', 'current.json')
 
 
+def diagnostics():
+    stats = Path('/sys/class/net/eth0/statistics')
+    net = {key: int((stats/key).read_text()) for key in
+           ('rx_packets', 'tx_packets', 'rx_missed_errors', 'rx_fifo_errors', 'rx_nohandler')}
+    soft = [row.split() for row in Path('/proc/net/softnet_stat').read_text().splitlines()]
+    net['backlog_drops'] = sum(int(r[1], 16) for r in soft)
+    net['time_squeeze'] = sum(int(r[2], 16) for r in soft)
+    try:
+        result = subprocess.check_output(['/usr/sbin/ethtool','-S','eth0'], text=True, timeout=3)
+        for line in result.splitlines():
+            k, _, v = line.strip().partition(':')
+            if k in ('mdf_err_cnt','rbuf_err_cnt','rx_frame_errors','rx_over_errors'):
+                net[k] = int(v)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        net['driver_unavailable'] = True
+    return net
+
+
 def inspect(state):
     now = status()
     state['latest'] = now
+    state['diagnostics'] = diagnostics()
     require(now['alerts'] == [] and now['speed'] == 1000 and now['watchdog'] == 'active'
             and now['ntp'] == 'yes' and now['system'] == 'running' and now['zram'],
             'health evidence')
-    for key in ('carrier', 'net', 'zram'):
+    if state.get('observe_rx'):
+        for field, value in now['net'].items():
+            old = state['baseline']['net'][field]
+            if field == 'rx_dropped':
+                require(value >= state.get('rx_last', old), 'RX counter reset')
+                state['rx_last'] = value
+                state['rx_delta'] = value - old
+            else:
+                require(value == old, field + ' changed')
+    else:
+        require(now['net'] == state['baseline']['net'], 'net changed')
+    for key in ('carrier', 'zram'):
         require(now[key] == state['baseline'][key], key + ' changed')
 
 
 def run():
     os.umask(0o077)
     Path('trace.jsonl').touch(exist_ok=False)
-    state = dict(phase='running', batches=0, samples=0, workers=4, duration=SECONDS,
+    state = dict(observe_rx=sys.argv[1:] == ['--observe-rx'], phase='running', batches=0, samples=0, workers=4, duration=SECONDS,
                  code=pilot.build(), python=sys.version.split()[0], baseline=status())
     try:
         inspect(state)
@@ -76,7 +107,7 @@ def run():
                     next_log = (int(state['elapsed'])//60+1)*60
         inspect(state)
         require(state['elapsed'] >= SECONDS, 'short run')
-        state.update(phase='passed', bits=state['batches']*6400000)
+        state.update(phase='review' if state.get('rx_delta') else 'passed', bits=state['batches']*6400000)
         write(state)
     except Exception as exc:
         state.update(phase='failed', reason=str(exc)[:160])

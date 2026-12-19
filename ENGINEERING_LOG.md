@@ -24,3 +24,7 @@ The 24-hour trial started at 11:15:26 UTC. The Pi user manager runs a transient 
 ## 2026-12-19 · Endurance review
 
 The 2026-12-18 trial failed the network guard after 21 minutes and 4 seconds. Both trace copies match. No completed endurance interval. The queue remains available. Preserve the acceptance rule and investigate receive drops before retrying. See [readiness](READINESS.md).
+
+## 2026-12-19 · Diagnostic soak started
+
+A fresh single-board trial began at 11:18:03 UTC after the network guard stopped the preceding run. The four-worker pool remains separate from the queue. Extra driver and backlog counters are recorded at checkpoints. Only growth of rx_dropped is observational for workload continuation. The original network acceptance rule still applies. The first two minutes completed 30 verified batches. No completion credit at launch.

@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 
+from endurance_evidence import assess, describe
+
 LOCAL = Path(__file__).resolve().parents[1]/'local'
 
 
@@ -21,6 +23,8 @@ def fetch(folder, command):
 
 def report(rows):
     first, last = rows[0], rows[-1]
+    if first.get('observe_rx') and last['phase'] in ('passed', 'review'):
+        return describe(assess(rows))
     if last['phase'] != 'passed':
         return 'Incomplete or failed. Inspect private evidence.'
     if (first['elapsed'] != 0 or last['elapsed'] < 86400 or
@@ -38,6 +42,51 @@ def report(rows):
             f"{last['min_KiB']} KiB minimum available memory.")
 
 
+def atomic_write(path, raw):
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_bytes(raw)
+    os.replace(tmp, path)
+
+
+def snapshot(folder):
+    """Fetch a single private snapshot. Only archive after a terminal record."""
+    if not re.fullmatch('endurance-[0-9]{8}', folder):
+        raise ValueError('campaign name')
+    os.umask(0o077)
+    out = LOCAL / folder
+    out.mkdir(exist_ok=True)
+    raw = fetch(folder, 'cat trace.jsonl')
+    # A remote append can be in flight. Keep only complete JSON lines.
+    raw = raw[:raw.rfind(b'\n') + 1]
+    if not raw:
+        raise ValueError('no complete record')
+    for name in ('trace.partial', 'trace.jsonl'):
+        saved = out / name
+        if saved.exists() and not raw.startswith(saved.read_bytes()):
+            raise ValueError('source truncated or changed')
+    rows = [json.loads(line) for line in raw.splitlines()]
+    latest = rows[-1]
+    running = latest['phase'] == 'running'
+    if not running and json.loads(fetch(folder, 'cat current.json')) != latest:
+        raise ValueError('terminal snapshot mismatch')
+    atomic_write(out / ('trace.partial' if running else 'trace.jsonl'), raw)
+    atomic_write(out / 'current.json', json.dumps(latest).encode())
+    if latest['phase'] == 'failed':
+        atomic_write(out / 'report.txt', b'Failed. Inspect private evidence.\n')
+        raise ValueError('failed trial')
+    summary = assess(rows, partial=True)
+    if running and time.time() - latest['utc'] > 180:
+        raise ValueError('stale checkpoint')
+    if not running:
+        atomic_write(out / 'report.txt', (describe(summary)+'\n').encode())
+    atomic_write(out / 'summary.json', json.dumps(summary, indent=2).encode())
+    print(describe(summary))
+    print('Diagnostics', summary['deltas'], 'Unavailable', summary['missing_or_reset'])
+    print('Checkpoints', len(rows), 'RX drops', summary['rx_dropped'],
+          'current C', latest['temp_C'], 'longest interval', summary['max_gap'])
+    return int(summary['phase'] == 'review')
+
+
 def main(folder):
     if not re.fullmatch('endurance-[0-9]{8}', folder):
         raise ValueError('campaign name')
@@ -49,7 +98,10 @@ def main(folder):
         try:
             row = json.loads(fetch(folder, 'cat current.json'))
             if row['phase']=='running' and time.time()-row['utc'] > 180:
-                active = fetch(folder, 'systemctl --user is-active greybeard-endurance || true')
+                unit = 'greybeard-endurance'
+                if row.get('observe_rx'):
+                    unit += '-' + folder[-8:]
+                active = fetch(folder, 'systemctl --user is-active ' + unit + ' || true')
                 if active.strip() != b'active':
                     row['phase'] = 'interrupted'
             (out/'current.tmp').write_text(json.dumps(row))
@@ -73,4 +125,6 @@ def main(folder):
 
 
 if __name__=='__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--snapshot':
+        raise SystemExit(snapshot(sys.argv[2]))
     raise SystemExit(main(sys.argv[1]))

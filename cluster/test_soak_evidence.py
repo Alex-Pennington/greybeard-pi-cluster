@@ -1,0 +1,84 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import collect_endurance as collector
+from endurance_evidence import assess
+
+
+def trace():
+    net = dict(rx_dropped=11, rx_errors=0, rx_crc_errors=0, tx_errors=0, tx_dropped=0)
+    base = dict(net=net, speed=1000, watchdog='active', ntp='yes', system='running',
+                zram='0 0 0', alerts=[], carrier=1)
+    rows = []
+    for i in range(1441):
+        delta = 3 if i > 21 else 0
+        rows.append(dict(start=500, utc=500+60*i, elapsed=60*i, phase='running', code='test',
+                         python='3', duration=86400, workers=4, batches=15*i, samples=30*i,
+                         temp_C=55, peak_C=60, available_KiB=700000, min_KiB=690000,
+                         observe_rx=True, rx_last=11+delta, rx_delta=delta, baseline=base,
+                         latest=dict(base, net=dict(net, rx_dropped=11+delta)),
+                         diagnostics=dict(rx_packets=40*i)))
+    rows.append(dict(rows[-1], phase='review', bits=rows[-1]['batches']*6400000))
+    return rows
+
+
+class Evidence(unittest.TestCase):
+    def test_review(self):
+        rows = trace()
+        result = assess(rows)
+        self.assertEqual(result['rx_dropped'], 3)
+        self.assertEqual(result['drops'], [[1260,1320,3]])
+        self.assertEqual(result['deltas']['rx_packets'], 57600)
+        self.assertIn('rx_fifo_errors', result['missing_or_reset'])
+        self.assertIn('Strict gate failed', collector.report(rows))
+
+    def test_no_new_rx_drops(self):
+        rows = trace()
+        for row in rows:
+            row.update(rx_last=11, rx_delta=0, latest=row['baseline'])
+        rows[-1]['phase'] = 'passed'
+        self.assertTrue(collector.report(rows).startswith('Passed'))
+
+    def test_fault_or_gap(self):
+        for change in (dict(code='other'), dict(phase='failed'), dict(samples=0), dict(peak_C=76),
+                       dict(min_KiB=131072), dict(rx_last=10), dict(rx_delta=-1),
+                       dict(temp_C=float('nan')), dict(elapsed=-1), dict(start=501)):
+            with self.subTest(change=change):
+                rows = trace()
+                rows[12].update(change)
+                self.assertRaises(ValueError, assess, rows)
+        rows = trace()
+        rows[100]['latest']['net']['rx_crc_errors'] = 1
+        self.assertRaises(ValueError, assess, rows)
+        rows = trace()
+        del rows[50:52]
+        self.assertRaises(ValueError, assess, rows)
+
+    def test_no_false_success(self):
+        rows = trace()
+        rows[-1]['phase'] = 'passed'
+        self.assertRaises(ValueError, assess, rows)
+        self.assertRaises(ValueError, assess, rows[:-1])
+        self.assertEqual(assess(rows[:-1], partial=True)['phase'], 'running')
+
+    def test_private_snapshot_rejects_rewrite(self):
+        records = trace()[:3]
+        raw = b''.join(json.dumps(row).encode()+b'\n' for row in records)
+        with tempfile.TemporaryDirectory() as folder, patch.object(collector,'LOCAL',Path(folder)), \
+                patch.object(collector,'fetch',return_value=raw+b'{"start":'), \
+                patch.object(collector.time,'time',return_value=622), patch('builtins.print'):
+            name = 'endurance-20261219'
+            self.assertEqual(collector.snapshot(name), 0)
+            out = Path(folder)/name
+            self.assertEqual((out/'trace.partial').read_bytes(),raw)
+            self.assertFalse((out/'report.txt').exists())
+            collector.fetch.return_value = raw.splitlines()[0]+b'\n'
+            self.assertRaises(ValueError, collector.snapshot, name)
+            self.assertEqual((out/'trace.partial').read_bytes(),raw)
+
+
+if __name__ == '__main__':
+    unittest.main()

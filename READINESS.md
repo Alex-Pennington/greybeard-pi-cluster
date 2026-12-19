@@ -67,3 +67,7 @@ The four-worker trial started at 11:15:26 UTC on 2026-12-18 and stopped at 11:36
 The first changed network counter was eth0 rx_dropped, from zero at 1,202 seconds to three at 1,264 seconds. The guard stopped the run. The next-day reading was eleven. Link speed remained 1 Gbps, carrier count was unchanged and CRC and missed packet counters were zero. The cause is unresolved. A nonzero driver-specific mdf_err_cnt had no matched starting sample. Do not infer a physical fault from this evidence alone.
 
 Collect time-aligned driver, interface and kernel backlog deltas at idle and under controlled traffic before another trial. Retain the failed evidence. Require a fresh uninterrupted 86,400-second run for acceptance.
+
+## Diagnostic trial in progress · 2026-12-19
+
+A separate 24-hour observation started at 11:18:03 UTC. The initial receive-drop counter was 11. Its growth under load will be assessed separately from repeated synthetic computation. A completed compute interval alone cannot clear the network gate. No physical changes were made to the station.
