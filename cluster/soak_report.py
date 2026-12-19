@@ -46,6 +46,11 @@ def hourly(rows):
 
 def render(raw):
     rows = [json.loads(line) for line in raw.splitlines()]
+    if rows and rows[-1].get('phase') == 'failed':
+        return ('<!doctype html><html lang="en"><meta charset="utf-8">'
+                '<title>Failed endurance trial</title><h1>Trial stopped early</h1>'
+                '<p>The final checkpoint recorded a failure. No 24-hour credit.</p>'
+                '<p>See the private trace.jsonl for the guard and last measurements.</p></html>')
     stats = assess(rows, partial=True)
     sec = stats['seconds']
     if sec <= 0:
@@ -54,6 +59,12 @@ def render(raw):
     phase = stats['phase']
     title = {'running': 'In progress', 'review': 'Compute complete · network review required',
              'passed': 'Compute and original network checks passed'}[phase]
+    if stats['backing']:
+        title = 'Compute complete · review required' if phase == 'review' else title
+    storage = ''
+    if stats['paging_checked']:
+        storage = (f"<p>Backing writes in 4 KiB units: {stats['writes_4KiB']}. "
+                   "Kernel swap, out-of-memory kill and zram failure counters stayed unchanged.</p>")
     utc = datetime.datetime.fromtimestamp(rows[0]['start'], datetime.timezone.utc)
     table = ''.join(f'<tr><td>{t}</td><td>{n:,}</td><td>{speed:.3f}</td><td>{temp:.1f}</td>'
                     f'<td>{mem:.1f}</td><td>{drop}</td></tr>'
@@ -95,7 +106,7 @@ td:first-child,th:first-child{{text-align:left}}.scroll{{overflow:auto}}small{{c
 {stats['samples']:,} health samples and {stats['checkpoints']:,} trace records.
 Longest checkpoint gap {stats['max_gap']:.1f} seconds.</p>
 <p>Each batch must reproduce the same 64 error counts. Replays measure endurance. They provide no new independent modem trials.</p>
-<h2>Receive-drop intervals</h2><ul>{events}</ul>
+{storage}<h2>Receive-drop intervals</h2><ul>{events}</ul>
 <small>Times are relative to start. A receive drop alone cannot establish whether test traffic was lost.</small></section>
 <section><h2>Hourly intervals</h2><div class="scroll"><table>
 <thead><tr><th>End</th><th>Batches</th><th>Mbit/s</th><th>Median °C</th><th>End MiB available</th><th>RX drops</th></tr></thead>
@@ -141,7 +152,7 @@ slider.oninput=node('which').onchange=window.onresize=draw;draw();
 
 if __name__ == '__main__':
     os.umask(0o077)
-    if len(sys.argv)!=2 or not re.fullmatch('endurance-[0-9]{8}',sys.argv[1]):
+    if len(sys.argv)!=2 or not re.fullmatch('endurance-[0-9]{8}(-[a-z])?',sys.argv[1]):
         raise SystemExit('Usage: python3 -B cluster/soak_report.py endurance-YYYYMMDD')
     folder = Path(__file__).resolve().parents[1]/'local'/sys.argv[1]
     trace = folder/'trace.jsonl'

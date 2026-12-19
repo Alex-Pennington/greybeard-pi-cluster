@@ -48,6 +48,32 @@ class Evidence(unittest.TestCase):
         self.assertIn('rx_fifo_errors', result['missing_or_reset'])
         self.assertIn('Strict gate failed', collector.report(rows))
 
+    def test_scheduled_writeback_and_no_paging(self):
+        rows = trace()
+        vm = dict(pswpin=0, pswpout=0, oom_kill=0, failed_read=0, failed_write=0)
+        for i, row in enumerate(rows):
+            change = i >= 100
+            row.update(initial_paging=vm, paging=vm.copy(), observe_writeback=True,
+                       backing_changed=change, last_writes=int(change),
+                       rx_delta=0, rx_last=11, latest=dict(row['baseline'],
+                       zram='1 0 1' if change else '0 0 0'))
+        result = assess(rows)
+        self.assertEqual(result['writes_4KiB'], 1)
+        self.assertEqual(result['rx_dropped'], 0)
+        self.assertIn('Strict gate failed', collector.report(rows))
+        rows[-1]['phase'] = 'passed'
+        self.assertRaises(ValueError, assess, rows)
+        rows[-1]['phase'] = 'review'
+        for field in vm:
+            rows[9]['paging'][field] = 1
+            self.assertRaises(ValueError, assess, rows)
+            rows[9]['paging'][field] = 0
+        rows[101]['latest']['zram'] = '1 1 1'
+        self.assertRaises(ValueError, assess, rows)
+
+    def test_failed_trace_invalidates_progress_view(self):
+        self.assertIn('stopped early', render(b'{"phase":"failed"}'))
+
     def test_no_new_rx_drops(self):
         rows = trace()
         for row in rows:

@@ -68,6 +68,12 @@ The first changed network counter was eth0 rx_dropped, from zero at 1,202 second
 
 Collect time-aligned driver, interface and kernel backlog deltas at idle and under controlled traffic before another trial. Retain the failed evidence. Require a fresh uninterrupted 86,400-second run for acceptance.
 
-## Diagnostic trial in progress · 2026-12-19
+## Diagnostic trial stopped · 2026-12-19
 
-A separate 24-hour observation started at 11:18:03 UTC. The initial receive-drop counter was 11. Its growth under load will be assessed separately from repeated synthetic computation. A completed compute interval alone cannot clear the network gate. No physical changes were made to the station.
+The attempt starting at 11:18:03 UTC stopped after 8,344.052 seconds and 2,055 verified batches. The peak was 58.913 °C. One receive drop occurred. The terminal condition was a zram backing write. The rpi-zram-writeback timer ran successfully at 13:36:32 UTC, inside the last checkpoint interval. Kernel swap-in, swap-out and OOM kill counters remained at zero when checked after the stop.
+
+The [kernel zram documentation](https://docs.kernel.org/admin-guide/blockdev/zram.html) defines the third backing statistic in 4 KiB units. One such unit was recorded. The service schedule and counters are consistent with idle writeback. They provide no evidence of workload memory exhaustion.
+
+## Fresh diagnostic trial · 2026-12-19
+
+A new four-worker run began at 14:19:50 UTC with no elapsed time carried over. Observe backing writes separately while stopping on swap use, paging, OOM kills, zram I/O errors and backing reads. Any receive drop or backing activity requires review and prevents strict acceptance.

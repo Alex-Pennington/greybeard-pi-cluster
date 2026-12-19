@@ -25,6 +25,12 @@ def assess(rows, *, partial=False):
     check({'rx_dropped','rx_errors','tx_errors','rx_crc_errors','tx_dropped'} <= net.keys(),
           "missing network counters")
     drops = []
+    backing = []
+    watch = first.get('observe_writeback', False)
+    original = list(map(int, baseline['zram'].split()))
+    if watch:
+        expected = {'pswpin', 'pswpout', 'oom_kill', 'failed_read', 'failed_write'}
+        check(len(original)==3 and set(first['initial_paging'])==expected, "incomplete paging evidence")
     max_gap = 0
     prior = first
     for i, r in enumerate(rows):
@@ -49,7 +55,20 @@ def assess(rows, *, partial=False):
                       for k in ('batches', 'samples')), "stalled or regressed")
         latest = r['latest']
         actual = latest['net']['rx_dropped']
-        check(latest == dict(baseline, net=dict(net, rx_dropped=actual)),
+        allowed = dict(baseline, net=dict(net, rx_dropped=actual))
+        check(r.get('observe_writeback', False) == watch, "writeback policy changed")
+        if watch:
+            check(r['paging'] == first['initial_paging'] == r['initial_paging'],
+                  "paging, OOM or zram error")
+            allowed['zram'] = latest['zram']
+            bd = list(map(int, latest['zram'].split()))
+            prev = list(map(int, prior['latest']['zram'].split())) if i else original
+            check(len(bd)==3 and bd[1]==original[1] and
+                  bd[2]==r['last_writes'] and bd[2]>=prev[2], "zram evidence inconsistent")
+            if bd != prev:
+                backing.append([prior['elapsed'],r['elapsed'],bd[2]-prev[2]])
+            check(r['backing_changed'] == bool(backing), "writeback classification")
+        check(latest == allowed,
               "health or non-RX-drop counter changed")
         check(actual == r['rx_last'] == net['rx_dropped'] + r['rx_delta']
               and r['rx_delta'] >= prior['rx_delta'], "RX accounting mismatch")
@@ -59,7 +78,7 @@ def assess(rows, *, partial=False):
     if last['phase'] != 'running':
         check(last['elapsed'] >= 86400 and last['bits'] == last['batches']*6400000,
               "incomplete duration or bit count")
-        check(last['phase'] == ('review' if last['rx_delta'] else 'passed'), "wrong verdict")
+        check(last['phase'] == ('review' if last['rx_delta'] or backing else 'passed'), "wrong verdict")
     diagnostics = {}
     unavailable = []
     for key in ('rx_packets','tx_packets','rx_missed_errors','rx_fifo_errors','rx_nohandler',
@@ -75,7 +94,8 @@ def assess(rows, *, partial=False):
                 bits=last['batches']*6400000, samples=last['samples'], checkpoints=len(rows),
                 max_gap=round(max_gap,3), peak_C=last['peak_C'], min_KiB=last['min_KiB'],
                 rx_dropped=last['rx_delta'], drops=drops, deltas=diagnostics,
-                missing_or_reset=unavailable)
+                missing_or_reset=unavailable, backing=backing,
+                writes_4KiB=sum(b[2] for b in backing), paging_checked=watch)
 
 
 def describe(summary):
@@ -83,8 +103,8 @@ def describe(summary):
     if phase == 'running':
         prefix = 'Running. No final verdict.'
     elif phase == 'review':
-        prefix = ('Compute completed. Network review required. '
-                  f"{summary['rx_dropped']} additional receive drops. Strict gate failed.")
+        prefix = ('Compute completed. Review required. '
+                  f"{summary['rx_dropped']} additional receive drops. {summary['writes_4KiB']} backing writes in 4 KiB units. Strict gate failed.")
     else:
         prefix = 'Passed the compute and original network checks.'
     return (f"{prefix} {summary['seconds']} seconds, {summary['batches']} verified batches, "

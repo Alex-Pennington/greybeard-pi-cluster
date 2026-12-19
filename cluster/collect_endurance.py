@@ -50,7 +50,7 @@ def atomic_write(path, raw):
 
 def snapshot(folder):
     """Fetch a single private snapshot. Only archive after a terminal record."""
-    if not re.fullmatch('endurance-[0-9]{8}', folder):
+    if not re.fullmatch('endurance-[0-9]{8}(-[a-z])?', folder):
         raise ValueError('campaign name')
     os.umask(0o077)
     out = LOCAL / folder
@@ -73,7 +73,10 @@ def snapshot(folder):
     atomic_write(out / 'current.json', json.dumps(latest).encode())
     if latest['phase'] == 'failed':
         atomic_write(out / 'report.txt', b'Failed. Inspect private evidence.\n')
-        raise ValueError('failed trial')
+        atomic_write(out / 'summary.json', json.dumps(dict(phase='failed',
+                     elapsed=latest.get('elapsed'), batches=latest.get('batches'))).encode())
+        print('Failed. Inspect private evidence.')
+        return 1
     summary = assess(rows, partial=True)
     if running and time.time() - latest['utc'] > 180:
         raise ValueError('stale checkpoint')
@@ -84,11 +87,13 @@ def snapshot(folder):
     print('Diagnostics', summary['deltas'], 'Unavailable', summary['missing_or_reset'])
     print('Checkpoints', len(rows), 'RX drops', summary['rx_dropped'],
           'current C', latest['temp_C'], 'longest interval', summary['max_gap'])
+    if summary['paging_checked']:
+        print('Paging counters unchanged. Backing writes (4 KiB units)', summary['writes_4KiB'])
     return int(summary['phase'] == 'review')
 
 
 def main(folder):
-    if not re.fullmatch('endurance-[0-9]{8}', folder):
+    if not re.fullmatch('endurance-[0-9]{8}(-[a-z])?', folder):
         raise ValueError('campaign name')
     os.umask(0o077)
     out = LOCAL/folder
@@ -100,7 +105,7 @@ def main(folder):
             if row['phase']=='running' and time.time()-row['utc'] > 180:
                 unit = 'greybeard-endurance'
                 if row.get('observe_rx'):
-                    unit += '-' + folder[-8:]
+                    unit += '-' + folder.split('-', 1)[1]
                 active = fetch(folder, 'systemctl --user is-active ' + unit + ' || true')
                 if active.strip() != b'active':
                     row['phase'] = 'interrupted'

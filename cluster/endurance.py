@@ -50,6 +50,16 @@ def diagnostics():
     return net
 
 
+def paging():
+    keys = {'pswpin', 'pswpout', 'oom_kill'}
+    data = {k: int(v) for k,v in (line.split() for line in Path('/proc/vmstat').read_text().splitlines())
+            if k in keys}
+    require(data.keys() == keys, 'missing paging telemetry')
+    failed_read, failed_write = Path('/sys/block/zram0/io_stat').read_text().split()[:2]
+    data.update(failed_read=int(failed_read), failed_write=int(failed_write))
+    return data
+
+
 def inspect(state):
     now = status()
     state['latest'] = now
@@ -68,16 +78,30 @@ def inspect(state):
                 require(value == old, field + ' changed')
     else:
         require(now['net'] == state['baseline']['net'], 'net changed')
-    for key in ('carrier', 'zram'):
-        require(now[key] == state['baseline'][key], key + ' changed')
+    require(now['carrier'] == state['baseline']['carrier'], 'carrier changed')
+    if state.get('observe_writeback'):
+        state['paging'] = paging()
+        require(state['paging'] == state['initial_paging'], 'paging, OOM or zram I/O error')
+        old = list(map(int, state['baseline']['zram'].split()))
+        current = list(map(int, now['zram'].split()))
+        require(len(current) == len(old) == 3 and current[1] == old[1]
+                and current[2] >= state.get('last_writes', old[2]), 'unexpected backing activity')
+        state['last_writes'] = current[2]
+        state['backing_changed'] = state.get('backing_changed', False) or old != current
+    else:
+        require(now['zram'] == state['baseline']['zram'], 'zram changed')
 
 
 def run():
     os.umask(0o077)
     Path('trace.jsonl').touch(exist_ok=False)
-    state = dict(observe_rx=sys.argv[1:] == ['--observe-rx'], phase='running', batches=0, samples=0, workers=4, duration=SECONDS,
+    state = dict(observe_rx='--observe-rx' in sys.argv[1:],
+                 observe_writeback='--observe-writeback' in sys.argv[1:],
+                 phase='running', batches=0, samples=0, workers=4, duration=SECONDS,
                  code=pilot.build(), python=sys.version.split()[0], baseline=status())
     try:
+        if state['observe_writeback']:
+            state['initial_paging'] = paging()
         inspect(state)
         temp, mem = capacity()
         table = list(pilot.tasks())
@@ -107,7 +131,7 @@ def run():
                     next_log = (int(state['elapsed'])//60+1)*60
         inspect(state)
         require(state['elapsed'] >= SECONDS, 'short run')
-        state.update(phase='review' if state.get('rx_delta') else 'passed', bits=state['batches']*6400000)
+        state.update(phase='review' if state.get('rx_delta') or state.get('backing_changed') else 'passed', bits=state['batches']*6400000)
         write(state)
     except Exception as exc:
         state.update(phase='failed', reason=str(exc)[:160])

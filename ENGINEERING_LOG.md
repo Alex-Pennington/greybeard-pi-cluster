@@ -32,3 +32,7 @@ A fresh single-board trial began at 11:18:03 UTC after the network guard stopped
 ## 2026-12-19 · First-hour observation
 
 The first hour of the diagnostic trial completed 887 repeated batches with no additional receive drops. The active service requested 512 MiB but the Pi's cgroup v2 controller list omitted memory, and the service reported no memory accounting. Preserve the host memory and swap checks. Resolve and test enforcement separately on a recoverable canary. Added offline private reporting for trace inspection.
+
+## 2026-12-19 · Scheduled zram writeback and fresh trial
+
+The 11:18 UTC attempt stopped on one 4 KiB backing write coincident with the OS timer. The guard was too broad for distinguishing paging from maintenance. A new observation started at 14:19:50 UTC with independent paging and error checks. The kernel configuration, zram settings and queue are unchanged. Preserve both earlier failed traces. No endurance credit before terminal evidence review.
