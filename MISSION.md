@@ -2,7 +2,7 @@
 
 Build a permanent, automated DSP engineering laboratory for Phoenix Nest and the MARS Suite. A developer should be able to submit an experiment, leave it unattended, and return to a reproducible report with measurements, plots, comparisons and traceable evidence. Independent verification and regression detection matter as much as speed.
 
-The design target is 30 Raspberry Pi 4/5 computers with up to 120 physical CPU cores. Inventory and measure each hardware class before assigning slots. See [current readiness](READINESS.md), [milestones](ROADMAP.md) and the [engineering log](ENGINEERING_LOG.md).
+The operator reports 80 Raspberry Pi 4 computers with 1 GB each on 100 Mb/s switches. That gives a nominal 320 physical cores with memory local to each board. Follow the [fleet plan](FLEET.md) for measured admission. Inventory and measure each hardware class before assigning slots. See [current readiness](READINESS.md), [milestones](ROADMAP.md) and the [engineering log](ENGINEERING_LOG.md).
 
 ## Responsibilities
 
@@ -33,15 +33,15 @@ An illustrative 110A study could use 2400 bps, long interleaving, two Rayleigh p
 
 Centralize scheduling, experiment definitions, monitoring and durable results. Prefer Slurm and Ansible. Run native, reproducibly built ARM64 DSP binaries locally with enforced CPU and memory limits. Minimize SD writes. Retry interrupted work under stable experiment IDs and accept exactly one validated result per experiment. Measure sustainable throughput after retries, storage overhead and maintenance.
 
-For planning, simulated hours per day equal 24 times the sum of effective real-time factors across active workers. These ideal examples assume 120 simultaneous workers with no downtime.
+For planning, simulated hours per day equal 24 times the sum of effective real-time factors across active workers. These ideal ceilings assume four simultaneous single-core workers on each of 80 boards, zero downtime and no scheduling overhead. Divide by four for one worker per board. No production modem rate is established.
 
 | Speed per worker | Simulated hours/day | Simulated days/day |
 |---|---:|---:|
-| 0.5× | 1,440 | 60 |
-| 1× | 2,880 | 120 |
-| 2× | 5,760 | 240 |
-| 5× | 14,400 | 600 |
-| 10× | 28,800 | 1,200 |
+| 0.5× | 3,840 | 160 |
+| 1× | 7,680 | 320 |
+| 2× | 15,360 | 640 |
+| 5× | 38,400 | 1,600 |
+| 10× | 76,800 | 3,200 |
 
 ## Experiment record contract
 

@@ -4,15 +4,15 @@ The stages below are proposed operating criteria. Record the operator, date, evi
 
 ## 1 • Inventory and baseline — cluster operator
 
-Collect the read-only snapshots in README.md. Match all 30 expected nodes by hostname and check for duplicate boot IDs. Record model, memory, architecture, image, kernel, network interface, cooling, supply, storage and controller placement. Resolve missing telemetry and existing warnings. Save the previous configuration and ensure one board can boot independently of the results share.
+Collect the read-only snapshots in README.md. Use the [current fleet plan](../FLEET.md). Match all 80 expected boards by audited physical identity and check for duplicate hostnames and boot IDs. Record model, memory, architecture, image, kernel, network interface, cooling, supply, storage and controller placement. Resolve missing telemetry and existing warnings. Save the previous configuration and ensure one board can boot independently of the results share.
 
-Use one board per model as a canary. Apply changes one at a time. Keep a recoverable image, local console and previous kernel. Test time synchronization, persistent remote logging and monitoring before making journals volatile. Verify the watchdog actually runs before relying on it. Roll back the last change if a canary develops resets, I/O errors or new network stalls. Repeat configuration automation and require zero unplanned changes.
+Use an initial Pi 4 canary, then cover each switch group and materially different hardware revision. Apply changes one at a time. Keep a recoverable image, tested headless recovery path and previous kernel. Test time synchronization, persistent remote logging and monitoring before making journals volatile. Verify the watchdog actually runs before relying on it. Roll back the last change if a canary develops resets, I/O errors or new network stalls. Repeat configuration automation and require zero unplanned changes.
 
 ## 2 • Calibrate capacity — operator and DSP engineer
 
-Run the supervised test in README.md. Use 75 °C as an initial conservative ceiling and require clean flags throughout. Test the real executable separately at one through four concurrent jobs, increasing only if memory allows. Include 75, 600 and 2400 bps and one wideband case where supported. Record model, worker count, wall time, simulated time, cgroup peak memory, minimum available RAM, swap growth, temperature and error counters. Use a fixed input on both models. Reduce slots on thermal, memory or throughput regression.
+Run the supervised test in README.md. Use 75 °C as an initial conservative ceiling and require clean flags throughout. Test the real executable separately at one through four concurrent jobs, increasing only if memory allows. Include 75, 600 and 2400 bps and one wideband case where supported. Record model, worker count, wall time, simulated time, cgroup peak memory, minimum available RAM, swap growth, temperature and error counters. Use a fixed input across board revisions. Reduce slots on thermal, memory or throughput regression.
 
-On a controller with headroom, configure synchronized clocks, consistent UIDs, protected Munge credentials, Slurm and a restricted shared directory. Use slurmd -C as an inventory input. Reserve system memory explicitly. Configure select/cons_tres with CR_Core_Memory, task/cgroup and a tested cgroup v2 policy appropriate to the installed version. Check the live limits and test enforcement on a disposable job. Label models with features pi4 and pi5. Keep unhealthy nodes drained.
+On a controller with headroom, configure synchronized clocks, consistent UIDs, protected Munge credentials, Slurm and a restricted shared directory. Use slurmd -C as an inventory input. Reserve system memory explicitly. Configure select/cons_tres with CR_Core_Memory, task/cgroup and a tested cgroup v2 policy appropriate to the installed version. Check the live limits and test enforcement on a disposable job. Label only observed models, memory classes and verified link profiles. Keep unhealthy nodes drained.
 
 ## 3 • Prove scheduling and recovery — operator
 
@@ -28,7 +28,7 @@ Check path delays using impulses and characterize individual complex path coeffi
 
 Require clean loopback, a known-bad failure and reproducible golden vectors. Run one reviewed condition for its full required duration. Have a second reviewer reproduce the verdict from raw records. Until then label results exploratory.
 
-## 5 • Expand to 30 — release owner
+## 5 • Expand to 80 — release owner
 
 Add workers in small groups. Run 24 hours at the measured slot counts. Track every boot ID, network timeout delta, kernel alert, temperature, throttle event, memory peak, failed task and missing telemetry interval. Require all expected hosts reporting, no unexplained restarts or missing records, and no new power, thermal, OOM or network failures. Drain affected nodes and repeat their burn-in after repair. Keep external backups of the manifest and validated records.
 

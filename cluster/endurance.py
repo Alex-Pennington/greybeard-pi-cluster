@@ -1,4 +1,5 @@
 """Run from a private campaign folder on the verified station."""
+import argparse
 import hashlib
 import json
 import multiprocessing as mp
@@ -12,6 +13,7 @@ BASE = Path.home() / 'greybeard'
 sys.path.insert(0, str(BASE))
 import pilot
 from station_check import sample, status, require
+from ethernet import add_link_option, with_link
 
 SECONDS = 86400
 EXPECTED = '53b25592cef6d370430df994cb8f0ff0cc4710b2399f0d0841dad1b12c12f08e'
@@ -61,10 +63,10 @@ def paging():
 
 
 def inspect(state):
-    now = status()
+    now = with_link(status(), state['baseline']['expected_mbps'])
     state['latest'] = now
     state['diagnostics'] = diagnostics()
-    require(now['alerts'] == [] and now['speed'] == 1000 and now['watchdog'] == 'active'
+    require(now['alerts'] == [] and now['watchdog'] == 'active'
             and now['ntp'] == 'yes' and now['system'] == 'running' and now['zram'],
             'health evidence')
     if state.get('observe_rx'):
@@ -93,12 +95,18 @@ def inspect(state):
 
 
 def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--observe-rx', action='store_true')
+    parser.add_argument('--observe-writeback', action='store_true')
+    add_link_option(parser)
+    args = parser.parse_args()
+    baseline = with_link(status(), args.expected_mbps)
     os.umask(0o077)
     Path('trace.jsonl').touch(exist_ok=False)
-    state = dict(observe_rx='--observe-rx' in sys.argv[1:],
-                 observe_writeback='--observe-writeback' in sys.argv[1:],
+    state = dict(observe_rx=args.observe_rx,
+                 observe_writeback=args.observe_writeback,
                  phase='running', batches=0, samples=0, workers=4, duration=SECONDS,
-                 code=pilot.build(), python=sys.version.split()[0], baseline=status())
+                 code=pilot.build(), python=sys.version.split()[0], baseline=baseline)
     try:
         if state['observe_writeback']:
             state['initial_paging'] = paging()

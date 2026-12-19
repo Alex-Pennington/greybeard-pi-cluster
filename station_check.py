@@ -1,7 +1,9 @@
 """Run inside a temporary directory beside audit.py and pilot.py."""
+import argparse
 import contextlib, io, json, os, subprocess, sys, tempfile, time
 from pathlib import Path
 import audit, pilot
+from ethernet import add_link_option, with_link
 
 
 def require(ok, reason):
@@ -35,11 +37,18 @@ def emit(**fields):
     print(json.dumps(fields), flush=True)
 
 
+def parse_expected_mbps():
+    parser = argparse.ArgumentParser()
+    add_link_option(parser)
+    return parser.parse_args().expected_mbps
+
+
 def main():
+    expected = parse_expected_mbps()
     require((audit.read('/proc/device-tree/model') or '').startswith('Raspberry Pi 4 Model B'), 'model')
-    before = status()
+    before = with_link(status(), expected)
     emit(start=before, health=sample())
-    require(before['system']=='running' and before['speed']==1000, 'baseline')
+    require(before['system']=='running', 'baseline')
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         require(os.stat(tmp).st_dev == os.stat('/').st_dev, 'home not on root')
         file = Path(tmp)/'check'
@@ -94,7 +103,7 @@ def main():
         emit(workers=workers, seconds=round(elapsed,2), peak=max(s[0] for s in samples),
              min_available_KiB=min(s[1] for s in samples), max_worker_KiB=max(r['rss_KiB'] for r in rows),
              errors=[sum(errors[i:i+16]) for i in range(0,64,16)], samples=samples)
-    emit(end=status(), health=sample())
+    emit(end=with_link(status(), expected), health=sample())
 
 
 if __name__=='__main__':

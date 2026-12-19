@@ -1,8 +1,8 @@
 # Greybeard Pi Cluster
 
-[Mission](MISSION.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
+[Mission](MISSION.md) · [80-board fleet](FLEET.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
 
-One verified Pi runs the [single-node queue](#single-node-queue). The four-host distributed pilot is pending. See the readiness report for measured capacity and blockers.
+The delivered hardware comprises 80 reported 1 GB Pi 4s on 100 Mb/s switches. One separately verified gigabit Pi runs the [single-node queue](#single-node-queue). The four-host distributed pilot is pending. See the readiness report for measured capacity and blockers.
 
 ## Audit a designated Raspberry Pi
 
@@ -28,6 +28,8 @@ After a successful audit, use an idle Pi 4 with cooling, stable power, wired net
 
     ./check_station.sh functional user@board.local /private/login-key /private/known_hosts
     ./check_station.sh soak user@board.local /private/login-key /private/known_hosts
+
+For a designated board on a confirmed 100 Mb/s port, append `--expected-mbps 100` to **both** commands. The default remains 1000. Both settings require full duplex. The flag specifies the expected rate for the test and leaves Ethernet configuration untouched. Follow the [fleet instructions](FLEET.md) before attempting a longer run.
 
 The functional pass writes and verifies one temporary 8 MiB file on the root filesystem. It checks synthetic BER and task retries in RAM at one through four workers. The five-minute pass keeps four Python workers active and compares repeated synthetic results. Compare its error totals with the functional pass. Both stop on observed throttling, temperature at or above 75 °C, available memory at or below 128 MiB, or swap use. Check the final record, kernel alerts, clock, watchdog and network counter deltas before accepting a run. Missing final records indicate incomplete work. Keep logs private.
 

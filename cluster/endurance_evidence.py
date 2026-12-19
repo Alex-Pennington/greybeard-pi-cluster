@@ -1,6 +1,11 @@
 """Validate one uninterrupted diagnostic soak, including the strict network gate."""
 import math
 
+if __package__:
+    from .ethernet import checked_mbps
+else:
+    from ethernet import checked_mbps
+
 
 def check(ok, reason):
     if not ok:
@@ -18,8 +23,9 @@ def assess(rows, *, partial=False):
     check(last['phase'] in (('running', 'review', 'passed') if partial else ('review', 'passed')),
           "missing successful compute endpoint")
     baseline = first['baseline']
+    link_mbps = checked_mbps(baseline)
     net = baseline['net']
-    check(baseline['alerts'] == [] and baseline['speed'] == 1000
+    check(baseline['alerts'] == []
           and baseline['watchdog'] == 'active' and baseline['ntp'] == 'yes'
           and baseline['system'] == 'running' and baseline['zram'], "invalid initial health")
     check({'rx_dropped','rx_errors','tx_errors','rx_crc_errors','tx_dropped'} <= net.keys(),
@@ -90,7 +96,7 @@ def assess(rows, *, partial=False):
             unavailable.append(key)
         else:
             diagnostics[key] = series[-1] - series[0]
-    return dict(phase=last['phase'], seconds=last['elapsed'], batches=last['batches'],
+    return dict(link_mbps=link_mbps, phase=last['phase'], seconds=last['elapsed'], batches=last['batches'],
                 bits=last['batches']*6400000, samples=last['samples'], checkpoints=len(rows),
                 max_gap=round(max_gap,3), peak_C=last['peak_C'], min_KiB=last['min_KiB'],
                 rx_dropped=last['rx_delta'], drops=drops, deltas=diagnostics,

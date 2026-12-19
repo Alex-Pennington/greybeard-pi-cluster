@@ -5,7 +5,7 @@ from collect_endurance import report
 class Endurance(unittest.TestCase):
     def setUp(self):
         self.rows = [dict(phase='running',start=1,elapsed=60*i,batches=i*15,
-                          code='test',baseline={},latest={},peak_C=55,min_KiB=700000)
+                          code='test',baseline={"speed":1000},latest={"speed":1000},peak_C=55,min_KiB=700000)
                      for i in range(1441)]
         last = self.rows[-1]
         last.update(phase='passed',bits=last['batches']*6400000)

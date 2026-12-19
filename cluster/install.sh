@@ -10,7 +10,7 @@ test ! -e local/station
 target=$1
 key=$(realpath -e "$2")
 pins=$(realpath -e "$3")
-tar -cf - station_check.py -C reference pilot.py audit.py -C ../cluster station.py greybeard.service |
+tar -cf - station_check.py -C reference pilot.py audit.py -C ../cluster station.py greybeard.service ethernet.py |
 ssh -T -F /dev/null -i "$key" -oIdentitiesOnly=yes -oBatchMode=yes -oStrictHostKeyChecking=yes \
   -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile="$pins" -oUpdateHostKeys=no -oConnectTimeout=10 "$target" '
 set -eu

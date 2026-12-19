@@ -1,5 +1,7 @@
 # A first workload for the 30-node Raspberry Pi cluster
 
+> Historical proposal. See the [80-board delivery and network plan](../FLEET.md) for current hardware and rollout decisions.
+
 **Recommendation.** Use the Pi 4 and Pi 5 boards for independent, offline modem trials. Start with four boards and a synthetic signal. Move to the Phoenix Nest modem once the team has verified the test procedure, calibrated the channel and measured how much memory a worker needs on each board.
 
 The first useful result is a reliable estimate of how many valid trials the cluster can finish per day. The first modem deliverable is one reproducible performance measurement with its supporting evidence. Reserve a conformance claim for the point when every required condition has been checked against the applicable issued procedure.

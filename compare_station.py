@@ -2,6 +2,7 @@
 import json
 import sys
 from pathlib import Path
+from cluster.ethernet import checked_mbps
 
 
 def verify(functional, soak):
@@ -9,12 +10,13 @@ def verify(functional, soak):
         return [json.loads(line) for line in Path(path).read_text().splitlines()]
 
     runs, sustained = load(functional), load(soak)
+    expected = checked_mbps(runs[0]["start"])
     for trace in (runs, sustained):
         before, after = trace[0]['start'], trace[-1]['end']
         for record in (before, after):
             if (record['alerts'] != [] or record['system'] != 'running' or
                     record['watchdog'] != 'active' or record['ntp'] != 'yes' or
-                    record['speed'] != 1000 or not record['zram']):
+                    checked_mbps(record) != expected or not record['zram']):
                 raise ValueError("Health evidence missing or failed")
         for name in ('carrier', 'net', 'zram'):
             if before[name] != after[name]:
@@ -27,7 +29,7 @@ def verify(functional, soak):
     if any(r['errors'] != result['errors'] for r in runs[2:-1]):
         raise ValueError("Synthetic aggregate mismatch")
     samples = [r['health'] for r in sustained]
-    return dict(seconds=result['seconds'], batches=result['batches'],
+    return dict(link_mbps=expected, seconds=result['seconds'], batches=result['batches'],
                 peak_C=max(s[0] for s in samples), min_KiB=min(s[1] for s in samples),
                 errors=result['errors'], functional_seconds=[r['seconds'] for r in runs[2:-1]])
 

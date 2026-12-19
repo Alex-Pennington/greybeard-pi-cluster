@@ -2,11 +2,13 @@
 import multiprocessing as mp
 import time
 import pilot
-from station_check import emit, require, sample, status
+from station_check import emit, require, sample, status, parse_expected_mbps
+from ethernet import with_link
 
 
 def main():
-    emit(start=status(), health=sample())
+    expected = parse_expected_mbps()
+    emit(start=with_link(status(), expected), health=sample())
     table = list(pilot.tasks())
     start = time.monotonic()
     baseline = None
@@ -23,7 +25,7 @@ def main():
                 baseline = errors
             require(errors==baseline and not any(errors[:16]),'inconsistent results')
             count += 1
-    emit(end=status(), health=sample(), batches=count, seconds=round(time.monotonic()-start,2),
+    emit(end=with_link(status(), expected), health=sample(), batches=count, seconds=round(time.monotonic()-start,2),
          errors=[sum(baseline[i:i+16]) for i in range(0,64,16)])
 
 

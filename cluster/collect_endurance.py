@@ -9,6 +9,7 @@ import sys
 import time
 
 from endurance_evidence import assess, describe
+from ethernet import checked_mbps
 
 LOCAL = Path(__file__).resolve().parents[1]/'local'
 
@@ -27,6 +28,7 @@ def report(rows):
         return describe(assess(rows))
     if last['phase'] != 'passed':
         return 'Incomplete or failed. Inspect private evidence.'
+    checked_mbps(first['baseline'])
     if (first['elapsed'] != 0 or last['elapsed'] < 86400 or
             last['bits'] != last['batches']*6400000 or
             any(b['elapsed']-a['elapsed'] > 125 or b['batches'] < a['batches']

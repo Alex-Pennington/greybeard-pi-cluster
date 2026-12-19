@@ -36,3 +36,7 @@ The first hour of the diagnostic trial completed 887 repeated batches with no ad
 ## 2026-12-19 · Scheduled zram writeback and fresh trial
 
 The 11:18 UTC attempt stopped on one 4 KiB backing write coincident with the OS timer. The guard was too broad for distinguishing paging from maintenance. A new observation started at 14:19:50 UTC with independent paging and error checks. The kernel configuration, zram settings and queue are unchanged. Preserve both earlier failed traces. No endurance credit before terminal evidence review.
+
+## 2026-12-19 · Hardware delivery
+
+The operator reports 80 Pi 4s with 1 GB each and 100 Mb/s switches. Updated the [fleet plan](FLEET.md), mission and staged rollout. Added explicit full-duplex 100 Mb/s tests with a gigabit default. Verified with simulated links and offline fixtures. The pilot's membership and actual uplinks are unresolved. No board was contacted, provisioned or reconfigured for this update.

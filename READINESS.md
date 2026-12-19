@@ -1,12 +1,12 @@
-# Readiness review · 2026-12-18
+# Readiness review · updated 2026-12-19
 
-**Decision. Continue single-node synthetic work. Hold distributed acceptance.** One of 30 planned boards has verified evidence. The remaining 29 are unassessed. Both [infrastructure and distributed gates](ROADMAP.md) remain open. This review covers code through f5ad62e and the original mars-suite handoff at 60c8935.
+**Decision. Continue single-node synthetic work. Hold distributed acceptance.** The [80-board delivery](FLEET.md) is operator-reported. One previously audited gigabit Pi 4 is documented. Its membership in the delivery has not been reconciled. No delivered switch group has qualification evidence. Both [infrastructure and distributed gates](ROADMAP.md) remain open. Historical measurements below include the single-node scheduler at f5ad62e and the mars-suite handoff at 60c8935.
 
 ## Infrastructure evidence
 
 The verified Pi 4 Model B Rev 1.1 has four cores, 927,316 KiB visible RAM, ARM64 Trixie, kernel 6.18.65+rpt-rpi-v8 and full-duplex gigabit Ethernet. The live recheck found synchronized NTP, clean throttle flags and an enabled, active queue. Its systemd configuration requests 512 MiB and 32 tasks. The Pi did not expose the memory controller during the diagnostic trial, so the requested memory cap cannot be relied on. Four concurrent workers are an application limit. CPU isolation and enforced per-experiment budgets remain unverified.
 
-The watchdog was active at 60 seconds. Zram has a loop device backed by /var/swap. Both differ from the inherited 10-second and RAM-only preferences. No backing I/O appeared during the trials. Keep the current settings pending recovery and storage testing. A temporary 8 MiB file and three 8 MiB SSH round trips passed integrity checks. Full media endurance and supply margin remain unknown.
+The watchdog was active at 60 seconds. Zram has a loop device backed by /var/swap. Both differ from the inherited 10-second and RAM-only preferences. No backing I/O appeared during the short trials. Later endurance testing observed a scheduled backing write. Keep the current settings pending recovery and storage testing. A temporary 8 MiB file and three 8 MiB SSH round trips passed integrity checks. Full media endurance and supply margin remain unknown.
 
 ## Measured capacity
 
@@ -45,7 +45,7 @@ All noisy totals passed the pilot's six-standard-deviation check against 0.5 erf
 
 The [submission script](reference/submit.sh) requires four distinct hosts. All inspected records identify one. No sbatch was found on either checked system, no slurmd on the Pi, no Ansible executable on the workstation and no NFS/SMB mount on the worker. The current queue stores local results and fetches private copies over SSH. No shared publication path was demonstrated. No distributed job was launched.
 
-1. Preserve the pilot. Add three designated workers for the first four-host trial, including a Pi 5 canary. Confirm each identity, headless provisioning, hardware inventory and supervised capacity. Complete remaining fleet inventory separately.
+1. Preserve the gigabit pilot. Select four explicitly designated Pi 4s on the delivered switches for the first distributed rehearsal, spanning switch groups where possible. Count the pilot only if its membership and performance on the new network are verified. Confirm each identity, headless provisioning, inventory and supervised capacity first.
 2. Establish controller headroom, configuration management, centralized monitoring, accounting, backup and an isolated scheduler partition. Test shared hard links, resource enforcement and compatible builds before submission.
 3. Follow the [pilot manual](reference/README.md). Check expected host membership separately because the checker counts distinct hosts. Exercise requeue, migration and conflict handling. Adapt the expanded workstation manifest to the distributed scheduler before the 1,000-task acceptance run.
 4. Complete controlled recovery and 24-hour tests. Do not use short clean runs as acceptance evidence for those gates.

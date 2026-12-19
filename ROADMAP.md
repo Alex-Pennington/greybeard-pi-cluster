@@ -7,7 +7,9 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [x] Inventory one Pi 4 and verify ARM64, memory, Ethernet, clock, thermal and throttle telemetry.
 - [x] Verify one-node headless management, persistent service configuration and short guarded trials.
 - [x] Verify on-demand controller health summaries and private append-only reporting for the pilot.
-- [ ] Reconcile all 30 designated boards with private inventory. Include Pi 5, image and kernel, RAM, storage, boot policy, power, cooling, time and network health.
+- [x] Record the operator-reported delivery of 80 Pi 4 boards, 1 GB per board, on 100 Mb/s switches.
+- [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
+- [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).
 - [ ] Validate first-boot trust on a fresh board. Demonstrate repeatable provisioning, rollback and a second configuration pass with no unexpected changes.
 - [ ] Establish centralized management, health alerts, durable logging, storage backup and restore. Verify CPU and memory enforcement.
 - [ ] Demonstrate unattended cold start, worker failure recovery and safe draining on isolated recoverable hardware.
@@ -38,7 +40,7 @@ Exit with a qualified channel and versioned calibration evidence.
 ## 4. Production modem integration
 
 - [ ] Connect known data, real TX/RX, decoder and comparison. Include clean and deliberately failing cases, acquisition and synchronization measurements.
-- [ ] Reproduce on Pi 4 and 5. Measure memory and processing speed by mode.
+- [ ] Reproduce across independent Pi 4 boards. Measure memory and processing speed by mode. Retain Pi 5 comparison as a separate target if that hardware becomes available.
 
 Exit with one independently reproducible unattended modem experiment.
 
