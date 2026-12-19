@@ -11,6 +11,7 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [ ] Validate first-boot trust on a fresh board. Demonstrate repeatable provisioning, rollback and a second configuration pass with no unexpected changes.
 - [ ] Establish centralized management, health alerts, durable logging, storage backup and restore. Verify CPU and memory enforcement.
 - [ ] Demonstrate unattended cold start, worker failure recovery and safe draining on isolated recoverable hardware.
+- [ ] Diagnose the receive drops that stopped the first endurance trial. Compare idle and loaded counters before retrying.
 - [ ] Measure safe per-model concurrency and complete a monitored 24-hour sustained run at that load. Preserve counter deltas and account for every failure.
 
 Exit when the fleet reliably sustains the measured load. Use the [rollout gates](reference/Plan.md) for escalation and rollback.

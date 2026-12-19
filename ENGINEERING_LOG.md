@@ -20,3 +20,7 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 ## 2026-12-18 · Single-station endurance launch
 
 The 24-hour trial started at 11:15:26 UTC. The Pi user manager runs a transient four-worker service independently of SSH. The original queue remains enabled. The first minute of repeated BPSK controls passed. The workstation collector started and the result checker passed its fixture tests. This entry records launch only. Review the final private trace before changing acceptance status.
+
+## 2026-12-19 · Endurance review
+
+The 2026-12-18 trial failed the network guard after 21 minutes and 4 seconds. Both trace copies match. No completed endurance interval. The queue remains available. Preserve the acceptance rule and investigate receive drops before retrying. See [readiness](READINESS.md).

@@ -60,6 +60,10 @@ Four local processes exercised 1,024 unique experiments with 2,048 streams disti
 
 This is workstation evidence only. Distributed retry accounting, shared storage and physical worker diversity remain open. The new on-demand controller check saw three complete jobs with no alerts. Continuous alert delivery and a 24-hour endurance run remain outstanding.
 
-## Endurance evidence pending · 2026-12-18
+## Endurance gate failed · reviewed 2026-12-19
 
-A single-board trial began at 11:15:26 UTC with an earliest completion of 2026-12-19 11:15:26 UTC. The 86,400-second interval uses a monotonic clock. Require a terminal pass, uninterrupted evidence, healthy endpoints and a reviewed collector report. A restart or early stop cannot count toward the interval. This trial repeats a deterministic workload and cannot establish independent experiment count or fleet capacity.
+The four-worker trial started at 11:15:26 UTC on 2026-12-18 and stopped at 11:36:30 UTC that day. The terminal trace showed 1,264.047 seconds, 307 verified batches and 57.939 °C peak. The station and workstation copies matched byte for byte.
+
+The first changed network counter was eth0 rx_dropped, from zero at 1,202 seconds to three at 1,264 seconds. The guard stopped the run. The next-day reading was eleven. Link speed remained 1 Gbps, carrier count was unchanged and CRC and missed packet counters were zero. The cause is unresolved. A nonzero driver-specific mdf_err_cnt had no matched starting sample. Do not infer a physical fault from this evidence alone.
+
+Collect time-aligned driver, interface and kernel backlog deltas at idle and under controlled traffic before another trial. Retain the failed evidence. Require a fresh uninterrupted 86,400-second run for acceptance.
