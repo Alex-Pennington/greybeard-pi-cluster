@@ -1,5 +1,7 @@
 # Greybeard hardware and network plan
 
+Follow [the 16-port duplicator procedure](CLONING.md) for a common image, automatic first-boot identity and staged admission. Keep the original test card available for rollback.
+
 ## Reported delivery · 2026-12-19
 
 The operator reports **80 Raspberry Pi 4 boards, each with 1 GB, connected through 100 Mb/s switches**. The [Pi 4 Model B product brief](https://pip-assets.raspberrypi.com/categories/545-raspberry-pi-4-model-b/documents/RP-008344-DS-7-raspberry-pi-4-product-brief.pdf?disposition=inline#page=3) lists a quad-core processor. The working estimate is 320 physical cores and 80 GB installed across separate memory domains. Each process must fit its own host alongside Linux, monitoring and other workers.

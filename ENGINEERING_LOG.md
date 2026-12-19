@@ -40,3 +40,7 @@ The 11:18 UTC attempt stopped on one 4 KiB backing write coincident with the OS 
 ## 2026-12-19 · Hardware delivery
 
 The operator reports 80 Pi 4s with 1 GB each and 100 Mb/s switches. Updated the [fleet plan](FLEET.md), mission and staged rollout. Added explicit full-duplex 100 Mb/s tests with a gigabit default. Verified with simulated links and offline fixtures. The pilot's membership and actual uplinks are unresolved. No board was contacted, provisioned or reconfigured for this update.
+
+## 2026-12-19 · Common image and duplicator
+
+The operator identified a 16-port duplicator and a shared UPS and shutdown input on BCM GPIO 21. Adopted a [common master](CLONING.md) with automatic first-boot identity and central inventory. Checked file duplication, signed package candidates and both saved preboot files. The [readiness report](READINESS.md) separates these observations from physical qualification. Added a read-only screen for trusted image files. No media write, board update or shutdown test was performed.

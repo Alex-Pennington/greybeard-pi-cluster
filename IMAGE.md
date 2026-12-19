@@ -1,5 +1,7 @@
 # Later phase • one test card
 
+For the 16-port duplicator follow [the shared master procedure](CLONING.md). The builder here puts a private host key and a fixed hostname on one image. Reserve that image for its designated board.
+
 Use the current task and prior operator instructions to establish scope. Start a requested image build or card write directly. Reuse supplied settings and verified inventory without asking again. A file-only build ends with the verified image.
 
 1. Confirm workstation OS, reader access, intended Pi model, wired networking, a unique hostname, non-root user and the operator's SSH public key. Retain the existing card unchanged. Never request private key material.

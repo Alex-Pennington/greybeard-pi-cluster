@@ -1,6 +1,6 @@
 # Greybeard Pi Cluster
 
-[Mission](MISSION.md) · [80-board fleet](FLEET.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
+[Mission](MISSION.md) · [80-board fleet](FLEET.md) · [16-port cloning](CLONING.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
 
 The delivered hardware comprises 80 reported 1 GB Pi 4s on 100 Mb/s switches. One separately verified gigabit Pi runs the [single-node queue](#single-node-queue). The four-host distributed pilot is pending. See the readiness report for measured capacity and blockers.
 
