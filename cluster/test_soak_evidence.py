@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import collect_endurance as collector
 from endurance_evidence import assess
+from soak_report import hourly, render
 
 
 def trace():
@@ -26,6 +27,18 @@ def trace():
 
 
 class Evidence(unittest.TestCase):
+    def test_report(self):
+        rows = trace()
+        table = list(hourly(rows))
+        self.assertEqual(len(table), 24)
+        self.assertEqual(sum(r[1] for r in table), rows[-1]['batches'])
+        self.assertEqual(sum(r[-1] for r in table), 3)
+        for end, label in ((-1, 'In progress'), (len(rows), 'network review required')):
+            html = render(b'\n'.join(json.dumps(row).encode() for row in rows[:end]))
+            self.assertIn(label, html)
+            self.assertNotIn('src=', html)
+            self.assertIn('24:00:00', html)
+
     def test_review(self):
         rows = trace()
         result = assess(rows)

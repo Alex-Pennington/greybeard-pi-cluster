@@ -4,7 +4,7 @@
 
 ## Infrastructure evidence
 
-The verified Pi 4 Model B Rev 1.1 has four cores, 927,316 KiB visible RAM, ARM64 Trixie, kernel 6.18.65+rpt-rpi-v8 and full-duplex gigabit Ethernet. The live recheck found synchronized NTP, clean throttle flags and an enabled, active queue. Its systemd limits are 512 MiB and 32 tasks. Four concurrent workers are an application limit. CPU isolation and enforced per-experiment memory budgets remain unverified.
+The verified Pi 4 Model B Rev 1.1 has four cores, 927,316 KiB visible RAM, ARM64 Trixie, kernel 6.18.65+rpt-rpi-v8 and full-duplex gigabit Ethernet. The live recheck found synchronized NTP, clean throttle flags and an enabled, active queue. Its systemd configuration requests 512 MiB and 32 tasks. The Pi did not expose the memory controller during the diagnostic trial, so the requested memory cap cannot be relied on. Four concurrent workers are an application limit. CPU isolation and enforced per-experiment budgets remain unverified.
 
 The watchdog was active at 60 seconds. Zram has a loop device backed by /var/swap. Both differ from the inherited 10-second and RAM-only preferences. No backing I/O appeared during the trials. Keep the current settings pending recovery and storage testing. A temporary 8 MiB file and three 8 MiB SSH round trips passed integrity checks. Full media endurance and supply margin remain unknown.
 
