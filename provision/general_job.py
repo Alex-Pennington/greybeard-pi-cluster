@@ -52,6 +52,7 @@ TOP = {"schema_version", "project", "job_name", "source", "bundle", "build", "ta
 CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
 MIB = 1 << 20
 ATTEMPTS = 3
+REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request stops for review.
 # This controller process. A wave plan records it, so a wave left unchecked by an earlier
 # process (a manager restart or controller reboot) is told apart from a worker failure.
 RUN_ID = secrets.token_hex(8)
@@ -405,17 +406,40 @@ def accept(root, file, task_key):
     return os.path.samefile(file, dest)
 
 
+def refused(folder):
+    """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there."""
+    try:
+        text = (folder / "log").read_text(errors="replace")
+    except OSError:
+        return set()
+    out = set()
+    for line in text.splitlines():
+        m = re.match(r"^(\S+)\s+:\s+ok=", line)
+        if m:
+            f = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+            if f.get("ok") == 0 and f.get("failed") == 1 and f.get("unreachable") == 0:
+                out.add(m[1])
+    return out
+
+
 def reconcile_wave(root, folder, spec, bundle, interrupted=False):
     """Check every receipt of one wave once.
 
     interrupted: the wave was planned by an earlier controller process. A missing
     receipt there is lost to the restart, not a worker failure, and costs no attempt.
+    A board that refused at the first step (health, identity, boot) never staged or ran the task.
+    That is no evidence about the task: it is recorded as refused and costs no attempt.
     """
     plan = read(folder / "plan")["assignments"]
-    result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "peaks": {}, "tolerated": 0}
+    turned = refused(folder)
+    result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "refused": [],
+              "peaks": {}, "tolerated": 0}
     for name, spec_row in plan.items():
         if interrupted and not (folder / (name + ".zip")).exists():
             result["lost"].append(name)
+            continue
+        if name in turned and not (folder / (name + ".zip")).exists():
+            result["refused"].append(name)
             continue
         try:
             row = verify(folder / (name + ".zip"), spec_row, spec, bundle)
@@ -501,13 +525,20 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     (root / "paused").unlink(missing_ok=True)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
+    refusals = collections.Counter()
     for folder in waves:
         plan = read(folder / "plan")
         if not (folder / "checked").exists():
             reconcile_wave(root, folder, spec, bundle, interrupted=plan.get("run") != RUN_ID)
         lost = set(read(folder / "checked").get("lost", ()))
+        turned = set(read(folder / "checked").get("refused", ()))
         for worker, row in plan["assignments"].items():
             used.add(worker)
+            if worker in turned:
+                # Refused before staging: not an attempt, but do not hand the same board the task again.
+                refusals[row["task"]] += 1
+                previous[row["task"]].add(worker)
+                continue
             if worker in lost:
                 continue  # Lost to a controller restart: neither an attempt nor a refusal.
             attempts[row["task"]] += 1
@@ -522,6 +553,8 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     if any(attempts[t] >= ATTEMPTS for t in pending) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
         raise ValueError("Repeated invalid evidence, retained for review")  # spool releases the cache
+    if any(refusals[t] >= REFUSALS for t in pending):
+        raise ValueError("Repeated board refusals, retained for review")
     ready = sorted(n for n, (s, _) in state.items() if s == "ready")
     if not ready:
         return None

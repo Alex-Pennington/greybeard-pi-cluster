@@ -75,6 +75,28 @@ def slot(token, cleanup):
     raise RuntimeError("No executable tmpfs with 256 MiB available")
 
 
+def held(path):
+    """Bytes of tmpfs this request's own slot holds, to credit back against MemAvailable.
+
+    Counts only regular files owned by this user on the slot's own filesystem, once per inode,
+    by allocated blocks. The slot passed the ownership and mode checks in slot(); anything else
+    is not credited. A folder that is not on tmpfs holds no RAM.
+    """
+    top = path.lstat()
+    kind = subprocess.check_output(["findmnt", "-no", "FSTYPE", "-T", str(path)], text=True)
+    if kind.strip() != "tmpfs":
+        return 0
+    seen, total = set(), 0
+    for root, dirs, files in os.walk(path):
+        for name in files:
+            info = os.lstat(os.path.join(root, name))
+            if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_dev == top.st_dev
+                    and (info.st_dev, info.st_ino) not in seen):
+                seen.add((info.st_dev, info.st_ino))
+                total += info.st_blocks * 512
+    return total
+
+
 def rss(pid):
     root = Path("/proc") / str(pid)
     try:
@@ -194,8 +216,11 @@ def main():
         path = slot(token, False)
         if action == "reserve":
             point = health()
+            # The request's own cache from earlier tasks is charged against MemAvailable. The floor
+            # already budgets the bundle, so give back what this slot holds before comparing.
+            credited = point["available"] + held(path) // 1024
             check(healthy(point, spec.get("tolerate_power")) and
-                  point["available"] >= spec["limits"]["min_available_mib"] * 1024, "Health before staging")
+                  credited >= spec["limits"]["min_available_mib"] * 1024, "Health before staging")
             print(path)
             return
         check(action == "run" and (path / "bundle.zip").is_file(), "Unstaged")

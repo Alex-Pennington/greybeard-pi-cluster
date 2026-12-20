@@ -532,6 +532,90 @@ class Lifecycle(Staged):
         self.assertRaises(ValueError, self.consume)  # three failed smoke attempts
         self.assertEqual(spool.get(self.key)["status"], "failed")
 
+    def refuse(self, what, names, folder, extra):
+        """A reserve refusal: the first task fails on a reachable board and no receipt is fetched."""
+        plan = json.loads((folder / "plan").read_bytes())
+        if plan["action"] == "cleanup":
+            return self.play(what, names, folder, extra)
+        self.plays.append(sorted(names))
+        (folder / "log").write_text("".join(
+            "%s : ok=0 changed=0 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n" % n for n in names))
+        return {}
+
+    def checks(self):
+        root = self.root / "jobs" / (self.key + "-1")
+        return [json.loads((f / "checked").read_bytes()) for f in sorted(root.glob("wave-*"))]
+
+    def test_board_refusal_before_staging_costs_no_attempt(self):
+        import manage
+        self.smoke_done()
+        with patch.object(manage, "play", self.refuse):
+            for _ in range(job.ATTEMPTS + 1):
+                self.assertEqual(self.consume()["status"], "running")
+        refused = [c for c in self.checks() if c["refused"]]
+        self.assertEqual(len(refused), job.ATTEMPTS + 1)
+        self.assertTrue(all(not c["failed"] and not c["lost"] for c in refused))
+        self.assertEqual(spool.get(self.key)["status"], "running")
+        # The next healthy board still gets the task: refusals never exhausted its attempts.
+        self.assertEqual(self.consume()["status"], "running")
+        self.assertTrue(self.checks()[-1]["accepted"])
+
+    def test_refused_board_is_not_handed_the_same_task_again(self):
+        import manage
+        self.smoke_done()
+        with patch.object(manage, "play", self.refuse):
+            for _ in range(3):
+                self.consume()
+        plans = [json.loads((f / "plan").read_bytes())["assignments"]
+                 for f in sorted((self.root / "jobs" / (self.key + "-1")).glob("wave-*"))][1:]
+        tasks = {t["task"] for p in plans for t in p.values()}
+        boards = [n for p in plans for n in p]
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(len(boards), len(set(boards)))
+
+    def test_refusal_cap_stops_a_request_that_nothing_can_run(self):
+        import manage
+        self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefghijklmnop"}
+        self.smoke_done()
+        with patch.object(manage, "play", self.refuse):
+            for _ in range(job.REFUSALS):
+                self.assertEqual(self.consume()["status"], "running")
+            self.assertRaises(ValueError, self.consume)
+        self.assertEqual(spool.get(self.key)["status"], "failed")
+
+    def test_worker_failure_with_a_receipt_on_a_reachable_board_still_counts(self):
+        # Same recap shape as a refusal is not enough: a fetched receipt is a real attempt.
+        folder = self.root / "jobs" / "t" / "wave-0000"
+        (folder.parent / "accepted").mkdir(parents=True)
+        folder.mkdir()
+        plan = {"a": job.assignment("a", self.spec["tasks"][0], job.load(self.raw), dict(boot="boot-a"))}
+        (folder / "plan").write_text(json.dumps(job.options(folder.parent, "x", plan, self.bundle)))
+        (folder / "log").write_text("a : ok=0 changed=0 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n")
+        (folder / "a.zip").write_bytes(b"not a zip")
+        result = job.reconcile_wave(folder.parent, folder, job.load(self.raw), self.bundle)
+        self.assertEqual((result["refused"], list(result["failed"])), ([], ["a"]))
+
+    def test_failure_after_the_first_step_is_not_a_refusal(self):
+        folder = self.root / "jobs" / "t" / "wave-0000"
+        (folder.parent / "accepted").mkdir(parents=True)
+        folder.mkdir()
+        plan = {"a": job.assignment("a", self.spec["tasks"][0], job.load(self.raw), dict(boot="boot-a"))}
+        (folder / "plan").write_text(json.dumps(job.options(folder.parent, "x", plan, self.bundle)))
+        # Health passed (ok=1) and a later step failed: the board did take the task.
+        (folder / "log").write_text("a : ok=1 changed=0 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n")
+        result = job.reconcile_wave(folder.parent, folder, job.load(self.raw), self.bundle)
+        self.assertEqual((result["refused"], list(result["failed"])), ([], ["a"]))
+
+    def test_unreachable_board_is_a_failure_not_a_refusal(self):
+        folder = self.root / "jobs" / "t" / "wave-0000"
+        (folder.parent / "accepted").mkdir(parents=True)
+        folder.mkdir()
+        plan = {"a": job.assignment("a", self.spec["tasks"][0], job.load(self.raw), dict(boot="boot-a"))}
+        (folder / "plan").write_text(json.dumps(job.options(folder.parent, "x", plan, self.bundle)))
+        (folder / "log").write_text("a : ok=0 changed=0 unreachable=1 failed=1 skipped=0 rescued=0 ignored=0\n")
+        result = job.reconcile_wave(folder.parent, folder, job.load(self.raw), self.bundle)
+        self.assertEqual((result["refused"], list(result["failed"])), ([], ["a"]))
+
     def test_unreachable_verifier_consumes_no_attempt_and_marks_nothing_invalid(self):
         self.smoke_done()                       # smoke accepted while the verifier works
         job_dir = self.root / "jobs" / (self.key + "-1")
@@ -639,6 +723,85 @@ class WorkerEndToEnd(unittest.TestCase):
         done, row, _ = self.run_worker(["true"])
         self.assertEqual(done.returncode, 2)
         self.assertEqual(row["reason"], "Binary")
+
+
+class ReserveCredit(unittest.TestCase):
+    """The reserve step credits the request's own RAM cache against the floor, and nothing else."""
+
+    def setUp(self):
+        import general_worker as g
+        self.g = g
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.slot = self.tmp / "slot"
+        self.slot.mkdir(mode=0o700)
+        (self.tmp / "run" / str(os.getuid())).mkdir(parents=True)
+        self.name = platform.node()
+        self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+    def fill(self, mib):
+        with (self.slot / "bundle.zip").open("wb") as f:
+            f.write(os.urandom(mib << 20))
+
+    def reserve(self, available_mib, floor_mib=690, tmpfs=True, slot_error=None, fs="tmpfs"):
+        g = self.g
+        spec = dict(name=self.name, boot=self.boot, tolerate_power=False,
+                    limits=dict(peak_ram_mib=480, scratch_mib=16, timeout_seconds=60, output_mib=1,
+                                min_available_mib=floor_mib))
+        point = dict(flags="throttled=0x0", power=dict(uptime=1000.0), utc=0.0, temp=40000,
+                     available=available_mib * 1024, swap=0, carrier=1)
+        argv = ["reserve", "0" * 32, self.name, self.boot, "0" * 64, json.dumps(spec)]
+        slot = patch.object(g, "slot", side_effect=slot_error) if slot_error else \
+            patch.object(g, "slot", return_value=self.slot)
+        with patch.object(g, "RUN", self.tmp / "run"), patch.object(g.platform, "machine", return_value="aarch64"), \
+                patch.object(g, "health", return_value=point), slot, \
+                patch.object(g.subprocess, "check_output", return_value=fs + "\n"), \
+                patch.object(g, "power_ok", return_value=True), patch.object(sys, "argv", ["w"] + argv), \
+                patch.object(sys, "stdout", io.StringIO()):
+            g.main()
+            return sys.stdout.getvalue()
+
+    def test_own_cache_is_credited_against_the_floor(self):
+        self.fill(13)  # the staged bundle: 660 reads below a 690 floor, 673 does not
+        self.assertEqual(self.reserve(680, floor_mib=690).strip(), str(self.slot))
+
+    def test_credit_is_bounded_by_what_the_folder_holds(self):
+        self.fill(13)
+        self.assertRaises(ValueError, self.reserve, 660, 690)  # 660 + 13 < 690
+
+    def test_empty_slot_gets_no_credit(self):
+        self.assertRaises(ValueError, self.reserve, 680, 690)
+
+    def test_unsafe_folder_is_refused_before_any_credit(self):
+        self.fill(40)
+        with patch.object(self.g, "held") as held:
+            self.assertRaises(ValueError, self.reserve, 660, 690, slot_error=ValueError("Unexpected scratch"))
+        held.assert_not_called()
+
+    def test_folder_off_tmpfs_is_not_credited(self):
+        self.fill(40)
+        self.assertEqual(self.g.held.__name__, "held")
+        with patch.object(self.g.subprocess, "check_output", return_value="ext4\n"):
+            self.assertEqual(self.g.held(self.slot), 0)
+
+    def test_symlink_hardlink_and_foreign_files_are_not_credited_twice(self):
+        self.fill(2)
+        os.symlink("/proc/meminfo", self.slot / "link")
+        os.link(self.slot / "bundle.zip", self.slot / "twin.zip")
+        outside = self.tmp / "outside.bin"
+        outside.write_bytes(os.urandom(4 << 20))
+        os.symlink(outside, self.slot / "out")
+        with patch.object(self.g.subprocess, "check_output", return_value="tmpfs\n"):
+            self.assertEqual(self.g.held(self.slot), 2 << 20)
+        foreign = os.stat(self.slot / "bundle.zip")
+        with patch.object(self.g.subprocess, "check_output", return_value="tmpfs\n"), \
+                patch.object(self.g.os, "getuid", return_value=foreign.st_uid + 1):
+            self.assertEqual(self.g.held(self.slot), 0)
+
+    def test_credit_never_lifts_other_health_limits(self):
+        self.fill(40)
+        self.assertRaises(ValueError, self.reserve, 100, 90)  # raw MemAvailable <= 128 MiB stays refused
 
 
 if __name__ == "__main__":
