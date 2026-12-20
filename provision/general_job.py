@@ -1,0 +1,509 @@
+"""Reviewed general runner: one named adapter for registered job files.
+
+A job file declares; only this code executes. A workload runs only when its
+job.yaml hashes to the pin in REGISTRY and its staged bundle and binaries hash
+to the pins in that job file.
+"""
+import collections
+import functools
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+import yaml
+
+from inventory import POOL, ROOT, atomic
+from power_window import power_ok
+
+HERE = Path(__file__).resolve().parent
+WORKLOADS = ROOT / "workloads"
+STORE = POOL / "workloads" / "general"
+# Approved workloads: "project/job-name" -> SHA-256 of workloads/project/job-name/job.yaml.
+# An entry is added only by a reviewed change to this file.
+REGISTRY = {}
+WRAPPER = Path("/usr/local/libexec/greybeard-verify")
+STAGE = Path("/var/lib/greybeard-verify/stage")
+CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
+        "spool.py", "power_window.py", "verify.yml", "worker_health.py")
+NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
+HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
+TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
+VALUE = re.compile(r"[A-Za-z0-9._+=:,/-]{0,160}")
+REL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+/-]{0,159}")
+PLACE = re.compile(r"\{([^{}]*)\}")
+WORKER_VARS = {"task_id", "seed", "group", "attempt_dir", "work_dir"}
+VERIFY_VARS = {"task_id", "seed", "group", "attempt_dir", "exit"}
+LIMITS = dict(peak_ram_mib=(16, 640), scratch_mib=(1, 1024), timeout_seconds=(1, 3600),
+              output_mib=(1, 16), min_available_mib=(128, 900))
+TOP = {"schema_version", "project", "job_name", "source", "bundle", "build", "target", "tasks",
+       "commands", "smoke", "verifier", "resources", "outputs", "constraints"}
+CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
+MIB = 1 << 20
+ATTEMPTS = 3
+
+
+def require(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(MIB), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def relative(path):
+    return (type(path) is str and REL.fullmatch(path) and ".." not in path.split("/")
+            and "//" not in path and not path.endswith("/"))
+
+
+def limit(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def check_template(argv, allowed, binaries, verifier=False):
+    require(type(argv) is list and 1 <= len(argv) <= 64, "Command must be an argv list")
+    for word in argv:
+        require(type(word) is str and len(word) <= 200 and "\x00" not in word, "Command word")
+        for name in PLACE.findall(word):
+            require(name in allowed or (name.startswith("param.") and re.fullmatch(r"param\.[a-z0-9_]+", name)),
+                    "Unknown placeholder " + name)
+        require(VALUE.fullmatch(PLACE.sub("x", word)) and ".." not in word.split("/"), "Command text")
+    if argv[0] == "/usr/bin/python3":
+        require(len(argv) >= 3 and argv[1] == "-I" and relative(argv[2]) and not PLACE.search(argv[2]),
+                "Python commands run isolated scripts from the bundle")
+    else:
+        require(not verifier and argv[0] in binaries, "A command starts with python3 -I or a pinned binary")
+
+
+def load(raw):
+    """Validate a job file against the runner contract. Return the parsed declaration."""
+    try:
+        spec = yaml.safe_load(raw)
+    except yaml.YAMLError as error:
+        raise ValueError("Job file is not YAML") from error
+    require(isinstance(spec, dict) and set(spec) == TOP, "Job file sections")
+    require(spec["schema_version"] == 2, "Job file schema_version 2 is required")
+    for key in ("project", "job_name"):
+        require(type(spec[key]) is str and re.fullmatch(r"[a-z0-9][a-z0-9-]*", spec[key]), key)
+    src = spec["source"]
+    require(isinstance(src, dict) and type(src.get("repository")) is str
+            and src["repository"].startswith("https://") and HEX40.fullmatch(str(src.get("git_commit"))),
+            "Pinned source commit")
+    bundle, build = spec["bundle"], spec["build"]
+    require(isinstance(bundle, dict) and HEX64.fullmatch(str(bundle.get("sha256"))), "Bundle hash")
+    require(isinstance(build, dict) and build.get("architecture") == "arm64"
+            and type(build.get("command")) is str and isinstance(build.get("binaries"), dict)
+            and all(relative(k) and HEX64.fullmatch(str(v)) for k, v in build["binaries"].items()),
+            "ARM64 build with pinned binaries")
+    target = spec["target"]
+    require(isinstance(target, dict) and target.get("architecture") == "arm64", "ARM64 target")
+    tasks = spec["tasks"]
+    require(type(tasks) is list and 1 <= len(tasks) <= 100000, "Task list")
+    seen, groups = set(), set()
+    for task in tasks:
+        require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params"}
+                and type(task.get("id")) is str and TASK.fullmatch(task["id"])
+                and ".." not in task["id"].split("/") and task["id"] not in seen, "Stable unique task ID")
+        seed = task.get("seed")
+        seeds = seed if type(seed) is list else [seed]
+        require(seeds and all(type(s) is int and 0 <= s < 2**63 for s in seeds), "Task seed")
+        require(type(task.get("group")) is str and re.fullmatch(r"[a-z0-9][a-z0-9-]*", task["group"]), "Group")
+        params = task.get("params", {})
+        require(isinstance(params, dict) and all(re.fullmatch(r"[a-z0-9_]+", k) and type(v) in (str, int)
+                                                 and VALUE.fullmatch(str(v)) for k, v in params.items()),
+                "Task parameters")
+        seen.add(task["id"])
+        groups.add(task["group"])
+    commands = spec["commands"]
+    require(isinstance(commands, dict) and set(commands) == groups, "One command per task group")
+    for entry in commands.values():
+        require(isinstance(entry, dict) and set(entry) == {"argv", "exit_codes"}
+                and type(entry["exit_codes"]) is list and entry["exit_codes"]
+                and all(limit(c, 0, 125) for c in entry["exit_codes"]), "Command exit codes")
+        check_template(entry["argv"], WORKER_VARS, build["binaries"])
+    smoke = spec["smoke"]
+    require(isinstance(smoke, dict) and set(smoke) == {"task", "boards", "expect_exit"}
+            and smoke["task"] in seen and smoke["boards"] in (1, 2) and limit(smoke["expect_exit"], 0, 125),
+            "Known-answer smoke task")
+    ver = spec["verifier"]
+    require(isinstance(ver, dict) and set(ver) == {"argv", "accept_exit", "timeout_seconds", "memory_mib"}
+            and type(ver["accept_exit"]) is list and ver["accept_exit"]
+            and all(limit(c, 0, 125) for c in ver["accept_exit"])
+            and limit(ver["timeout_seconds"], 1, 600) and limit(ver["memory_mib"], 16, 1024), "Verifier")
+    check_template(ver["argv"], VERIFY_VARS, {}, verifier=True)
+    res = spec["resources"]
+    require(isinstance(res, dict) and res.get("cpus") == 1
+            and all(limit(res.get(k), *bounds) for k, bounds in LIMITS.items()), "Resource limits")
+    require(spec["constraints"] == CONSTRAINTS, "Offline, no RF, unprivileged")
+    require(type(spec["outputs"]) is list, "Outputs")
+    return spec
+
+
+def approved(name):
+    require(type(name) is str and NAME.fullmatch(name) and name in REGISTRY, "No reviewed runner for workload")
+    raw = (WORKLOADS / name / "job.yaml").read_bytes()
+    require(sha(raw) == REGISTRY[name], "Job file differs from its reviewed pin")
+    spec = load(raw)
+    require(spec["project"] + "/" + spec["job_name"] == name, "Job file names another workload")
+    return spec, REGISTRY[name]
+
+
+def bundle_path(name, spec):
+    return STORE / name / (spec["bundle"]["sha256"] + ".zip")
+
+
+def stage(name, archive):
+    """Accept only the pinned bundle with every pinned binary inside it."""
+    spec, _ = approved(name)
+    require(digest(archive) == spec["bundle"]["sha256"], "Bundle hash differs from the job file")
+    with zipfile.ZipFile(archive) as z:
+        check_zip(z, 512 * MIB)
+        for path, pin in spec["build"]["binaries"].items():
+            require(sha(z.read(path)) == pin, "Unreviewed binary " + path)
+    dest = bundle_path(name, spec)
+    dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not dest.exists():
+        shutil.copyfile(archive, dest)
+    require(digest(dest) == spec["bundle"]["sha256"], "Stored bundle changed")
+    return spec["bundle"]["sha256"]
+
+
+def fingerprint(policy, name):
+    spec, pin = approved(name)
+    bundle = spec["bundle"]["sha256"]
+    require(digest(bundle_path(name, spec)) == bundle, "Staged bundle changed")
+    h = hashlib.sha256((policy + name + pin + bundle).encode())
+    for filename in CODE:
+        h.update(hashlib.sha256((HERE / filename).read_bytes()).digest())
+    return h.hexdigest()
+
+
+def check_zip(z, total):
+    files = z.infolist()
+    require(1 <= len(files) <= 20000 and len(set(z.namelist())) == len(files)
+            and sum(i.file_size for i in files) <= total
+            and all(not i.is_dir() and relative(i.filename) for i in files), "Unbounded archive")
+
+
+def expand(argv, values):
+    out = []
+    for word in argv:
+        text = PLACE.sub(lambda m: str(values[m[1]]), word)
+        require(len(text) <= 400 and "\x00" not in text, "Expanded command")
+        out.append(text)
+    return out
+
+
+def values(task, **paths):
+    seed = task["seed"]
+    return {"task_id": task["id"], "group": task["group"],
+            "seed": ",".join(map(str, seed)) if type(seed) is list else seed,
+            **{"param." + k: v for k, v in task.get("params", {}).items()}, **paths}
+
+
+def key(task_id):
+    return sha(task_id.encode())[:32]
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def assignment(name, task, spec, facts, tolerate=False):
+    argv = expand(spec["commands"][task["group"]]["argv"],
+                  values(task, attempt_dir="../attempt", work_dir="../scratch"))
+    return dict(name=name, boot=facts["boot"], task=task["id"], key=key(task["id"]), argv=argv,
+                exit_codes=spec["commands"][task["group"]]["exit_codes"],
+                limits={k: spec["resources"][k] for k in LIMITS}, tolerate_power=bool(tolerate))
+
+
+def options(root, spec, assignments, bundle, cleanup=False):
+    token = sha(str(root).encode())[:32]
+    return dict(ticket=token, assignments=assignments, artifact=spec["bundle"]["sha256"],
+                bundle=str(bundle), action="cleanup" if cleanup else "reserve")
+
+
+def cleanup(root, spec, bundle, names, play):
+    if not names:
+        return 0
+    folder = Path(tempfile.mkdtemp(prefix="cleanup-", dir=root))
+    atomic(folder / "plan", json.dumps(options(root, spec, {n: dict(boot="-") for n in names}, bundle, True)))
+    ok = play("general", sorted(names), folder, ("-e", "@" + str(folder / "plan")))
+    return len(set(names) - set(ok))
+
+
+def sample_ok(point, tolerate):
+    return (point.get("swap") == 0 and 0 < point.get("temp", 0) < 75000
+            and point.get("available", 0) > 131072 and point.get("carrier") == 1
+            and power_ok(point))
+
+
+def metrics(row, spec_row, spec):
+    require(not row.get("failure") and row["bundle"] == spec["bundle"]["sha256"]
+            and row["arch"] == "aarch64" and row["exit"] in spec_row["exit_codes"]
+            and all(row[k] == spec_row[k] for k in ("name", "boot", "task", "key", "argv")),
+            "Wrong boot, assignment or exit")
+    res = spec["resources"]
+    require(len(row["affinity"]) == 1 and 0 < row["rss_kib"] <= res["peak_ram_mib"] * 1024
+            and 0 < row["wall"] <= res["timeout_seconds"] and row["polls"] > 0
+            and len(row["samples"]) >= 2 and row["output_bytes"] <= res["output_mib"] * MIB,
+            "Resource or time limit")
+    for s in row["samples"]:
+        require(sample_ok(s, spec_row.get("tolerate_power")), "Operating limits")
+
+
+def sandbox(stage_dir, spec):
+    """Run the project verifier through the root-owned wrapper. It never runs as this user."""
+    require(WRAPPER.is_file() and digest(WRAPPER) == digest(HERE / "verify_sandbox.py"),
+            "Verifier sandbox missing or differs from the reviewed wrapper")
+    ver = spec["verifier"]
+    cmd = ["/usr/bin/sudo", "-n", str(WRAPPER), stage_dir["bundle"].name, stage_dir["attempt"].name,
+           str(ver["timeout_seconds"]), str(ver["memory_mib"])]
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          timeout=ver["timeout_seconds"] + 60).returncode
+
+
+@functools.lru_cache(maxsize=4)
+def staged_bundle(bundle, sha256):
+    """Extract the pinned bundle once into the verifier stage. Read-only by mode."""
+    dest = STAGE / ("b" + sha256[:31])
+    if not dest.is_dir():
+        tmp = Path(tempfile.mkdtemp(prefix="t", dir=STAGE))
+        with zipfile.ZipFile(bundle) as z:
+            z.extractall(tmp)
+        for p in sorted(tmp.rglob("*"), reverse=True):
+            p.chmod(0o555 if p.is_dir() else 0o444)
+        tmp.chmod(0o555)
+        os.rename(tmp, dest)
+    return dest
+
+
+def verify(file, spec_row, spec, bundle):
+    """Check the receipt, then let the sandboxed project verifier decide."""
+    res = spec["resources"]
+    require(file.stat().st_size <= (res["output_mib"] + 1) * MIB, "Oversize evidence")
+    with zipfile.ZipFile(file) as z:
+        check_zip(z, (res["output_mib"] + 1) * MIB)
+        row = json.loads(z.read("metrics.json"))
+        metrics(row, spec_row, spec)
+        names = [n for n in z.namelist() if n.startswith("attempt/")]
+        require("attempt/exit" in names and z.read("attempt/exit").strip() == str(row["exit"]).encode(),
+                "Exit record")
+        attempt = Path(tempfile.mkdtemp(prefix="a", dir=STAGE))
+        try:
+            task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
+            argv = expand(spec["verifier"]["argv"], values(task, attempt_dir="/verify/attempt", exit=row["exit"]))
+            atomic(attempt / "argv.json", json.dumps(argv))
+            for n in names:
+                dest = attempt / n
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(z.read(n))
+            for p in attempt.rglob("*"):
+                p.chmod(0o755 if p.is_dir() else 0o644)
+            attempt.chmod(0o755)
+            code = sandbox(dict(bundle=staged_bundle(str(bundle), spec["bundle"]["sha256"]),
+                                attempt=attempt), spec)
+        finally:
+            shutil.rmtree(attempt, ignore_errors=True)
+        require(code in spec["verifier"]["accept_exit"], "Verifier rejected the attempt")
+    return row
+
+
+def accept(root, file, task_key):
+    """The first verified receipt for a task is the immutable winner."""
+    dest = root / "accepted" / (task_key + ".zip")
+    try:
+        os.link(file, dest)
+    except FileExistsError:
+        pass
+    return os.path.samefile(file, dest)
+
+
+def reconcile_wave(root, folder, spec, bundle):
+    plan = read(folder / "plan")["assignments"]
+    result = {"accepted": [], "verified": [], "failed": {}, "peaks": {}, "tolerated": 0}
+    for name, spec_row in plan.items():
+        try:
+            row = verify(folder / (name + ".zip"), spec_row, spec, bundle)
+        except (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
+                subprocess.SubprocessError) as exc:
+            result["failed"][name] = [type(exc).__name__, str(exc)[:140]]
+            continue
+        result["verified"].append(spec_row["key"])
+        if accept(root, folder / (name + ".zip"), spec_row["key"]):
+            result["accepted"].append(spec_row["key"])
+        result["tolerated"] += sum(bool(s.get("power_tolerated")) for s in row["samples"])
+        for k, v in (("rss_kib", row["rss_kib"]),
+                     ("temperature_c", max(s["temp"] for s in row["samples"]) / 1000)):
+            result["peaks"][k] = max(v, result["peaks"].get(k, 0))
+    atomic(folder / "checked", json.dumps(result))
+    return result
+
+
+def summarize(name, pin, spec, root, waves, extra):
+    receipts = []
+    for task in spec["tasks"]:
+        with zipfile.ZipFile(root / "accepted" / (key(task["id"]) + ".zip")) as z:
+            receipts.append(json.loads(z.read("metrics.json")))
+    samples = [s for r in receipts for s in r["samples"]]
+    return dict(workload=name, manifest=pin, bundle=spec["bundle"]["sha256"], tasks=len(spec["tasks"]),
+                accepted=len(receipts), missing=0, invalid=0, waves=len(waves),
+                scheduled_workers=len({r["name"] for r in receipts}),
+                failed_attempts=sum(len(read(f / "checked")["failed"]) for f in waves),
+                power_tolerated_samples=sum(bool(s.get("power_tolerated")) for s in samples),
+                peak_rss_kib=max(r["rss_kib"] for r in receipts),
+                peak_c=max(s["temp"] for s in samples) / 1000,
+                min_available_kib=min(s["available"] for s in samples),
+                worker_seconds=sum(r["wall"] for r in receipts), **extra)
+
+
+def validate(summary, name):
+    spec, pin = approved(name)
+    require(summary["workload"] == name and summary["manifest"] == pin
+            and summary["bundle"] == spec["bundle"]["sha256"]
+            and summary["tasks"] == summary["accepted"] == len(spec["tasks"])
+            and summary["missing"] == summary["invalid"] == 0 and summary["scheduled_workers"] >= 1,
+            "Insufficient general runner evidence")
+
+
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done):
+    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all."""
+    smoke = spec["smoke"]["task"]
+    if not smoke_done:
+        free = sorted(n for n in available if n not in previous[smoke])
+        return {free[0]: smoke} if free else {}
+    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    done = len(accepted)
+    size = 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available)
+    free, tasks = sorted(available), {}
+    for task in pending:
+        if len(tasks) >= size:
+            break
+        pick = [n for n in free if n not in previous[task]]
+        if pick:
+            tasks[pick[0]] = task
+            free.remove(pick[0])
+    return tasks
+
+
+def submit(state, audit, folder_name, name, tolerated=frozenset()):
+    """Execute one managed wave and yield. None means resume at the next wave."""
+    from manage import play
+    require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."), "Invalid request path")
+    spec, pin = approved(name)
+    bundle = bundle_path(name, spec)
+    require(digest(bundle) == spec["bundle"]["sha256"], "Staged bundle changed")
+    root = POOL / "jobs" / folder_name
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (root / "accepted").mkdir(exist_ok=True)
+    require(shutil.disk_usage(root).free >= 20 * 2**30, "Controller storage low")
+    if not (root / "context").exists():
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        atomic(root / "context", json.dumps(dict(started=time.time(), revision=revision, workload=name,
+                                                 manifest=pin, bundle=spec["bundle"]["sha256"])))
+    context = read(root / "context")
+    require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"], "Workload changed")
+    (root / "paused").unlink(missing_ok=True)
+    waves = sorted(q.parent for q in root.glob("wave-*/plan"))
+    attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
+    for folder in waves:
+        if not (folder / "checked").exists():
+            reconcile_wave(root, folder, spec, bundle)
+        for worker, row in read(folder / "plan")["assignments"].items():
+            attempts[row["task"]] += 1
+            previous[row["task"]].add(worker)
+            used.add(worker)
+    accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+    smoke = spec["smoke"]["task"]
+    qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
+    smoke_done = qualified >= spec["smoke"]["boards"]
+    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    if not pending and smoke_done:
+        return complete(name, pin, spec, root, bundle, audit, waves, used, play)
+    if any(attempts[t] >= ATTEMPTS for t in pending) or (
+            not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
+        cleanup(root, spec, bundle, used, play)
+        raise ValueError("Repeated invalid evidence, retained for review")
+    ready = sorted(n for n, (s, _) in state.items() if s == "ready")
+    if not ready:
+        return None
+    floor = spec["resources"]["min_available_mib"] * 1024
+    ready = [n for n in ready if state[n][1].get("available", 0) >= floor]
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done)
+    if not tasks:
+        return None
+    _, admitted = audit(sorted(tasks))  # Identity and health immediately before dispatch.
+    tasks = {n: t for n, t in tasks.items() if n in admitted}
+    if not tasks:
+        return None
+    by_id = {t["id"]: t for t in spec["tasks"]}
+    folder = root / f"wave-{len(waves):04d}"
+    folder.mkdir(exist_ok=True)
+    plan = {n: assignment(n, by_id[t], spec, state[n][1], n in tolerated) for n, t in tasks.items()}
+    atomic(folder / "plan", json.dumps(options(root, spec, plan, bundle)))
+    atomic(root / "progress", json.dumps(dict(completed=len(accepted), wave=len(waves) + 1,
+                                             assigned=len(tasks), total=len(spec["tasks"]))))
+    play("general", sorted(tasks), folder, ("-e", "@" + str(folder / "plan")))
+    result = reconcile_wave(root, folder, spec, bundle)
+    atomic(root / "progress", json.dumps(dict(completed=len(accepted) + len(result["accepted"]),
+                                             wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
+                                             last_failed=len(result["failed"]))))
+    if not result["accepted"] and len(result["failed"]) > 1:
+        cleanup(root, spec, bundle, used | set(tasks), play)
+        raise ValueError("Whole wave failed")
+    return None
+
+
+def pause(folder_name, name):
+    """A soak yields to a primary request: clear its RAM cache once, keep its ledger."""
+    from manage import play
+    root = POOL / "jobs" / folder_name
+    if not (root / "context").is_file() or (root / "paused").exists():
+        return 0
+    spec, _ = approved(name)
+    used = {w for f in root.glob("wave-*/plan") for w in read(f)["assignments"]}
+    left = cleanup(root, spec, bundle_path(name, spec), used, play)
+    atomic(root / "paused", json.dumps(dict(utc=time.time(), unconfirmed_cleanup=left)))
+    return left
+
+
+def complete(name, pin, spec, root, bundle, audit, waves, used, play):
+    unconfirmed = cleanup(root, spec, bundle, used, play)
+    after, healthy = audit(sorted(used))
+    atomic(root / "after", str(after))
+    for task in spec["tasks"]:
+        require((root / "accepted" / (key(task["id"]) + ".zip")).is_file(), "Missing accepted task")
+    ctx = read(root / "context")
+    out = summarize(name, pin, spec, root, waves, dict(
+        seconds=time.time() - ctx["started"], postflight_workers=len(healthy),
+        unconfirmed_cleanup=unconfirmed))
+    validate(out, name)
+    atomic(root / "summary", json.dumps(out, sort_keys=True, allow_nan=False))
+    return out
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) == 3 and sys.argv[1] == "check":
+        print(json.dumps(dict(sha256=sha(Path(sys.argv[2]).read_bytes()),
+                              tasks=len(load(Path(sys.argv[2]).read_bytes())["tasks"]))))
+    elif len(sys.argv) == 4 and sys.argv[1] == "stage":
+        print(stage(sys.argv[2], Path(sys.argv[3])))
+    else:
+        sys.exit("usage: general_job.py check JOB.yaml | stage PROJECT/JOB BUNDLE.zip")

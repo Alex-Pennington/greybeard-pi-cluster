@@ -8,6 +8,9 @@ import secrets
 import time
 
 from inventory import POOL, atomic
+import functools
+
+import general_job
 import kg7hf
 import matrix_job
 
@@ -50,6 +53,10 @@ def save(job):
 def report(identifier):
     job = get(identifier)
     public = {field: job[field] for field in ("id", "status", "attempts", "created", "workload")}
+    if job.get("runner") == "general" and job["attempts"]:
+        progress = POOL / "jobs" / (identifier + "-" + str(job["attempts"])) / "progress"
+        if progress.is_file():
+            public["progress"] = json.loads(progress.read_bytes())
     if job["workload"] == matrix_job.WORKLOAD and job["attempts"]:
         progress = POOL / "jobs" / (identifier + "-1") / "progress"
         if progress.is_file():
@@ -63,8 +70,14 @@ def report(identifier):
     return public
 
 
-def enqueue(policy, issue=None):
-    if issue is None:
+def enqueue(policy, issue=None, workload=None):
+    extra = {}
+    if workload is not None:
+        if issue is not None:
+            raise ValueError("Choose an issue or a workload")
+        pin = general_job.fingerprint(policy, workload)
+        extra = dict(runner="general")
+    elif issue is None:
         workload, pin = SYNTHETIC, build(policy)
     elif issue == 5:
         workload, pin = kg7hf.WORKLOAD, kg7hf.fingerprint(policy)
@@ -77,7 +90,7 @@ def enqueue(policy, issue=None):
     identifier = str(time.time_ns()) + "-" + secrets.token_hex(6)
     path(identifier).mkdir(mode=0o700)
     save(dict(id=identifier, status="queued", created=time.time(), build=pin,
-              attempts=0, workload=workload))
+              attempts=0, workload=workload, **extra))
     return report(identifier)
 
 
@@ -94,7 +107,9 @@ def publish(job, folder):
     result = path(job["id"]) / "result"
     source = folder / "summary"
     summary = json.loads(source.read_bytes())
-    if job["workload"] == kg7hf.WORKLOAD:
+    if job.get("runner") == "general":
+        general_job.validate(summary, job["workload"])
+    elif job["workload"] == kg7hf.WORKLOAD:
         kg7hf.validate(summary)
     elif job["workload"] == matrix_job.WORKLOAD:
         matrix_job.validate(summary)
@@ -122,14 +137,17 @@ def consume(policy, state, audit, run):
         if (prior / "summary").is_file():
             publish(job, prior)
             return
-    matrix = job["workload"] == matrix_job.WORKLOAD
-    replay = job["workload"] == kg7hf.WORKLOAD
+    general = job.get("runner") == "general"
+    matrix = job["workload"] == matrix_job.WORKLOAD and not general
+    replay = job["workload"] == kg7hf.WORKLOAD and not general
     try:
-        pin = (matrix_job.fingerprint(policy) if matrix else
+        pin = (general_job.fingerprint(policy, job["workload"]) if general else
+               matrix_job.fingerprint(policy) if matrix else
                kg7hf.fingerprint(policy) if replay else build(policy))
-    except (OSError, ValueError):
+    except (OSError, ValueError, KeyError):
         pin = None
-    if not pin or job["build"] != pin or job["workload"] not in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD):
+    known = general or job["workload"] in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD)
+    if not pin or job["build"] != pin or not known:
         job.update(status="failed", failure="reviewed build changed")
         save(job)
         return
@@ -146,13 +164,16 @@ def consume(policy, state, audit, run):
         return
     if matrix:
         run = matrix_job.submit
-    if not matrix or job["status"] != "running":
+    if general:
+        run = functools.partial(general_job.submit, name=job["workload"])
+    waves = matrix or general
+    if not waves or job["status"] != "running":
         job.update(status="running", attempts=job["attempts"]+1, started=time.time())
         save(job)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
         result = run(state, audit, folder_name=folder.name)
-        if matrix and result is None:
+        if waves and result is None:
             return  # Resume at the next wave with the same private ledger.
         publish(job, folder)
     except Exception as error:

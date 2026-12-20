@@ -1,0 +1,25 @@
+#!/bin/sh
+# Install the general runner's verifier sandbox. Run once with sudo on the controller:
+#   sudo provision/setup-verify-sandbox CONTROLLER_USER
+# It installs a root-owned copy of verify_sandbox.py, a stage directory owned by the
+# controller user, and one sudoers rule for that wrapper only. The controller refuses
+# to verify when the installed copy differs from the checkout, so rerun after review
+# of any change to verify_sandbox.py.
+set -eu
+umask 022
+[ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
+[ $# = 1 ] || { echo "usage: setup-verify-sandbox CONTROLLER_USER" >&2; exit 1; }
+user=$1
+id -u "$user" >/dev/null
+here=$(cd "$(dirname "$0")" && pwd)
+install -d -o root -g root -m 0755 /usr/local/libexec
+install -o root -g root -m 0755 "$here/verify_sandbox.py" /usr/local/libexec/greybeard-verify
+install -d -o root -g root -m 0755 /var/lib/greybeard-verify
+install -d -o "$user" -g "$user" -m 0700 /var/lib/greybeard-verify/stage
+rule=$(mktemp)
+printf '%s ALL=(root) NOPASSWD: /usr/local/libexec/greybeard-verify\n' "$user" > "$rule"
+visudo -cf "$rule"
+install -o root -g root -m 0440 "$rule" /etc/sudoers.d/greybeard-verify
+rm -f "$rule"
+cmp "$here/verify_sandbox.py" /usr/local/libexec/greybeard-verify
+echo "greybeard-verify installed for $user"

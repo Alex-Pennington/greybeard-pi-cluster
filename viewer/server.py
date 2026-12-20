@@ -177,7 +177,13 @@ def outcome(result):
 
 
 def describe(item, detail=False):
-    issue, title, total, unit = JOBS[item["workload"]]
+    general = item.get("runner") == "general"
+    if general:
+        # A registered general-runner workload. "units" has no public feed kind, so the
+        # publisher refuses it rather than mislabel it (public_feed.KINDS).
+        issue, title, total, unit = None, str(item["workload"])[:80], 0, "units"
+    else:
+        issue, title, total, unit = JOBS[item["workload"]]
     status = item["status"]
     job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
@@ -187,7 +193,13 @@ def describe(item, detail=False):
     attempt = item["attempts"]
     if type(attempt) is not int or not 0 <= attempt <= 3:
         raise ValueError
-    if status == "completed":
+    if status == "completed" and general:
+        result = read(spool.path(item["id"]) / "result")
+        total = result["tasks"]
+        if type(total) is not int or result["accepted"] != total or result["missing"] != 0:
+            raise ValueError
+        job.update(total=total, completed=total)
+    elif status == "completed":
         result = read(spool.path(item["id"]) / "result")
         if result["accepted"] != total * (6 if issue == 6 else 1) or result["missing"] != 0:
             raise ValueError
@@ -201,6 +213,12 @@ def describe(item, detail=False):
             raise ValueError
         if issue == 6:
             waves = matrix(root, job, extra)
+        elif general and status != "completed":
+            progress = read(root / "progress") if (root / "progress").is_file() else {}
+            job["total"] = number(progress.get("total"), 100000, 0) or 0
+            job["completed"] = sum(p.is_file() and not p.is_symlink() for p in (root / "accepted").glob("*.zip"))
+            if job["completed"] > 100000:
+                raise ValueError
         elif status != "completed":
             pattern = "*.zip" if issue == 5 else "*.json"
             accepted = root / "accepted"
@@ -217,6 +235,7 @@ def describe(item, detail=False):
                 extra.update(assigned=len(tasks), received=receipts(phase, tasks))
     if detail:
         waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
+        job["soak"] = bool(item.get("soak"))
         job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
     return job, waves
 
