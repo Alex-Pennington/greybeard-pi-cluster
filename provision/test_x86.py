@@ -1,0 +1,832 @@
+"""Offline tests of the x86 worker class. No network, no SSH, no Ansible."""
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import call, patch
+import zipfile
+
+import fleet_status
+import general_job
+import kg7hf
+import manage
+import matrix_job
+import spool
+import test_general_job as staged_job
+import tolerance
+import x86
+import x86_hosts
+import x86_probe
+import x86_worker
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+# Modules that define a Pi pin: the role policy, the synthetic build and each request pin.
+PIN_MODULES = {"manage", "spool", "kg7hf", "matrix_job", "general_job"}
+PIN_DEFINITION = re.compile(r"^def (?:policy\(\)|(?:fingerprint|build)\(policy\b)", re.M)
+X86_REFERENCE = re.compile(r"\bx86\w*\.(?:py|yml)\b|\b(?:import|from)\s+x86\w*|\bfleet_status\b")
+
+
+def x86_class_files():
+    """Every file the x86 class adds or changes. None may be an input to a Pi pin."""
+    return ({path.resolve() for path in HERE.glob("x86*")}
+            | {HERE / "fleet_status.py", HERE / "test_x86.py", ROOT / "fleet"})
+
+
+def key():
+    raw = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + os.urandom(32)
+    return "ssh-ed25519 " + base64.b64encode(raw).decode()
+
+
+def good_row(**changes):
+    row = dict(hw_class="x86", name="munin", arch="x86_64", boot="boot-1", machine="m",
+               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20,
+               available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
+               nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
+               manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
+               code=x86.code_hash(), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
+    row.update(changes)
+    return row
+
+
+class Pool(unittest.TestCase):
+    """A private controller pool with a disabled Saga and an enabled Munin record."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.pool = Path(scratch.name)
+        for module in (x86_hosts, manage, spool, matrix_job, kg7hf):
+            override = patch.object(module, "POOL", self.pool)
+            override.start()
+            self.addCleanup(override.stop)
+        (self.pool / "enrolled").mkdir()
+        (self.pool / "known.json").write_text("{}")
+        self.saga = x86_hosts.add("x86-saga", "saga.internal", "op", "/home/op/.ssh/id_ed25519",
+                                  4, False, key=key())
+        self.munin = x86_hosts.add("x86-munin", "munin.internal", "op", "/home/op/.ssh/id_ed25519",
+                                   4, True, key=key())
+
+    def admit(self, name="x86-munin", **changes):
+        """Store a passing snapshot and a current-boot role receipt for one host."""
+        x86.activate()
+        row = good_row(**changes)
+        x86.atomic(x86.base() / "snapshots" / (name + ".json"), json.dumps(row))
+        x86.atomic(x86.base() / "managed" / (name + ".json"), json.dumps(dict(
+            boot=row["boot"], role=x86.role_fingerprint(), slots={r["name"]: r for r in x86_hosts.records()}[name]["slots"],
+            smoke=dict(conditions=4))))
+        return row
+
+
+class PinsExcludeX86(Pool):
+    """No x86-class file is an input to the Pi role policy or to any request pin.
+
+    Structural: the tests record the files each pin reads on this tree, so they hold on any
+    main and fail if an x86 module ever joins a Pi pin input set.
+    """
+
+    def reads(self):
+        """Compute every Pi pin and return {pin: resolved paths it read}."""
+        original, found = Path.read_bytes, {}
+        spec = dict(bundle=dict(sha256="b" * 64))
+
+        def staged(path):
+            return matrix_job.BUNDLE if path.name == "matrix.zip" else matrix_job.REFERENCE
+        pins = dict(
+            policy=manage.policy,
+            synthetic=lambda: spool.build("policy"),
+            issue_5=lambda: kg7hf.fingerprint("policy"),
+            issue_6=lambda: matrix_job.fingerprint("policy"),
+            general=lambda: general_job.fingerprint("policy", "project/job"))
+        with patch.object(kg7hf, "packet", return_value=None), \
+                patch.object(kg7hf, "artifact", return_value=("bundle", None)), \
+                patch.object(matrix_job, "digest", side_effect=staged), \
+                patch.object(general_job, "approved", return_value=(spec, "p" * 64)), \
+                patch.object(general_job, "digest", return_value="b" * 64):
+            for label, compute in pins.items():
+                seen = set()
+
+                def recording(path, seen=seen):
+                    seen.add(Path(path).resolve())
+                    return original(path)
+                with patch.object(Path, "read_bytes", recording):
+                    compute()
+                found[label] = seen
+        return found
+
+    def test_every_pin_module_is_covered(self):
+        defined = {path.stem for path in HERE.glob("*.py")
+                   if not path.name.startswith(("test_", "x86")) and path.name != "fleet_status.py"
+                   and PIN_DEFINITION.search(path.read_text())}
+        self.assertEqual(defined - PIN_MODULES, set(),
+                         "A new Pi pin exists; add it to PinsExcludeX86.reads")
+
+    def test_recorder_sees_each_pin_input(self):
+        found = self.reads()
+        expected = dict(policy=("apply.yml", "batch_worker.py"),
+                        synthetic=("campaign.py", "../reference/pilot.py"),
+                        issue_5=("kg7hf.py", "manage.py"), issue_6=("matrix_job.py", "manage.py"),
+                        general=("general_job.py", "spool.py"))
+        for label, names in expected.items():
+            with self.subTest(label):
+                for name in names:
+                    self.assertIn((HERE / name).resolve(), found[label])
+
+    def test_no_x86_file_is_a_pin_input(self):
+        ours = x86_class_files()
+        self.assertIn((HERE / "x86.py").resolve(), ours)
+        for label, inputs in self.reads().items():
+            with self.subTest(label):
+                self.assertEqual(inputs & ours, set())
+
+    def test_adding_x86_to_a_pin_is_caught(self):
+        with patch.object(manage, "POLICY", manage.POLICY + ("x86.py",)):
+            self.assertTrue(self.reads()["policy"] & x86_class_files())
+        with patch.object(general_job, "CODE", general_job.CODE + ("x86_worker.py",)):
+            self.assertTrue(self.reads()["general"] & x86_class_files())
+
+    def test_no_pi_module_names_the_x86_class(self):
+        for path in sorted(HERE.glob("*.py")) + sorted(HERE.glob("*.yml")):
+            if path.name.startswith(("test_", "x86")) or path.name == "fleet_status.py":
+                continue
+            with self.subTest(path.name):
+                self.assertIsNone(X86_REFERENCE.search(path.read_text()))
+        self.assertIsNotNone(X86_REFERENCE.search("import x86_hosts"))
+
+    def test_x86_role_is_separate(self):
+        role = {(HERE / name).resolve() for name in x86.ROLE if Path(name).name.startswith("x86")}
+        self.assertTrue(role)
+        self.assertLessEqual(role, x86_class_files())
+        self.assertFalse({Path(name).name for name in manage.POLICY} & {p.name for p in role})
+
+
+class Records(Pool):
+    def test_records_are_private_and_pinned(self):
+        file = self.pool / "x86" / "hosts" / "x86-munin.json"
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual([r["name"] for r in x86_hosts.records()], ["x86-munin", "x86-saga"])
+        self.assertEqual(self.munin["ssh"], "<pinned>")
+        os.chmod(file, 0o644)
+        with self.assertRaises(ValueError):
+            x86_hosts.records()
+
+    def test_existing_pin_is_never_replaced(self):
+        with self.assertRaises(ValueError):
+            x86_hosts.add("x86-munin", "munin.internal", "op", "/k", 4, True, key=key())
+        changed = x86_hosts.update("x86-munin", slots=2, enable=False)
+        self.assertEqual((changed["slots"], changed["enabled"]), (2, False))
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        self.assertEqual(rec["host"], "munin.internal")
+
+    def test_tampered_record_is_refused(self):
+        file = self.pool / "x86" / "hosts" / "x86-munin.json"
+        rec = json.loads(file.read_text())
+        rec["ssh"] = key()
+        file.write_text(json.dumps(rec))
+        with self.assertRaisesRegex(ValueError, "Pinned public key changed"):
+            x86_hosts.records()
+
+    def test_pin_from_trusted_known_hosts_only(self):
+        known = self.pool / "known_hosts"
+        trusted = key()
+        known.write_text(f"other.internal {key()}\nnew.internal {trusted}\n"
+                         f"new.internal ssh-rsa AAAAB3NzaC1yc2E=\n")
+        rec = x86_hosts.add("x86-new", "new.internal", "op", "/k", 2, True, known_hosts=known)
+        self.assertEqual(rec["digest"], x86_hosts.fingerprint(trusted))
+        with self.assertRaisesRegex(ValueError, "found 0"):
+            x86_hosts.add("x86-absent", "absent.internal", "op", "/k", 2, True, known_hosts=known)
+        known.write_text(f"two.internal {key()}\ntwo.internal {key()}\n")
+        with self.assertRaisesRegex(ValueError, "found 2"):
+            x86_hosts.add("x86-two", "two.internal", "op", "/k", 2, True, known_hosts=known)
+        known.write_text(f"@revoked bad.internal {key()}\n")
+        with self.assertRaises(ValueError):
+            x86_hosts.add("x86-bad", "bad.internal", "op", "/k", 2, True, known_hosts=known)
+
+    def test_ssh_route_is_strictly_pinned(self):
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        argv = x86_hosts.command(rec, self.pool)
+        for option in ("-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oBatchMode=yes",
+                       "-oHostKeyAlias=x86-munin", "-oGlobalKnownHostsFile=/dev/null"):
+            self.assertIn(option, argv)
+        self.assertNotIn("-oStrictHostKeyChecking=no", argv)
+        self.assertEqual(argv[-1], "op@munin.internal")
+        pin = (self.pool / "x86-munin.pin").read_text().split()
+        self.assertEqual(pin[0], "x86-munin")
+
+    def test_example_template_parses(self):
+        example = json.loads((HERE / "x86-hosts.example").read_text())
+        names = {rec["name"]: rec for rec in example["hosts"]}
+        self.assertFalse(names["x86-saga"]["enabled"])
+        self.assertTrue(names["x86-munin"]["enabled"])
+        self.assertEqual(names["x86-munin"]["slots"], 4)
+
+
+class SagaStaysDisabled(Pool):
+    def test_disabled_record_is_never_scheduled(self):
+        self.admit("x86-saga")
+        self.admit("x86-munin")
+        members = x86.state()
+        self.assertEqual(members["x86-saga"][0], "disabled")
+        self.assertEqual(members["x86-munin"][0], "ready")
+        self.assertEqual(list(x86_hosts.inventory()["_meta"]["hostvars"]), ["x86-munin"])
+        self.assertNotIn("x86-saga", (self.pool / "x86" / "known_hosts").read_text())
+        saga = {r["name"]: r for r in x86_hosts.records()}["x86-saga"]
+        with self.assertRaises(ValueError):
+            x86.probe(saga)
+        summary = Campaign.run_fake(self)
+        self.assertEqual(set(summary["hosts"]), {"x86-munin"})
+        self.assertEqual(x86.status()["disabled"], 1)
+
+
+class Admission(Pool):
+    def test_passing_host_is_ready_and_pi_checks_are_not_applicable(self):
+        self.admit()
+        status, _, _, found = x86.state()["x86-munin"]
+        self.assertEqual(status, "ready")
+        for name in ("power", "gpio", "led", "sd_card"):
+            self.assertEqual(found[name], "n/a")
+            self.assertIsNot(found[name], True)
+        summary = x86.status()
+        self.assertEqual((summary["ready"], summary["slots_ready"]), (1, 4))
+        self.assertEqual(summary["hosts"]["x86-munin"]["not_applicable"],
+                         ["gpio", "led", "power", "sd_card"])
+
+    def test_host_without_sensor_still_admits(self):
+        self.admit(temp="")
+        status, _, _, found = x86.state()["x86-munin"]
+        self.assertEqual((status, found["temperature"]), ("ready", "n/a"))
+
+    def test_each_requirement_holds_the_host(self):
+        cases = dict(arch=dict(arch="aarch64"), clock=dict(synced="no"), busy=dict(running=1),
+                     link=dict(speed="10"), carrier=dict(carrier="0"), operstate=dict(operstate="down"),
+                     memory=dict(available=(4 << 20) + 100), temperature=dict(temp="80000"),
+                     slots=dict(running=5), cores=dict(cpus=6), manager=dict(manager="offline"),
+                     cgroup=dict(delegated=["pids"]), garbage=dict(speed="fast"))
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.admit(**change)
+                self.assertEqual(x86.state()["x86-munin"][0], "held")
+        # A stale installed role is a pending host, not a held one.
+        self.admit(code="0" * 64)
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+
+    def test_receipt_for_another_slot_cap_is_pending(self):
+        self.admit()
+        x86_hosts.update("x86-munin", slots=2)
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+
+    def test_role_boot_and_freshness(self):
+        self.admit()
+        x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(
+            boot="older-boot", role=x86.role_fingerprint(), smoke=dict(conditions=4))))
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+        self.admit()
+        x86.atomic(x86.base() / "release", json.dumps(dict(role="0" * 64)))
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+        self.assertFalse(x86.status()["released_role"])
+        self.admit(now=time.time() - 5000)
+        self.assertEqual(x86.state()["x86-munin"][0], "stale")
+        (x86.base() / "snapshots" / "x86-munin.json").unlink()
+        self.assertEqual(x86.state()["x86-munin"][0], "offline")
+
+    def test_swap_is_recorded_not_admitted_on(self):
+        self.admit(swap=1 << 20)
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+
+
+class PiOnlyIssues(Pool):
+    """Issues 5 and 6 select from manage.state(), which only reads Pi enrollment records."""
+
+    def setUp(self):
+        super().setUp()
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+
+    def test_manage_state_never_contains_x86(self):
+        self.assertEqual(manage.state(), {})
+        self.assertEqual(manage.status()["enrolled"], 0)
+
+    def test_issue_6_never_selects_x86(self):
+        pis = {f"gb-{i:012x}": ("ready", {}) for i in range(2)}
+        members = {**manage.state(), **pis}
+        chosen = []
+
+        def audit(names):
+            chosen.extend(names)
+            raise RuntimeError("stop after selection")
+        with patch.object(matrix_job, "references", return_value={}), \
+                self.assertRaises(RuntimeError):
+            matrix_job.submit(members, audit, "t6")
+        self.assertEqual(sorted(chosen), sorted(pis))
+        self.assertFalse(any(name.startswith("x86") for name in chosen))
+
+    def test_issue_6_waits_when_only_x86_is_ready(self):
+        with patch.object(matrix_job, "fingerprint", return_value="v1"):
+            key = spool.enqueue("policy", 6)["id"]
+            spool.consume("policy", manage.state(), None, self.fail)
+        self.assertEqual(spool.report(key)["status"], "queued")
+
+    def test_issue_5_waits_when_only_x86_is_ready(self):
+        with patch.object(kg7hf, "fingerprint", return_value="v1"):
+            key = spool.enqueue("policy", 5)["id"]
+            spool.consume("policy", manage.state(), None, self.fail)
+        self.assertEqual(spool.report(key)["status"], "queued")
+
+    def test_play_refuses_an_x86_label(self):
+        with self.assertRaisesRegex(ValueError, "enrolled"):
+            manage.play("general", ["x86-munin"], self.pool)
+
+    def test_issue_5_never_selects_x86(self):
+        pis = {f"gb-{i:012x}": ("ready", {}) for i in range(8)}
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        bundle = self.pool / "bundle.zip"
+        bundle.write_bytes(b"x")
+        picked = []
+
+        def phase(root, label, assignments, *rest):
+            picked.extend(assignments)
+            raise RuntimeError("stop after selection")
+        with patch.object(manage, "state", return_value=pis), \
+                patch.object(kg7hf, "packet"), \
+                patch.object(kg7hf, "artifact", return_value=("s", bundle)), \
+                patch.object(kg7hf, "digest", return_value=kg7hf.BUNDLE_SHA), \
+                patch.object(kg7hf.zipfile, "ZipFile"), \
+                patch.object(kg7hf, "phase", phase), \
+                patch("subprocess.check_output", return_value="rev"), \
+                self.assertRaisesRegex(RuntimeError, "stop after selection"):
+            kg7hf.submit(manage.state(), None, "t5")
+        self.assertEqual(picked, ["gb-000000000000"])
+        self.assertFalse(any(name.startswith("x86") for name in picked))
+
+
+class MainRoutesNeverSelectX86(Pool):
+    """The general runner, soaks and power tolerance select from manage.state(), never x86."""
+
+    def setUp(self):
+        super().setUp()
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        bundle = self.pool / "bundle.zip"
+        with zipfile.ZipFile(bundle, "w") as z:
+            z.writestr("build/m110_tx", staged_job.BINARY)
+            z.writestr("verify_task.py", "raise SystemExit(0)\n")
+            z.writestr("conformance/run_line.py", "print('ok')\n")
+        spec = staged_job.issue1_shaped()
+        spec["tasks"] = spec["tasks"][:8]  # Enough for a wave of four: it would reach any ready host.
+        spec["commands"] = {g: spec["commands"][g] for g in ("smoke", "zero")}
+        spec["bundle"]["sha256"] = general_job.digest(bundle)
+        raw = staged_job.dump(spec)
+        folder = self.pool / "workloads" / staged_job.NAME
+        folder.mkdir(parents=True)
+        (folder / "job.yaml").write_bytes(raw)
+        self.pin = hashlib.sha256(raw).hexdigest()
+        stage = self.pool / "stage"
+        stage.mkdir()
+        for override in (patch.object(general_job, "POOL", self.pool),
+                         patch.object(general_job, "WORKLOADS", self.pool / "workloads"),
+                         patch.object(general_job, "STORE", self.pool / "store"),
+                         patch.object(general_job, "REGISTRY", {staged_job.NAME: self.pin}),
+                         patch.object(general_job, "STAGE", stage),
+                         patch.object(general_job, "sandbox", return_value=0),
+                         patch.object(tolerance, "POOL", self.pool),
+                         patch.object(manage, "play", self.fake_play),
+                         patch("subprocess.check_output", return_value="rev")):
+            override.start()
+            self.addCleanup(override.stop)
+        general_job.stage(staged_job.NAME, bundle)
+        general_job.staged_bundle.cache_clear()
+        self.addCleanup(general_job.staged_bundle.cache_clear)
+        self.plays, self.audited = [], []
+        # Two Pis: a request runs with both, and one Pi alone is below the dispatch floor, so an
+        # x86 row that leaked into the selection would be dispatched or would unblock a wait.
+        self.pis = {f"gb-{i:012x}": ("ready", dict(boot=f"boot-{i}", available=800000)) for i in range(2)}
+        self.one = dict(list(self.pis.items())[:1])
+
+    fake_play = staged_job.Waves.fake_play
+
+    def audit(self, names):
+        self.audited.extend(names)
+        return self.pool, sorted(names)
+
+    def consume(self, state):
+        spool.consume("policy", state, self.audit, None)
+
+    def dispatched(self):
+        return {name for names in self.plays for name in names} | set(self.audited)
+
+    def run_until(self, key, state):
+        for _ in range(12):
+            self.consume(state)
+            if spool.get(key)["status"] == "completed":
+                return
+        self.fail(spool.report(key))
+
+    def approve_soak(self):
+        (self.pool / "soaks.json").write_text(json.dumps(dict(soaks=[dict(
+            workload=staged_job.NAME, manifest=self.pin, priority=1, issue=1,
+            stop=dict(passes=1))])))
+
+    def test_general_runner_waits_when_only_x86_is_ready(self):
+        key = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.consume(manage.state())
+        self.consume({**manage.state(), **self.one})
+        self.assertEqual(spool.report(key)["status"], "queued")
+        self.assertEqual(self.dispatched(), set())
+
+    def test_general_runner_never_selects_x86(self):
+        key = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.run_until(key, {**manage.state(), **self.pis})
+        self.assertTrue(self.dispatched())
+        self.assertLessEqual(self.dispatched(), set(self.pis))
+
+    def test_general_submit_alone_never_selects_x86(self):
+        chosen = []
+
+        def audit(names):
+            chosen.extend(names)
+            raise RuntimeError("stop after selection")
+        with self.assertRaises(RuntimeError):
+            general_job.submit({**manage.state(), **self.pis}, audit, "direct", name=staged_job.NAME)
+        self.assertTrue(chosen)
+        self.assertLessEqual(set(chosen), set(self.pis))
+
+    def test_soak_waits_when_only_x86_is_ready(self):
+        primary = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.run_until(primary, self.pis)
+        self.plays, self.audited = [], []
+        self.approve_soak()
+        self.consume(manage.state())
+        self.consume({**manage.state(), **self.one})
+        soak = spool.next_job()
+        self.assertTrue(soak and soak["soak"])
+        self.assertEqual(soak["status"], "queued")
+        self.assertEqual(self.dispatched(), set())
+
+    def test_soak_never_selects_x86(self):
+        primary = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.run_until(primary, self.pis)
+        self.plays, self.audited = [], []
+        self.approve_soak()
+        state = {**manage.state(), **self.pis}
+        self.consume(state)
+        soak = spool.next_job()
+        self.assertTrue(soak and soak["soak"])
+        self.run_until(soak["id"], state)
+        self.assertTrue(self.dispatched())
+        self.assertLessEqual(self.dispatched(), set(self.pis))
+
+    def test_power_tolerance_never_applies_to_x86(self):
+        folder = self.pool / "power-tolerate"
+        folder.mkdir()
+        pi = next(iter(self.pis))
+        for name in ("x86-munin", "x86-saga", pi):
+            (folder / name).touch()
+        history = dict(flags="throttled=0x50000", power=dict(lost=None, restored=None))
+        self.assertTrue(tolerance.tolerated(pi))
+        self.assertTrue(tolerance.admit(pi, history))
+        self.assertEqual(tolerance.marked(), frozenset({pi}))
+        for name in ("x86-munin", "x86-saga"):
+            with self.subTest(name):
+                self.assertFalse(tolerance.tolerated(name))
+                self.assertFalse(tolerance.admit(name, history))
+                self.assertFalse(tolerance.by_tolerance(name, history))
+        tolerance.note({"x86-munin": ("ready", history)}, "dispatch")
+        self.assertFalse((self.pool / "power-tolerate-events").exists())
+        self.assertNotIn("x86-munin", manage.state())
+
+
+class Campaign(Pool):
+    def fake_host(self, conflict=False, fail_first=False):
+        lock = threading.Lock()
+        self.active, self.peak, self.calls = 0, 0, []
+
+        def run(rec, argv, timeout):
+            mid, start, count, slots = argv[-4], int(argv[-3]), int(argv[-2]), int(argv[-1])
+            self.assertEqual(argv[:5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"])
+            self.assertIn("-pCPUQuota=100%", argv)
+            self.assertIn("-pMemoryMax=512M", argv)
+            with lock:
+                self.calls.append(start)
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+                first = self.calls.count(start) == 1
+            time.sleep(0.002)
+            spec = x86.spec_for(platform.python_version())
+            lines = []
+            for i in range(start, start + count):
+                task = spec["tasks"][i]
+                errors = x86.pilot.simulate(task) + (1 if conflict and not first and i == 1 else 0)
+                sample = dict(utc=time.time(), temp=45000, available=20 << 20, load=0.1)
+                lines.append(json.dumps(dict(
+                    manifest=mid, task=task, errors=errors, host="munin", boot="boot-1",
+                    seconds=0.1, before=sample, after=sample, slot=start // count % slots,
+                    rss_KiB=20000, cpu=0, hw_class="x86", arch="x86_64")))
+            with lock:
+                self.active -= 1
+            if fail_first and first and start == 0:
+                return 1, "\n".join(lines[:3]).encode()
+            if conflict and first and start == 0:
+                return 1, "\n".join(lines).encode()  # Published, then reported failed.
+            return 0, "\n".join(lines).encode()
+        return run
+
+    def run_fake(self, **kw):
+        self.admit()
+
+        def expected(task):
+            return round(task["bits"] * x86.pilot.expected(task))
+        with patch.object(x86.pilot, "simulate", side_effect=expected):
+            return x86.campaign(run=Campaign.fake_host(self, **kw), probe_fn=lambda rec: good_row())
+
+    def test_synthetic_control_on_x86_slots(self):
+        summary = self.run_fake()
+        self.assertTrue(summary["verified"])
+        self.assertEqual((summary["tasks"], summary["accepted"], summary["streams"]), (1024, 1024, 2048))
+        self.assertEqual(summary["hosts"]["x86-munin"],
+                         dict(hw_class="x86", arch="x86_64", tasks=1024, slots=4))
+        self.assertLessEqual(self.peak, 4)
+        root = Path((x86.base() / "latest-campaign").read_text())
+        row = json.loads((root / "accepted" / "7.json").read_bytes())
+        self.assertEqual((row["hw_class"], row["arch"]), ("x86", "x86_64"))
+        self.assertTrue(root.is_relative_to(self.pool / "x86" / "jobs"))
+        self.assertFalse((self.pool / "jobs").exists())
+
+    def test_failed_slice_is_retried(self):
+        summary = self.run_fake(fail_first=True)
+        self.assertEqual(summary["unsuccessful_batches"], 1)
+        self.assertEqual(self.calls.count(0), 2)
+
+    def test_conflicting_retry_fails_the_campaign(self):
+        self.admit()
+        with patch.object(x86.pilot, "simulate",
+                          side_effect=lambda t: round(t["bits"] * x86.pilot.expected(t))):
+            run = self.fake_host(conflict=True)
+            with self.assertRaisesRegex(ValueError, "conflicting retry"):
+                x86.campaign(run=run, probe_fn=lambda rec: good_row())
+
+    def test_no_admitted_host(self):
+        with self.assertRaisesRegex(ValueError, "No admitted x86 host"):
+            x86.campaign(run=self.fail, probe_fn=self.fail)
+
+    def test_preflight_must_pass(self):
+        self.admit()
+        with self.assertRaisesRegex(ValueError, "Preflight failed"):
+            x86.campaign(run=self.fail, probe_fn=lambda rec: good_row(synced="no"))
+
+    def test_bad_row_is_rejected(self):
+        spec = x86.spec_for("3.12.3")
+        mid = x86.pilot.digest(x86.pilot.canonical(spec))
+        task = spec["tasks"][1]
+        sample = dict(utc=1.0, temp=None, available=20 << 20)
+        row = dict(manifest=mid, task=task, errors=0, host="munin", boot="b", seconds=0.1,
+                   before=sample, after=sample, slot=0, rss_KiB=1, cpu=0, hw_class="x86", arch="x86_64")
+        worker = dict(host="munin", boot="b", slots=4)
+        x86.check_row(row, task, mid, worker)
+        for change in (dict(hw_class="pi4"), dict(arch="aarch64"), dict(slot=4), dict(boot="c"),
+                       dict(rss_KiB=1 << 30), dict(after=dict(sample, temp=90000))):
+            with self.subTest(change), self.assertRaises(ValueError):
+                x86.check_row(dict(row, **change), task, mid, worker)
+
+
+class Apply(Pool):
+    def test_unreleased_role_is_not_applied(self):
+        self.assertEqual(x86.apply(), {"policy_update_required": True})
+
+    def test_receipt_after_verified_smoke(self):
+        x86.activate()
+        row = good_row()
+        x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+
+        def play(names, folder, digest):
+            spec = x86.spec_for(row["python"])
+            sample = dict(utc=time.time(), temp=None, available=20 << 20, load=0.1)
+            lines = [json.dumps(dict(manifest=digest, task=t, errors=x86.pilot.simulate(t),
+                                     host="munin", boot="boot-1", seconds=0.5, before=sample,
+                                     after=sample, slot=0, rss_KiB=1, cpu=0, hw_class="x86",
+                                     arch="x86_64")) for t in spec["tasks"][:4]]
+            (folder / "x86-munin.smoke").write_text("\n".join(lines) + "\n")
+            return list(names)
+        with patch.object(x86, "play", side_effect=play), \
+                patch.object(x86, "probe", return_value=row), \
+                patch.object(x86.pilot, "simulate", side_effect=lambda t: 0 if t["eb_n0_db"] is None else 7):
+            self.assertEqual(x86.apply(), dict(configured=1, failed=0))
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+
+
+class HostSide(unittest.TestCase):
+    def test_worker_and_probe_agree_with_controller(self):
+        with tempfile.TemporaryDirectory() as folder:
+            runner = Path(folder)
+            for name in x86.CODE:
+                shutil.copy(HERE / name, runner / Path(name).name)
+            with patch.object(x86_probe, "RUNNER", runner):
+                self.assertEqual(x86_probe.code(), x86.code_hash())
+            module = importlib.util.spec_from_file_location("x86_worker_copy", runner / "x86_worker.py")
+            worker = importlib.util.module_from_spec(module)
+            module.loader.exec_module(worker)
+            ours = x86.spec_for(platform.python_version())
+            self.assertEqual(x86.pilot.canonical(worker.spec()), x86.pilot.canonical(ours))
+
+    def test_probe_is_read_only_and_marks_pi_checks_not_applicable(self):
+        row = x86_probe.probe()
+        self.assertEqual(row["hw_class"], "x86")
+        for name in ("power", "gpio", "led", "sd_card"):
+            self.assertEqual(row[name], "n/a")
+        for name in ("boot", "arch", "available", "speed", "temp", "running", "delegated", "code"):
+            self.assertIn(name, row)
+
+
+class Status(Pool):
+    def test_status_keeps_pi_fields_and_adds_x86(self):
+        self.admit()
+        with patch.object(manage, "status", return_value=dict(expected=80, ready=0)):
+            result = fleet_status.status()
+        self.assertEqual((result["expected"], result["ready"]), (80, 0))
+        self.assertEqual(result["x86"]["ready"], 1)
+        self.assertEqual(result["x86"]["hosts"]["x86-munin"]["state"], "ready")
+
+    def test_status_against_manage_status(self):
+        self.admit()
+        pi = manage.status()
+        result = fleet_status.status()
+        self.assertNotIn("x86", pi)
+        self.assertEqual({k: v for k, v in result.items() if k != "x86"}, pi)
+        self.assertEqual((result["enrolled"], result["ready"], result["expected"]), (0, 0, 80))
+        self.assertEqual(result["x86"]["ready"], 1)
+
+    def test_bad_x86_record_never_hides_the_pi_report(self):
+        (self.pool / "x86" / "hosts" / "x86-munin.json").write_text("{}")
+        with patch.object(manage, "status", return_value=dict(expected=80)):
+            result = fleet_status.status()
+        self.assertEqual(result["expected"], 80)
+        self.assertIn("error", result["x86"])
+
+    def test_corrupt_x86_files_never_hide_the_pi_report(self):
+        self.admit()
+        for label, text in (("list", "[1]"), ("string", '"str"'), ("deep", "[" * 100000)):
+            for target in ("snapshots/x86-munin.json", "release", "managed/x86-munin.json"):
+                with self.subTest(label=label, target=target):
+                    path = self.pool / "x86" / target
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(text)
+                    with patch.object(manage, "status", return_value=dict(expected=80)):
+                        result = fleet_status.status()
+                    self.assertEqual(result["expected"], 80)
+                    self.assertIn("x86", result)
+                    self.admit()
+
+
+class SlotCap(unittest.TestCase):
+    """x86_worker.claim() enforces the cap the role installed on the host."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+        self.cap = self.dir / "slots"
+        for module_override in (patch.object(x86_worker, "RUNTIME", self.dir),
+                                patch.object(x86_worker, "CAP_FILE", self.cap)):
+            module_override.start()
+            self.addCleanup(module_override.stop)
+        self.handles = []
+        self.addCleanup(lambda: [h.close() for h in self.handles])
+
+    def claim(self, argument):
+        index, handle = x86_worker.claim(argument)
+        self.handles.append(handle)
+        return index
+
+    def test_cap_is_respected(self):
+        self.cap.write_text("2\n")
+        self.assertEqual([self.claim(2), self.claim(2)], [0, 1])
+        with self.assertRaisesRegex(SystemExit, "busy"):
+            self.claim(2)
+
+    def test_larger_argument_is_refused_beyond_the_installed_cap(self):
+        self.cap.write_text("2\n")
+        self.assertEqual([self.claim(16), self.claim(16)], [0, 1])
+        with self.assertRaisesRegex(SystemExit, "busy"):
+            self.claim(16)
+        self.assertFalse((self.dir / "greybeard-x86-slot-2.lock").exists())
+
+    def test_smaller_argument_wins(self):
+        self.cap.write_text("4\n")
+        self.claim(1)
+        with self.assertRaisesRegex(SystemExit, "busy"):
+            self.claim(1)
+
+    def test_missing_or_invalid_cap_file_refuses(self):
+        with self.assertRaisesRegex(SystemExit, "No installed slot cap"):
+            self.claim(4)
+        for text in ("", "many", "0", "17"):
+            with self.subTest(text):
+                self.cap.write_text(text)
+                with self.assertRaises(SystemExit):
+                    self.claim(4)
+
+    def test_lock_is_released_when_the_process_exits(self):
+        self.cap.write_text("1\n")
+        code = ("import sys; from pathlib import Path\n"
+                f"sys.path[:0] = {[str(HERE), str(HERE.parent / 'cluster'), str(HERE.parent / 'reference')]!r}\n"
+                "import x86_worker as w\n"
+                f"w.RUNTIME = Path({str(self.dir)!r}); w.CAP_FILE = Path({str(self.cap)!r})\n"
+                "held = w.claim(1); print('held', flush=True); sys.stdin.readline()\n")
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "held")
+            with self.assertRaisesRegex(SystemExit, "busy"):
+                self.claim(1)
+        finally:
+            child.communicate("\n", timeout=20)
+        self.assertEqual(self.claim(1), 0)
+
+
+class RoleAndControl(Pool):
+    def test_role_installs_the_slot_cap_before_the_smoke(self):
+        text = (HERE / "x86_role.yml").read_text()
+        self.assertIn("dest: .local/lib/greybeard-x86/slots", text)
+        self.assertIn('content: "{{ x86_slots }}', text)
+        self.assertLess(text.index("lib/greybeard-x86/slots"), text.index("Exercise all four"))
+
+    def test_smoke_unit_name_is_unique_per_run(self):
+        text = (HERE / "x86_role.yml").read_text()
+        unit = next(line for line in text.splitlines() if "--unit=" in line)
+        self.assertIn("boot_id.stdout", unit)
+        self.assertIn("random", unit)
+        self.assertLess(text.index("register: boot_id"), text.index("--unit="))
+
+    def test_duplicate_host_or_key_is_refused_before_writing(self):
+        before = sorted(p.name for p in (self.pool / "x86" / "hosts").iterdir())
+        with self.assertRaisesRegex(ValueError, "Repeated x86 host"):
+            x86_hosts.add("x86-other", "munin.internal", "op", "/k", 2, True, key=key())
+        shared = json.loads((self.pool / "x86" / "hosts" / "x86-munin.json").read_text())["ssh"]
+        with self.assertRaisesRegex(ValueError, "Repeated x86 digest"):
+            x86_hosts.add("x86-other", "other.internal", "op", "/k", 2, True, key=shared)
+        self.assertEqual(sorted(p.name for p in (self.pool / "x86" / "hosts").iterdir()), before)
+        self.assertEqual(len(x86_hosts.records()), 2)
+
+    def test_ansible_gets_the_strict_pin_in_ssh_args(self):
+        hostvars = x86_hosts.inventory()["_meta"]["hostvars"]["x86-munin"]
+        self.assertNotIn("ansible_ssh_common_args", hostvars)
+        args = shlex.split(hostvars["ansible_ssh_args"])
+        pins = str(self.pool / "x86" / "known_hosts")
+        for option in ("-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
+                       "-oUserKnownHostsFile=" + pins, "-oHostKeyAlias=x86-munin"):
+            self.assertIn(option, args)
+        self.assertNotIn("ansible_ssh_args", x86_hosts.inventory()["x86"]["vars"])
+
+    def run_play(self, outcome=None):
+        folder = self.pool / "job"
+        folder.mkdir()
+        seen = {}
+
+        class Proc:
+            pid = 4242
+
+            def __init__(self, cmd, **kw):
+                seen.update(kw)
+                self.waits = 0
+
+            def wait(self, timeout=None):
+                self.waits += 1
+                if outcome == "timeout" and self.waits == 1:
+                    raise subprocess.TimeoutExpired("ansible-playbook", timeout)
+                return 0
+        with patch.object(subprocess, "Popen", Proc), patch.object(x86.os, "killpg") as kill:
+            try:
+                x86.play(["x86-munin"], folder, "digest")
+            finally:
+                self.killed = kill.call_args_list
+        return seen
+
+    def test_play_forces_host_key_checking_over_the_callers_environment(self):
+        with patch.dict(os.environ, {"ANSIBLE_HOST_KEY_CHECKING": "False"}):
+            seen = self.run_play()
+        self.assertEqual(seen["env"]["ANSIBLE_HOST_KEY_CHECKING"], "True")
+        self.assertTrue(seen["start_new_session"])
+
+    def test_play_timeout_kills_the_process_group_and_errors_clearly(self):
+        with patch.object(x86, "PLAY_SECONDS", 1), \
+                self.assertRaisesRegex(ValueError, "exceeded 1 s and was killed.*no receipt"):
+            self.run_play("timeout")
+        self.assertEqual(self.killed, [call(4242, signal.SIGKILL)])
+
+
+if __name__ == "__main__":
+    unittest.main()

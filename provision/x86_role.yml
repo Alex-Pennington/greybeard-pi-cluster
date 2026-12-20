@@ -1,0 +1,69 @@
+---
+# The x86 worker role. Separate from apply.yml so the Pi role fingerprint never changes.
+# It runs as the operator's existing account, needs no privilege and adds no service.
+- name: Install the reviewed synthetic runner on designated x86 hosts
+  hosts: x86
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Make the private runner directory
+      ansible.builtin.file:
+        path: .local/lib/greybeard-x86
+        state: directory
+        mode: '0700'
+
+    - name: Install the runner and its reviewed synthetic sources
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}"
+        dest: ".local/lib/greybeard-x86/{{ item | basename }}"
+        mode: '0600'
+      loop:
+        - x86_worker.py
+        - ../cluster/rehearse.py
+        - ../reference/pilot.py
+        - ../reference/audit.py
+
+    - name: Install this host's slot cap, which the runner enforces
+      ansible.builtin.copy:
+        content: "{{ x86_slots }}\n"
+        dest: .local/lib/greybeard-x86/slots
+        mode: '0600'
+
+    - name: Read the boot identity for a per-run unit name
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      changed_when: false
+      register: boot_id
+
+    - name: Exercise all four synthetic conditions in one capped slot
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - --user
+          - --scope
+          - --quiet
+          - --collect
+          - "--unit=greybeard-x86-slot-smoke-{{ smoke_digest[:12] }}-{{ boot_id.stdout[:8] }}-{{ '%08x' % (4294967295 | random) }}"
+          - "-pCPUQuota={{ x86_cpu_quota }}"
+          - "-pMemoryMax={{ x86_memory_max }}"
+          - -pMemorySwapMax=0
+          - --
+          - /usr/bin/python3
+          - -I
+          - -B
+          - .local/lib/greybeard-x86/x86_worker.py
+          - "{{ smoke_digest }}"
+          - "0"
+          - "4"
+          - "{{ x86_slots }}"
+      changed_when: false
+      register: smoke
+      no_log: true
+
+    - name: Preserve the four task receipts for controller validation
+      ansible.builtin.copy:
+        content: "{{ smoke.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.smoke"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true
+      changed_when: false

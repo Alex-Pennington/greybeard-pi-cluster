@@ -1,0 +1,27 @@
+{
+  "comment": "Template only. Never copy keys here. Write each record with `./fleet x86 add`, which stores one owner-only JSON file per host under local/controller/x86/hosts/ and pins the key from --key or the trusted known_hosts entry.",
+  "hosts": [
+    {
+      "name": "x86-saga",
+      "hw_class": "x86",
+      "host": "saga.internal",
+      "user": "OPERATOR",
+      "identity": "/home/OPERATOR/.ssh/id_ed25519",
+      "ssh": "ssh-ed25519 PINNED-FROM-KNOWN-HOSTS",
+      "digest": "SHA256:WRITTEN-BY-FLEET-X86-ADD",
+      "slots": 2,
+      "enabled": false
+    },
+    {
+      "name": "x86-munin",
+      "hw_class": "x86",
+      "host": "munin.internal",
+      "user": "OPERATOR",
+      "identity": "/home/OPERATOR/.ssh/id_ed25519",
+      "ssh": "ssh-ed25519 PINNED-FROM-KNOWN-HOSTS",
+      "digest": "SHA256:WRITTEN-BY-FLEET-X86-ADD",
+      "slots": 4,
+      "enabled": true
+    }
+  ]
+}

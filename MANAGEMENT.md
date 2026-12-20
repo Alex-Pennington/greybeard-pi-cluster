@@ -41,7 +41,7 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 
 | Command | Effect |
 |---|---|
-| `./fleet status` | Aggregate counts for the 80-board delivery. `workload_verified` counts ready boards with current per-boot synthetic evidence. No network operations. |
+| `./fleet status` | Aggregate counts for the 80-board delivery. `workload_verified` counts ready boards with current per-boot synthetic evidence. No network operations. A separate `x86` key reports the [x86 worker class](#x86-worker-class). Every other field keeps its meaning and counts Pi boards only. |
 | `./fleet inventory` | Refresh the owner-only operator roster in `local/controller/workers.csv` with labels, leases, health and admission counts. |
 | `./fleet enqueue` | Queue a detached 1,024-task synthetic campaign and return its request ID. |
 | `./fleet enqueue --issue 5` | Queue the [KG7HF 110A fixed-file replay](REPLAY.md) through Ansible. Two successive qualification pairs precede one assignment per enrolled board. |
@@ -57,6 +57,13 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet pilot --workers 14` | Run the same 64 tasks across 14 ready workers. Valid counts are 1 through 64. |
 | `./fleet submit` | Submit 1,024 distinct BPSK/AWGN tasks to all ready workers. Return an aggregate result after verification. |
 | `./fleet recovery` | Run the same large campaign with a deliberate interruption of one test process, migration, identical replay and conflict injection. |
+| `./fleet x86 add NAME --host HOST --slots N --enabled\|--disabled --from-known-hosts\|--key KEY` | Write one private x86 host record with a pinned ed25519 key. It never accepts a new key on first use. |
+| `./fleet x86 set NAME [--slots N] [--enable\|--disable]` | Change a record's slot cap or enabled flag. The host and its pin stay as recorded. |
+| `./fleet x86 probe` | Refresh the stored facts of enabled x86 hosts over pinned SSH. Read-only on the host. |
+| `./fleet x86 status` | The same report as the `x86` key of `./fleet status`. No network operations. |
+| `./fleet x86 activate` | Approve the current x86 role fingerprint. It is separate from the Pi role. |
+| `./fleet x86 apply` | Install the approved x86 role on enabled hosts and store a per-boot receipt after a verified four-condition smoke test. |
+| `./fleet x86 pilot` | Run and verify the 1,024-task synthetic control on admitted x86 slots only. |
 
 The original [development queue](README.md#single-node-queue) has a separate configuration and lifecycle. Do not send a fleet action to the standalone development station. The physical pilot card is preserved.
 
@@ -97,6 +104,30 @@ A soak runs only from an operator-edited `local/controller/soaks.json`. No file,
 
 Primary requests always run first, in FIFO order. A soak pass starts only when no primary is unfinished, always as a new request ID. A completed ticket is never run again. A primary that arrives during a soak takes the next wave boundary. The paused soak keeps its ledger and attempt count, is marked `paused` in its request, and its workers' RAM cache is removed. The cache is also removed on every terminal path of a general request: a changed pin, the restart limit, an audit or play error, low controller disk and repeated invalid evidence. A wave left unchecked by a manager restart costs no attempt for a missing receipt; the wave plan records the controller run that dispatched it. The viewer shows the running primary, not the paused soak. Only general-runner workloads can soak. The issue 5 replay does not yield and the issue 6 matrix is a single primary pass.
 
+## x86 worker class
+
+x86 hosts are a second hardware class beside the 80 Pi 4 boards. They are not enrolled, have no image, invitation or check-in client and never appear in `enrolled/`. So `./fleet status` Pi counts, `./fleet submit`, `./fleet enqueue`, `./fleet pilot`, the [issue 5](REPLAY.md) and [issue 6](MATRIX.md) adapters, the [general runner](#general-runner), [soaks](#soaks) and power tolerance cannot select them. Power tolerance applies only to `gb-` board labels. Issues 5 and 6 stay on the Pi4 class.
+
+**Designation.** The operator designates each host with `./fleet x86 add`. It writes one owner-only record under `local/controller/x86/hosts/`. A record holds a label (`x86-NAME`), the host name the controller resolves, the operator's existing account and key, the pinned ed25519 host key and its fingerprint, a slot cap and an `enabled` flag. The key comes from `--key` or from the one ed25519 entry already in a trusted `known_hosts` file. The command refuses an absent, ambiguous or revoked entry and refuses to replace an existing pin. Every connection uses `-F /dev/null`, `StrictHostKeyChecking=yes`, `UpdateHostKeys=no` and a per-host pin file. Ansible gets the same options in `ansible_ssh_args`, and `play` forces `ANSIBLE_HOST_KEY_CHECKING=True` over the caller's environment. A role run that exceeds 600 s is killed with its process group and reports an error. `add` refuses a repeated host name or key before it writes. [`provision/x86-hosts.example`](provision/x86-hosts.example) shows the shape. A disabled record is never probed, never in the x86 inventory and never scheduled.
+
+**Admission.** `./fleet x86 probe` streams [`x86_probe.py`](provision/x86_probe.py) over the pinned route and stores the result under `local/controller/x86/snapshots/`, with append-only history. A host is `ready` when all of these hold:
+- arch `x86_64` and a probe under 1,000 s old;
+- an x86 role receipt for the current boot under the released x86 role fingerprint, and the installed code hash matching the controller;
+- clock synchronized;
+- the default-route link up with carrier at 100 Mb/s or faster;
+- available memory above 4 GiB plus 512 MiB per slot;
+- temperature below 75 °C when the host exposes a sensor;
+- running slots at or below the record's cap, and the cap at or below half the host's cores;
+- a working user service manager with the `cpu` and `memory` controllers delegated.
+
+Power, GPIO, LED and SD card are reported as `n/a`, never as passing. Swap is recorded and not admitted on, and no Pi power policy applies. Other states are `pending` (role or receipt missing for this boot), `held`, `stale`, `offline` and `disabled`.
+
+**Role.** [`x86_role.yml`](provision/x86_role.yml) installs the runner and its synthetic sources under `~/.local/lib/greybeard-x86/` as the operator, without privilege or a service. It then runs four conditions in one capped slot. The controller compares them exactly against its own replay before it writes a receipt. `x86.ROLE` lists the fingerprinted files. Approve a change with `./fleet x86 activate`. The Pi role, `manage.POLICY`, the synthetic build pin and the issue 5, issue 6 and general-runner request pins do not include any x86 file. [`test_x86.py`](provision/test_x86.py) records the files each pin reads on the current tree and fails if any is an x86-class file, if a Pi module names one, or if a module defines a pin the test does not cover.
+
+**Slots.** Each slot runs as the operator's account under `systemd-run --user --scope` with `CPUQuota=100%`, `MemoryMax=512M` and `MemorySwapMax=0`. It also has a 512 MiB address limit, a CPU time limit, single-core affinity and a host-side slot lock. The role installs the record's slot cap in a file on the host, and the runner takes the lower of that file and its argument and refuses to run when the file is missing, so no more slots run than the record allows. A host is admitted only with no slots running, and a changed cap needs `./fleet x86 apply` again. The controller never has more slices in flight per host than its cap. Every x86 task record carries `hw_class` and `arch`. The x86 synthetic control uses the same 1,024-task manifest with the x86 runner digest. It is verified by the same statistical bounds, an exact controller replay of eight tasks and a reboot check, and it keeps its evidence under `local/controller/x86/jobs/`. It uses its own lock, never the Pi workload lock.
+
+**Hosts.** Saga is the controller and runs the estate's services. Its record is written `--disabled` and stays disabled until those services are reviewed. Munin is written `--enabled --slots 4`, leaving half its cores for its own services.
+
 ## Controller installation and recovery
 
 The current controller already has these services. Keep the checkout at a stable path. Use Ubuntu 24.04 with Python 3.12, venv, OpenSSH, systemd user services, linger enabled for the operator, Perl, OpenSSL, iproute2, PyYAML and the [image tools](CLONING.md). Keep both the operator identity and `local/station` private. The existing station record provides the account and identity paths. Membership comes solely from the separate enrolled records.
@@ -135,7 +166,7 @@ Never run both controllers' manage services at once. Keep the old controller's c
 
 ## Evidence and engineering limits
 
-All raw evidence is under ignored `local/controller/`. `enrolled`, `seen`, `snapshots` and `managed` track identity, contact, health and Ansible receipts. `latest-health`, `latest-apply`, `latest-pilot-N` and `latest-campaign` point to private run directories. The private `history` directory retains append-only samples from authenticated SSH probes, including boot identity, firmware flags, temperature, memory, link state and counters. The controller preserves negative preflights immediately. `./fleet status` reports active and historical firmware events separately. The history is sampled at check-in verification and preflight, so gaps need separate investigation. The `requests` directory holds the persistent FIFO and the single reported result per completed request. The `jobs` directory keeps separate raw attempts. Preserve the original attempt folders, controller manifest, accepted records, context and separate summary. Rejected or interrupted attempts remain available. Do not commit any of them. Run the offline tests with `python3 -B -m unittest discover -s provision`.
+All raw evidence is under ignored `local/controller/`. `enrolled`, `seen`, `snapshots` and `managed` track identity, contact, health and Ansible receipts. `latest-health`, `latest-apply`, `latest-pilot-N` and `latest-campaign` point to private run directories. The private `history` directory retains append-only samples from authenticated SSH probes, including boot identity, firmware flags, temperature, memory, link state and counters. The controller preserves negative preflights immediately. `./fleet status` reports active and historical firmware events separately. The history is sampled at check-in verification and preflight, so gaps need separate investigation. The `requests` directory holds the persistent FIFO and the single reported result per completed request. The `jobs` directory keeps separate raw attempts. Preserve the original attempt folders, controller manifest, accepted records, context and separate summary. Rejected or interrupted attempts remain available. Do not commit any of them. Run the offline tests with `python3 -B -m unittest discover -s provision`. x86 evidence lives separately under `local/controller/x86/`.
 
 Ansible provides fleet configuration. [GNU Parallel](https://manpages.ubuntu.com/manpages/noble/man1/parallel.1.html) provides immediate batch placement over the available unprivileged SSH accounts. The delivered image lacks the memory cgroup controller. CPU affinity and per-process address limits cannot guarantee aggregate memory isolation. The planned [Slurm partition](reference/Plan.md) still needs a reviewed administrative image, protected authentication, cgroup v2 enforcement, partition accounting and recovery tests. Keep one provisional synthetic slot per healthy board until workload-specific capacity is measured. Never convert this synthetic trial into a modem rating.
 

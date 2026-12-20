@@ -8,6 +8,19 @@ The desktop stopped [issue 6](https://github.com/Alex-Pennington/greybeard-pi-cl
 
 The destination owner accepted the private copy. Offline checks confirmed 80 enrollments, the pinned build and all 380 original receipt links. Live check-ins, admission, indicator state and continued progress on the destination are separate checks under [issue 8](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/8). Follow the [handoff](MANAGEMENT.md#unattended-handoff) for current status. These are checkpoint counts, with no sustained capacity or modem conformance claim.
 
+## x86 worker class · 2026-12-20 UTC
+
+[Issue 12](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/12) adds a separate [x86 class](MANAGEMENT.md#x86-worker-class) for two estate hosts. It has its own records, admission, role fingerprint and synthetic control. The code and its offline tests are in the repository. Nothing is deployed, no x86 record exists on the production controller and no x86 host has passed admission or run a slot.
+
+| Host | Planned record | Cores, memory | Purpose |
+|---|---|---|---|
+| Saga | `enabled: false` | 6, 15 GB | Controller and estate services. Stays disabled until its services are reviewed |
+| Munin | `enabled: true`, 4 slots | 8, 31 GB | Worker, keeping half its cores for its own services |
+
+A read-only pinned probe of Munin from an isolated checkout, before deployment, reported x86_64, 8 CPUs, about 31 GiB memory with about 25 GiB available, a synchronized clock, a 1 Gb/s full-duplex default-route link, a 53 °C sensor reading, a degraded but working user manager with the `cpu` and `memory` controllers delegated, and no running slots. Every check that does not depend on the role passed. Boot receipt, role, code hash and smoke test are pending until the role is applied. Swap was in use and is recorded only. The probe installed nothing and ran no workload.
+
+The issue 5 and 6 adapters and the 80-board counts stay Pi-only. Done still requires `./fleet status` to report Munin admitted and a synthetic control run to use at least one Munin slot and verify. No x86 capacity or modem claim follows from this class.
+
 ## Verified 80-board fleet · 2026-12-20 UTC
 
 **All 80 registered Pi 4 Model B boards ran the issue 5 replay.** Each had an independent boot, physical card, board, machine and wired network identity. The controller verified both login paths, four admission controls per current boot, 80 red LEDs off and no active holds. The 320 visible ARM64 cores describe the hardware. The [tested replay](REPLAY.md) used one CPU per assignment with a 16-fork Ansible limit.

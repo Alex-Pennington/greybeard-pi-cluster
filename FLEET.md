@@ -14,6 +14,10 @@ The previous 30-board mixed-model scenario is historical. The original [gigabit 
 
 Use the [Ansible controller](MANAGEMENT.md) for the current rollout. Newly imaged workers announce their identity and address. The management service applies the released role on first enrollment and each new boot. The first delivery group uses an operator-lease bootstrap. Dynamic inventory and SSH pins remain private. One provisional synthetic slot per healthy Pi is the measured distributed test profile. The control path uses GNU Parallel for independent slices. Slurm and cgroup qualification remain planned.
 
+## x86 hosts
+
+Two estate x86 hosts are planned as a separate [x86 worker class](MANAGEMENT.md#x86-worker-class): Saga (6 cores, 15 GB) and Munin (8 cores, 31 GB). Saga remains the controller and its record stays disabled until its services are reviewed. Munin is planned for 4 slots. Each slot runs under the operator's user service manager with CPU and memory caps. x86 hosts never count toward the 80 Pi boards, the Pi `ready` count or the issue 5 and 6 rosters. They take only the synthetic control until a submitting project accepts x86 results. No x86 KG7HF binaries are built. Each host is measured before its cap is raised.
+
 ## Work placement
 
 Use the workstation for scheduling, authoritative manifests, acceptance and durable result storage. Keep the tested one-node service intact. Its private station file selects one endpoint. Do not install it 80 times as a distributed scheduler.
