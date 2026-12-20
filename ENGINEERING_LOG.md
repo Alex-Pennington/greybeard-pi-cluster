@@ -206,3 +206,7 @@ Both login paths and four current-boot controls passed on 80 worker cards. All 8
 The controller gained a reviewed issue adapter in `676fa2c` without a worker policy change. The FIFO ran both qualifications and distributed all 80 fleet pairs through the pinned Ansible inventory. At 12:54:33 UTC the first attempt completed with eight accepted pairs, 16 of 16 historical matches and full repeat agreement. Independent verification reopened all 82 receipts. Expected misses were retained. The only raw-text differences were timing values. No active voltage or thermal warning occurred, and all 80 remained eligible.
 
 Keep native execution on one CPU per pair. No RF, live channel, formal modem acceptance or multi-slot result follows from this fixed replay. The 274-task handoff in PR 1 remains a separate review request.
+
+## 2026-12-20 UTC · Revised PR 1 verifier
+
+The [third intake review](workloads/reviews/1-modem-110-short.md) reproduced both 91-row files and passed all 78 offline checks. All 80 ready boards cleared the revised idle memory threshold in the saved observations. The author still requests review only, pending the updated modem pin and real reference records. No Pi was changed and no PR 1 task was dispatched.

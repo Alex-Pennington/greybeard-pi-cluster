@@ -1,5 +1,16 @@
 # Intake review for modem-110-short · 2026-12-20 UTC
 
+## Third review · 13:00 UTC
+
+**Review only.** The [revised handoff at 1cacc57](https://github.com/Alex-Pennington/greybeard-pi-cluster/tree/1cacc5746b5d059eff5aaec45d5d065781924315/workloads/mars-suite/modem-110-short) resolves all five malformed-record cases from the second review. All eight submitted files matched their Git identities. The offline review used the existing pinned `a7594169` conformance tree. No project code ran on the Pis.
+
+- All 71 verifier tests and seven row tests passed. The regenerated 91 IDs and resolved rate, kind and BER table matched both submitted files byte for byte.
+- The verifier rejected the contradictory short and known-bad verdicts, the wrong rate, the impossible delivery count and the missing channel seed. The legacy test ran 183 checks on 182 distinct historical prechecks with one case reused for smoke. The short cases still use generated fixtures.
+- The revised idle threshold is 579 MiB based on the supplied x86_64 measurements. The existing controller snapshots for the 80 ready boards showed 727.73–739.30 MiB available, median 732.69 MiB. All cleared that threshold. The task guard remains 512 MiB. Measure the real ARM64 process-group peak before choosing sustained capacity.
+- The author is waiting for a new modem pin and corresponding reference records. NumPy and SciPy remain application prerequisites for cluster qualification. No packages were installed for this review. The [issue 5 replay](../../REPLAY.md) has different dependencies and measurement results. Its adapter cannot run this packet.
+
+After the source update, recheck the actual runner against the reference records. Use the existing managed queue and Ansible for authorized ARM64 qualification and dispatch.
+
 ## 71-worker follow-up · 12:06 UTC
 
 An idle probe of all 71 eligible Pis found 730.98–742.02 MiB available, median 736.23 MiB. None cleared the proposed 768 MiB minimum. Python was suitable everywhere. No worker had NumPy, SciPy, active swap use or a memory cgroup controller. The outstanding intake items are in the second review below. See [the direct submission response](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/2#issuecomment-7886426216).
