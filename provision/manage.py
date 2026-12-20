@@ -186,13 +186,13 @@ def play(what, names, folder, extra=()):
                ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")
     env["PATH"] = str(POOL / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(POOL / "venv/bin/ansible-playbook"), str(HERE / (what + ".yml")),
-           "--limit", "@" + str(selected), "--forks", str(min(16, len(names))),
+           "--limit", "@" + str(selected), "--forks", str(min(80 if what == "matrix" else 16, len(names))),
            "-e", "evidence_dir=" + str(folder), *extra]
     start = time.time()
     (folder / "start").write_text(str(start))
     with (folder / "log").open("wb") as log:
         child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
-                               timeout=(360 + 20 * len(names) +
+                               timeout=(1500 if what == "matrix" else 360 + 20 * len(names) +
                                         (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0)))
     (folder / "finish").write_text(str(time.time()))
     result = {}
@@ -403,7 +403,7 @@ def main():
                                            "watch", "reconcile", "submit", "recovery"))
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--job", help="Queued campaign ID")
-    parser.add_argument("--issue", type=int, choices=(5,), help="Reviewed workload for enqueue")
+    parser.add_argument("--issue", type=int, choices=(5, 6), help="Reviewed workload for enqueue")
     args = parser.parse_args()
     if args.issue is not None and args.action != "enqueue":
         parser.error("--issue applies to enqueue only")

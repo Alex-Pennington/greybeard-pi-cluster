@@ -1,0 +1,67 @@
+---
+- name: Dispatch the submitted issue 6 matrix through the pinned worker inventory
+  hosts: workers
+  gather_facts: false
+  become: false
+  strategy: free
+  vars:
+    runner: |
+      {{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}
+      {{ lookup('ansible.builtin.file', playbook_dir + '/matrix_worker.py') }}
+    worker_args:
+      - "{{ ticket }}"
+      - "{{ inventory_hostname }}"
+      - "{{ assignments[inventory_hostname].boot }}"
+      - "{{ artifact }}"
+      - "{{ assignments[inventory_hostname].base }}"
+  tasks:
+    - name: Check live power and identity or remove the completed request's RAM cache
+      ansible.builtin.command:
+        argv: "{{ ['/usr/bin/python3','-I','-B','-',action] + worker_args }}"
+        stdin: "{{ runner }}"
+      changed_when: false
+      register: slot
+      no_log: true
+
+    - name: Run one base case using the exact submitted code and settings
+      when: action == 'reserve'
+      block:
+        - name: Cache the reviewed transport once per board on executable tmpfs
+          ansible.builtin.copy:
+            src: "{{ bundle }}"
+            dest: "{{ slot.stdout }}/matrix.zip"
+            mode: '0600'
+          vars:
+            ansible_remote_tmp: "{{ slot.stdout }}"
+          throttle: 12
+          no_log: true
+
+        - name: Process the six combinations on one CPU
+          ansible.builtin.command:
+            argv: "{{ ['/usr/bin/python3','-I','-B','-','run'] + worker_args }}"
+            stdin: "{{ runner }}"
+          changed_when: false
+          register: job
+          failed_when: false
+          no_log: true
+
+        - name: Return original inputs, logs, records and resource evidence
+          ansible.builtin.fetch:
+            src: "{{ slot.stdout }}/receipt.zip"
+            dest: "{{ evidence_dir }}/{{ inventory_hostname }}.zip"
+            flat: true
+            validate_checksum: true
+          throttle: 12
+          no_log: true
+
+        - name: Remove only the fetched copy from RAM
+          ansible.builtin.file:
+            path: "{{ slot.stdout }}/receipt.zip"
+            state: absent
+          when: slot.stdout is match('^(/tmp|/dev/shm|/run/user/[0-9]+)/gb-matrix-[a-f0-9]{32}$')
+          no_log: true
+
+        - name: Require a completed matrix process
+          ansible.builtin.assert:
+            that: job.rc == 0
+          no_log: true

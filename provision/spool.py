@@ -9,6 +9,7 @@ import time
 
 from inventory import POOL, atomic
 import kg7hf
+import matrix_job
 
 HERE = Path(__file__).resolve().parent
 REQUEST = re.compile(r"\d{19}-[a-f0-9]{12}")
@@ -49,6 +50,10 @@ def save(job):
 def report(identifier):
     job = get(identifier)
     public = {field: job[field] for field in ("id", "status", "attempts", "created", "workload")}
+    if job["workload"] == matrix_job.WORKLOAD and job["attempts"]:
+        progress = POOL / "jobs" / (identifier + "-1") / "progress"
+        if progress.is_file():
+            public["progress"] = json.loads(progress.read_bytes())
     if job.get("failure"):
         public["failure"] = job["failure"]
     if job["status"] == "completed":
@@ -63,6 +68,8 @@ def enqueue(policy, issue=None):
         workload, pin = SYNTHETIC, build(policy)
     elif issue == 5:
         workload, pin = kg7hf.WORKLOAD, kg7hf.fingerprint(policy)
+    elif issue == 6:
+        workload, pin = matrix_job.WORKLOAD, matrix_job.fingerprint(policy)
     else:
         raise ValueError("No reviewed runner for issue")
     parent = POOL / "requests"
@@ -89,6 +96,8 @@ def publish(job, folder):
     summary = json.loads(source.read_bytes())
     if job["workload"] == kg7hf.WORKLOAD:
         kg7hf.validate(summary)
+    elif job["workload"] == matrix_job.WORKLOAD:
+        matrix_job.validate(summary)
     elif (job["workload"] != SYNTHETIC or summary["accepted"] != 1024
           or summary["streams"] != 2048 or summary["missing"] or summary["scheduled_workers"] < 2):
         raise ValueError("Insufficient acceptance evidence")
@@ -113,12 +122,14 @@ def consume(policy, state, audit, run):
         if (prior / "summary").is_file():
             publish(job, prior)
             return
+    matrix = job["workload"] == matrix_job.WORKLOAD
     replay = job["workload"] == kg7hf.WORKLOAD
     try:
-        pin = kg7hf.fingerprint(policy) if replay else build(policy)
+        pin = (matrix_job.fingerprint(policy) if matrix else
+               kg7hf.fingerprint(policy) if replay else build(policy))
     except (OSError, ValueError):
         pin = None
-    if not pin or job["build"] != pin or job["workload"] not in (SYNTHETIC, kg7hf.WORKLOAD):
+    if not pin or job["build"] != pin or job["workload"] not in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD):
         job.update(status="failed", failure="reviewed build changed")
         save(job)
         return
@@ -133,11 +144,16 @@ def consume(policy, state, audit, run):
         run = kg7hf.submit
     elif ready < 2:
         return
-    job.update(status="running", attempts=job["attempts"]+1, started=time.time())
-    save(job)
+    if matrix:
+        run = matrix_job.submit
+    if not matrix or job["status"] != "running":
+        job.update(status="running", attempts=job["attempts"]+1, started=time.time())
+        save(job)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
-        run(state, audit, folder_name=folder.name)
+        result = run(state, audit, folder_name=folder.name)
+        if matrix and result is None:
+            return  # Resume at the next wave with the same private ledger.
         publish(job, folder)
     except Exception as error:
         job.update(status="failed", failure=type(error).__name__, finished=time.time())
