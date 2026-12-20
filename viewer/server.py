@@ -255,8 +255,9 @@ def describe(item, detail=False):
         job["soak_info"] = None
         job["issue"] = listed_issue(item.get("issue"))  # a soak records the issue it was approved for
     if item.get("soak"):
+        # The primary of a pull-request workload has no issue; fall back to the issue or PR the soak was approved on.
         job["soak_info"] = {"pass": item.get("soak_pass"), "stop": item.get("stop"),
-                            "repeats": request_issue(item.get("primary")),
+                            "repeats": request_issue(item.get("primary")) or listed_issue(item.get("issue")),
                             "yielded": item.get("paused") is True}
     extra = dict(wave=None, assigned=0, received=0, rejected=0, outcome=None)
     waves = []
