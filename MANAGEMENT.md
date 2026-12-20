@@ -89,6 +89,8 @@ The project verifier runs on the controller through `/usr/local/libexec/greybear
 
 The [public feed](viewer/PUBLIC-FEED.md) has no kind for a general workload. The producer leaves general and soak requests out of `job` and `recent`, shows the most recent request of a supported kind instead (or null), and still counts every request in `queue`. Adding a kind needs a new contract version; `public_feed.public_kind` is the one place that maps a request to its kind, and the ledger already records the soak fields a later version can carry.
 
+Registering a workload in `REGISTRY` also adds its entry to `GENERAL_ISSUES` in `viewer/server.py`: the greybeard-pi-cluster issue or pull request it was submitted on. The viewer and public feed v3 and v4 show it as the general row's `issue` (and as `soak.repeats` for its soaks) unless the request records its own issue, and the page links it. The map is read only by the viewer, so it is not a pin input and changing it does not change the request fingerprint or any Pi pin. An unmapped workload shows no issue.
+
 ## Soaks
 
 A soak runs only from an operator-edited `local/controller/soaks.json`. No file, or an unreadable one, means no soak. Never invent an entry.

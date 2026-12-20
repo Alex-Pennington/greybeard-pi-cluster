@@ -82,10 +82,10 @@ In version 3 general and soak jobs are shown, not hidden, and the queue counts t
 | `job.total` | Progress file, else the registered job file's task count. |
 | `job.waveforms`, `records`, `outcome` | Null for a general job. |
 | `waves[]`, `last_wave` | The general runner's checked waves. A wave counts the units its check settled, so a wave lost to a controller restart is left out. `seconds` is null, because the runner records no wave duration. |
-| `job.issue` | The issue the soak was approved for. A general primary has none. |
+| `job.issue`, `recent[].issue` | A general request's recorded issue (a soak records the one it was approved for), else the reviewed `GENERAL_ISSUES` entry in `viewer/server.py` for its workload, else null. The map applies to past ledger rows as well, because it is read at export time. It is an integer 1 to 100000 or null, as in every version. |
 | `soak.pass` | The ledger's `soak_pass`. |
 | `soak.stop` | The ledger's `until-removed`, `{passes: N}` or `{until: EPOCH}`, as `{"rule": "until-removed"}`, `{"rule": "passes", "passes": N}` or `{"rule": "deadline", "deadline": T}`. An unreadable stop, or a deadline more than 366 days past `utc`, refuses the export. |
-| `soak.repeats` | The public issue of the soak's primary request, or null when that request has none. |
+| `soak.repeats` | The public issue of the soak's primary request, resolved the same way as `job.issue`, or null when that request has none and its workload is unmapped. |
 | `soak.yielded` | The ledger's `paused` marker, true only while the pass is running or queued. |
 
 A yielded soak shown as the job makes `dispatch` `paused`. A yielded soak behind a running primary is a second running ticket, and the producer allows it only as far as the viewer counts yielded soaks. There is no `soak` dispatch value.
