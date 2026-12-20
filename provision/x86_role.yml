@@ -4,7 +4,9 @@
 # service. The account's home is root-owned (MANAGEMENT.md, dedicated slot account), so the role
 # writes only to the staging directory root created for it. The staged files are untrusted
 # storage: every slot re-verifies them against the controller's code hash before it runs, inside
-# a transient user unit under x86.CONFINEMENT and the launcher's Landlock ruleset.
+# a transient user unit under x86.CONFINEMENT and the launcher's Landlock ruleset. The role runs
+# no slot: the four-condition smoke runs afterwards from the controller, behind the same gate as
+# every slot (x86.apply, x86.smoke).
 - name: Stage the reviewed synthetic runner on designated x86 hosts
   hosts: x86
   gather_facts: false
@@ -32,39 +34,3 @@
         content: "{{ x86_slots }}\n"
         dest: .local/lib/greybeard-x86/slots
         mode: '0600'
-
-    - name: Read the boot identity for a per-run unit name
-      ansible.builtin.command:
-        argv: [/usr/bin/cat, /proc/sys/kernel/random/boot_id]
-      changed_when: false
-      register: boot_id
-
-    - name: Read the account's uid for its runtime directory
-      ansible.builtin.command:
-        argv: [/usr/bin/id, -u]
-      changed_when: false
-      register: slot_uid
-
-    - name: Exercise all four synthetic conditions in one confined slot
-      # x86_unit, x86_confinement, x86_launcher and x86_code come from x86.play(): the same unit,
-      # properties, launcher and code hash every slot runs under (x86.slot_argv).
-      ansible.builtin.command:
-        argv: >-
-          {{ ["/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "XDG_RUNTIME_DIR=/run/user/" ~ slot_uid.stdout]
-             + x86_unit
-             + ["--unit=greybeard-x86-slot-smoke-" ~ smoke_digest[:12] ~ "-" ~ boot_id.stdout[:8] ~ "-" ~ ('%08x' % (4294967295 | random))]
-             + (x86_confinement | map('regex_replace', '^', '-p') | list)
-             + ["--", "/usr/bin/python3", "-I", "-B", "-c", x86_launcher, "slot", x86_code,
-                smoke_digest, "0", "4", x86_slots | string] }}
-      changed_when: false
-      register: smoke
-      no_log: true
-
-    - name: Preserve the four task receipts for controller validation
-      ansible.builtin.copy:
-        content: "{{ smoke.stdout }}\n"
-        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.smoke"
-        mode: '0600'
-      delegate_to: localhost
-      no_log: true
-      changed_when: false

@@ -17,11 +17,15 @@ controller's hash before it runs.
 
 What an unconfined process of the account could leave behind to strip a slot's confinement
 before the launcher runs is reported under `hooks`: drop-ins that apply to a slot-named unit,
-runtime and control unit directories, transient units that are not slots, entries in the
+runtime and control unit directories, generator output beyond the xdg autostart generator's own
+units, anything in the transient directory but the plain unit file of a running slot service
+(a `.d` directory, a timer, path or socket is a hook, whatever its name), entries in the
 root-owned ~/.config/systemd/user that are not masks, the user manager's environment, the
-account's crontab, active units of the user manager besides dbus, and processes of the account
-outside its user manager and this probe's own session. Admission requires x86.expected_hooks().
-The check unit carries the slot prefix, so a slot-prefix drop-in reaches it too.
+account's crontab, active units of the user manager besides dbus and running slot services,
+any slot-prefixed unit that is not a service, and processes of the account outside its user
+manager and this probe's own session. No listing exempts the slot prefix. Admission requires
+x86.expected_hooks(). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
+it too. These are tripwires for an earlier escape or a tampered host, not a boundary.
 """
 import fcntl
 import hashlib
@@ -46,6 +50,11 @@ CHECK_SCRATCH = HOME / "scratch/check"
 RUNTIME = Path("/run/user/%d" % os.getuid())
 CHECK_LOCK = RUNTIME / "greybeard-x86-check.lock"
 SLOT_PREFIX = "greybeard-x86-slot-"
+SLOT_SERVICE = re.compile(r"greybeard-x86-slot-[a-z0-9-]+\.service")
+# What systemd-xdg-autostart-generator writes to generator.late, the only generator output the
+# account's manager has on Munin (measured). Anything else there is a hook.
+AUTOSTART = re.compile(r"app-[^/]+@autostart\.service")
+AUTOSTART_WANTS = "xdg-desktop-autostart.target.wants"
 # Active user manager units allowed besides slots. Equal to x86.USER_UNITS (a test keeps it so).
 ALLOWED_UNITS = ("dbus.service", "dbus.socket")
 # Unit directories the manager reads that the account itself can write, beside user and
@@ -109,11 +118,16 @@ def temperature():
     return str(max(values)) if values else ""
 
 
+STARTED = set()              # Units this probe started, all stopped before hooks() lists anything.
+
+
 def unit_run(launcher, properties, unit, mode):
-    """The JSON line one confined launcher run prints, or {} when refused or unreadable."""
+    """The JSON line one confined launcher run prints, or {} when refused or unreadable. The
+    check mode is told its own unit name, which its self-check compares with its cgroup."""
+    STARTED.add(unit + ".service")
     argv = ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir",
             "--unit=" + unit, *("-p" + p for p in properties),
-            "--", "/usr/bin/python3", "-I", "-B", "-c", launcher, mode]
+            "--", "/usr/bin/python3", "-I", "-B", "-c", launcher, mode, *([unit] if mode == "check" else [])]
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
                               env=ENV, cwd=HOME)
@@ -156,6 +170,7 @@ def dropins():
     """Drop-ins a slot-named unit loads (DropInPaths of a loaded helper unit with the slot
     prefix: a not-found unit reports none), and slot-applicable entries in generator output."""
     unit = SLOT_PREFIX + "check-" + secrets.token_hex(6) + "-dropins"
+    STARTED.add(unit + ".service")
     found = []
     try:
         started = subprocess.run(["/usr/bin/systemd-run", "--user", "--quiet", "--collect", "--unit=" + unit,
@@ -169,10 +184,53 @@ def dropins():
     else:
         found.append("<no helper unit>")
     for name in GENERATED:
-        for entry in listing(RUNTIME / "systemd" / name):
-            if entry == "service.d" or entry.startswith("greybeard"):
-                found.append(name + "/" + entry)
+        found += [name + "/" + entry for entry in generated(RUNTIME / "systemd" / name)]
     return sorted(found)
+
+
+def generated(directory):
+    """Generator output other than the xdg autostart generator's plain app-*@autostart.service
+    files and its target's wants links to them: a drop-in directory, a timer, any other unit."""
+    found = []
+    for entry in listing(directory):
+        path = directory / entry
+        if AUTOSTART.fullmatch(entry) and path.is_file() and not path.is_symlink():
+            continue
+        if entry == AUTOSTART_WANTS and path.is_dir() and not path.is_symlink():
+            found += [entry + "/" + link for link in listing(path)
+                      if not (AUTOSTART.fullmatch(link) and os.path.islink(path / link)
+                              and os.readlink(path / link) == "../" + link)]
+            continue
+        found.append(entry)
+    return found
+
+
+def running_slots():
+    """Slot service units the manager reports running now."""
+    text = query("/usr/bin/systemctl", "--user", "list-units", "--type=service", "--state=running",
+                 "--plain", "--no-legend", SLOT_PREFIX + "*")
+    return {line.split()[0] for line in text.splitlines() if line.strip()}
+
+
+def transient(running):
+    """Everything in the transient unit directory except the plain unit file of a running slot
+    service (or of a unit this probe started and has stopped). No exemption by name alone."""
+    directory = RUNTIME / "systemd/transient"
+    found = []
+    for entry in listing(directory):
+        path = directory / entry
+        plain = path.is_file() and not path.is_symlink()
+        if plain and SLOT_SERVICE.fullmatch(entry) and (entry in running or entry in STARTED):
+            continue
+        found.append(entry)
+    return found
+
+
+def all_units():
+    """(name, active state) of every loaded service, socket, path and timer unit."""
+    text = query("/usr/bin/systemctl", "--user", "list-units", "--all",
+                 "--type=service,socket,path,timer", "--plain", "--no-legend")
+    return [(fields[0], fields[2]) for fields in (line.split() for line in text.splitlines()) if len(fields) > 2]
 
 
 def listing(directory):
@@ -233,21 +291,24 @@ def processes():
 
 
 def hooks():
-    """What an unconfined process of the account could have left to strip a slot's confinement."""
+    """What an unconfined process of the account could have left to strip a slot's confinement.
+    The transient directory and the unit list are read before the drop-in helper unit starts."""
     config = HOME / ".config/systemd/user"
-    units = query("/usr/bin/systemctl", "--user", "list-units", "--state=active",
-                  "--type=service,socket,path,timer", "--plain", "--no-legend")
+    running = running_slots()
+    found_transient = transient(running)
+    units = sorted({name for name, active in all_units()
+                    if (active == "active" and name not in ALLOWED_UNITS and name not in running)
+                    or (name.startswith(SLOT_PREFIX) and not SLOT_SERVICE.fullmatch(name))})
     return dict(
         dropins=dropins(),
         runtime=listing(RUNTIME / "systemd/user"),
         control=listing(RUNTIME / "systemd/user.control"),
-        transient=[name for name in listing(RUNTIME / "systemd/transient") if not name.startswith(SLOT_PREFIX)],
+        transient=found_transient,
         user_config=[name for name in listing(config)
                      if not (os.path.islink(config / name) and os.readlink(config / name) == "/dev/null")],
         environment=environment(),
         cron=cron(),
-        units=sorted({name for name in (line.split()[0] for line in units.splitlines() if line.strip())
-                      if name not in ALLOWED_UNITS and not name.startswith(SLOT_PREFIX)}),
+        units=units,
         processes=processes(),
     )
 

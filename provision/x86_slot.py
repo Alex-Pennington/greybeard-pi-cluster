@@ -3,10 +3,14 @@
 The controller passes this source as `python3 -I -B -c SOURCE MODE ...` inside a transient
 user unit started under x86.CONFINEMENT, so a slot never runs a launcher the host could change.
 
-slot CODE MID START COUNT SLOTS
-    First verify, inside this process, that the unit's confinement is in force (selfcheck()), and
-    refuse with exit status REFUSED on any mismatch: a drop-in, a manager environment variable or
-    a preloaded library could otherwise have stripped it before this code ran. Then read the
+slot UNIT GATE CODE MID START COUNT SLOTS
+    First wait on the gate: read one line from stdin and refuse unless its SHA-256 is GATE. The
+    controller's gate (x86_gate.py) sends that token only after the user manager has shown that
+    UNIT is exactly the unit the controller asked for, so nothing below runs in a unit that a
+    drop-in or a substituted ExecStart changed. Then verify, inside this process, that the
+    unit's confinement is in force (selfcheck()), and refuse with exit status REFUSED on any
+    mismatch: a tripwire for what the gate cannot see, such as a preloaded library or a filter
+    stripped by a drop-in removed again before the gate looked. Then read the
     staged runner (written by the role into the slot account's staging directory) and refuse
     unless its SHA-256 equals CODE, the hash the controller computes from its own approved copies.
     Claim a slot lock and rebuild that slot's scratch directory from the verified bytes. A child
@@ -14,7 +18,7 @@ slot CODE MID START COUNT SLOTS
     runs x86_worker.run(); this process keeps the lock until the child exits, so the worker can
     neither release nor reach it. The staged files are never read again after the hash check.
 
-check
+check UNIT
     Apply the same self-check and Landlock ruleset to a probe scratch directory and print what the
     confined process observes. Each entry is an observed effect, never a requested setting.
 
@@ -38,6 +42,7 @@ import ctypes
 import errno
 import fcntl
 import hashlib
+import hmac
 import json
 import os
 import pwd
@@ -68,7 +73,8 @@ SHARED_TMP = ("/tmp", "/var/tmp", "/dev/shm")
 # The unit's cgroup limits, as x86.expected_confinement() states them (a test keeps them equal).
 LIMITS = {"cpu.max": "100000 100000", "memory.max": "536870912", "memory.swap.max": "0",
           "pids.max": "32"}
-UNIT_NAME = re.compile(r"greybeard-x86-slot-[a-z0-9-]+\.service")
+UNIT_NAME = re.compile(r"greybeard-x86-slot-[a-z0-9-]+")   # As passed in argv, without .service.
+DIGEST = re.compile(r"[0-9a-f]{64}")
 # The only mappings a confined Python may hold: files beneath /usr and the kernel's own areas.
 MAP_PREFIX = "/usr/"
 MAP_SPECIAL = ("[heap]", "[stack]", "[vdso]", "[vvar]", "[vvar_vclock]", "[vsyscall]")
@@ -96,6 +102,12 @@ SCOPE_ABSTRACT_UNIX_SOCKET, SCOPE_SIGNAL = 1, 2
 SYS_PRCTL, PR_SET_NO_NEW_PRIVS = 157, 38
 SYS_SOCKET, SYS_SOCKETPAIR, SYS_KEYCTL, SYS_IO_URING_SETUP = 41, 53, 250, 425
 SYS_SHMGET, SYS_SEMGET, SYS_MSGGET, SYS_MQ_OPEN, SYS_PERSONALITY = 29, 64, 68, 240, 135
+SYS_UNSHARE, SYS_PTRACE, SYS_MOUNT, SYS_BPF, SYS_USERFAULTFD = 272, 101, 165, 321, 323
+SYS_ADD_KEY, SYS_REQUEST_KEY, X32_GETPID = 248, 249, 0x40000000 | 39
+CLONE_NEWNS, CLONE_NEWUSER, CLONE_NEWNET, CLONE_PTRACE = 0x20000, 0x10000000, 0x40000000, 0x2000
+PTRACE_ATTACH, NO_PID = 16, 0x3fffffff
+UFFD_USER_MODE_ONLY, UFFD_INVALID = 1, 2
+PROT_RW, PROT_RWX, MAP_PRIVATE_ANON = 3, 7, 0x22
 AF_UNIX, AF_INET, AF_INET6, AF_NETLINK = 1, 2, 10, 16
 SOCK_STREAM, SOCK_DGRAM, SOCK_RAW = 1, 2, 3
 IPC_KEY = 0x67627836         # Looked up, never created: an allowed call returns ENOENT.
@@ -103,6 +115,11 @@ PER_LINUX32 = 0x0008
 
 LIBC = ctypes.CDLL(None, use_errno=True)
 LIBC.syscall.restype = ctypes.c_long
+LIBC.mmap.restype = ctypes.c_void_p
+LIBC.mmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long)
+LIBC.mprotect.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
+LIBC.munmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+MAP_FAILED = ctypes.c_void_p(-1).value
 
 
 def syscall(number, *args):
@@ -223,10 +240,92 @@ def own_cgroup():
         return "/sys/fs/cgroup" + fp.read().strip().split(":", 2)[2]
 
 
-def selfcheck():
+def open_watch(cgroup):
+    """Descriptors on the unit's limit files and cgroup.procs, opened before Landlock so they can
+    be re-read after it (Landlock checks at open). Re-read with watch_faults()."""
+    return {name: os.open(os.path.join(cgroup, name), os.O_RDONLY | os.O_CLOEXEC)
+            for name in (*LIMITS, "cgroup.procs")}
+
+
+def watch_faults(fds, pids):
+    """Limits differing from LIMITS (raised by `systemctl --user set-property` since the gate),
+    or cgroup.procs listing anything but pids."""
+    faults = [name for name, want in LIMITS.items() if os.pread(fds[name], 64, 0).decode().strip() != want]
+    if sorted(os.pread(fds["cgroup.procs"], 4096, 0).split()) != sorted(str(pid).encode() for pid in pids):
+        faults.append("cgroup.procs")
+    return faults
+
+
+def close_watch(fds):
+    for fd in fds.values():
+        os.close(fd)
+
+
+def in_child(test):
+    """Run test() in a forked child and return its exit status, or -signal when it was killed.
+    For calls that would change this process if the filter let them through."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os._exit(test())
+        finally:
+            os._exit(99)
+    _, wait = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(wait)
+
+
+def wx_refused():
+    """A W+X anonymous mapping and an RW-to-RWX mprotect both fail (MemoryDenyWriteExecute)."""
+    ok = True
+    ctypes.set_errno(0)
+    address = LIBC.mmap(None, 4096, PROT_RWX, MAP_PRIVATE_ANON, -1, 0)
+    if address not in (None, MAP_FAILED):
+        LIBC.munmap(address, 4096)
+        ok = False
+    address = LIBC.mmap(None, 4096, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
+    if address in (None, MAP_FAILED):
+        return False
+    if LIBC.mprotect(address, 4096, PROT_RWX) == 0:
+        ok = False
+    LIBC.munmap(address, 4096)
+    return ok
+
+
+def suid_refused():
+    """A setuid chmod of an unnamed scratch file in the runtime directory fails (RestrictSUIDSGID)."""
+    try:
+        fd = os.open(RUNTIME, os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return False
+    try:
+        os.fchmod(fd, 0o4700)
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def x32_refused():
+    """getpid through the x32 ABI, in a child: SystemCallArchitectures=native kills it (SIGSYS)
+    or the filter returns EPERM. Anything else, and a getpid that works, is a fault."""
+    status = in_child(lambda: 1 if denied_errno(X32_GETPID) == errno.EPERM else 0)
+    return status in (1, -31)
+
+
+def selfcheck(unit):
     """Every way this unit's confinement can be seen to differ from x86.CONFINEMENT. Empty when
     all hold. Run before the launcher sets no_new_privs itself, and before Landlock, so each
-    entry reflects the unit, not the launcher."""
+    entry reflects the unit, not the launcher. A tripwire behind the controller's gate, never a
+    boundary: it samples, and a filter changed to deny exactly these calls would pass it.
+
+    Every denied call is shaped so the kernel itself would fail it differently (EINVAL, EFAULT,
+    ESRCH or ENOENT) if the filter let it through, so EPERM can only come from the filter, and no
+    call changes this process when it is allowed."""
     faults = []
     info = status()
     for key, want in (("Seccomp", "2"), ("NoNewPrivs", "1"), ("Threads", "1")):
@@ -240,12 +339,13 @@ def selfcheck():
         faults.append("maps")
     try:
         cgroup = own_cgroup()
-        if not UNIT_NAME.fullmatch(os.path.basename(cgroup)):
+        if not UNIT_NAME.fullmatch(unit) or os.path.basename(cgroup) != unit + ".service":
             faults.append("unit")
-        for name, want in LIMITS.items():
-            with open(os.path.join(cgroup, name)) as fp:
-                if fp.read().strip() != want:
-                    faults.append(name)
+        fds = open_watch(cgroup)
+        try:
+            faults += watch_faults(fds, [os.getpid()])
+        finally:
+            close_watch(fds)
     except (OSError, IndexError):
         faults.append("cgroup")
     for family, kind in ((AF_UNIX, SOCK_STREAM), (AF_INET, SOCK_STREAM), (AF_INET, SOCK_DGRAM),
@@ -260,6 +360,7 @@ def selfcheck():
         os.close(pair[1])
     if result >= 0 or err != errno.EPERM:
         faults.append("socketpair")
+    bad = ctypes.c_void_p(1)          # An unmapped address: the kernel would answer EFAULT.
     for name, number, args in (
             ("io_uring", SYS_IO_URING_SETUP, (ctypes.c_uint32(0), ctypes.create_string_buffer(120))),
             ("keyctl", SYS_KEYCTL, (ctypes.c_int(0), ctypes.c_int(-3), ctypes.c_int(0))),
@@ -267,8 +368,21 @@ def selfcheck():
             ("msgget", SYS_MSGGET, (ctypes.c_int(IPC_KEY), ctypes.c_int(0))),
             ("semget", SYS_SEMGET, (ctypes.c_int(IPC_KEY), ctypes.c_int(0), ctypes.c_int(0))),
             ("mq_open", SYS_MQ_OPEN, (ctypes.c_char_p(b"greybeard-x86-check"), ctypes.c_int(os.O_RDONLY),
-                                      ctypes.c_int(0), ctypes.c_void_p(None)))):
-        if denied_errno(number, *args, close=name in ("io_uring", "mq_open")) != errno.EPERM:
+                                      ctypes.c_int(0), ctypes.c_void_p(None))),
+            # RestrictNamespaces: CLONE_PTRACE is not an unshare flag, so the kernel says EINVAL.
+            ("unshare:user", SYS_UNSHARE, (ctypes.c_ulong(CLONE_NEWUSER | CLONE_PTRACE),)),
+            ("unshare:mount", SYS_UNSHARE, (ctypes.c_ulong(CLONE_NEWNS | CLONE_PTRACE),)),
+            ("unshare:net", SYS_UNSHARE, (ctypes.c_ulong(CLONE_NEWNET | CLONE_PTRACE),)),
+            ("ptrace", SYS_PTRACE, (ctypes.c_long(PTRACE_ATTACH), ctypes.c_long(NO_PID),
+                                    ctypes.c_long(0), ctypes.c_long(0))),
+            ("mount", SYS_MOUNT, (ctypes.c_void_p(None), bad, ctypes.c_void_p(None), ctypes.c_ulong(0),
+                                  ctypes.c_void_p(None))),
+            ("bpf", SYS_BPF, (ctypes.c_int(0), bad, ctypes.c_uint(8))),
+            ("userfaultfd", SYS_USERFAULTFD, (ctypes.c_int(UFFD_USER_MODE_ONLY | UFFD_INVALID),)),
+            ("add_key", SYS_ADD_KEY, (bad, ctypes.c_void_p(None), ctypes.c_void_p(None), ctypes.c_size_t(0),
+                                      ctypes.c_int(-2))),
+            ("request_key", SYS_REQUEST_KEY, (bad, ctypes.c_void_p(None), ctypes.c_void_p(None), ctypes.c_int(0)))):
+        if denied_errno(number, *args, close=name in ("io_uring", "mq_open", "userfaultfd")) != errno.EPERM:
             faults.append(name)
     current, _ = syscall(SYS_PERSONALITY, ctypes.c_ulong(0xFFFFFFFF))
     result, err = syscall(SYS_PERSONALITY, ctypes.c_ulong(PER_LINUX32))
@@ -276,6 +390,12 @@ def selfcheck():
         syscall(SYS_PERSONALITY, ctypes.c_ulong(current))
     if current == PER_LINUX32 or result >= 0 or err != errno.EPERM:
         faults.append("personality")
+    if not x32_refused():
+        faults.append("x32")
+    if not wx_refused():
+        faults.append("wx")
+    if not suid_refused():
+        faults.append("suid")
     return faults
 
 
@@ -366,10 +486,24 @@ def claim(slots):
     fail("all x86 slots on this host are busy")
 
 
-def refuse_unless_confined():
-    faults = selfcheck()
+def refuse_unless_confined(unit):
+    faults = selfcheck(unit)
     if faults:
         fail("confinement differs: " + ", ".join(faults), REFUSED)
+
+
+def gate(digest):
+    """Wait for the controller's gate token on stdin; refuse unless it hashes to digest. Then
+    stdin becomes /dev/null, so nothing later reads the controller's pipe. A missing or wrong
+    token is an ordinary refusal: the controller withheld it because the gate failed, and has
+    already recorded the fault."""
+    token = sys.stdin.buffer.readline(256).strip()
+    null = os.open("/dev/null", os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    if not DIGEST.fullmatch(digest) or not token or not hmac.compare_digest(
+            hashlib.sha256(token).hexdigest(), digest):
+        fail("gate not released")
 
 
 def supervise(child, handle):
@@ -399,11 +533,16 @@ def supervise(child, handle):
 
 
 def run_worker(scratch, mid, start, count, index):
-    """In the child: Landlock, then the worker from the read-only verified copy."""
+    """In the child: Landlock, then the worker from the read-only verified copy. The unit's limits
+    and cgroup.procs are re-read last, immediately before the import, through descriptors opened
+    before Landlock: a limit raised since the gate, or a process joined to the slot's cgroup,
+    refuses the slot."""
     code, work = os.path.join(scratch, "code"), os.path.join(scratch, "work")
     os.chdir(work)
+    watch = open_watch(own_cgroup())
     landlock(work, code)
-    faults = landlocked()
+    faults = landlocked() + watch_faults(watch, [os.getppid(), os.getpid()])
+    close_watch(watch)
     if faults:
         fail("confinement differs: " + ", ".join(faults), REFUSED)
     for name in CODE:    # Load each runner module from the verified copy, never a cached one.
@@ -415,15 +554,16 @@ def run_worker(scratch, mid, start, count, index):
 
 
 def slot(argv):
-    if len(argv) != 5 or not all(a.isdigit() for a in argv[2:]):
-        fail("expected CODE MID START COUNT SLOTS")
-    expected, mid, start, count, slots = argv[0], argv[1], int(argv[2]), int(argv[3]), int(argv[4])
+    """argv is UNIT CODE MID START COUNT SLOTS; the gate has already been released."""
+    if len(argv) != 6 or not UNIT_NAME.fullmatch(argv[0]) or not all(a.isdigit() for a in argv[3:]):
+        fail("expected UNIT GATE CODE MID START COUNT SLOTS")
+    unit, expected, mid, start, count, slots = argv[0], argv[1], argv[2], int(argv[3]), int(argv[4]), int(argv[5])
     if not 1 <= slots <= MAX_SLOTS:
         fail("invalid slot cap")
     version = abi()      # Before any work, so an unconfinable host never holds a slot lock.
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
-    refuse_unless_confined()
+    refuse_unless_confined(unit)
     code = verified(expected)
     index, handle = claim(slots)
     scratch = fresh(str(index), handle)
@@ -432,8 +572,13 @@ def slot(argv):
         with open(path, "xb") as fp:
             fp.write(blob)
         os.chmod(path, 0o400)
+    watch = open_watch(own_cgroup())
     status_code = supervise(lambda: run_worker(scratch, mid, start, count, index), handle)
     handle.close()
+    faults = watch_faults(watch, [os.getpid()])   # After the run: a limit raised during it.
+    close_watch(watch)
+    if faults:
+        fail("confinement differs after the run: " + ", ".join(faults), REFUSED)
     if status_code:
         raise SystemExit(status_code if status_code > 0 else 128 - status_code)
 
@@ -462,11 +607,10 @@ def tcp():
     print(json.dumps(dict(landlock_tcp=result)))
 
 
-def check():
+def check(unit):
     """Observed effects inside a confined unit. Never a requested setting."""
     import mmap
     import secrets
-    import signal
     import socket
 
     def denied(fn):
@@ -503,7 +647,7 @@ def check():
         return lambda: open(path, "rb").close()
 
     # The unit's own state, read before Landlock narrows what may be read.
-    faults = selfcheck()
+    faults = selfcheck(unit)
     info = status()
     cgroup = own_cgroup()
 
@@ -525,15 +669,6 @@ def check():
     os.chdir(work)
     version = landlock(work, code)
     faults += landlocked()
-
-    def x32():
-        """getpid through the x32 ABI, in a child: the filter kills a non-native call (SIGSYS)."""
-        pid = os.fork()
-        if pid == 0:
-            os._exit(1 if errno_of(0x40000000 | 39) == errno.EPERM else 0)
-        _, wait = os.waitpid(pid, 0)
-        return (os.WIFSIGNALED(wait) and os.WTERMSIG(wait) == signal.SIGSYS
-                or os.WIFEXITED(wait) and os.WEXITSTATUS(wait) == 1)
     print(json.dumps(dict(
         landlock=version >= MIN_ABI,
         selfcheck=faults,
@@ -556,7 +691,7 @@ def check():
             (SYS_MQ_OPEN, (ctypes.c_char_p(b"greybeard-x86-check"), ctypes.c_int(os.O_RDONLY),
                            ctypes.c_int(0), ctypes.c_void_p(None))))),
         personality="personality" not in faults,
-        x32=x32(),
+        x32=x32_refused(),
         keyring=errno_of(SYS_KEYCTL, ctypes.c_int(0), ctypes.c_int(-3), ctypes.c_int(0)) == errno.EPERM,
         namespaces=denied(lambda: os.unshare(os.CLONE_NEWUSER)) and denied(lambda: os.unshare(os.CLONE_NEWNET)),
         no_new_privs=info.get("NoNewPrivs", "").strip() == "1",
@@ -567,12 +702,15 @@ def check():
 
 
 if __name__ == "__main__":
-    os.umask(0o077)
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
     if mode == "slot":
+        gate(args[1] if len(args) > 1 else "")   # Before anything else.
+        args = args[:1] + args[2:]
+    os.umask(0o077)
+    if mode == "slot":
         slot(args)
-    elif mode == "check" and not args:
-        check()
+    elif mode == "check" and len(args) == 1 and UNIT_NAME.fullmatch(args[0]):
+        check(args[0])
     elif mode == "tcp" and not args:
         tcp()
     else:
