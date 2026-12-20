@@ -126,3 +126,7 @@ A single drained Pi rebooted and checked in 46.9 seconds after the retry started
 ## 2026-12-20 UTC · First 16 administered workers
 
 All 16 fresh registrations passed direct operator root SSH, ordinary Ansible ping, PWR readback and the four per-boot admission controls. The drained test Pi completed authenticated APT refresh, a temporary package installation, a no-change upgrade and removal. The [readiness report](READINESS.md) records the successful 64-task pilot and both 1,024-task campaigns. The controlled interruption migrated a slice, preserved its first result and rejected a conflicting replay. The initial group is available for synthetic work. One separate restart during installation remains unexplained.
+
+## 2026-12-20 UTC · First application handoff reviewed
+
+The [review of workload 1](workloads/reviews/1-modem-110-short.md) found terminal formatting in every row ID, false acceptances in the record checker and mismatched memory limits. Reviewed the pinned table keys and tested only small offline checker fixtures. The application remains off the live queue.
