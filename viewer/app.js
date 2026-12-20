@@ -1,0 +1,266 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const show = (id, value) => { byId(id).textContent = value; };
+const number = n => Number.isFinite(n) ? n.toLocaleString("en-US") : "—";
+const temp = c => Number.isFinite(c) ? c.toFixed(1) + " °C" : "—";
+function memory(mib) {
+  if (!Number.isFinite(mib)) return "—";
+  if (mib > 0 && mib < 0.01) return "<0.01 MiB";
+  return number(mib < 1 ? Math.round(mib * 100) / 100 : Math.round(mib)) + " MiB";
+}
+const statuses = ["running", "queued", "completed", "failed"];
+const label = key => key.charAt(0).toUpperCase() + key.slice(1);
+const state = job => statuses.includes(job.status) ? job.status : "unknown";
+const units = job => ({bases: "base cases", cases: "cases", tasks: "tasks"})[job.unit] || "";
+const shortDate = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "UTC", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"
+});
+
+let snapshot, receivedAt, pollTimer, online = false;
+let metric = "accepted", selectedWave = null;
+const narrow = matchMedia("(max-width: 575px)");
+
+function element(tag, text, css) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (css) node.className = css;
+  return node;
+}
+
+function duration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  return [seconds / 3600, seconds / 60 % 60, seconds % 60]
+    .map(n => String(Math.floor(n)).padStart(2, "0")).join(":");
+}
+
+function elapsed(job, now) {
+  const end = job.status === "running" ? now : job.finished;
+  return Number.isFinite(job.started) && Number.isFinite(end) ? duration(end - job.started) : "—";
+}
+
+function updateClock() {
+  if (!snapshot?.job) return;
+  const delta = online && !snapshot.stale ? (performance.now() - receivedAt) / 1000 : 0;
+  show("elapsed", elapsed(snapshot.job, snapshot.generated_at + delta));
+}
+
+function count(value, suffix, css) {
+  const item = element("span", null, css);
+  item.append(element("strong", number(value)), " " + suffix);
+  return item;
+}
+
+function renderWork(job) {
+  byId("job-state").hidden = byId("progress-info").hidden = !job;
+  byId("work-empty").hidden = Boolean(job);
+  show("issue", Number.isInteger(job?.issue) ? "Issue #" + job.issue : "");
+  show("title", job ? job.title : "No active job");
+  if (!job) {
+    show("elapsed", "—");
+    show("work-empty", "The controller has no work to display.");
+    return;
+  }
+
+  const status = state(job);
+  byId("job-state").className = "badge " + status;
+  show("job-state", label(status));
+  show("time-label", status === "running" ? "Elapsed" : "Duration");
+  updateClock();
+
+  const bar = byId("completion");
+  const known = job.total > 0 && Number.isFinite(job.completed);
+  if (known) {
+    bar.max = job.total;
+    bar.value = job.completed;
+    const percent = Math.floor(job.completed * 1000 / job.total) / 10;
+    show("percent", percent === 0 && job.completed > 0 ? "<0.1%" : number(percent) + "%");
+  } else {
+    bar.removeAttribute("value");
+    show("percent", "—");
+  }
+  show("verified", number(job.completed) + " of " + number(job.total) + " " + units(job) + " verified");
+  const outputs = byId("outputs");
+  outputs.replaceChildren();
+  if (job.waveforms != null) outputs.append(count(job.waveforms, "waveforms"));
+  if (job.records != null) outputs.append(count(job.records, "receiver records"));
+  byId("current-wave").hidden = job.issue !== 6;
+  for (const key of ["wave", "assigned", "received", "rejected"]) show(key, number(job[key]));
+}
+
+function renderFleet(fleet) {
+  show("ready", number(fleet.ready));
+  show("capacity", "of " + number(fleet.expected) + " boards ready");
+  show("enrolled", number(fleet.enrolled) + " enrolled");
+
+  const groups = ["ready", "held", "offline", "pending", "drained"];
+  const unenrolled = fleet.expected - fleet.enrolled;
+  if (unenrolled > 0) groups.push("unenrolled");
+  const legend = [], tiles = [];
+  for (const group of groups) {
+    const n = group === "unenrolled" ? unenrolled : fleet[group];
+    const row = element("div", null, group);
+    row.append(element("dt", label(group)), element("dd", number(n)));
+    legend.push(row);
+    for (let i = 0; i < n && tiles.length < 512; i++) tiles.push(element("b", null, group));
+  }
+  byId("legend").replaceChildren(...legend);
+  byId("tiles").replaceChildren(...tiles);
+
+  show("temp", temp(fleet.peak_c));
+  show("ram", memory(fleet.min_available_mib));
+  show("swap", memory(fleet.swap_mib));
+  show("warnings", fleet.history_warnings == null ? "—" :
+    number(fleet.history_warnings) + (fleet.history_warnings === 1 ? " board" : " boards"));
+}
+
+function renderJobs() {
+  if (!snapshot) return;
+  const filter = byId("filter").value;
+  byId("totals").replaceChildren(...statuses.map(s => count(snapshot.queue[s], s, s)));
+  const rows = snapshot.recent.filter(job => !filter || state(job) === filter).map(job => {
+    const row = element("tr");
+    const title = element("td");
+    if (Number.isInteger(job.issue)) title.append(element("span", "#" + job.issue, "mono"));
+    title.append(job.title);
+    const badge = element("td");
+    badge.append(element("span", label(state(job)), "badge " + state(job)));
+    const progress = number(job.completed) + " / " + number(job.total) + " " + units(job);
+    const started = Number.isFinite(job.started) ? shortDate.format(job.started * 1000) : "—";
+    row.append(title, badge, element("td", progress), element("td", started),
+      element("td", elapsed(job, snapshot.generated_at)));
+    return row;
+  });
+  byId("recent").replaceChildren(...rows);
+  byId("table-empty").hidden = Boolean(rows.length);
+  show("table-empty", filter ? "No recent jobs match this status." : "No jobs recorded yet.");
+}
+
+const axisLabels = {
+  accepted: "Verified base cases per checked wave",
+  seconds: "Duration per checked wave (seconds)",
+  peak_c: "Peak temperature per checked wave (°C)"
+};
+
+function details(wave) {
+  return ["Wave " + number(wave.wave),
+    number(wave.accepted) + " of " + number(wave.assigned) + " verified",
+    number(wave.failed) + " failed", duration(wave.seconds), temp(wave.peak_c)];
+}
+
+function inspectWave(wave, button) {
+  for (const bar of byId("bars").children) bar.setAttribute("aria-pressed", bar === button);
+  byId("detail").replaceChildren(...details(wave).map((t, i) => element(i ? "span" : "strong", t)));
+}
+
+function makeBar(wave, maximum) {
+  const button = element("button");
+  button.type = "button";
+  button.title = details(wave).join(" · ");
+  button.setAttribute("aria-label", button.title);
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  const rect = document.createElementNS(svg.namespaceURI, "rect");
+  const height = Number.isFinite(wave[metric]) ? 100 * wave[metric] / maximum : 0;
+  rect.setAttribute("width", "100%");
+  rect.setAttribute("height", height + "%");
+  rect.setAttribute("y", (100 - height) + "%");
+  rect.setAttribute("rx", "3");
+  svg.append(rect);
+  button.append(svg, element("span", number(wave.wave)));
+  button.addEventListener("click", () => {
+    selectedWave = wave.wave;
+    inspectWave(wave, button);
+  });
+  return button;
+}
+
+function renderChart() {
+  for (const button of byId("metrics").children) {
+    button.setAttribute("aria-pressed", button.dataset.key === metric);
+  }
+  show("axis-label", axisLabels[metric]);
+  if (!snapshot) return;
+  const waves = snapshot.waves.slice(narrow.matches ? -9 : -18);
+  const values = waves.map(w => w[metric]).filter(Number.isFinite);
+  byId("history").hidden = !values.length;
+  byId("chart-empty").hidden = Boolean(values.length);
+  if (!values.length) {
+    show("chart-empty", waves.length ? "No readings for this metric." : "No checked waves yet.");
+    return;
+  }
+  const maximum = 4 * Math.ceil(Math.max(1, ...values) / 4);
+  byId("axis").replaceChildren(...[4, 3, 2, 1, 0].map(i => element("span", number(i * maximum / 4))));
+  const bars = byId("bars");
+  const focused = Array.from(bars.children).indexOf(document.activeElement);
+  bars.replaceChildren(...waves.map(wave => makeBar(wave, maximum)));
+  const index = waves.findIndex(w => w.wave === selectedWave);
+  const active = index < 0 ? waves.length - 1 : index;
+  inspectWave(waves[active], bars.children[active]);
+  if (focused >= 0) bars.children[focused]?.focus({preventScroll: true});
+}
+
+function connection(ok) {
+  online = ok;
+  const live = online && !snapshot.stale;
+  const state = live ? "Live" : online ? "Stale" : "Offline";
+  if (byId("connection").textContent !== state) show("connection", state);
+  byId("connection").className = live ? "live" : "lag";
+  byId("notice").hidden = live;
+  if (!live) {
+    const reason = online ? "Telemetry is stale." : "Controller unavailable.";
+    const message = reason + (snapshot ? " Showing the last snapshot." : "") + " Retrying automatically.";
+    if (byId("notice").textContent !== message) show("notice", message);
+  }
+}
+
+async function refresh() {
+  const button = byId("refresh");
+  if (button.disabled) return;
+  clearTimeout(pollTimer);
+  button.disabled = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch("/api/status", {
+      cache: "no-store", credentials: "omit", signal: controller.signal, redirect: "error"
+    });
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    if (data.version !== 1 || !Number.isFinite(data.generated_at) || typeof data.stale !== "boolean" ||
+        !data.fleet || !data.queue || !Array.isArray(data.recent) || !Array.isArray(data.waves)) {
+      throw new Error();
+    }
+    const timestamp = new Date(data.generated_at * 1000).toISOString();
+    const newJob = snapshot?.job?.started !== data.job?.started || snapshot?.job?.issue !== data.job?.issue;
+    const newWaves = newJob || JSON.stringify(snapshot?.waves) !== JSON.stringify(data.waves);
+    if (newJob) selectedWave = null;
+    snapshot = data;
+    receivedAt = performance.now();
+    connection(true);
+    byId("updated").dateTime = byId("updated").title = timestamp;
+    show("updated", timestamp.slice(11, 19) + " UTC");
+    renderWork(data.job);
+    renderFleet(data.fleet);
+    renderJobs();
+    if (newWaves) renderChart();
+  } catch {
+    connection(false);
+  } finally {
+    clearTimeout(timeout);
+    button.disabled = false;
+    pollTimer = setTimeout(refresh, 5000);
+  }
+}
+
+byId("refresh").addEventListener("click", refresh);
+byId("filter").addEventListener("change", renderJobs);
+for (const button of byId("metrics").children) {
+  button.addEventListener("click", () => {
+    metric = button.dataset.key;
+    renderChart();
+  });
+}
+narrow.addEventListener("change", renderChart);
+setInterval(updateClock, 1000);
+refresh();

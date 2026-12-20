@@ -4,6 +4,10 @@
 
 The workstation runs Ansible Core in a project-local Python environment. Each Pi runs the native Python interpreter already installed on the image. Ansible connects over the operator's existing key-only SSH account. The only steady worker process added here is an unprivileged address check-in client. A Pi can boot, obtain a DHCP lease, register, receive its Ansible configuration and qualify for synthetic work without a monitor, keyboard or per-card edit.
 
+## Read-only dashboard
+
+Open [Cluster watch](http://127.0.0.1:8787/) on the controller. Its [user service](viewer/README.md) reads the same local evidence as the management commands. Stopping the viewer leaves Ansible, worker enrollment and the job queue running. The page groups tiles by health, independent of physical rack position.
+
 ## Operator commands
 
 Run these from the trusted cluster checkout on the controller. The private `local/` directory belongs to the controller operator. The [readiness report](READINESS.md) separates enrolled workers from qualified slots.

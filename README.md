@@ -6,6 +6,10 @@
 
 The fleet comprises 80 enrolled Raspberry Pi 4s with 1 GB each on 100 Mb/s switches. Read [headless management](MANAGEMENT.md) for the live control path and [readiness](READINESS.md) for measured evidence. The separate gigabit development Pi provides the physical source card and retains its [single-node queue](#single-node-queue).
 
+## Watch the cluster
+
+Open [Cluster watch](http://127.0.0.1:8787/) on the management workstation. It shows verified work, wave timings, worker health and recent jobs. See the [local viewer guide](viewer/README.md) for setup and service controls.
+
 ## Operate the Ansible fleet
 
 From the trusted controller checkout, run

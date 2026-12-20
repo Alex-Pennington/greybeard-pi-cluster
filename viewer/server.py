@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""Read-only local dashboard. Only explicit aggregate fields may leave this module."""
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import re
+import sys
+import threading
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "provision"))
+import manage
+import spool
+
+EXPECTED = 80
+JOBS = {
+    spool.matrix_job.WORKLOAD: (6, "KG7HF 110A full matrix", 792, "bases"),
+    spool.kg7hf.WORKLOAD: (5, "KG7HF 110A fixed-file replay", 8, "cases"),
+    spool.SYNTHETIC: (None, "Synthetic BPSK control", 1024, "tasks"),
+}
+ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/style.css": ("style.css", "text/css")}
+
+
+def number(value, maximum, minimum=0):
+    if type(value) in (float, int) and minimum <= value <= maximum:
+        return value
+    return None
+
+
+def fleet():
+    counts = Counter()
+    temps, memory, swap = [], [], []
+    warnings = 0
+    if not (spool.POOL / "enrolled").is_dir():
+        raise FileNotFoundError
+    members = manage.state()
+    for state, row in members.values():
+        counts["pending" if state == "awaiting_admin" else state] += 1
+        if state == "offline":
+            continue
+        temp = row.get("temp")
+        if isinstance(temp, str) and re.fullmatch(r"[0-9]{1,6}", temp) and 0 < int(temp) <= 120000:
+            temps.append(int(temp) / 1000)
+        for values, key in ((memory, "available"), (swap, "swap")):
+            kib = number(row.get(key), 16 * 1024**2)
+            if kib is not None:
+                values.append(kib / 1024)
+        warnings += any(a.startswith("historical_") for a in manage.alerts(row.get("flags")))
+    result = {s: counts[s] for s in ("ready", "held", "offline", "drained", "pending")}
+    if sum(result.values()) != len(members):
+        raise ValueError
+    return dict(result, expected=EXPECTED, enrolled=len(members), peak_c=max(temps, default=None),
+                min_available_mib=min(memory, default=None), swap_mib=sum(swap) if swap else None,
+                history_warnings=warnings)
+
+
+def read(path):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError
+    with path.open("rb") as stream:
+        data = stream.read(1024**2 + 1)
+    if len(data) > 1024**2:
+        raise ValueError
+    return json.loads(data)
+
+
+def elapsed(folder):
+    try:
+        start = number(read(folder / "start"), 4102444800)
+        finish = number(read(folder / "finish"), 4102444800)
+        return number(finish - start, 7 * 86400)
+    except (OSError, TypeError, ValueError):
+        return None
+
+
+def receipts(folder, assignments):
+    return sum(p.stem in assignments and not p.is_symlink() and p.is_file()
+               for p in folder.glob("*.zip"))
+
+
+def matrix(root, job, extra):
+    """Only checked waves contribute winners. A downloaded receipt is still unverified."""
+    history, winners = [], set()
+    plans = sorted(p for p in root.glob("wave-????") if re.fullmatch("wave-[0-9]{4}", p.name)
+                   and not p.is_symlink() and (p / "plan").is_file())
+    for folder in plans:
+        wave = int(folder.name[-4:]) + 1
+        assignments = read(folder / "plan")["assignments"]
+        if not isinstance(assignments, dict) or not 1 <= len(assignments) <= EXPECTED:
+            raise ValueError
+        extra["wave"] = wave
+        if not (folder / "checked").exists():
+            if job["status"] == "running" and folder == plans[-1]:
+                extra.update(assigned=len(assignments), received=receipts(folder, assignments))
+            continue
+        checked = read(folder / "checked")
+        passed, failed = checked["accepted"], checked["failed"]
+        if not isinstance(passed, list) or not isinstance(failed, dict) or not failed.keys() <= assignments.keys():
+            raise ValueError
+        expected = {spec["base"] for name, spec in assignments.items() if name not in failed}
+        if (expected != set(passed) or len(expected) != len(passed)
+                or len(expected) + len(failed) != len(assignments)):
+            raise ValueError
+        winners.update(expected)
+        extra["rejected"] += len(failed)
+        history.append(dict(wave=wave, assigned=len(assignments), accepted=len(expected),
+                            failed=len(failed), seconds=elapsed(folder),
+                            peak_c=number(checked["peaks"].get("temperature_c"), 120, 1)))
+    if len(winners) > job["total"]:
+        raise ValueError
+    if job["status"] != "completed":
+        job["completed"] = len(winners)
+        if not plans and (root / "progress").is_file():
+            progress = read(root / "progress")
+            count = progress["completed_bases"]
+            if type(count) is not int or not 0 <= count <= job["total"] == progress["total"]:
+                raise ValueError
+            job["completed"] = count
+            extra["wave"] = number(progress["wave"], 10000, 1)
+    return history[-48:]
+
+
+def describe(item, detail=False):
+    issue, title, total, unit = JOBS[item["workload"]]
+    status = item["status"]
+    job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
+               finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
+               completed=0)
+    extra = dict(wave=None, assigned=0, received=0, rejected=0)
+    waves = []
+    attempt = item["attempts"]
+    if type(attempt) is not int or not 0 <= attempt <= 3:
+        raise ValueError
+    if status == "completed":
+        result = read(spool.path(item["id"]) / "result")
+        if result["accepted"] != total * (6 if issue == 6 else 1) or result["missing"] != 0:
+            raise ValueError
+        job["completed"] = total
+    if attempt and (detail or status in ("failed", "running")):
+        # spool.get() validates the identifier, and attempts are bounded integers.
+        root = spool.POOL / "jobs" / f'{item["id"]}-{attempt}'
+        if root.is_symlink():
+            raise ValueError
+        if issue == 6:
+            waves = matrix(root, job, extra)
+        elif status != "completed":
+            pattern = "*.zip" if issue == 5 else "*.json"
+            accepted = root / "accepted"
+            count = sum(p.is_file() and not p.is_symlink() for p in accepted.glob(pattern)
+                        if issue == 5 or (p.stem.isdecimal() and 0 <= int(p.stem) < total))
+            if count > total:
+                raise ValueError
+            job["completed"] = count
+            phase = root / "fleet"
+            if issue == 5 and status == "running" and not count and (phase / "plan").is_file():
+                tasks = read(phase / "plan")["assignments"]
+                if not isinstance(tasks, dict) or len(tasks) > EXPECTED:
+                    raise ValueError
+                extra.update(assigned=len(tasks), received=receipts(phase, tasks))
+    if detail:
+        waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
+        job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
+    return job, waves
+
+
+def snapshot():
+    queue = dict.fromkeys(("queued", "running", "completed", "failed"), 0)
+    jobs = [spool.get(key) for key in spool.ids()]
+    for item in jobs:
+        queue[item["status"]] += 1
+    current = next((j for j in jobs if j["status"] == "running"), None)
+    current = current or next((j for j in jobs if j["status"] == "queued"), None)
+    current = current or (jobs[-1] if jobs else None)
+    job, waves = describe(current, True) if current else (None, [])
+    recent = []
+    if current:
+        recent.append({key: job[key] for key in ("issue", "title", "status", "started", "finished",
+                                                  "completed", "total", "unit")})
+        for item in reversed(jobs):
+            if item is not current:
+                recent.append(describe(item)[0])
+            if len(recent) == 5:
+                break
+    return dict(version=1, generated_at=int(time.time()), stale=False, fleet=fleet(),
+                queue=queue, job=job, waves=waves, recent=recent)
+
+
+class Cache:
+    """Reuse a coherent response between polls. Never publish errors or refresh a stale timestamp."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.until = 0
+        self.good = None
+
+    def status(self):
+        with self.lock:
+            if time.monotonic() >= self.until:
+                try:
+                    data = snapshot()
+                    body = json.dumps(data, allow_nan=False).encode()
+                    self.good = data
+                    self.response = (200, body)
+                except Exception:
+                    if self.good is None:
+                        self.response = (503, b'{"version":1,"stale":true}')
+                    else:
+                        self.response = (200, json.dumps(dict(self.good, stale=True)).encode())
+                self.until = time.monotonic() + 5
+            return self.response
+
+
+class Viewer(ThreadingHTTPServer):
+    def __init__(self, port=8787):
+        self.cache = Cache()
+        super().__init__(("127.0.0.1", port), Handler)
+
+    def handle_error(self, request, client_address):
+        pass  # Avoid logging client addresses and request data.
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 5
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, code, body, mime="application/json"):
+        self.send_response_only(code)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; "
+                         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def send_error(self, code, *args):
+        self.reply(405 if code == 501 else code, b'{"error":true}')
+
+    def do_GET(self):
+        host = self.headers.get("Host")
+        port = self.server.server_port
+        # Let a link in another app open the static page. Data still requires a local request.
+        navigation = (self.path == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate"
+                      and self.headers.get("Sec-Fetch-Dest") == "document")
+        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}")
+                or len(self.headers.get_all("Host", [])) != 1
+                or self.headers.get_all("Origin", []) not in ([], ["http://" + host])
+                or (not navigation and self.headers.get("Sec-Fetch-Site", "none")
+                    not in ("none", "same-origin"))):
+            return self.send_error(403)
+        if self.path != self.requestline.split()[1]:
+            return self.send_error(404)
+        if self.path == "/api/status":
+            return self.reply(*self.server.cache.status())
+        if self.path not in ASSETS:
+            return self.send_error(404)
+        name, mime = ASSETS[self.path]
+        asset = HERE / name
+        try:
+            if asset.is_symlink():
+                return self.send_error(404)
+            body = asset.read_bytes()
+        except OSError:
+            return self.send_error(404)
+        self.reply(200, body, mime)
+
+    do_HEAD = do_GET
+
+
+if __name__ == "__main__":
+    with Viewer() as server:
+        server.serve_forever()
