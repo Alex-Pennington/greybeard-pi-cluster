@@ -41,6 +41,10 @@ class FeedTest(unittest.TestCase):
         self.assertEqual(doc, feed.decode(FIXTURE.read_bytes(), NOW))
         self.assertNotIn("PRIVATE", json.dumps(doc))
 
+    def test_version_one_has_no_recent_list(self):
+        self.assertNotIn("recent", feed.project(local(), NOW))
+        self.assertNotIn("recent", json.loads(FIXTURE.read_bytes()))
+
     def test_job_states(self):
         data = local()
         j = data["job"]
@@ -90,7 +94,7 @@ class FeedTest(unittest.TestCase):
 
     def test_untrusted_bodies(self):
         raw = FIXTURE.read_bytes()
-        for bad in [b"", b"null", b"\xff", b"[" * 1500, raw + b" " * 4096,
+        for bad in [b"", b"null", b"\xff", b"[" * 1500, raw + b" " * 16384,  # over the 16384 byte cap
                     raw.replace(b'"version": 1', b'"version": 1, "version": 1'),
                     raw.replace(b'54.2', b'NaN'), raw.replace(b'54.2', b'1e400')]:
             with self.assertRaises(ValueError):
@@ -131,9 +135,9 @@ class FeedTest(unittest.TestCase):
         doc["fleet"].update(expected=1000, oldest_sample_s=604800, peak_c=0.25)
         doc["job"]["last_wave"].update(seconds=0.03125, peak_c=1)
         raw = json.dumps(doc).encode()
-        self.assertEqual(feed.decode(raw.ljust(4096), NOW), doc)
+        self.assertEqual(feed.decode(raw.ljust(16384), NOW), doc)  # the cap is 16384 bytes for every version
         with self.assertRaises(ValueError):
-            feed.decode(raw.ljust(4097), NOW)
+            feed.decode(raw.ljust(16385), NOW)
         doc["job"]["last_wave"].update(seconds=None, peak_c=None)
         feed.validate(doc, NOW)
 

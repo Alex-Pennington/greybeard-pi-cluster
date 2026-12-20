@@ -221,20 +221,21 @@ class Sizes(unittest.TestCase):
         data["waves"] = [dict(wave=n, assigned=80, accepted=79, failed=1, seconds=123456.78, peak_c=119.99)
                          for n in range(9983, 10001)]
         data["fleet"].update(min_available_mib=16384, swap_mib=1638400.55)
-        data["queue"] = dict(queued=0, running=1, completed=99990, failed=4)
+        data["queue"] = dict(queued=0, running=1, completed=99980, failed=19)
         data["recent"] = [data["recent"][0]] + [
             dict(data["recent"][0], status="failed", finished=NOW - 1, completed=0, soak_info=soak_info(
-                stop={"until": NOW + 300 * 86400}, repeats=100000)) for _ in range(4)]
-        data["general"] = dict(queued=0, running=1, completed=0, failed=4)
+                stop={"until": NOW + 300 * 86400}, repeats=100000)) for _ in range(19)]
+        data["general"] = dict(queued=0, running=1, completed=0, failed=19)
         return make(data)
 
     def test_largest_realistic_body_fits_the_cap(self):
         doc = self.worst()
-        self.assertEqual((len(doc["waves"]), len(doc["recent"])), (18, 5))
+        self.assertEqual((len(doc["waves"]), len(doc["recent"])), (18, 20))
         compact = len(body_of(doc))
-        print("largest realistic v3 body: %d bytes compact, %d indented" % (compact, len(json.dumps(doc, indent=2))),
-              file=sys.stderr)
+        print("largest realistic v3 body, 20 recent rows: %d bytes compact, %d default, %d indented"
+              % (compact, len(json.dumps(doc)), len(json.dumps(doc, indent=2))), file=sys.stderr)
         self.assertLess(compact, feed.MAX_BYTES_V3)
+        self.assertLess(len(json.dumps(doc)), feed.MAX_BYTES_V3)
         self.assertLess(len(json.dumps(doc, indent=2)), feed.MAX_BYTES_V3)
         feed.decode_v3(body_of(doc), NOW)
 

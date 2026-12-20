@@ -74,6 +74,20 @@ def completed_matrix():
     return data
 
 
+def worst_doc():
+    """The largest realistic version 2 projection: 18 waves, 20 recent rows, every figure at its width."""
+    data = completed_matrix()
+    data["job"].update(wave=48, rejected=100000)
+    data["waves"] = [dict(wave=n, assigned=80, accepted=79, failed=1, seconds=123456.78,
+                          peak_c=119.99) for n in range(31, 49)]
+    data["queue"].update(completed=99990, failed=19)  # recent rows are real requests
+    data["recent"][0].update(title=TITLE6)
+    data["recent"] += [dict(issue=5, title=TITLE5, status="failed", started=OLD, finished=OLD + 190,
+                            completed=8, total=8, unit="cases") for _ in range(18)]
+    data["fleet"].update(min_available_mib=16384, swap_mib=1638400.55)
+    return make(data)
+
+
 class Projection(unittest.TestCase):
     def test_fixture_is_the_projection_and_validates(self):
         doc = make()
@@ -240,7 +254,7 @@ class Projection(unittest.TestCase):
         data["waves"] = [dict(wave=n, assigned=40, accepted=40, failed=0, seconds=240.0, peak_c=55.0)
                          for n in range(1, 49)]
         data["queue"].update(completed=9)
-        data["recent"] += [dict(data["recent"][1]) for _ in range(3)]  # the viewer sends at most 5
+        data["recent"] += [dict(data["recent"][1]) for _ in range(3)]  # the viewer sends at most 20
         doc = make(data)
         self.assertEqual([w["wave"] for w in doc["waves"]], list(range(31, 49)))
         self.assertEqual(len(doc["recent"]), 5)
@@ -259,19 +273,13 @@ class Projection(unittest.TestCase):
             make(data)
 
     def test_largest_realistic_body_fits_the_cap(self):
-        data = completed_matrix()
-        data["job"].update(wave=48, rejected=100000)
-        data["waves"] = [dict(wave=n, assigned=80, accepted=79, failed=1, seconds=123456.78,
-                              peak_c=119.99) for n in range(31, 49)]
-        data["queue"].update(completed=99990, failed=3)  # recent rows are real requests
-        data["recent"][0].update(title=TITLE6)
-        data["recent"] += [dict(issue=5, title=TITLE5, status="failed", started=OLD, finished=OLD + 190,
-                                completed=8, total=8, unit="cases") for _ in range(3)]
-        data["fleet"].update(min_available_mib=16384, swap_mib=1638400.55)
-        doc = make(data)
+        doc = worst_doc()
         self.assertEqual(len(doc["waves"]), 18)
-        self.assertEqual(len(doc["recent"]), 5)
+        self.assertEqual(len(doc["recent"]), 20)
+        print("largest realistic v2 body, 20 recent rows: %d bytes compact, %d default, %d indented"
+              % (len(body_of(doc)), len(json.dumps(doc)), len(json.dumps(doc, indent=2))), file=sys.stderr)
         self.assertLess(len(body_of(doc)), feed.MAX_BYTES_V2)
+        self.assertLess(len(json.dumps(doc)), feed.MAX_BYTES_V2)
         self.assertLess(len(json.dumps(doc, indent=2)), feed.MAX_BYTES_V2)
         feed.decode_v2(body_of(doc), NOW)
 
@@ -288,11 +296,13 @@ class V1Unchanged(unittest.TestCase):
         self.assertEqual(feed.export(v1tests.NOW, version=1), expected)
         self.assertNotIn(b"dispatch", expected)
 
-    def test_v1_cap_stays_4096_and_v1_still_checked(self):
+    def test_v1_cap_is_16384_and_v1_still_checked(self):
         raw = v1tests.FIXTURE.read_bytes()
         self.assertEqual(feed.decode_any(raw, NOW), json.loads(raw))
         with self.assertRaises(ValueError):
-            feed.decode_any(raw.ljust(4097), NOW)
+            feed.decode_any(raw.ljust(16385), NOW)
+        self.assertEqual(feed.decode_any(raw.ljust(16384), NOW), json.loads(raw))  # 16384 is allowed
+        self.assertEqual((feed.MAX_BYTES, feed.MAX_BYTES_V2, feed.MAX_BYTES_V3, feed.MAX_BYTES_V4), (16384,) * 4)
         with self.assertRaises(ValueError):
             feed.decode(FIXTURE.read_bytes(), NOW)  # the v1 validator refuses a v2 body
         with self.assertRaises(ValueError):
@@ -480,9 +490,9 @@ class Validator(unittest.TestCase):
         with self.assertRaises(ValueError):
             feed.validate_v2(doc, NOW)
         doc = sample()
-        doc["queue"]["completed"] = 10
-        doc["recent"] = [dict(doc["recent"][0])] + [dict(doc["recent"][1]) for _ in range(4)]
-        feed.validate_v2(doc, NOW)
+        doc["queue"]["completed"] = 30
+        doc["recent"] = [dict(doc["recent"][0])] + [dict(doc["recent"][1]) for _ in range(19)]
+        feed.validate_v2(doc, NOW)  # 20 rows are the most
         doc["recent"].append(dict(doc["recent"][1]))
         with self.assertRaises(ValueError):
             feed.validate_v2(doc, NOW)
