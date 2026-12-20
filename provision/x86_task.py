@@ -25,6 +25,10 @@ Landlock, loops (bounded) until only those two remain, and reaps them. A task th
 fails its attempt, "Task left processes running"; it never holds the host. Nothing the task
 started is alive when the receipt is packed or when the launcher removes the scratch directory.
 
+Peak memory. After the sweep, the runner takes the larger of the leader's wait4 ru_maxrss and its
+own RUSAGE_CHILDREN ru_maxrss, so a child that exited before the leader without being waited for
+(reaped by the runner as subreaper) still counts toward the receipt's rss_kib and peak_ram_mib.
+
 Signal scope. The task process calls landlock_restrict_self a second time, with a scope-only
 ruleset (LANDLOCK_SCOPE_SIGNAL), before any bundle code runs. The task and everything it starts
 sit in a domain nested inside the runner's, so the task cannot signal (or stop) the runner, while
@@ -310,9 +314,12 @@ def execute(work, bundle, spec, info, procs):
             _, status, usage = os.wait4(pid, 0)
         survivors = sweep(procs, keep)   # On every path, before the receipt is packed.
     after = os.times()
+    # After the sweep has reaped them: the leader's wait4 usage covers only the children it
+    # waited for itself, so a child it left (reparented to this subreaper) counts only here.
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
     exit_code = os.waitstatus_to_exitcode(status)
     info.update(wall=time.monotonic() - start, finished=time.time(), exit=exit_code,
-                rss_kib=usage.ru_maxrss, polls=polls,
+                rss_kib=max(usage.ru_maxrss, children.ru_maxrss), polls=polls,
                 cpu_seconds=after.children_user + after.children_system
                 - before.children_user - before.children_system)
     with open(os.path.join(attempt, "exit"), "w") as fp:

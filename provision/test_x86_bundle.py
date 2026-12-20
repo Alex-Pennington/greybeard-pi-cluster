@@ -11,6 +11,7 @@ import copy
 import hashlib
 import importlib.util
 import io
+import resource
 import json
 import os
 from pathlib import Path
@@ -718,6 +719,33 @@ class TaskRunner(unittest.TestCase):
         self.assertEqual((row.get("failure"), row["exit"]), (None, 0))
         self.assertGreaterEqual(row["polls"], 1)   # Even when it exits before the first check.
 
+    def test_a_child_that_exits_before_the_leader_counts_toward_peak_rss(self):
+        # The leader never waits for its child, so the child's RSS is not in the leader's wait4
+        # usage; the runner reaps it as subreaper and must count it (review finding 7).
+        mib = 160
+        if resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >= mib * 1024:
+            self.skipTest("an earlier child of this process already peaked above the probe size")
+        (self.bundle / "big_child.py").write_text(
+            "import os, time\n"
+            "if os.fork() == 0:\n"
+            "    block = bytearray(%d << 20)\n"
+            "    for i in range(0, len(block), 4096):\n"
+            "        block[i] = 1\n"
+            "    os._exit(0)\n"
+            "time.sleep(0.5)\n" % mib)
+        argv = ["/usr/bin/python3", "-I", "big_child.py"]
+        x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0, self.procs)
+        _, row = self.receipt()
+        self.assertNotIn("failure", row)
+        self.assertGreaterEqual(row["rss_kib"], mib * 1024)
+        self.out.clear()
+        shutil.rmtree(self.work)
+        self.work.mkdir()
+        with self.assertRaises(SystemExit):   # And the peak_ram_mib check sees it.
+            x86_task.run(self.assignment(argv, peak_ram_mib=mib - 32), str(self.bundle), str(self.work), 0,
+                         self.procs)
+        self.assertEqual(self.receipt()[1]["reason"], "Resident memory")
+
     def test_timeout_kills_and_fails(self):
         with self.assertRaises(SystemExit) as stop:
             x86_task.run(self.assignment(["/usr/bin/python3", "-I", "slow.py"], timeout_seconds=1),
@@ -888,7 +916,9 @@ class TaskRunner(unittest.TestCase):
     def test_the_receipt_passes_the_controller_check(self):
         argv = ["/usr/bin/python3", "-I", "task.py", "--out", "../work/attempt/records", "0"]
         spec_row = self.assignment(argv)
-        x86_task.run(spec_row, str(self.bundle), str(self.work), 0, self.procs)
+        # Saga's kernel is at ABI 4; the slot refuses to start below 6, so a real receipt carries 6+.
+        with patch.object(x86_task, "landlock_abi", return_value=6):
+            x86_task.run(spec_row, str(self.bundle), str(self.work), 0, self.procs)
         _, row = self.receipt()
         spec = job.load(dump(x86_shaped()))
         spec["bundle"]["sha256"] = "b" * 64
@@ -896,6 +926,25 @@ class TaskRunner(unittest.TestCase):
         job.metrics(row, spec_row, spec)
         row["arch"] = "aarch64"
         self.assertRaises(ValueError, job.metrics, row, spec_row, spec)
+
+    def test_the_controller_requires_landlock_abi_6_and_the_signal_scope(self):
+        spec_row = self.assignment(["/usr/bin/python3", "-I", "task.py", "--out", "../work/attempt/records", "0"])
+        with patch.object(x86_task, "landlock_abi", return_value=6):
+            x86_task.run(spec_row, str(self.bundle), str(self.work), 0, self.procs)
+        _, good = self.receipt()
+        spec = job.load(dump(x86_shaped()))
+        spec["bundle"]["sha256"] = "b" * 64
+        spec["smoke"]["task"] = "other"
+        job.metrics(dict(good, landlock_abi=7), spec_row, spec)    # Above the floor is fine.
+        bad = [dict(good, landlock_abi=5), dict(good, landlock_abi=0), dict(good, landlock_abi=True),
+               dict(good, landlock_abi="6"), dict(good, landlock_abi=6.0), dict(good, scope="none"),
+               dict(good, scope=None)]
+        bad += [{k: v for k, v in good.items() if k != drop} for drop in ("landlock_abi", "scope")]
+        for row in bad:
+            with self.subTest(row={k: row.get(k) for k in ("landlock_abi", "scope")}):
+                with self.assertRaises(ValueError) as error:
+                    job.metrics(row, spec_row, spec)
+                self.assertIn("Landlock ABI or signal scope", str(error.exception))
 
 
 class Contract(unittest.TestCase):
@@ -1060,7 +1109,8 @@ class FakeRoute:
         for worker, row in plan.items():
             metrics = dict(name=worker, boot=row["boot"], task=row["task"], key=row["key"], argv=row["argv"],
                            bundle=row["bundle"], arch="x86_64", exit=0, affinity=[0], rss_kib=1000, wall=2.0,
-                           polls=3, output_bytes=10, tolerate_power=False, samples=[SAMPLE, SAMPLE])
+                           polls=3, output_bytes=10, tolerate_power=False, samples=[SAMPLE, SAMPLE],
+                           landlock_abi=6, scope="signal")
             with zipfile.ZipFile(folder / (worker + ".zip"), "w") as z:
                 z.writestr("attempt/exit", "0\n")
                 z.writestr("metrics.json", json.dumps(metrics))

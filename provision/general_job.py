@@ -63,6 +63,8 @@ MACHINE = {ARM64: "aarch64", X86: "x86_64"}
 X86_PEAK_RAM_MIB = 448
 X86_TIMEOUT_SECONDS = 200
 X86_HOST_RESERVE_KIB = 4 << 20   # The x86 host keeps 4 GiB for its own services.
+X86_MIN_LANDLOCK = 6             # x86_slot.MIN_ABI: the ABI that carries the signal scope.
+X86_SCOPE = "signal"             # x86_task.SCOPE, recorded once the task's scope is in force.
 # This controller process. A wave plan records it, so a wave left unchecked by an earlier
 # process (a manager restart or controller reboot) is told apart from a worker failure.
 RUN_ID = secrets.token_hex(8)
@@ -352,6 +354,9 @@ def metrics(row, spec_row, spec):
             and 0 < row["wall"] <= res["timeout_seconds"] and row["polls"] > 0
             and len(row["samples"]) >= 2 and row["output_bytes"] <= res["output_mib"] * MIB,
             "Resource or time limit")
+    if arch(spec) == X86:   # A slot below ABI 6, or a task that ran without its signal scope.
+        require(type(row.get("landlock_abi")) is int and row["landlock_abi"] >= X86_MIN_LANDLOCK
+                and row.get("scope") == X86_SCOPE, "Landlock ABI or signal scope")
     for s in row["samples"]:
         require(sample_ok(s, spec_row.get("tolerate_power"), arch(spec)), "Operating limits")
 
