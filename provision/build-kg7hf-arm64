@@ -1,0 +1,66 @@
+#!/bin/sh
+# Rebuild the approved ARM64 pair on an Ubuntu 24.04 controller. No Pi access.
+set -eu
+umask 077
+if [ "$#" -ne 4 ]; then
+    echo "usage: $0 MATRIX.zip SOURCES.json TOOLCHAIN_PREFIX NEW_WORK_DIRECTORY" >&2
+    exit 2
+fi
+repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+packet="$repo/workloads/mars-suite/kg7hf-110a-matrix"
+archive=$(realpath -e "$1")
+sources=$(realpath -e "$2")
+prefix=$(realpath -e "$3")
+mkdir "$4"
+work=$(realpath -e "$4")
+mkdir "$work/home" "$work/bin"
+cd "$work"
+python3 -B "$packet/packet.py" stage "$archive" stage
+cat >bin/gcc <<'EOF'
+#!/bin/sh
+exec "$CROSS_PREFIX/bin/aarch64-linux-gnu-gcc-14" -B/usr/aarch64-linux-gnu/bin/ \
+    -B/usr/aarch64-linux-gnu/lib/ -idirafter /usr/aarch64-linux-gnu/include \
+    -L/usr/aarch64-linux-gnu/lib "$@"
+EOF
+cat >bin/g++ <<'EOF'
+#!/bin/sh
+# GCC 14 for the unmodified fixed-file #5 source pins. Only the optional
+# --profile branch uses this x86 instruction. Fail if it ever executes.
+set -eu
+for arg do
+    case "$arg" in
+        */host/tools/m110_app_decode.cpp)
+            set -- '-D__builtin_ia32_rdtsc()=(__builtin_trap(),0U)' "$@"
+            break
+            ;;
+    esac
+done
+exec "$CROSS_PREFIX/bin/aarch64-linux-gnu-g++-14" -B/usr/aarch64-linux-gnu/bin/ \
+    -B/usr/aarch64-linux-gnu/lib/ -idirafter /usr/aarch64-linux-gnu/include \
+    -L/usr/aarch64-linux-gnu/lib "$@"
+EOF
+chmod 700 bin/gcc bin/g++
+cat >arm64.cmake <<'EOF'
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_C_COMPILER "$ENV{ARM_TOOLS}/gcc")
+set(CMAKE_CXX_COMPILER "$ENV{ARM_TOOLS}/g++")
+set(CMAKE_NM /usr/bin/aarch64-linux-gnu-nm)
+set(CMAKE_AR /usr/bin/aarch64-linux-gnu-ar)
+set(CMAKE_RANLIB /usr/bin/aarch64-linux-gnu-ranlib)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+EOF
+env -i PATH="$work/bin:$prefix/bin:/usr/bin:/bin" HOME="$work/home" LANG=C.UTF-8 \
+    CROSS_PREFIX="$prefix" ARM_TOOLS="$work/bin" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=file CMAKE_TOOLCHAIN_FILE="$work/arm64.cmake" \
+    python3 -B "$packet/build.py" "$work/stage/110a-matrix-extension" \
+    --sources "$sources" --root "$work/build" --jobs 4
+python3 -B - "$repo/provision" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import kg7hf
+for exe, sha in kg7hf.BINARIES.items():
+    kg7hf.require(kg7hf.digest(Path("build/bin") / exe) == sha, "Unreviewed output " + exe)
+print("Both ARM64 binaries match the reviewed release.")
+PY

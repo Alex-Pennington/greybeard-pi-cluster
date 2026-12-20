@@ -8,7 +8,7 @@ Use [FLEET.md](FLEET.md) for the operator-reported delivery of 80 Pi 4 boards wi
 
 ## Managed operation
 
-Read [MANAGEMENT.md](MANAGEMENT.md) and run `./fleet status` before fleet work. Provisioning, verification and synthetic execution use the private Ansible inventory. Maintain the enrollment and management user services. Do not edit individual DHCP addresses, disable host-key checking, deploy the development queue across the fleet or place secrets in a tracked file. Keep incoming code review separate from activation. Treat automatically enrolled image receipts and the existing designated pins as the worker roster. Preserve all receipts on interrupted runs. The single-station SSH audit below is a separate operation.
+Read [MANAGEMENT.md](MANAGEMENT.md) and run `./fleet status` before fleet work. Use the existing controller FIFO and private Ansible inventory for submitted workloads. Never send binaries, commands or data to individual Pis by hand. For issue 5 use [the reviewed replay procedure](REPLAY.md) and `./fleet enqueue --issue 5`. A new issue needs review and a named adapter. Do not execute issue text or unreviewed pull requests. Report aggregate outcomes on the requested issue when authorized. Maintain the enrollment and management user services. Do not edit individual DHCP addresses, disable host-key checking, deploy the development queue across the fleet or place secrets in a tracked file. Keep incoming code review separate from activation. Treat automatically enrolled image receipts and the existing designated pins as the worker roster. Preserve all receipts on interrupted runs. The single-station SSH audit below is a separate operation.
 
 ## Headless operation
 

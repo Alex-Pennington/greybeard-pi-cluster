@@ -2,6 +2,16 @@
 
 **80 worker cards released.** The five trays supplied 32 stock cards and 47 earlier copies. One of the earlier 48 copies was missing. Its original board checked in with a different card. The operator supplied a separate replacement for worker 80. The original development pilot was preserved. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
 
+## Verified 80-board fleet · 2026-12-20 UTC
+
+**All 80 registered Pi 4 Model B boards ran the issue 5 replay.** Each had an independent boot, physical card, board, machine and wired network identity. The controller verified both login paths, four admission controls per current boot, 80 red LEDs off and no active holds. The 320 visible ARM64 cores describe the hardware. The [tested replay](REPLAY.md) used one CPU per assignment with a 16-fork Ansible limit.
+
+A read-only Ansible comparison of all 80 current boots matched all 635 installed packages and versions against the maintenance canary. All four pinned updates matched. All package audits were clean. All roots were writable with no failed system units or reboot requests. The earlier 79-board snapshot below predates the last enrollment.
+
+From 12:48:17 to 12:54:33 UTC the FIFO processed [issue 5](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/5) in one attempt. Two qualification pairs preceded 80 distributed pairs. All ten repetitions per case agreed on decoded bytes and outcomes, and all 16 unique receiver records matched the historical reference. Peak sampled process-tree RSS was 94.84 MiB and peak temperature was 61.835 °C. Five historical alerts persisted with stable voltage logs. There was no active warning, swap use, reboot or increase in interface errors, drops or collisions. See [per-case results, limits and reproducibility](REPLAY.md).
+
+This establishes a short, bounded receiver workload on all 80 boards. Full-fleet endurance, sustained concurrency, channel qualification and formal performance remain open.
+
 ## New physical release · 2026-12-20 UTC
 
 All counts in this table require a successful write, sync and safe ejection of each selected output. Four trays had 16 delivery cards. The last tray had 15 plus the original physical pilot, which was identified and ejected separately. The operator then designated one separate replacement card. The operator waived destination readback. Each card received the same 3,428,360,704-byte sealed image. Enrollment and administrative access are counted separately.

@@ -1,10 +1,10 @@
 # Greybeard Pi Cluster
 
-**All 80 worker cards written, synced and ejected.** The original development card is separate. The controller logs power warnings and automatically retests workers after five minutes of good power. Read the [current commissioning guide](COMMISSIONING.md) for root SSH, Ansible, red LED states and the current write-and-eject process. The [earlier recovery review](ADVERSARIAL_REVIEW.md) concerns the superseded images. Workload and administrative counts are tracked separately.
+**All 80 Pi 4 workers enrolled and verified.** The original development card is separate. The controller logs power warnings and automatically retests workers after five minutes of good power. Read the [current commissioning guide](COMMISSIONING.md) for root SSH, Ansible, red LED states and the current write-and-eject process. The [earlier recovery review](ADVERSARIAL_REVIEW.md) concerns the superseded images. Workload and administrative counts are tracked separately.
 
 [Mission](MISSION.md) · [Submit a workload](workloads/README.md) · [80-board fleet](FLEET.md) · [16-port cloning](CLONING.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
 
-The fleet comprises 80 reported Raspberry Pi 4s with 1 GB each on 100 Mb/s switches. Read [headless management](MANAGEMENT.md) for the live control path and [readiness](READINESS.md) for measured evidence. The separate gigabit development Pi provides the physical source card and retains its [single-node queue](#single-node-queue).
+The fleet comprises 80 enrolled Raspberry Pi 4s with 1 GB each on 100 Mb/s switches. Read [headless management](MANAGEMENT.md) for the live control path and [readiness](READINESS.md) for measured evidence. The separate gigabit development Pi provides the physical source card and retains its [single-node queue](#single-node-queue).
 
 ## Operate the Ansible fleet
 
@@ -16,7 +16,7 @@ From the trusted controller checkout, run
     ./fleet enqueue
     ./fleet jobs
 
-Use `./fleet submit` to wait in the foreground or `./fleet result --job REQUEST_ID` to retrieve a queued report.
+For the reviewed [issue 5 fixed-file replay](REPLAY.md), submit `./fleet enqueue --issue 5` instead of the default synthetic job. Retrieve either queued report with `./fleet result --job REQUEST_ID`. Use `./fleet submit` for a foreground synthetic run.
 
 The managed image checks in automatically over wired Ethernet. Ansible maintains the workers. GNU Parallel submits 1,024 independent synthetic tasks through the pinned SSH inventory. `./fleet recovery` exercises a controlled process interruption and duplicate handling. Hardware acceptance and formal modem performance remain separate milestones.
 

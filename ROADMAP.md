@@ -19,7 +19,7 @@ The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONIN
 - [x] Record voltage events and restore workers automatically after 300 seconds of good power, four admission checks and a protected LED confirmation. Verify that a recurring drop restarts the wait.
 - [x] Repeat Ansible configuration on 16 current boots with zero changes and 64 successful controls.
 - [ ] Verify a real signed package version transition when an update is available. The canary was current after refreshing its indexes.
-- [ ] Reconcile 80 independent boot identities and run the distributed acceptance controls on the healthy roster.
+- [x] Reconcile 80 independent boot identities, both administrative and unprivileged access, current-boot admission controls and managed workload receipts.
 
 ## Earlier recovery decision · 2026-12-20
 
@@ -85,6 +85,8 @@ Exit when every experiment has exactly one accepted result and all missing, fail
 Exit with a qualified channel and versioned calibration evidence.
 
 ## 4. Production modem integration
+
+- [x] Reproduce the eight historical KG7HF and Greybeard fixed-file pairs on 80 independent Pi 4 boards with the [reviewed Ansible job](REPLAY.md). This evidence covers receiver replay only.
 
 - [ ] Connect known data, real TX/RX, decoder and comparison. Include clean and deliberately failing cases, acquisition and synchronization measurements.
 - [ ] Reproduce across independent Pi 4 boards. Measure memory and processing speed by mode. Retain Pi 5 comparison as a separate target if that hardware becomes available.

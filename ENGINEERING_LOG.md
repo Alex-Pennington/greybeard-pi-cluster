@@ -196,3 +196,13 @@ The operator provided a separate replacement for the missing delivery card. The 
 ## 2026-12-20 UTC · Maintenance after a logged power event
 
 The old maintenance play would deny a recovered worker whenever the raw flags still recorded an earlier event. The new regression failed on that condition. The protected maintenance play now uses the same live power and boot-relative recovery check as admission. All 115 offline tests and five playbook syntax checks passed. An already recovered Pi with historical flags completed an authenticated package audit and simulated upgrade, passed all four ordinary controls and returned to duty on the same boot. Its raw flags stayed intact. No software package was changed.
+
+## 2026-12-20 UTC · All 80 workers and the first issue-driven Ansible replay
+
+Both login paths and four current-boot controls passed on 80 worker cards. All 80 red indicators were confirmed off. Ansible returned matching sets of 635 installed packages on all 80, with clean package audits. Five historical flags remained visible after automatic recovery. The earlier pilot and its stopped endurance run were left alone.
+
+[Issue 5](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/5) requested the [fixed-file 110A replay](REPLAY.md) submitted in PR 4. The first build identified an x86-only profiling counter. An ARM64 compiler guard now traps a call to that unused counter. The pinned source trees and receiver arguments stayed unchanged. A clean offline rebuild reproduced the six-tool manifest.
+
+The controller gained a reviewed issue adapter in `676fa2c` without a worker policy change. The FIFO ran both qualifications and distributed all 80 fleet pairs through the pinned Ansible inventory. At 12:54:33 UTC the first attempt completed with eight accepted pairs, 16 of 16 historical matches and full repeat agreement. Independent verification reopened all 82 receipts. Expected misses were retained. The only raw-text differences were timing values. No active voltage or thermal warning occurred, and all 80 remained eligible.
+
+Keep native execution on one CPU per pair. No RF, live channel, formal modem acceptance or multi-slot result follows from this fixed replay. The 274-task handoff in PR 1 remains a separate review request.
