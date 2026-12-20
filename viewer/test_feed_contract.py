@@ -23,6 +23,7 @@ import test_public_feed as helpers
 import test_public_feed_v2 as v2
 import test_public_feed_v3 as v3
 import test_public_feed_v4 as v4
+import test_public_feed_v5 as v5
 import test_public_feed_heal as heal
 
 SITE = Path.home() / "greybeard-marscomap"
@@ -83,6 +84,10 @@ REFS_V4 = ("origin/feat/cluster-watch-v4", "feat/cluster-watch-v4")
 SITE_V4, WHY_V4 = load_receiver(REFS_V4, "site_cluster_v4.py", "x86")
 if SITE_V4 is None and not WHY_V4.startswith(("the site repository", "the receiver")):
     WHY_V4 = "the site's cluster.py on %s has no version 4 yet" % " or ".join(REFS_V4)
+REFS_V5 = ("origin/feat/cluster-watch-v5", "feat/cluster-watch-v5")
+SITE_V5, WHY_V5 = load_receiver(REFS_V5, "site_cluster_v5.py", "throughput")
+if SITE_V5 is None and not WHY_V5.startswith(("the site repository", "the receiver")):
+    WHY_V5 = "the site's cluster.py on %s has no version 5 yet" % " or ".join(REFS_V5)
 
 
 def needs_twenty(module):
@@ -374,6 +379,88 @@ class ContractV4Test(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     feed.decode_v4(body, v4.NOW)
                 self.rejects(body, v4.NOW)
+
+
+@unittest.skipIf(SITE_V5 is None, WHY_V5)
+class ContractV5Test(unittest.TestCase):
+    """Version 5 bodies through the site's own validator, once its branch carries version 5."""
+
+    def accepts(self, body, now):
+        site = SITE_V5
+        site.validate(site.parse(body), now)
+        db = sqlite3.connect(":memory:")
+        site.ensure(db)
+        self.assertEqual(site.ingest(db, body, now), (True, json.loads(body)["seq"]))
+
+    def rejects(self, body, now):
+        with self.assertRaises(Exception):
+            SITE_V5.validate(SITE_V5.parse(body), now)
+
+    def test_fixture(self):
+        self.accepts(v5.FIXTURE.read_bytes(), v5.NOW)
+
+    @needs_twenty(SITE_V5)
+    def test_worst_case_is_accepted_compact(self):
+        doc = v5.Sizes().worst()
+        self.assertLessEqual(len(v5.body_of(doc)), 16384)
+        self.accepts(v5.body_of(doc), v5.NOW)
+
+    def test_producer_states(self):
+        top = [1000000] * 24
+        cases = [v5.raw(), None, v5.raw(checked=[0] * 24, failed=[0] * 24), v5.raw(checked=top, failed=top),
+                 v5.raw(hour=v5.NOW - 3600), v5.raw(checked=[2000000] + v5.CHECKED[1:])]  # the last heals to null
+        for case in cases:
+            with self.subTest(case=str(case)[:50]):
+                doc = v5.make(v5.viewer(case))
+                self.accepts(v5.body_of(doc), v5.NOW)
+
+    def test_the_hour_on_the_clock_edges(self):
+        # The site's rules for the hour, at the producer's own edges: on the hour, an hour back, one second over.
+        for utc, hour, ok in ((v5.NOW, v5.NOW, True), (v5.NOW + 3599, v5.NOW, True), (v5.NOW + 3600, v5.NOW, True),
+                              (v5.NOW + 3601, v5.NOW, False), (v5.NOW, v5.NOW + 3600, False)):
+            with self.subTest(utc=utc, hour=hour):
+                doc = v5.sample()
+                doc.update(seq=utc, utc=feed.stamp_of(utc))
+                doc["throughput"]["hour"] = feed.stamp_of(hour)
+                if not ok:
+                    self.rejects(json.dumps(doc).encode(), utc)
+                    continue
+                try:
+                    SITE_V5.validate(SITE_V5.parse(json.dumps(doc).encode()), utc)
+                except Exception as error:
+                    self.fail("the site refused a valid hour: %s" % error)
+
+    def test_unexportable_rows_still_yield_a_snapshot_the_site_accepts(self):
+        for data in heal.broken_ledgers():
+            dropped = []
+            data["throughput"] = v5.raw()
+            doc = feed.project_v5(data, v5.NOW, lambda: True, dropped)
+            self.assertTrue(dropped)
+            self.accepts(v5.body_of(doc), v5.NOW)
+
+    def test_the_sites_rules_refuse_what_ours_refuses(self):
+        def mutate(change):
+            doc = v5.sample()
+            change(doc)
+            return json.dumps(doc).encode()
+
+        changes = [lambda d: d.pop("throughput"), lambda d: d["throughput"].update(extra=1),
+                   lambda d: d["throughput"].pop("failed"), lambda d: d["throughput"]["checked"].pop(),
+                   lambda d: d["throughput"]["failed"].append(0),
+                   lambda d: d["throughput"].update(hour="2026-01-01T00:30:00Z"),
+                   lambda d: d["throughput"].update(hour="2026-01-01T01:00:00Z"),
+                   lambda d: d["throughput"].update(hour="2025-12-31T22:00:00Z"),
+                   lambda d: d["throughput"]["checked"].__setitem__(0, 1000001),
+                   lambda d: d["throughput"]["checked"].__setitem__(0, -1),
+                   lambda d: d["throughput"]["failed"].__setitem__(0, True),
+                   lambda d: d["throughput"]["failed"].__setitem__(0, 1.0),
+                   lambda d: d.update(version=4)]
+        for index, change in enumerate(changes):
+            with self.subTest(change=index):
+                body = mutate(change)
+                with self.assertRaises(ValueError):
+                    feed.decode_v5(body, v5.NOW)
+                self.rejects(body, v5.NOW)
 
 
 if __name__ == "__main__":

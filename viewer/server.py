@@ -5,6 +5,7 @@ from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -371,6 +372,186 @@ def describe(item, detail=False):
     return job, waves
 
 
+# Cluster throughput (public feed version 5): receipts the controller verified, and failed or lost
+# receipts, per UTC hour for the last 24 hours, binned by the hour the wave finished. A refusal is
+# not an attempt and is not counted. The unit is the task (a receipt), never a waveform.
+HOUR_S = 3600
+HOURS = 24
+PER_HOUR = 1000000  # the site's bound on each hourly count; a larger sum is held at the bound
+X86_SLICE = 8  # x86.SLICE: tasks per x86 batch, the size of a batch that came back failed
+MAX_ROOTS = 2000  # job folders scanned per pass, newest first
+MAX_UNITS = 20000  # wave folders and ledger files examined per pass
+PHASES = ("qualification-1", "qualification-2", "fleet")  # the issue 5 replay's waves
+_unit_cache = {}  # unit path -> (signature, (finish, checked, failed) or None)
+_unit_lock = threading.Lock()
+
+
+def stat_key(path):
+    """The modification time (ns) of a regular file that is not a symlink, else None."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_mtime_ns if path.is_file() and not path.is_symlink() else None
+
+
+def finish_of(folder, fallback):
+    """The wave's finish time: the controller's own stamp, else the given fallback."""
+    try:
+        value = number(read(folder / "finish"), 4102444800)
+    except (OSError, TypeError, ValueError):
+        value = None
+    return value if value else fallback
+
+
+def count_wave(folder):
+    """(checked, failed) of a general-runner or matrix wave the controller has checked.
+
+    General runner: receipts verified, failed and lost; the refused are not counted. Matrix:
+    accepted receipts and failed ones.
+    """
+    result = read(folder / "checked")
+    done = result["verified"] if "verified" in result else result["accepted"]
+    lost = result.get("lost", [])
+    if not (isinstance(done, list) and isinstance(lost, list) and isinstance(result["failed"], dict)):
+        raise ValueError
+    return len(done), len(result["failed"]) + len(lost)
+
+
+def count_phase(folder):
+    """A replay phase (issue 5): every board's receipt verified, or the job failed."""
+    assignments = read(folder / "plan")["assignments"]
+    if not isinstance(assignments, dict) or not 1 <= len(assignments) <= EXPECTED:
+        raise ValueError
+    return len(assignments), 0
+
+
+def count_attempt(path, entries, slice_size=None, gone=()):
+    """(checked, failed) from a campaign's decisions: the outcomes of each batch, less rows moved."""
+    if not isinstance(entries, list):
+        raise ValueError
+    checked = failed = 0
+    for entry in entries:
+        if slice_size is None:  # a Pi campaign attempt: {start, count, failed, outcomes}
+            start, size, bad, outcomes = entry["start"], entry["count"], entry["failed"], entry["outcomes"]
+        else:  # an x86 campaign: [start, host, ok, outcomes]
+            start, _, ok, outcomes = entry
+            size, bad = slice_size, not ok
+        if not isinstance(outcomes, list) or type(size) is not int or size < 0 or type(start) is not int:
+            raise ValueError
+        kept = sum(start + i not in gone for i in range(len(outcomes)))
+        checked += kept
+        failed += max(0, size - len(outcomes)) if bad else 0
+    return checked, failed
+
+
+def read_unit(kind, path):
+    """(signature, reader) for one ledger unit, or None when it has nothing to count yet."""
+    if kind == "wave":
+        checked, finish = stat_key(path / "checked"), stat_key(path / "finish")
+        if checked is None:
+            return None  # still in flight: it counts when it finishes
+        return (checked, finish), lambda: (finish_of(path, checked / 1e9), *count_wave(path))
+    if kind == "phase":
+        verified, finish = stat_key(path / "verified"), stat_key(path / "finish")
+        if verified is None or finish is None:
+            return None
+        return (verified, finish), lambda: (finish_of(path, finish / 1e9), *count_phase(path))
+    stamp = stat_key(path / "decisions" if kind == "attempt" else path)
+    if stamp is None:
+        return None
+    if kind == "attempt":
+        return (stamp,), lambda: (stamp / 1e9, *count_attempt(path, read(path / "decisions")))
+    sibling = path.with_name("x86-dropped.json") if path.name == "x86-decisions" else None
+    moved = stat_key(sibling) if sibling else None
+
+    def x86_ledger():
+        gone = set(read(sibling)) if moved is not None else set()
+        return (stamp / 1e9, *count_attempt(path, read(path), X86_SLICE, gone))
+    return (stamp, moved), x86_ledger
+
+
+def ledger_units(roots):
+    """Every (kind, path) ledger unit under the controller's job folders. Never follows a symlink."""
+    seen = []
+    for jobs in roots:
+        try:
+            entries = [e for e in os.scandir(jobs) if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        seen.extend(entries)
+    def newest(entry):
+        try:
+            return entry.stat(follow_symlinks=False).st_mtime_ns
+        except OSError:
+            return 0
+    seen.sort(key=newest, reverse=True)
+    for root in seen[:MAX_ROOTS]:
+        base = Path(root.path)
+        try:
+            names = os.listdir(base)
+        except OSError:
+            continue
+        for name in names:
+            if re.fullmatch("wave-[0-9]{4}", name):
+                yield "wave", base / name
+            elif name in PHASES:
+                yield "phase", base / name
+            elif re.fullmatch("attempt-[0-9]{3}", name):
+                yield "attempt", base / name
+            elif name in ("decisions", "x86-decisions"):
+                yield "file", base / name
+
+
+def hourly_throughput(generated):
+    """{hour, checked[24], failed[24]} for the 24 UTC hours ending with the one `generated` falls in.
+
+    Reads the controller's job ledger, which the viewer never writes. A wave counts in the hour it
+    finished; one still in flight counts when it finishes. A wave whose files cannot be read is
+    skipped. Each wave is read once and kept until its files change. None when nothing can be read.
+    """
+    hour = int(generated) // HOUR_S * HOUR_S
+    first = hour - (HOURS - 1) * HOUR_S
+    checked, failed = [0] * HOURS, [0] * HOURS
+    roots = (spool.POOL / "jobs", spool.POOL / "x86" / "jobs")
+    keep, examined = {}, 0
+    with _unit_lock:
+        for kind, path in ledger_units(roots):
+            examined += 1
+            if examined > MAX_UNITS:
+                break
+            try:
+                if path.stat().st_mtime < first:  # last touched before the window: cannot be in it
+                    continue
+                unit = read_unit(kind, path)
+            except OSError:
+                continue
+            if unit is None:
+                continue
+            signature, reader = unit
+            known = _unit_cache.get(str(path))
+            if known is not None and known[0] == signature:
+                row = known[1]
+            else:
+                try:
+                    row = reader()
+                    if not (type(row[1]) is int and type(row[2]) is int
+                            and number(row[0], 4102444800) is not None):
+                        row = None
+                except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+                    row = None  # skipped, and not read again until it changes
+            keep[str(path)] = (signature, row)
+            if row is not None:
+                slot = int(row[0]) // HOUR_S - first // HOUR_S
+                if 0 <= slot < HOURS:
+                    checked[slot] += row[1]
+                    failed[slot] += row[2]
+        _unit_cache.clear()
+        _unit_cache.update(keep)
+    return dict(hour=hour, checked=[min(n, PER_HOUR) for n in checked],
+                failed=[min(n, PER_HOUR) for n in failed])
+
+
 def x86_group():
     """The separate x86 worker group, from stored evidence only. Never raises, never touches a host.
 
@@ -431,9 +612,14 @@ def snapshot():
                 recent.append(describe(item)[0])
             if len(recent) == RECENT_ROWS:
                 break
-    return dict(version=1, generated_at=int(time.time()), stale=False, fleet=fleet(),
+    generated = int(time.time())
+    try:
+        throughput = hourly_throughput(generated)
+    except Exception:  # noqa: BLE001  the ledger never fails the page
+        throughput = None
+    return dict(version=1, generated_at=generated, stale=False, fleet=fleet(),
                 queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent,
-                x86=x86_group())
+                x86=x86_group(), throughput=throughput)
 
 
 class Cache:

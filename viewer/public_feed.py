@@ -21,11 +21,13 @@ MAX_BYTES = 16384
 MAX_BYTES_V2 = 16384
 MAX_BYTES_V3 = 16384
 MAX_BYTES_V4 = 16384
+MAX_BYTES_V5 = 16384  # a version 5 body must be compact: indented it is 16605 bytes at the worst
 V1_FILE = "cluster-watch.json"
 V2_FILE = "cluster-watch-v2.json"
 V3_FILE = "cluster-watch-v3.json"
 V4_FILE = "cluster-watch-v4.json"
-FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE, 4: V4_FILE}
+V5_FILE = "cluster-watch-v5.json"
+FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE, 4: V4_FILE, 5: V5_FILE}
 MANAGER = "greybeard-manage.service"
 DISPATCH = ("active", "paused", "idle")
 MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
@@ -444,6 +446,34 @@ def validate_v4(doc, now):
     validate_v3({**{k: v for k, v in doc.items() if k != "x86"}, "version": 3}, now)
 
 
+THROUGHPUT_KEYS = ("hour", "checked", "failed")
+V5_TOP = (*V4_TOP, "throughput")
+HOURS = 24
+PER_HOUR = 1000000
+
+
+def check_throughput(t, utc):
+    """The version 5 throughput block, or None. utc is the snapshot's time as Unix seconds."""
+    if t is None:
+        return
+    exact(t, THROUGHPUT_KEYS)
+    hour = moment(t["hour"])
+    require(hour % 3600 == 0 and hour <= utc and utc - hour <= 3600)
+    for key in ("checked", "failed"):
+        counts = t[key]
+        require(type(counts) is list and len(counts) == HOURS)
+        for count in counts:
+            integer(count, PER_HOUR)
+
+
+def validate_v5(doc, now):
+    """Version 4 plus the required throughput key. Every version 4 rule holds on the rest."""
+    exact(doc, V5_TOP)
+    integer(doc["version"], 5, 5)
+    check_throughput(doc["throughput"], moment(doc["utc"]))
+    validate_v4({**{k: v for k, v in doc.items() if k != "throughput"}, "version": 4}, now)
+
+
 def decode(body, now):
     """Validate the wire format, including duplicate keys and the byte limit."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES)
@@ -492,6 +522,17 @@ def decode_v4(body, now):
         raise ValueError("Invalid Cluster watch snapshot") from None
 
 
+def decode_v5(body, now):
+    """Validate a version 5 body: the wire format, duplicate keys and the 16384 byte cap."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V5)
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
+        validate_v5(doc, now)
+        return doc
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Cluster watch snapshot") from None
+
+
 def version_of(body):
     """The schema version a body claims, or None. Only a hint: a validator still checks it."""
     try:
@@ -502,9 +543,11 @@ def version_of(body):
 
 
 def decode_any(body, now):
-    """Validate a v1, v2, v3 or v4 body, by the version it claims."""
-    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V4)
+    """Validate a v1, v2, v3, v4 or v5 body, by the version it claims."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V5)
     version = version_of(body)
+    if version == 5:
+        return decode_v5(body, now)
     if version == 4:
         return decode_v4(body, now)
     if version == 3:
@@ -1022,6 +1065,41 @@ def project_v4(data, now, running=manager_running, dropped=None):
     return doc
 
 
+def throughput_block(raw, utc, dropped=None):
+    """The public throughput object from the viewer's hourly counts, or None.
+
+    The block is checked with the contract's rules. One that fails, or that the viewer could not
+    build, is sent as null with the failing check noted in `dropped`: it never refuses the
+    snapshot. Only the check's name is noted, never data.
+    """
+    if raw is None:
+        return None
+    try:
+        require(type(raw) is dict and raw.keys() == {"hour", "checked", "failed"})
+        integer(raw["hour"], 4102444800)
+        block = dict(hour=stamp_of(raw["hour"]), checked=list(raw["checked"]), failed=list(raw["failed"]))
+        check_throughput(block, utc)
+        return block
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        rule = getattr(error, "check", None) or type(error).__name__
+        if dropped is not None:
+            dropped.append(dict(rule=rule, index=0, status="unknown", kind="throughput"))
+        return None
+
+
+def project_v5(data, now, running=manager_running, dropped=None):
+    """Version 5 body: the version 4 body plus the cluster's hourly throughput.
+
+    Throughput trouble never fails the export: a block that cannot be carried is sent as null.
+    Rows left out, and the refusal rules, are those of project_v3.
+    """
+    doc = project_v4(data, now, running, dropped)
+    doc["version"] = 5
+    doc["throughput"] = throughput_block(data.get("throughput"), moment(doc["utc"]), dropped)
+    validate_v5(doc, now)
+    return doc
+
+
 def export(now=None, version=1, running=manager_running, dropped=None):
     """Read only loopback. Never resolve a remote host, follow redirects or consult proxies."""
     client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=5)
@@ -1035,7 +1113,9 @@ def export(now=None, version=1, running=manager_running, dropped=None):
         client.close()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     now = int(time.time()) if now is None else now
-    if version == 4:
+    if version == 5:
+        public = project_v5(data, now, running, dropped)
+    elif version == 4:
         public = project_v4(data, now, running, dropped)
     elif version == 3:
         public = project_v3(data, now, running, dropped)
@@ -1063,7 +1143,7 @@ def save(body, folder, name=V1_FILE):
         if target.exists():
             require(target.is_file())
             with target.open("rb") as stream:
-                old = decode_any(stream.read(MAX_BYTES_V4 + 1), now)
+                old = decode_any(stream.read(MAX_BYTES_V5 + 1), now)
             if old == doc:
                 return
             require(old["seq"] < doc["seq"] and old["utc"] < doc["utc"])
@@ -1107,8 +1187,11 @@ def log_dropped(dropped, folder, version, now):
         pass
     due = {key: rows for key, rows in groups.items() if now - seen.get("|".join(key), 0) >= DROP_LOG_EVERY}
     for (rule, status, kind), rows in sorted(due.items()):
-        log("row left out rule=%s status=%s kind=%s count=%d index=%s"
-            % (rule, status, kind, len(rows), ",".join(str(i) for i in rows[:10])))
+        if kind == "throughput":
+            log("throughput sent as null rule=%s" % rule)
+        else:
+            log("row left out rule=%s status=%s kind=%s count=%d index=%s"
+                % (rule, status, kind, len(rows), ",".join(str(i) for i in rows[:10])))
         seen["|".join((rule, status, kind))] = now
     if due and path is not None:
         try:
@@ -1122,19 +1205,19 @@ def log_dropped(dropped, folder, version, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", type=int, choices=(1, 2, 3, 4), default=1,
+    parser.add_argument("--version", type=int, choices=(1, 2, 3, 4, 5), default=1,
                         help="schema version to write (default 1)")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--outbox", type=Path, metavar="DIR",
                          help="atomically replace DIR/cluster-watch.json (DIR/cluster-watch-v2.json "
-                              "for --version 2, DIR/cluster-watch-v3.json for --version 3, DIR/cluster-watch-v4.json for --version 4) on a "
+                              "for --version 2, DIR/cluster-watch-v3.json for --version 3, DIR/cluster-watch-v4.json for --version 4, DIR/cluster-watch-v5.json for --version 5) on a "
                               "successful export")
     actions.add_argument("--check", action="store_true",
                          help="check a snapshot on standard input without contacting the viewer")
     args = parser.parse_args()
     try:
         if args.check:
-            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V4 + 1), int(time.time()))
+            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V5 + 1), int(time.time()))
             print("Valid Cluster watch v%d snapshot." % doc["version"])
             return
         dropped = []

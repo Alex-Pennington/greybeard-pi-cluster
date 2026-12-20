@@ -19,7 +19,8 @@ import test_public_feed_v4 as v4
 
 NOW = v2.NOW
 PROJECTIONS = (("v3", lambda data, dropped: feed.project_v3(data, NOW, lambda: True, dropped)),
-               ("v4", lambda data, dropped: feed.project_v4(data, NOW, lambda: True, dropped)))
+               ("v4", lambda data, dropped: feed.project_v4(data, NOW, lambda: True, dropped)),
+               ("v5", lambda data, dropped: feed.project_v5(data, NOW, lambda: True, dropped)))
 
 
 def failed_general(**over):

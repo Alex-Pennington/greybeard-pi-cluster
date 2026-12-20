@@ -1,0 +1,175 @@
+{
+  "dispatch": "active",
+  "fleet": {
+    "drained": 0,
+    "enrolled": 80,
+    "expected": 80,
+    "held": 3,
+    "history_warnings": 2,
+    "holds": {
+      "memory": 0,
+      "other": 0,
+      "power": 1,
+      "swap": 2,
+      "temperature": 0
+    },
+    "min_available_mib": 1203.5,
+    "offline": 1,
+    "oldest_sample_s": 84,
+    "peak_c": 54.2,
+    "pending": 0,
+    "ready": 76,
+    "swap_mib": 12.25
+  },
+  "job": {
+    "assigned": 40,
+    "finished": null,
+    "issue": 7,
+    "kind": "general",
+    "last_wave": {
+      "accepted": 40,
+      "peak_c": 53.5,
+      "seconds": null
+    },
+    "outcome": null,
+    "received": 3,
+    "records": null,
+    "rejected": 0,
+    "soak": {
+      "pass": 3,
+      "repeats": 7,
+      "stop": {
+        "rule": "until-removed"
+      },
+      "yielded": false
+    },
+    "started": "2025-12-31T23:50:00Z",
+    "status": "running",
+    "title": "mars-suite/modem-110-short",
+    "total": 96,
+    "unit": "tasks",
+    "verified": 40,
+    "wave": 2,
+    "waveforms": null
+  },
+  "queue": {
+    "completed": 5,
+    "failed": 0,
+    "queued": 0,
+    "running": 1
+  },
+  "recent": [
+    {
+      "finished": null,
+      "issue": 7,
+      "kind": "general",
+      "soak": {
+        "pass": 3,
+        "repeats": 7,
+        "stop": {
+          "rule": "until-removed"
+        },
+        "yielded": false
+      },
+      "started": "2025-12-31T23:50:00Z",
+      "status": "running",
+      "title": "mars-suite/modem-110-short",
+      "total": 96,
+      "unit": "tasks",
+      "verified": 40
+    },
+    {
+      "finished": "2025-12-31T22:03:10Z",
+      "issue": 5,
+      "kind": "replay",
+      "soak": null,
+      "started": "2025-12-31T22:00:00Z",
+      "status": "completed",
+      "title": "KG7HF 110A fixed-file replay",
+      "total": 8,
+      "unit": "fixed_cases",
+      "verified": 8
+    }
+  ],
+  "seq": 1767225600,
+  "throughput": {
+    "checked": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      40,
+      120,
+      96,
+      0,
+      0,
+      8,
+      240,
+      37
+    ],
+    "failed": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      2,
+      0
+    ],
+    "hour": "2026-01-01T00:00:00Z"
+  },
+  "utc": "2026-01-01T00:00:00Z",
+  "version": 5,
+  "waves": [
+    {
+      "accepted": 40,
+      "assigned": 40,
+      "failed": 0,
+      "peak_c": 53.5,
+      "seconds": null,
+      "wave": 1
+    }
+  ],
+  "x86": {
+    "hosts": {
+      "disabled": 1,
+      "held": 0,
+      "offline": 0,
+      "pending": 0,
+      "ready": 1,
+      "stale": 0
+    },
+    "oldest_probe_s": 37,
+    "slots_cap": 4,
+    "slots_ready": 4
+  }
+}

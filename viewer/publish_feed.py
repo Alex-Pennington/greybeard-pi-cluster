@@ -29,7 +29,8 @@ STATE_NAME = "publish-state.json"
 STATE_NAME_V2 = "publish-state-v2.json"  # v2 has its own state, so its seqs never settle v1's
 STATE_NAME_V3 = "publish-state-v3.json"  # and v3 has its own, for the same reason
 STATE_NAME_V4 = "publish-state-v4.json"  # and so has v4
-STATES = {2: STATE_NAME_V2, 3: STATE_NAME_V3, 4: STATE_NAME_V4}
+STATE_NAME_V5 = "publish-state-v5.json"  # and so has v5
+STATES = {2: STATE_NAME_V2, 3: STATE_NAME_V3, 4: STATE_NAME_V4, 5: STATE_NAME_V5}
 DELAYS = (15, 30, 60)
 TIMEOUT = 10
 REASON_MAX = 120
@@ -70,8 +71,8 @@ def read_snapshot(path, now):
     """The file's exact bytes and the decoded snapshot, or None when absent or invalid."""
     try:
         with open(path, "rb") as stream:
-            body = stream.read(feed.MAX_BYTES_V4 + 1)
-        return body, feed.decode_any(body, now)  # v1 to v4, by the version the file claims
+            body = stream.read(feed.MAX_BYTES_V5 + 1)
+        return body, feed.decode_any(body, now)  # v1 to v5, by the version the file claims
     except (OSError, ValueError):
         return None
 
@@ -80,7 +81,7 @@ def claimed_version(path):
     """The version a snapshot file claims, or None. Only picks the default state file."""
     try:
         with open(path, "rb") as stream:
-            return feed.version_of(stream.read(feed.MAX_BYTES_V4 + 1))
+            return feed.version_of(stream.read(feed.MAX_BYTES_V5 + 1))
     except OSError:
         return None
 
@@ -224,12 +225,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--url", required=True, help="full endpoint URL; there is no default")
     parser.add_argument("--outbox", type=Path, default=DEFAULT_OUTBOX, metavar="FILE",
-                        help="snapshot file, version 1 to 4 (default local/cluster-watch/cluster-watch.json; "
-                             "the others are cluster-watch-v2.json, -v3.json and -v4.json in the same directory)")
+                        help="snapshot file, version 1 to 5 (default local/cluster-watch/cluster-watch.json; "
+                             "the others are cluster-watch-v2.json, -v3.json, -v4.json and -v5.json in the same directory)")
     parser.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN)
     parser.add_argument("--state", type=Path, default=None,
                         help="state file (default beside the snapshot: publish-state.json, "
-                             "publish-state-v2.json for version 2, publish-state-v3.json for version 3, publish-state-v4.json for version 4)")
+                             "publish-state-v2.json for version 2, publish-state-v3.json for version 3, publish-state-v4.json for version 4, publish-state-v5.json for version 5)")
     args = parser.parse_args(argv)
     sys.exit(run(args.url, args.outbox, args.token_file, args.state))
 
