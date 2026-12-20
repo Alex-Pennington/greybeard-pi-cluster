@@ -2,6 +2,31 @@
 
 [Issue 6](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/6) requests one historical regression pass against the [matrix supplied by KG7HF](https://github.com/Alex-Pennington/mars-suite/issues/27#issuecomment-7803947635). It defines 792 base cases, two transmitters and three channel simulators. Each of the 4,752 final WAVs goes to both receivers, yielding 9,504 receiver records. Greybeard whole and streaming are two fields of one receiver record. A valid miss remains an observation. This experiment makes no standards acceptance claim.
 
+## Resume the existing primary
+
+The 2026-12-20 primary pass for issue 6 has one ticket. Check it from the [authoritative controller](MANAGEMENT.md#unattended-handoff). The frozen desktop copy ends at checked wave 9. Its ledger can still say `running` while dispatch is stopped. Check service state, fresh registrations and new `wave-*/checked` files before reporting progress.
+
+```sh
+./fleet status
+./fleet jobs
+./fleet result --job "$(cat local/controller/latest-issue6-request)"
+```
+
+- **Running or queued**. Preserve the existing ticket. During a transfer, only the designated controller owner may resume it. Do not enqueue a second pass. A wave can take several minutes. The controller accepts evidence after the Ansible play returns. Keep the controller awake and preserve the pinned build and private storage.
+- **Completed**. Check the immutable result, 792 unique winning base receipts, 4,752 waveforms, 9,504 receiver records and all 18 comparison groups. Review failed attempts separately from expected decoder misses. Check cleanup and postflight coverage before interpreting counter deltas. Follow [Inspecting results](#inspecting-results) and publish the reviewed comparison on [issue 3](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/3) with a link from [issue 6](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/6). The manager writes evidence locally. It does not post to GitHub.
+- **Failed or missing**. Preserve all files. Check the ledger, build fingerprint, health and the last plan and receipts. A missing private pointer in a new checkout does not imply a missing ticket. Reconcile before considering a retry. The manager stops a request after three invalid assignments for a base or an entirely unsuccessful multi-board wave.
+
+The transferred run contains an additional private reviewer at `review/verify.py` inside the attempt directory. Run it after the result exists to cross-check the raw audio, payloads and both receiver logs. This step does not contact the fleet.
+
+```sh
+set -eu
+umask 077
+run=$(cat local/controller/latest-matrix)
+test -f "$run/summary"
+ref=local/controller/workloads/mars-suite/kg7hf-110a-matrix-full/cases.csv
+python3 -I -B "$run/review/verify.py" "$run" "$run/review" "$ref"
+```
+
 ## Operator commands
 
 Run from the trusted cluster checkout. First check for an existing ticket. A completed issue that remains open for discussion does not request another pass.

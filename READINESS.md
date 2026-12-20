@@ -2,6 +2,12 @@
 
 **80 worker cards released.** The five trays supplied 32 stock cards and 47 earlier copies. One of the earlier 48 copies was missing. Its original board checked in with a different card. The operator supplied a separate replacement for worker 80. The original development pilot was preserved. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
 
+## Controller handoff · 2026-12-20 UTC
+
+The desktop stopped [issue 6](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/6) after wave 9 at 14:29 UTC. There were no outstanding assignments. Each of 380 distinct bases had one verified receipt, covering 2,280 waveforms and 4,560 receiver records. The remaining 412 bases belong to the same ticket. Eleven attempts had failed on swap (nine) or power (two). All ten affected bases later verified on other boards. Through wave 7, 80 same-boot network counter comparisons showed no increases in errors, drops or collisions. Final coverage, counters and the historical comparison remain pending.
+
+The destination owner accepted the private copy. Offline checks confirmed 80 enrollments, the pinned build and all 380 original receipt links. Live check-ins, admission, indicator state and continued progress on the destination are separate checks under [issue 8](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/8). Follow the [handoff](MANAGEMENT.md#unattended-handoff) for current status. These are checkpoint counts, with no sustained capacity or modem conformance claim.
+
 ## Verified 80-board fleet · 2026-12-20 UTC
 
 **All 80 registered Pi 4 Model B boards ran the issue 5 replay.** Each had an independent boot, physical card, board, machine and wired network identity. The controller verified both login paths, four admission controls per current boot, 80 red LEDs off and no active holds. The 320 visible ARM64 cores describe the hardware. The [tested replay](REPLAY.md) used one CPU per assignment with a 16-fork Ansible limit.

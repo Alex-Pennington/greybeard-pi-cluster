@@ -228,3 +228,9 @@ The synthetic example matched the receiving project's documented fixture. Eighte
 Added the [publisher](viewer/PUBLIC-FEED.md) that sends the validated snapshot to the receiving site, with unit templates for a one-minute timer. It has no default address, reads a private token file, keeps the last accepted sequence and follows the site's retry rules. A token fault writes a stop marker that blocks every later run until the owner clears it. Nothing is installed or enabled, and no test leaves loopback.
 
 Tests use a loopback stub for each answer class and run the producer's output through the site's own validator when that repository is present locally.
+
+## 2026-12-20 UTC · Controller handoff
+
+Stopped dispatch at the [wave 9 checkpoint](READINESS.md#controller-handoff--2026-12-20-utc) with 380 of 792 bases verified. Disabled the source controller services and the viewer. Verified the private transfer before relocating paths on the destination. Rechecked Ansible, all 80 enrollment records, the release and matrix fingerprints and every winning receipt link offline. The production owner accepted the ticket. The workers still had the previous enrollment endpoints at handoff. See [continuation checks](MATRIX.md#resume-the-existing-primary) and [open operational issues](MANAGEMENT.md#unattended-handoff).
+
+The isolated checkout passed 79 provisioning and 37 viewer and publisher tests. Three optional receiver tests skipped because the website uses a separate worktree. A separate offline check passed the fixture and four producer states through the actual receiver, including duplicate handling. The application rejected invalid or unauthorized inputs and showed delayed and stale data correctly. The live publisher and idle repeats remain off.

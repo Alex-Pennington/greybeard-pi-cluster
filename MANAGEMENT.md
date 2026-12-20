@@ -8,6 +8,33 @@ The workstation runs Ansible Core in a project-local Python environment. Each Pi
 
 Open [Cluster watch](http://127.0.0.1:8787/) on the controller. Its [user service](viewer/README.md) reads the same local evidence as the management commands. Stopping the viewer leaves Ansible, worker enrollment and the job queue running. The page groups tiles by health, independent of physical rack position.
 
+## Unattended handoff
+
+With operator approval, the existing ledger moved to the designated production server after wave 9 was checked. The desktop manager, enrollment listener, indicators and viewer are stopped and disabled. Their files are a rollback copy. Never run two managers or two enrollment listeners. Before any rollback, stop and fence the new writer, reconcile all newer evidence and verify which endpoint the workers use.
+
+On the production controller, check login lingering and enabled services so work survives logout and restart. Enrollment, management and the loopback viewer use the operator’s user service manager. A separate system service manages the protected indicators. Service state alone cannot establish worker health or progress.
+
+Check from the trusted production checkout. Keep request IDs and output local.
+
+```sh
+loginctl show-user "$(id -un)" -p Linger
+systemctl --user is-enabled greybeard-manage greybeard-enroll greybeard-viewer
+systemctl --user is-active greybeard-manage greybeard-enroll greybeard-viewer
+systemctl is-enabled greybeard-indicators
+systemctl is-active greybeard-indicators
+./fleet status
+./fleet jobs
+```
+
+[Issue 6](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/6) already has a primary submission. Use the [matrix checkpoint](MATRIX.md#resume-the-existing-primary) to inspect it. The manager schedules eligible boards, reconciles receipts, retries missing work and writes the final result. An empty queue stays idle. A draft or open issue does not authorize a run. No soak was approved.
+
+| Follow-up | Owner and boundary |
+| --- | --- |
+| [Controller migration #8](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/8) | The production owner has the ledger. Verify fresh check-ins, admission, indicators and a new checked wave on that host before declaring the move complete. |
+| [Residual swap #9](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/9) | Keep affected workers excluded until they meet the existing admission requirements. |
+| [Power and LED timing #10](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/10) | Five good minutes is the minimum. Reconciliation, fresh checks and LED confirmation can take longer during a wave. |
+| [Cluster watch release #11](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/11) | The production controller supplies the validated file to its publisher. The website host renders its own stored copy. Wording, transport and activation require operator review. |
+
 ## Operator commands
 
 Run these from the trusted cluster checkout on the controller. The private `local/` directory belongs to the controller operator. The [readiness report](READINESS.md) separates enrolled workers from qualified slots.

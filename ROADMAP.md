@@ -2,6 +2,17 @@
 
 Follow the [mission](MISSION.md). Check a box only for the scope supported by evidence. Record decisions in the [log](ENGINEERING_LOG.md) and update [readiness](READINESS.md). Milestones 1 and 2 are open. Milestones 3–9 are planned.
 
+## Current operational handoff · 2026-12-20
+
+- [x] Confirm persistent management and the read-only local viewer on the original controller.
+- [x] Stop at checked wave 9. Verify the transferred 80 enrollments, one active ticket and 380 winning receipt links offline. Retain the disabled source for rollback.
+- [ ] Verify fresh registrations, per-boot controls, indicator state and another checked wave on the [production controller](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/8).
+- [ ] Finish the single [issue 6](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/6) pass and report the reviewed comparison on [issue 3](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/3).
+- [ ] Resolve [residual swap holds](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/9) without weakening worker admission.
+- [ ] Verify [power indication timing](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/10) during long waves.
+- [x] Check aggregate snapshots with the receiving application and synthetic inputs offline.
+- [ ] Obtain operator approval and verify [live Cluster watch publication](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/11) with the desktop offline.
+
 ## Fresh administration release · 2026-12-20
 
 The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONING.md). Counts below the earlier decision refer to the previous image.
