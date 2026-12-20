@@ -156,3 +156,7 @@ The revised row and verifier tests all passed on the controller. Strict validati
 ## 2026-12-20 UTC · 48 administered workers
 
 At 11:16:21 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 12.425 seconds of dispatch time. All 44 eligible boards contributed. Each contributed 16 to 24 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 44 boards. Verified operator and ordinary access on all 48. Red PWR was off on 44 boards. Verified a 400/600 ms flashing timer and both brightness levels on 4 held boards. Both job rosters excluded every power hold.
+
+## 2026-12-20 UTC · New tray 4 released
+
+The fresh burn reached 64 of 80 cards. Tray 4 completed writing and sync at 11:28:50 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.

@@ -11,6 +11,7 @@ All counts in this table require a successful 16-output write, sync and 16 safe 
 | 1 | 16 | 09:45:52 | 10:06:22 | 1,229.9 s | 44.60 MB/s | 16/80 |
 | 2 | 16 | 10:21:44 | 10:42:12 | 1,227.4 s | 44.69 MB/s | 32/80 |
 | 3 | 16 | 10:45:21 | 11:05:50 | 1,229.1 s | 44.63 MB/s | 48/80 |
+| 4 | 16 | 11:08:21 | 11:28:50 | 1,229.0 s | 44.63 MB/s | 64/80 |
 
 ### Managed fleet expansion
 
