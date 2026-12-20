@@ -4,6 +4,23 @@
 
 ## Headless fleet · 2026-12-20 UTC
 
+**30 physical Pis enrolled. 29 passed workload admission. One held for a power event.** The first fully managed tray booted on wired Ethernet. All 16 new boards announced themselves and completed pinned SSH registration within a 152-second window from first to last registration. No manual hostname or lease assignment was needed for this group. The first two trays account for 32 verified cards. Two original first-tray worker identities remain unconfirmed.
+
+| Measured across 30 distinct workers | Observation |
+|---|---|
+| Hardware and runtime | Raspberry Pi 4 Model B Rev 1.1, four ARM64 cores and 927,316 KiB visible RAM per board. Python 3.13.5 and matching kernel |
+| Provisioning | 30 expanded roots, 30 complete package sets, GPIO 21 present, active check-in services and the same recorded cloud-init module warning |
+| Network and clock | 30 synchronized clocks and 100 Mb/s full-duplex Ethernet links |
+| Active pool | 29 admitted synthetic slots. One worker held after a recorded undervoltage and throttling event |
+| Workload | All 29 healthy nodes participated in 128 slices of eight tasks. Exactly 1,024 accepted, 2,048 streams and zero missing or retried tasks |
+| Resources | 18.017 s dispatch through acceptance. 40.407 °C peak and 21,352 KiB maximum process RSS. No increase in RX or TX errors, drops or collisions |
+
+The 29-worker trial reused the expanded manifest. Its four error totals matched the workstation and 14-worker runs. These are short synthetic measurements. The hardware has 120 observed cores across the enrolled boards. Production concurrency still requires a separate workload-specific qualification.
+
+One worker repeatedly returned [firmware flag 0x50000](https://www.raspberrypi.com/documentation/computers/os.html#get_throttled). The historical undervoltage and throttling bits were set. Neither current condition bit was set at inspection. Exclude this board from work until the physical supply path is checked and a clean boot passes admission. The controller now holds flagged boots before retrying configuration. It re-evaluates a changed boot on the next authenticated check-in. Never actuate the shared shutdown input to test individual nodes.
+
+### First enrollment group
+
 The first 16 destination cards passed full readback. Fourteen were matched to live, distinct Raspberry Pi 4 Model B Rev 1.1 workers. Two cards still lack a confirmed endpoint. The first 14 used the operator's DHCP assignments, local Ethernet verification, forward and reverse name resolution and stable public key observations. One supplied MAC was partial. This was constrained first-use trust. No independent physical pin was obtained for these boots. All subsequent logins use the stored pins. No subnet search or legacy password is needed.
 
 | Live evidence | First 14 workers |

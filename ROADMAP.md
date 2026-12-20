@@ -16,7 +16,9 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [x] Automatically validate four reference results per configured boot before admitting workers. Exercise 14 live boards with zero additional configuration changes.
 - [x] Complete the first 16-card batch with the managed seed. Confirm all 32 cards across two trays independently of the worker count.
 - [ ] Finish the remaining 48 destination cards in three full trays.
-- [ ] Verify automated managed-image enrollment after a fresh physical boot, GPIO 21 button, UPS shutdown and restored power.
+- [x] Verify automatic first boot, SSH registration and Ansible management on a 16-card tray. Confirm 30 boards enrolled and 29 workload-tested.
+- [ ] Inspect the one recorded undervoltage event and readmit only after a clean boot and new workload checks.
+- [ ] Verify the GPIO 21 button, UPS shutdown and restored power on isolated hardware.
 - [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
 - [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).
 - [ ] Validate first-boot trust on a fresh board. Demonstrate repeatable provisioning, rollback and a second configuration pass with no unexpected changes.

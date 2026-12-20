@@ -82,3 +82,9 @@ Verified the versioned release checker on the existing sealed image. The single-
 ## 2026-12-20 UTC · Second tray verified
 
 Rewrote all 16 original second-tray cards from the managed physical-pilot image. The single dcfldd operation began at 02:03:04 UTC and sync completed at 02:23:25. Full readback ran from 02:23:39 to 02:45:44 UTC. All 16 lengths, hashes and partition maps matched. The operating system released all 16 cards. The total is 32 distinct verified delivery cards, with 48 original destinations remaining. This result covers media only.
+
+## 2026-12-20 UTC · Automatic enrollment of a complete tray
+
+All 16 managed cards joined over Ethernet without manual lease entries. The controller verified 30 distinct physical workers in total. One new worker had historical undervoltage and throttle flags. Confirmed the flags again directly over pinned SSH and kept that boot out of the workload pool. Automated admission now holds unhealthy boots ahead of Ansible retry. The other 15 new Pis joined the 14 original workers for a 1,024-task run. Independent ledger verification confirmed participation of all 29 with no missing results or endpoint counter growth. See [readiness](READINESS.md).
+
+One third-tray USB reader failed to enumerate. The first isolated reset failed. A longer, isolated 75-second power cycle restored the reader without disturbing neighboring cards. Confirmed all 16 original factory signatures and unused delivery records. Began a new guarded 16-output run.

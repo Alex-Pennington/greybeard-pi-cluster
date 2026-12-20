@@ -197,6 +197,27 @@ class Workload(unittest.TestCase):
             campaign.recover(None, {}, {}, ["one", "two"], [dict(host="one", count=8, start=0)])
             self.assertEqual(dispatch.call_args.args[3:], (["two"], [0], 8))
 
+    def test_power_event_holds_worker_until_a_clean_boot(self):
+        rec = device()
+        name = rec["name"]
+        base = dict(boot=BOOT, temp="32000", available=750000, swap=0)
+
+        def check(flags):
+            def local(path):
+                if path.parent.name == "seen":
+                    return dict(checked_in=time.time(), boot=BOOT)
+                if path.parent.name == "snapshots":
+                    return dict(base, flags=flags)
+                return {}
+            with tempfile.TemporaryDirectory() as folder, patch.object(manage, "POOL", Path(folder)), \
+                    patch.object(manage, "roster", return_value={name: rec}), \
+                    patch.object(manage, "policy", return_value="reviewed"), \
+                    patch.object(manage, "read", side_effect=local):
+                return manage.state()[name][0]
+        self.assertEqual(check("throttled=0x50000"), "held")
+        self.assertEqual(check("throttled=0x1"), "held")
+        self.assertEqual(check("throttled=0x0"), "pending")
+
     def test_private_roster(self):
         rec = device()
         name = rec["name"]

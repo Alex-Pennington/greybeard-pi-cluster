@@ -83,6 +83,10 @@ def state():
             status = "offline"
         elif (POOL / "drain" / name).exists():
             status = "drained"
+        elif (facts.get("flags") != "throttled=0x0" or not facts.get("temp", "").isdigit()
+              or not 0 < int(facts["temp"]) < 75000 or facts.get("swap") != 0
+              or facts.get("available", 0) <= 131072):
+            status = "held"
         elif applied.get("boot") != facts["boot"] or applied.get("policy") != desired:
             status = "pending"
         elif not applied.get("smoke") or not valid(rec, facts, now):
