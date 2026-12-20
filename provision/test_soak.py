@@ -152,6 +152,26 @@ class Soaks(Staged):
         self.assertEqual(spool.get(primary)["status"], "completed")
         self.assertIsNotNone(spool.soak_due("policy"))
 
+    def test_code_change_mid_pass_fails_the_ticket_and_a_fresh_pass_follows(self):
+        """general_job.CODE changing under a running until-removed soak is a policy release:
+        the ticket fails, the entry is not halted, and the next idle consume starts pass 2."""
+        primary = self.finish_primary()
+        self.approve(self.entry())
+        self.consume()
+        first = next(k for k in spool.ids() if spool.get(k).get("soak"))
+        self.assertEqual(spool.get(first)["status"], "running")
+        with patch.object(job, "CODE", job.CODE + ("test_soak.py",)):
+            self.consume()
+            self.assertEqual(spool.get(first)["status"], "failed")
+            self.assertEqual(spool.get(first)["failure"], "reviewed build changed")
+            self.consume()
+            second = [k for k in spool.ids() if spool.get(k).get("soak") and k != first]
+            self.assertEqual(len(second), 1)
+            self.assertEqual((spool.get(second[0])["soak_pass"], spool.get(second[0])["status"]), (2, "running"))
+            self.assertEqual(self.status()["0:" + NAME], "eligible")
+            self.run_until(second[0])
+        self.assertEqual(spool.get(primary)["status"], "completed")
+
     def test_failed_pass_halts_until_entry_changes_and_deadline(self):
         self.finish_primary()
         self.approve(self.entry())
