@@ -149,6 +149,20 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(data["job"]["rejected"], 1)
         self.assertNotIn("PRIVATE", json.dumps(data))
 
+    def test_general_and_soak_jobs_are_marked(self):
+        self.request_job(server.spool.SYNTHETIC, "completed")
+        key = f"{2:019d}-000000000000"
+        put(self.pool / "requests" / key / "job", dict(
+            id=key, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=123, issue=1, primary="PRIVATE"))
+        put(self.pool / "jobs" / (key + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        put(self.pool / "jobs" / (key + "-1") / "accepted" / "x.zip", "")
+        data = server.snapshot()
+        self.assertTrue(data["job"]["soak"])
+        self.assertEqual((data["job"]["completed"], data["job"]["total"], data["job"]["unit"]), (1, 274, "units"))
+        self.assertEqual([j["soak"] for j in data["recent"]], [True, False])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+
     def test_queue_and_fixed_titles(self):
         self.request_job(server.spool.SYNTHETIC, "completed")
         self.request_job(server.spool.kg7hf.WORKLOAD, "failed", 2)

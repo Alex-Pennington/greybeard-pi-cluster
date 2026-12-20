@@ -187,7 +187,7 @@ def describe(item, detail=False):
     status = item["status"]
     job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
-               completed=0)
+               completed=0, soak=bool(item.get("soak")))
     extra = dict(wave=None, assigned=0, received=0, rejected=0, outcome=None)
     waves = []
     attempt = item["attempts"]
@@ -235,7 +235,6 @@ def describe(item, detail=False):
                 extra.update(assigned=len(tasks), received=receipts(phase, tasks))
     if detail:
         waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
-        job["soak"] = bool(item.get("soak"))
         job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
     return job, waves
 
@@ -252,7 +251,7 @@ def snapshot():
     recent = []
     if current:
         recent.append({key: job[key] for key in ("issue", "title", "status", "started", "finished",
-                                                  "completed", "total", "unit")})
+                                                  "completed", "total", "unit", "soak")})
         for item in reversed(jobs):
             if item is not current:
                 recent.append(describe(item)[0])

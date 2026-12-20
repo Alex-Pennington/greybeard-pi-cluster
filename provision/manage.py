@@ -414,7 +414,7 @@ def main():
                 result = reconcile()
                 if result.get("configured") or result.get("failed"):
                     print(json.dumps(result), flush=True)
-                if not result.get("policy_update_required") and spool.next_job():
+                if not result.get("policy_update_required") and (spool.next_job() or spool.soak_due(policy())):
                     from campaign import submit
                     with exclusive("workload"):
                         spool.consume(policy(), state(), audit, submit)

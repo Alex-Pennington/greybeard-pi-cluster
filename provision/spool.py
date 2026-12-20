@@ -53,6 +53,8 @@ def save(job):
 def report(identifier):
     job = get(identifier)
     public = {field: job[field] for field in ("id", "status", "attempts", "created", "workload")}
+    if job.get("soak"):
+        public.update(soak=True, issue=job["issue"], primary=job["primary"])
     if job.get("runner") == "general" and job["attempts"]:
         progress = POOL / "jobs" / (identifier + "-" + str(job["attempts"])) / "progress"
         if progress.is_file():
@@ -94,12 +96,123 @@ def enqueue(policy, issue=None, workload=None):
     return report(identifier)
 
 
+def unfinished():
+    return [item for item in map(get, ids()) if item["status"] not in DONE]
+
+
 def next_job():
-    for key in ids():
-        item = get(key)
-        if item["status"] not in DONE:
-            return item
-    return None
+    """Primary requests first in FIFO order; a soak ticket only when no primary is unfinished."""
+    items = unfinished()
+    return (next((i for i in items if not i.get("soak")), None)
+            or next((i for i in items if i.get("soak")), None))
+
+
+SOAKS = "soaks.json"
+STOPS = {"until-removed"}
+
+
+def nomination(entry):
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def soak_entries():
+    """The operator's approval file. No file means no soak; a bad file means no soak."""
+    source = POOL / SOAKS
+    if not source.is_file() or source.is_symlink():
+        return [], None
+    try:
+        data = json.loads(source.read_bytes())
+        entries = data["soaks"]
+        if type(entries) is not list:
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        return [], "soaks.json is not a valid approval file"
+    return [e for e in entries if isinstance(e, dict)], None
+
+
+def soak_decision(policy, entry, jobs):
+    """Return (request fields, None) when a new pass may start, else (None, reason)."""
+    try:
+        name, priority, issue, stop = entry["workload"], entry["priority"], entry["issue"], entry["stop"]
+    except KeyError as missing:
+        return None, "entry lacks " + str(missing)
+    if type(priority) is not int or type(issue) is not int or issue < 1:
+        return None, "priority and issue must be integers"
+    if name not in general_job.REGISTRY:
+        return None, "workload is not registered with the general runner"
+    if entry.get("manifest") != general_job.REGISTRY[name]:
+        return None, "manifest differs from the reviewed registry pin"
+    try:
+        pin = general_job.fingerprint(policy, name)
+    except (OSError, ValueError, KeyError):
+        return None, "workload is not approved or its bundle is not staged"
+    mine = [j for j in jobs if j.get("runner") == "general" and j["workload"] == name]
+    primary = [j for j in mine if not j.get("soak") and j["status"] == "completed"
+               and json.loads((path(j["id"]) / "result").read_bytes()).get("manifest") == entry["manifest"]]
+    if entry.get("primary") is not None:
+        primary = [j for j in primary if j["id"] == entry["primary"]]
+    if not primary:
+        return None, "awaiting a completed primary request for this workload and manifest"
+    key = nomination(entry)
+    passes = [j for j in mine if j.get("soak") and j.get("nomination") == key]
+    if any(j["status"] == "failed" and j.get("failure") != "reviewed build changed" for j in passes):
+        return None, "a pass failed; edit or remove the entry to approve again"
+    if isinstance(stop, dict) and set(stop) == {"passes"} and type(stop["passes"]) is int and stop["passes"] > 0:
+        if sum(j["status"] == "completed" for j in passes) >= stop["passes"]:
+            return None, "stop condition reached: passes"
+    elif isinstance(stop, dict) and set(stop) == {"until"} and type(stop["until"]) in (int, float):
+        if time.time() >= stop["until"]:
+            return None, "stop condition reached: deadline"
+    elif stop not in STOPS:
+        return None, "stop must be {passes: N}, {until: EPOCH} or until-removed"
+    return dict(workload=name, build=pin, runner="general", soak=True, nomination=key,
+                issue=issue, primary=primary[-1]["id"], priority=priority), None
+
+
+def soak_due(policy):
+    """Pick the highest-priority approved soak. Log every skipped entry's reason on change."""
+    if any(not i.get("soak") for i in unfinished()):
+        return None
+    entries, problem = soak_entries()
+    jobs = [get(k) for k in ids()]
+    status, chosen = {}, None
+    if problem:
+        status["file"] = problem
+    for index, entry in sorted(enumerate(entries), key=lambda p: (
+            p[1].get("priority") if type(p[1].get("priority")) is int else 2**31, p[0])):
+        fields, reason = soak_decision(policy, entry, jobs)
+        label = f"{index}:{entry.get('workload')}"
+        status[label] = reason or ("eligible" if chosen is None else "eligible, lower priority")
+        if fields and chosen is None:
+            chosen = fields
+    text = json.dumps(status, sort_keys=True)
+    log = POOL / "soak-status.json"
+    if not log.is_file() or log.read_text() != text:
+        atomic(log, text)
+        with (POOL / "soak-log.jsonl").open("a") as out:
+            out.write(json.dumps(dict(utc=time.time(), status=status), sort_keys=True) + "\n")
+    return chosen
+
+
+def start_soak(policy):
+    """Each pass is a new request ID. A completed ticket is never run again."""
+    fields = soak_due(policy)
+    if not fields:
+        return None
+    (POOL / "requests").mkdir(mode=0o700, exist_ok=True)
+    identifier = str(time.time_ns()) + "-" + secrets.token_hex(6)
+    path(identifier).mkdir(mode=0o700)
+    save(dict(id=identifier, status="queued", created=time.time(), attempts=0, **fields))
+    return get(identifier)
+
+
+def pause_soaks(current):
+    for item in unfinished():
+        if item.get("soak") and item["status"] == "running" and item["id"] != current["id"]:
+            try:
+                general_job.pause(item["id"] + "-" + str(item["attempts"]), item["workload"])
+            except (OSError, ValueError, KeyError, RuntimeError):
+                pass  # The cache cleanup is retried at the next primary; the ledger is untouched.
 
 
 def publish(job, folder):
@@ -127,9 +240,11 @@ def publish(job, folder):
 
 def consume(policy, state, audit, run):
     """Called under the workload lock. No request can choose code or a target."""
-    job = next_job()
+    job = next_job() or start_soak(policy)
     if not job:
         return
+    if not job.get("soak"):
+        pause_soaks(job)
     key = job["id"]
     if job["status"] == "running":
         # A previous controller instance released the lock before returning a verdict.
