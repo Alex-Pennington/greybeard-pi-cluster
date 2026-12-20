@@ -167,12 +167,18 @@ class ClearSwap(unittest.TestCase):
         self.set_boot(self.row, mode="flash")
         self.refused("administrative proof")
         self.set_boot(self.row)
-        for applied in (dict(boot="older", policy="published", smoke={}),
-                        dict(boot="first", policy="stale", smoke=dict(conditions=4)),
+        for applied in (dict(boot="older", policy="published", smoke=dict(conditions=4)),
                         dict(boot="first", policy="published")):
             (self.root/"managed/board.json").write_text(json.dumps(applied))
             self.refused("Not admitted")
         self.assertFalse(self.drain.exists())
+
+    def test_accept_admission_under_an_earlier_policy(self):
+        # A controller move changes the policy; held boards keep their receipt from before it.
+        (self.root/"managed/board.json").write_text(json.dumps(
+            dict(boot="first", policy="stale", smoke=dict(conditions=4))))
+        self.invoke()
+        self.assertEqual(self.drain.read_text(), cli.SWAP)
 
     def test_refuse_ready_offline_and_drained(self):
         self.set_boot(dict(self.row, swap=0))
