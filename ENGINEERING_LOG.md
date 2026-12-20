@@ -176,3 +176,13 @@ Added an explicit final-tray option that requires one excluded, empty socket in 
 The fresh burn reached 79 of 80 cards. Tray 5 completed writing and sync at 11:56:59 UTC. All 15 ejected successfully. The original development card was identified by its stored public host identity and safely ejected before this batch. It received no writes. No destination reads were used to verify the write. Boot evidence is counted independently.
 
 The installed package comparison used pinned, unprivileged Ansible sessions on all 64 registered boards, including all seven power holds. All 635 installed packages and versions matched the maintenance canary on every board. All four pinned updates were present. No failed system units, package audit findings or pending reboot requests were observed. The published revision passed 104 offline tests and the syntax checks for all five plays. The live worker policy matched the release.
+
+## 2026-12-20 UTC · 79 administered workers
+
+At 12:04:46 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 10.190 seconds of dispatch time. All 71 eligible boards contributed. Each contributed 8 to 16 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 64 boards. Verified operator and ordinary access on all 79. Red PWR was off on 71 boards. Verified a 400/600 ms flashing timer and both brightness levels on 8 held boards. Both job rosters excluded every power hold.
+
+At 79 boards, all 316 ARM64 cores were visible on Pi 4 Model B Rev 1.1 hardware. Each worker had four cores, a distinct physical card, machine, boot, board, Ethernet and pinned host identity, synchronized time, matching Python 3.13.5 and a full-duplex 100 Mb/s link. The final 15 boots brought the initial number of flashing boards to eight. Of 45 cards with older registrations, 44 returned by physical card ID. The one missing card was absent from all 79 new boots.
+
+The first 71-worker recovery exercise interrupted one disposable process after publishing its first result. Another Pi replayed that result and finished the remaining seven tasks in the slice. The conflicting duplicate was rejected. All 1,024 results reconciled in 14.271 seconds with no counter increases and a peak of 56.965 °C.
+
+The operator specified automatic return following five minutes of good power. Use the current boot’s monotonic voltage history, preserve raw firmware readings and verify recovery under load.

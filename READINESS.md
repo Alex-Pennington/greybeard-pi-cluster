@@ -23,8 +23,34 @@ Each row is cumulative and represents one successful managed run at a specific f
 | 10:52:22 | 32 | 32 | 30 | 2 | 30 | 30 | 1,024 | 17.626 s | 39.433 °C |
 | 11:16:21 | 48 | 48 | 44 | 4 | 44 | 44 | 1,024 | 12.425 s | 46.738 °C |
 | 11:37:52 | 64 | 64 | 57 | 7 | 57 | 57 | 1,024 | 11.791 s | 56.478 °C |
+| 12:04:46 | 79 | 79 | 71 | 8 | 64 | 71 | 1,024 | 10.190 s | 56.965 °C |
+
+#### Installed software
+
+All 79 enrolled boards, including the power holds, had the same 635 installed packages and versions as the maintenance Pi after its signed index refresh and package restoration. The comparison used sorted installed-package names, architecture, status and version from `dpkg-query` on each current boot. All four pinned image updates matched everywhere. All 79 returned a clean `dpkg --audit`, writable root filesystems, zero failed system units and no reboot request. This checks installed state against the canary. Only the canary refreshed repository indexes for this comparison.
+
+#### Short-run capacity
+
+Each run processed the same 1,024 independent synthetic tasks in 128 batches of eight. Every task produced the same error count across the runs, including runs with different placement. Each participating Pi had one execution slot. The controller verified all 2,048 streams and published exactly one result per task. No participating worker's error, drop or collision counters increased in any of these intervals.
+
+| Finished UTC | Workers | Dispatch tasks/s | Submit to result | Overall tasks/s | Mean simultaneous simulations | Batch p95 | Returned bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 10:34:45 | 16 | 39.79 | 39.215 s | 26.11 | 9.70 | 2.888 s | 681,357 |
+| 10:52:22 | 30 | 58.10 | 52.843 s | 19.38 | 14.25 | 3.213 s | 681,316 |
+| 11:16:21 | 44 | 82.41 | 46.946 s | 21.81 | 20.16 | 3.400 s | 681,333 |
+| 11:37:52 | 57 | 86.85 | 48.384 s | 21.16 | 21.29 | 3.598 s | 681,271 |
+| 12:04:46 | 71 | 100.49 | 69.487 s | 14.74 | 24.54 | 4.147 s | 681,285 |
+
+Submission time includes queue delay, preflight and collection. Mean simultaneous simulations divide the sum of per-task simulation durations by the dispatch interval. This excludes time in the SSH client, scheduler and health checks. Batch p95 is the 122nd shortest of the 128 GNU Parallel job durations. Returned bytes are the sum of the job log’s `Receive` column, excluding SSH overhead.
+
+Mean simulation time ranged from 243.82 to 245.28 ms per task. The highest process RSS was 21,356 KiB. The lowest sampled available memory during these jobs was 624,156 KiB. Setup and collection account for much of the elapsed time on short jobs. These observations apply to the synthetic control only. Sustained capacity and modem throughput remain unmeasured.
 
 #### Power and management observations
+
+At 79 boards, all 316 ARM64 cores were visible on Pi 4 Model B Rev 1.1 hardware. Each worker had four cores, a distinct physical card, machine, boot, board, Ethernet and pinned host identity, synchronized time, matching Python 3.13.5 and a full-duplex 100 Mb/s link. The final 15 boots brought the initial number of flashing boards to eight. Of 45 cards with older registrations, 44 returned by physical card ID. The one missing card was absent from all 79 new boots.
+
+The first 71-worker recovery exercise interrupted one disposable process after publishing its first result. Another Pi replayed that result and finished the remaining seven tasks in the slice. The conflicting duplicate was rejected. All 1,024 results reconciled in 14.271 seconds with no counter increases and a peak of 56.965 °C.
+
 
 At 64 boards, 256 ARM64 cores had checked in. All 64 passed ordinary Ansible and direct operator root access. The latest 16 included three more boards with undervoltage and throttling flags. Their journals showed five, one and one voltage drops respectively, with matching recovery messages at inspection. The four earlier holds had clean current flags. All seven boards were flashing and excluded. None of the seven showed storage faults in that check.
 

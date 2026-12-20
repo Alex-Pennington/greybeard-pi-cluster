@@ -11,6 +11,7 @@ The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONIN
 - [x] Complete four 16-card trays with sync and ejection. Destination readback was waived by the operator.
 - [x] Complete the final 15 worker cards and preserve the original pilot. All 79 delivery cards supplied to the reader were synced and safely ejected.
 - [ ] Account for one missing delivery card from the earlier 48 copies or provision a replacement for the last board.
+- [x] Verify 79 distinct headless boots, both login paths, all 635 package versions and actual LED states. Complete the 64-task pilot and both 1,024-task campaigns with eight supply holds.
 - [x] Verify 64 distinct registrations, operator root logins and ordinary Ansible pings. Run both controls on all 57 eligible workers and verify seven flashing power exclusions.
 - [x] Confirm root and ordinary logins and the healthy LED state on the first 16 boards. Verify installation, removal, a headless reboot and renewed admission on one board.
 - [x] Complete the 64-task pilot, 1,024-task queued campaign and interrupted 1,024-task campaign on the first 16 boards.

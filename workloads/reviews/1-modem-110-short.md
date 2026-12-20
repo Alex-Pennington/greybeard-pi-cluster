@@ -1,5 +1,9 @@
 # Intake review for modem-110-short · 2026-12-20 UTC
 
+## 71-worker follow-up · 12:06 UTC
+
+An idle probe of all 71 eligible Pis found 730.98–742.02 MiB available, median 736.23 MiB. None cleared the proposed 768 MiB minimum. Python was suitable everywhere. No worker had NumPy, SciPy, active swap use or a memory cgroup controller. The outstanding intake items are in the second review below. See [the direct submission response](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/2#issuecomment-7886426216).
+
 ## Second review · 11:10 UTC
 
 The [revised handoff](https://github.com/Alex-Pennington/greybeard-pi-cluster/blob/003619759c5bbbf88d1c64d8f981cc2cc7ce932d/workloads/mars-suite/modem-110-short/README.md) resolves the original five malformed records and fixes row generation, output isolation and the inconsistent memory limit. **Keep this packet in review.** The revised checker still accepts several impossible results. The current memory rule also excludes all 30 eligible Pis we measured.
