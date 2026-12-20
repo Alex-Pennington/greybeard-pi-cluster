@@ -17,7 +17,7 @@ import time
 import zipfile
 
 if "power_sample" not in globals():
-    from power_window import power_ok, power_sample
+    from power_window import power_ok, power_sample, power_tolerable
 
 MIB = 1 << 20
 KEYS = ("peak_ram_mib", "scratch_mib", "timeout_seconds", "output_mib", "min_available_mib")
@@ -39,9 +39,11 @@ def health():
 
 
 def healthy(point, tolerate=False):
-    # Swap, temperature, memory and carrier always stop work.
+    # Swap, temperature, memory and carrier always stop work. Tolerance covers power only.
+    if not power_ok(point) and tolerate and power_tolerable(point):
+        point["power_tolerated"] = True
     return (point["swap"] == 0 and 0 < point["temp"] < 75000 and point["available"] > 131072
-            and point["carrier"] == 1 and power_ok(point))
+            and point["carrier"] == 1 and (power_ok(point) or bool(point.get("power_tolerated"))))
 
 
 def slot(token, cleanup):

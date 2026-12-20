@@ -11,6 +11,8 @@ from inventory import POOL, atomic
 import functools
 
 import general_job
+import tolerance
+from power_window import power_ok
 import kg7hf
 import matrix_job
 
@@ -270,6 +272,10 @@ def consume(policy, state, audit, run):
         job.update(status="failed", failure="controller restart limit")
         save(job)
         return
+    if not general:
+        # Only the general runner carries power tolerance to its worker and verifier.
+        # Other workloads never see a marked board that is admitted only by tolerance.
+        state = {n: v for n, v in state.items() if not tolerance.tolerated(n) or power_ok(v[1])}
     ready = sum(s == "ready" for s, _ in state.values())
     if replay:
         if ready < 8 or ready != len(state):
@@ -280,7 +286,7 @@ def consume(policy, state, audit, run):
     if matrix:
         run = matrix_job.submit
     if general:
-        run = functools.partial(general_job.submit, name=job["workload"])
+        run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
     waves = matrix or general
     if not waves or job["status"] != "running":
         job.update(status="running", attempts=job["attempts"]+1, started=time.time())

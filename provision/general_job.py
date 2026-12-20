@@ -21,7 +21,7 @@ import zipfile
 import yaml
 
 from inventory import POOL, ROOT, atomic
-from power_window import power_ok
+from power_window import power_ok, power_tolerable
 
 HERE = Path(__file__).resolve().parent
 WORKLOADS = ROOT / "workloads"
@@ -32,7 +32,7 @@ REGISTRY = {}
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
-        "spool.py", "power_window.py", "verify.yml", "worker_health.py")
+        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -251,7 +251,7 @@ def cleanup(root, spec, bundle, names, play):
 def sample_ok(point, tolerate):
     return (point.get("swap") == 0 and 0 < point.get("temp", 0) < 75000
             and point.get("available", 0) > 131072 and point.get("carrier") == 1
-            and power_ok(point))
+            and (power_ok(point) or (bool(tolerate) and power_tolerable(point))))
 
 
 def metrics(row, spec_row, spec):

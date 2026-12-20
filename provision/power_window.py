@@ -61,3 +61,15 @@ def power_ok(row, returning=False):
     lost, restored = detail.get("lost"), detail.get("restored")
     return (all(type(t) in (float, int) and math.isfinite(t) for t in (lost, restored))
             and 0 <= lost < restored and up - restored >= GOOD_SECONDS)
+
+
+def power_tolerable(row):
+    """Floor for an operator-tolerated board: historical bits only, no active condition.
+
+    Bits 0-3 (under-voltage now, frequency capped now, throttled now, soft
+    temperature limit now) always stop work, tolerated or not.
+    """
+    flags = row.get("flags")
+    if type(flags) is not str or not re.fullmatch(r"throttled=0x[0-9a-fA-F]{1,8}", flags):
+        return False
+    return int(flags.split("=")[1], 16) & 0xF == 0

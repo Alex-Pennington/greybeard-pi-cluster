@@ -17,6 +17,7 @@ import time
 
 import spool
 import indicators
+import tolerance
 from power_window import GOOD_SECONDS, power_ok
 
 from inventory import POOL, ROOT, atomic, records
@@ -55,7 +56,7 @@ def valid(rec, row, now):
             row["name"] == rec["name"] and row["mac"] == rec["mac"] and row["boot"]
             and row["model"].startswith("Raspberry Pi 4 Model B") and row["arch"] == "aarch64"
             and row["cpus"] == 4 and row["kib"] >= 800000 and row["available"] > 131072
-            and row["swap"] == 0 and power_ok(row)
+            and row["swap"] == 0 and tolerance.admit(rec["name"], row, "admission")
             and 0 < int(row["temp"]) < 75000 and row["synced"] == "yes"
             and row["speed"] == "100" and row["duplex"] == "full" and row["carrier"] == "1"
             and row["worker"] == "inactive" and row["checkin"] == "active"
@@ -84,16 +85,17 @@ def state():
         applied = read(POOL / "managed" / file)
         if not seen or now - seen["checked_in"] > 450 or seen["boot"] != facts.get("boot"):
             status = "offline"
-        elif (POOL / "power-hold" / name).exists():
+        elif (POOL / "power-hold" / name).exists() and not tolerance.tolerated(name):
             status = "held"
         elif (POOL / "drain" / name).exists():
             status = "drained"
-        elif (not power_ok(facts) or not facts.get("temp", "").isdigit()
+        elif (not tolerance.admit(name, facts, "state") or not facts.get("temp", "").isdigit()
               or not 0 < int(facts["temp"]) < 75000 or facts.get("swap") != 0
               or facts.get("available", 0) <= 131072):
             status = "held"
         elif ((POOL / "admin.json").exists() and
-              indicators.confirmed(rec, facts).get("mode") != "off"):
+              indicators.confirmed(rec, facts).get("mode") not in
+              (("off", "flash") if tolerance.tolerated(name) else ("off",))):
             status = "awaiting_admin"
         elif applied.get("boot") != facts["boot"] or applied.get("policy") != desired:
             status = "pending"
@@ -217,13 +219,13 @@ def smoke_manifest():
                 errors=[pilot.simulate(task) for task in tasks])
 
 
-def smoke_receipt(file, name, boot, spec):
+def smoke_receipt(file, name, boot, spec, tolerate=False):
     from campaign import check_row
     rows = [json.loads(line) for line in file.read_bytes().splitlines()]
     if len(rows) != 4:
         raise ValueError("Incomplete synthetic admission test")
     for row, task, errors in zip(rows, spec["tasks"], spec["errors"]):
-        check_row(row, task, spec["digest"], name, dict(boot=boot))
+        check_row(row, task, spec["digest"], name, dict(boot=boot), tolerate)
         if row["errors"] != errors:
             raise ValueError("Synthetic admission result differs from controller replay")
     return dict(conditions=4, bits=400000, source=spec["digest"],
@@ -275,7 +277,9 @@ def apply(names, *, recovering=False):
         before = {n: read(POOL / "seen" / (n + ".json")).get("boot") for n in names}
         version = policy()
         smoke = smoke_manifest()
-        ok = play("apply", names, folder, ("-e", "smoke_digest=" + smoke["digest"]))
+        marked = sorted(tolerance.marked() & set(names))
+        ok = play("apply", names, folder, ("-e", "smoke_digest=" + smoke["digest"],
+                                           "-e", json.dumps(dict(tolerate_power=marked))))
         if version != policy():
             raise ValueError("Policy changed during deployment")
         managed = POOL / "managed"
@@ -285,7 +289,8 @@ def apply(names, *, recovering=False):
             seen = read(POOL / "seen" / (name + ".json"))
             if seen and (not before[name] or seen["boot"] == before[name]):
                 try:
-                    result = smoke_receipt(folder / (name + ".smoke"), name, seen["boot"], smoke)
+                    result = smoke_receipt(folder / (name + ".smoke"), name, seen["boot"], smoke,
+                                           tolerance.tolerated(name))
                 except (ValueError, TypeError, KeyError, OSError):
                     continue
                 atomic(managed / (name + ".json"), json.dumps(

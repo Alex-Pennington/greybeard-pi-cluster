@@ -70,14 +70,8 @@
 
     - name: Exercise all four synthetic conditions on the installed runner
       ansible.builtin.command:
-        argv:
-          - /usr/bin/python3
-          - -I
-          - -B
-          - .config/greybeard/batch_worker.py
-          - "{{ smoke_digest }}"
-          - "0"
-          - "4"
+        argv: "{{ ['/usr/bin/python3', '-I', '-B', '.config/greybeard/batch_worker.py', smoke_digest, '0', '4']
+                  + (['--tolerate-power'] if inventory_hostname in (tolerate_power | default([])) else []) }}"
       changed_when: false
       register: smoke
       no_log: true
