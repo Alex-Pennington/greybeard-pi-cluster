@@ -222,3 +222,9 @@ Checked read-only access, response privacy, failure recovery, chart selection an
 Added the [version 1 producer](viewer/PUBLIC-FEED.md) for a future public Cluster watch page. The command reads the loopback viewer, validates aggregate counts and replaces one owner-readable file atomically. It refuses stale local readings and keeps provisional returns separate from verified results. The site contract uses a sequence derived from the source clock. Feed transport, credentials and public hosting remain separate.
 
 The synthetic example matched the receiving project's documented fixture. Eighteen local tests passed. Eight concurrent writers submitted 181 out-of-order versions while a reader validated successive files. The latest version won and all reads returned complete documents. A local sample from the active matrix also passed. No live export was transmitted or scheduled.
+
+## 2026-12-20 UTC · Cluster watch publisher
+
+Added the [publisher](viewer/PUBLIC-FEED.md) that sends the validated snapshot to the receiving site, with unit templates for a one-minute timer. It has no default address, reads a private token file, keeps the last accepted sequence and follows the site's retry rules. A token fault writes a stop marker that blocks every later run until the owner clears it. Nothing is installed or enabled, and no test leaves loopback.
+
+Tests use a loopback stub for each answer class and run the producer's output through the site's own validator when that repository is present locally.

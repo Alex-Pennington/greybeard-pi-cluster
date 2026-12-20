@@ -1,0 +1,15 @@
+# Template. Not installed. Replace @ROOT@ with the checkout and @URL@ with the endpoint the owner
+# approves. Nothing reaches a site until a person installs and enables the timer.
+[Unit]
+Description=Greybeard Cluster watch: make and send one snapshot
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=300
+ExecStartPre=/bin/mkdir -p @ROOT@/local/cluster-watch
+# A failed export keeps the last good file. The publisher still runs to settle an earlier retry.
+ExecStartPre=-/usr/bin/python3 -I -B @ROOT@/viewer/public_feed.py --outbox @ROOT@/local/cluster-watch
+ExecStart=/usr/bin/python3 -I -B @ROOT@/viewer/publish_feed.py --url @URL@ --outbox @ROOT@/local/cluster-watch/cluster-watch.json

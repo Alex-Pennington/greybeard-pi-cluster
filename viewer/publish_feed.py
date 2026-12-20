@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Send the validated Cluster watch snapshot to the site named by --url. One run per timer firing.
+
+There is no default URL. The Bearer token is read from a private file and never printed.
+Exit codes: 0 sent or nothing new, 1 not delivered (try again next run), 2 refused before
+sending (bad setup, invalid snapshot or stop marker), 3 the site rejected the request,
+4 token fault (401 or 403; a stop marker is written).
+"""
+import argparse
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import public_feed as feed  # noqa: E402  (the producer's own validator)
+
+OK, UNDELIVERED, REFUSED, REJECTED, TOKEN = 0, 1, 2, 3, 4
+DEFAULT_OUTBOX = HERE.parent / "local" / "cluster-watch" / "cluster-watch.json"
+DEFAULT_TOKEN = Path("~/.config/marscom-cluster/token")
+STATE_NAME = "publish-state.json"
+DELAYS = (15, 30, 60)
+TIMEOUT = 10
+REASON_MAX = 120
+KEEP_REJECTED = 16
+LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+class Refused(Exception):
+    """A setup fault. The message never holds the token."""
+
+
+def log(message):
+    print("cluster-publish: " + message, file=sys.stderr, flush=True)
+
+
+def read_token(path):
+    path = Path(path).expanduser()
+    try:
+        folder = os.stat(path.parent)
+        info = os.lstat(path)
+    except OSError:
+        raise Refused("token file is missing or unreadable") from None
+    me = os.geteuid()
+    if not stat.S_ISDIR(folder.st_mode) or stat.S_IMODE(folder.st_mode) != 0o700 or folder.st_uid != me:
+        raise Refused("token directory must be mode 0700 and owned by this user")
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != me:
+        raise Refused("token file must be a regular file, mode 0600, owned by this user")
+    try:
+        text = path.read_bytes()[:1025].decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        raise Refused("token file is unreadable or not plain text") from None
+    if not re.fullmatch(r"[A-Za-z0-9._~+/=-]{1,512}", text):
+        raise Refused("token file does not hold one token")
+    return text
+
+
+def read_snapshot(path, now):
+    """The file's exact bytes and the decoded snapshot, or None when absent or invalid."""
+    try:
+        with open(path, "rb") as stream:
+            body = stream.read(feed.MAX_BYTES + 1)
+        return body, feed.decode(body, now)
+    except (OSError, ValueError):
+        return None
+
+
+class State:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.stop = self.path.with_name(self.path.name + ".stop")
+        self.acked, self.rejected = 0, []
+        try:
+            data = json.loads(self.path.read_text())
+            if type(data["acked"]) is int and all(type(s) is int for s in data["rejected"]):
+                self.acked, self.rejected = data["acked"], list(data["rejected"])[-KEEP_REJECTED:]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def seen(self, seq):
+        return seq <= self.acked or seq in self.rejected
+
+    def save(self):
+        text = json.dumps({"acked": self.acked, "rejected": self.rejected[-KEEP_REJECTED:]})
+        scratch = tempfile.NamedTemporaryFile("w", dir=self.path.parent, delete=False)
+        try:
+            with scratch:
+                scratch.write(text)
+                scratch.flush()
+                os.fsync(scratch.fileno())
+            os.chmod(scratch.name, 0o600)
+            os.replace(scratch.name, self.path)
+        finally:
+            Path(scratch.name).unlink(missing_ok=True)
+
+    def ack(self, seq):
+        self.acked = max(self.acked, seq)
+        self.save()
+
+    def reject(self, seq):
+        if seq not in self.rejected:
+            self.rejected.append(seq)
+        self.save()
+
+    def halt(self):
+        fd = os.open(self.stop, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            stream.write("Token fault: the site answered 401 or 403. Fix the token, then remove this file.\n")
+
+
+def reason(raw):
+    text = raw.decode("utf-8", "replace")
+    text = re.sub(r"[^\x20-\x7e]", "?", text)
+    return text[:REASON_MAX]
+
+
+def post(url, token, body, timeout):
+    """One POST. Returns (status, reason text), or (None, error class name) with no answer."""
+    parts = urlsplit(url)
+    cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+    path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+    client = cls(parts.hostname, parts.port, timeout=timeout)
+    try:
+        client.request("POST", path, body=body, headers={
+            "Content-Type": "application/json", "Authorization": "Bearer " + token,
+            "Content-Length": str(len(body))})
+        response = client.getresponse()
+        return response.status, reason(response.read(512))
+    except (OSError, http.client.HTTPException) as error:
+        return None, type(error).__name__
+    finally:
+        client.close()
+
+
+def check_url(url):
+    parts = urlsplit(url)
+    try:
+        parts.port
+    except ValueError:
+        raise Refused("the URL is not valid") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+        raise Refused("the URL must be http or https with a host and no credentials")
+    if parts.scheme == "http" and parts.hostname not in LOOPBACK:
+        raise Refused("plain http is only for loopback; use https")
+    return parts.scheme + "://" + parts.netloc
+
+
+def run(url, outbox, token_path, state_path=None, sleep=time.sleep, clock=time.time, timeout=TIMEOUT):
+    """Send once, with the contract's retries. Returns the exit code."""
+    outbox = Path(outbox)
+    state = State(state_path or outbox.parent / STATE_NAME)
+    try:
+        where = check_url(url)
+        if state.stop.exists():
+            raise Refused("stopped after a token fault: fix the token, then remove %s" % state.stop)
+        token = read_token(token_path)
+    except Refused as error:
+        log("refused: %s" % error)
+        return REFUSED
+    current = read_snapshot(outbox, int(clock()))
+    if current is None:
+        log("refused: the outbox snapshot is missing or invalid; nothing sent")
+        return REFUSED
+    body, doc = current
+    if state.seen(doc["seq"]):
+        log("nothing new: seq %d was already settled" % doc["seq"])
+        return OK
+    attempt = 0
+    while True:
+        seq = doc["seq"]
+        status, text = post(url, token, body, timeout)
+        if status == 200:
+            state.ack(seq)
+            log("sent seq %d to %s" % (seq, where))
+            return OK
+        if status in (400, 413):
+            state.reject(seq)
+            log("site rejected seq %d with %d: %s" % (seq, status, text))
+            return REJECTED
+        if status == 409:
+            state.reject(seq)
+            log("site refused seq %d as out of order (409): %s" % (seq, text))
+            return REJECTED
+        if status in (401, 403):
+            state.halt()
+            log("token fault (%d). Publishing is stopped. Fix the token and remove %s" % (status, state.stop))
+            return TOKEN
+        if status is not None and status != 429 and status < 500:
+            log("unexpected answer %d for seq %d: %s. Check the URL." % (status, seq, text))
+            return REJECTED
+        log("no delivery of seq %d (%s)" % (seq, status if status else text))
+        if attempt == len(DELAYS):
+            log("giving up for this run; the next run continues")
+            return UNDELIVERED
+        sleep(DELAYS[attempt])
+        attempt += 1
+        newer = read_snapshot(outbox, int(clock()))
+        if newer is not None and newer[1]["seq"] > seq and not state.seen(newer[1]["seq"]):
+            body, doc = newer
+            log("switching to newer seq %d" % doc["seq"])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--url", required=True, help="full endpoint URL; there is no default")
+    parser.add_argument("--outbox", type=Path, default=DEFAULT_OUTBOX, metavar="FILE",
+                        help="snapshot file (default local/cluster-watch/cluster-watch.json)")
+    parser.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN)
+    parser.add_argument("--state", type=Path, default=None, help="state file (default beside the outbox directory)")
+    args = parser.parse_args(argv)
+    sys.exit(run(args.url, args.outbox, args.token_file, args.state))
+
+
+if __name__ == "__main__":
+    main()
