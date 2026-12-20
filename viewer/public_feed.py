@@ -39,9 +39,23 @@ WAVS = {"matrix": 6, "replay": 1, "synthetic": None}
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 
+class Refused(ValueError):
+    """A refused snapshot. `check` names the rule that refused it (function and line), never data."""
+    check = "unknown"
+
+
+HELPERS = frozenset(("require", "exact", "integer", "numeric", "temperature", "places", "moment",
+                     "title", "unique", "<lambda>"))
+
+
 def require(ok):
     if not ok:
-        raise ValueError("Invalid Cluster watch snapshot")
+        frame = sys._getframe(1)
+        while frame.f_back is not None and frame.f_code.co_name in HELPERS:
+            frame = frame.f_back
+        error = Refused("Invalid Cluster watch snapshot")
+        error.check = "%s:%d" % (frame.f_code.co_name, frame.f_lineno)
+        raise error
 
 
 def exact(row, keys):
@@ -298,6 +312,33 @@ def check_soak(soak, row, utc):
     require(not soak["yielded"] or row["status"] in ("running", "queued"))
 
 
+class RowRefused(Refused):
+    """A recent row the contract cannot carry. `rule` names the rule, never the row's data."""
+    rule = "unknown"
+
+
+def check_row_v3(row, utc):
+    """Every rule version 3 and 4 apply to one recent[] row. Raises RowRefused naming the rule."""
+    steps = (
+        ("keys", lambda: exact(row, V3_ROW)),
+        ("kind", lambda: require(type(row["kind"]) is str and row["kind"] in KINDS_V3)),
+        ("status", lambda: require(type(row["status"]) is str and row["status"] in QUEUE)),
+        ("total", lambda: integer(row["total"], 100000, 1)),
+        ("verified", lambda: integer(row["verified"], row["total"])),
+        ("completed", lambda: require(row["status"] != "completed" or row["verified"] == row["total"])),
+        ("identity", lambda: check_identity(row, utc)),
+        ("unit", lambda: check_unit(row)),
+        ("soak", lambda: check_soak(row["soak"], row, utc)),
+    )
+    for rule, step in steps:
+        try:
+            step()
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            error = RowRefused("Invalid Cluster watch snapshot")
+            error.rule = error.check = rule
+            raise error from None
+
+
 def validate_v3(doc, now):
     """Check every rule of the version 3 contract before a snapshot is written or sent."""
     exact(doc, V2_TOP)
@@ -355,15 +396,7 @@ def validate_v3(doc, now):
     require(j["last_wave"] == tail)
     require(1 <= len(recent) <= sum(q.values()))
     for row in recent:
-        exact(row, V3_ROW)
-        require(type(row["kind"]) is str and row["kind"] in KINDS_V3)
-        require(type(row["status"]) is str and row["status"] in QUEUE)
-        integer(row["total"], 100000, 1)
-        integer(row["verified"], row["total"])
-        require(row["status"] != "completed" or row["verified"] == row["total"])
-        check_identity(row, utc)
-        check_unit(row)
-        check_soak(row["soak"], row, utc)
+        check_row_v3(row, utc)
     require(all(recent[0][key] == j[key] for key in V3_ROW))
     recent_within_counts(doc, q)
 
@@ -745,60 +778,198 @@ def row_v3(item):
                 soak=soak_block(item))
 
 
-def project_v3(data, now, running=manager_running):
-    """Version 3 body from the viewer's /api/status. General jobs and soaks are shown.
+KNOWN_KINDS = frozenset(KINDS_V3)
 
-    The viewer's job is the contract's choice: a running primary, else a running soak, else the
-    first queued, else the latest. A yielded soak as the job means dispatch is "paused".
+
+def clamp_finished(row, utc):
+    """Pull a finished time inside [started, utc]. It is the one value clamped, and only here."""
+    try:
+        if row["started"] is None or row["finished"] is None:
+            return row
+        start, finish = moment(row["started"]), moment(row["finished"])
+    except (Refused, KeyError, TypeError):
+        return row
+    clamped = min(max(finish, start), utc)
+    return row if clamped == finish else dict(row, finished=stamp_of(clamped))
+
+
+def note(dropped, index, rule, item):
+    """Record a row left out: rule, index, status and kind only. Never a title or any data."""
+    status = item.get("status") if type(item) is dict else None
+    kind = None
+    if type(item) is dict:
+        try:
+            kind = public_kind(item, 3)
+        except Refused:
+            kind = None
+    if dropped is not None:
+        dropped.append(dict(rule=rule, index=index, status=status if status in QUEUE else "unknown",
+                            kind=kind if kind in KNOWN_KINDS else "unknown"))
+
+
+def carriable_rows(data, utc, dropped):
+    """[(index, item, row)] for each viewer recent row the contract can carry, newest first.
+
+    A row is built the way a job is, then checked with the rules validate_v3 applies to a
+    recent[] row. A row that fails any of them is left out and noted.
     """
-    integer(data["version"], 1, 1)
-    require(data["stale"] is False)
-    epoch = data["generated_at"]
-    integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
+    recent = data["recent"]
+    require(type(recent) is list)
+    kept = []
+    for index, item in enumerate(recent):
+        try:
+            row = clamp_finished(row_v3(item), utc)
+            check_row_v3(row, utc)
+        except RowRefused as error:
+            note(dropped, index, error.rule, item)
+            continue
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            note(dropped, index, "projection", item)
+            continue
+        kept.append((index, item, row))
+    return kept
+
+
+def job_body(job, row, waves):
+    """The version 3 job and wave rows for a viewer job whose identity keys are `row`."""
+    out = select(job, ("assigned", "received", "waveforms", "records", "rejected"))
+    out.update(row, last_wave=None, wave=None, outcome=None)
+    if out["kind"] == "general":
+        out.update(waveforms=None, records=None)
+    wave = job["wave"]  # an int, or a float from a progress file
+    if type(wave) is float and wave.is_integer():
+        wave = int(wave)
+    out["wave"] = wave if type(wave) is int else None
+    shown = []
+    if out["kind"] in ("matrix", "general"):
+        for item in waves[-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
+            seconds = places2(item["seconds"])
+            shown.append(dict(select(item, ("wave", "assigned", "accepted", "failed")),
+                              seconds=seconds if seconds is not None and seconds > 0 else None,
+                              peak_c=places2(item["peak_c"])))
+        if shown:
+            out["last_wave"] = select(shown[-1], ("accepted", "seconds", "peak_c"))
+        raw = job["outcome"]
+        if out["kind"] == "matrix" and raw is not None and job["status"] == "completed":
+            outcome = select(raw, V2_OUTCOME)
+            for key in ("peak_c", "peak_mib", "cpu_seconds"):
+                outcome[key] = places2(outcome[key])
+            if outcome["peak_mib"] is not None and outcome["peak_mib"] <= 0:
+                outcome["peak_mib"] = None  # rounds to nothing; the contract wants above 0
+            out["outcome"] = outcome
+    return out, shown
+
+
+def stand_in(item, row):
+    """A recent row as the job, with no live detail (as visible() does for an unsupported job)."""
+    kind = row["kind"]
+    multiplier = KINDS_V3[kind]
+    wavs = None if multiplier is None else item["completed"] * multiplier
+    return dict(item, assigned=0, received=0, rejected=0, wave=None, outcome=None,
+                waveforms=wavs, records=None if wavs is None else wavs * 2)
+
+
+def fit_counts(rows, queue):
+    """The leading rows, newest first, with no status shown more often than the queue counts it."""
+    seen = dict.fromkeys(QUEUE, 0)
+    fitted = []
+    for row in rows[:MAX_RECENT]:
+        if seen[row["status"]] < queue[row["status"]]:
+            seen[row["status"]] += 1
+            fitted.append(row)
+    return fitted
+
+
+def assemble_v3(data, epoch, now, running, queue, yielded, job, row, waves, rows):
+    """One candidate version 3 body, validated. Raises Refused when the contract cannot carry it."""
     fleet = data["fleet"]
     public = select(fleet, ("expected", "enrolled", *STATES, "oldest_sample_s", "peak_c", "history_warnings"))
     public["holds"] = select(fleet["holds"], HOLDS)
     public["min_available_mib"] = places2(fleet["min_available_mib"])
     public["swap_mib"] = places2(fleet["swap_mib"])
     doc = dict(version=3, seq=epoch, utc=stamp_of(epoch), dispatch="idle", fleet=public,
-               queue=select(data["queue"], QUEUE), job=None, waves=[], recent=[])
+               queue=dict(queue), job=None, waves=[], recent=[])
     check_queue(doc["queue"])
-    job = data["job"]
     if job is not None:
-        out = select(job, ("assigned", "received", "waveforms", "records", "rejected"))
-        out.update(row_v3(job), last_wave=None, wave=None, outcome=None)
-        if out["kind"] == "general":
-            out.update(waveforms=None, records=None)
-        wave = job["wave"]  # an int, or a float from a progress file
-        if type(wave) is float and wave.is_integer():
-            wave = int(wave)
-        out["wave"] = wave if type(wave) is int else None
-        if out["kind"] in ("matrix", "general"):
-            rows = []
-            for row in data["waves"][-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
-                seconds = places2(row["seconds"])
-                rows.append(dict(select(row, ("wave", "assigned", "accepted", "failed")),
-                                 seconds=seconds if seconds is not None and seconds > 0 else None,
-                                 peak_c=places2(row["peak_c"])))
-            doc["waves"] = rows
-            if rows:
-                out["last_wave"] = select(rows[-1], ("accepted", "seconds", "peak_c"))
-            raw = job["outcome"]
-            if out["kind"] == "matrix" and raw is not None and job["status"] == "completed":
-                shown = select(raw, V2_OUTCOME)
-                for key in ("peak_c", "peak_mib", "cpu_seconds"):
-                    shown[key] = places2(shown[key])
-                if shown["peak_mib"] is not None and shown["peak_mib"] <= 0:
-                    shown["peak_mib"] = None  # rounds to nothing; the contract wants above 0
-                out["outcome"] = shown
-        doc["job"] = out
-        doc["recent"] = [row_v3(item) for item in data["recent"]]
+        out, shown = job_body(job, row, waves)
+        doc["job"], doc["waves"] = out, shown
+        doc["recent"] = fit_counts([row] + [r for r in rows if r is not row], queue)
         if out["status"] in ("running", "queued"):
             paused = out["soak"] is not None and out["soak"]["yielded"]
             doc["dispatch"] = "active" if not paused and running() else "paused"
     validate_v3(doc, now)
-    coherent_v3(doc, data)
+    coherent_v3(doc, dict(yielded=yielded))
     return doc
+
+
+def left_out(dropped, rows, start, why, job, doc):
+    """Note what a fallback job left out: the job itself, and rows ahead of the stand-in."""
+    # A current job that was not a carriable row was noted when the rows were checked.
+    for index, item, _ in rows[:start]:
+        note(dropped, index, why if index == 0 else "coherence", item)
+    return doc
+
+
+def project_v3(data, now, running=manager_running, dropped=None):
+    """Version 3 body from the viewer's /api/status. General jobs and soaks are shown.
+
+    The viewer's job is the contract's choice: a running primary, else a running soak, else the
+    first queued, else the latest. A yielded soak as the job means dispatch is "paused".
+
+    The producer heals around a request the contract cannot carry. Each recent row is checked
+    with the rules validate_v3 applies to a recent[] row (kind, status, total 1 or more, verified,
+    started and finished, unit, soak). A row that fails is left out, never repaired. The one
+    value clamped is a finished time, into [started, snapshot time]. If the current job cannot
+    be carried either, the newest carriable row is shown as the job with no live detail, and
+    recent[0] is that row. When the job that cannot be carried is running or queued, the public
+    queue counts less that one request, so the queue still agrees with the job shown. recent[]
+    stays newest first with recent[0] equal to the job and no status shown more often than the
+    queue counts it. Each row left out is appended to `dropped` as rule, index, status and kind.
+    The whole snapshot is refused only for what a row cannot fix, such as a malformed fleet or
+    queue, and the Refused error names the failing check.
+    """
+    integer(data["version"], 1, 1)
+    require(data["stale"] is False)
+    epoch = data["generated_at"]
+    integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
+    queue = select(data["queue"], QUEUE)
+    check_queue(queue)
+    yielded = data.get("yielded", 0)
+    job = data["job"]
+    if job is None:
+        return assemble_v3(data, epoch, now, running, queue, yielded, None, None, None, [])
+    rows = carriable_rows(data, epoch, dropped)
+    first = None
+    try:  # the viewer's own current job, with its live detail
+        row = clamp_finished(row_v3(job), epoch)
+        check_row_v3(row, epoch)
+        mirror = [r for i, _, r in rows if i > 0]
+        return assemble_v3(data, epoch, now, running, queue, yielded, job, row, data["waves"], mirror)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+        first = error
+        why = getattr(error, "rule", None) or getattr(error, "check", "job")
+    # The current job cannot be carried. Show the newest carriable row as the job. When the
+    # request left out was running or queued, the public queue stops counting it.
+    current = job.get("status") if type(job) is dict else None
+    adjustments = [(queue, yielded)]
+    if current in ("running", "queued") and queue[current] > 0:
+        less = dict(queue, **{current: queue[current] - 1})
+        soak = type(job.get("soak_info")) is dict and job["soak_info"].get("yielded") is True
+        adjustments.append((less, max(0, yielded - 1) if soak and current == "queued" else yielded))
+    for counts, yields in adjustments:
+        for start, (index, item, row) in enumerate(rows):
+            try:
+                doc = assemble_v3(data, epoch, now, running, counts, yields, stand_in(item, row), row, [],
+                                  [r for _, _, r in rows[start + 1:]])
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+                continue
+            return left_out(dropped, rows, start, why, job, doc)
+        try:
+            return left_out(dropped, rows, len(rows), why, job,
+                            assemble_v3(data, epoch, now, running, counts, yields, None, None, None, []))
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            continue
+    raise first
 
 
 def x86_totals(group):
@@ -837,16 +1008,19 @@ def x86_totals(group):
         return None
 
 
-def project_v4(data, now, running=manager_running):
-    """Version 4 body: the version 3 body plus x86 totals. x86 trouble never fails the export."""
-    doc = project_v3(data, now, running)
+def project_v4(data, now, running=manager_running, dropped=None):
+    """Version 4 body: the version 3 body plus x86 totals. x86 trouble never fails the export.
+
+    Rows left out, and the refusal rules, are those of project_v3.
+    """
+    doc = project_v3(data, now, running, dropped)
     doc["version"] = 4
     doc["x86"] = x86_totals(data.get("x86"))
     validate_v4(doc, now)
     return doc
 
 
-def export(now=None, version=1, running=manager_running):
+def export(now=None, version=1, running=manager_running, dropped=None):
     """Read only loopback. Never resolve a remote host, follow redirects or consult proxies."""
     client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=5)
     try:
@@ -860,9 +1034,9 @@ def export(now=None, version=1, running=manager_running):
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     now = int(time.time()) if now is None else now
     if version == 4:
-        public = project_v4(data, now, running)
+        public = project_v4(data, now, running, dropped)
     elif version == 3:
-        public = project_v3(data, now, running)
+        public = project_v3(data, now, running, dropped)
     elif version == 2:
         public = project_v2(data, now, running)
     else:
@@ -904,6 +1078,46 @@ def save(body, folder, name=V1_FILE):
         os.close(directory)
 
 
+DROP_LOG_EVERY = 3600  # seconds between journal lines for the same rule, status and kind
+DROP_LOG_KEEP = 64
+
+
+def log(message):
+    print("cluster-feed: " + message, file=sys.stderr, flush=True)
+
+
+def log_dropped(dropped, folder, version, now):
+    """One journal line per (rule, status, kind) left out, at most once an hour each.
+
+    The memory is a small file in the outbox folder. No title or other row data is logged.
+    """
+    groups = {}
+    for item in dropped:
+        groups.setdefault((item["rule"], item["status"], item["kind"]), []).append(item["index"])
+    if not groups:
+        return
+    path = None if folder is None else Path(folder) / (".row-drops-v%d.json" % version)
+    seen = {}
+    try:
+        loaded = json.loads(path.read_text()) if path is not None else {}
+        seen = {k: v for k, v in loaded.items() if type(k) is str and type(v) is int}
+    except (OSError, ValueError, AttributeError):
+        pass
+    due = {key: rows for key, rows in groups.items() if now - seen.get("|".join(key), 0) >= DROP_LOG_EVERY}
+    for (rule, status, kind), rows in sorted(due.items()):
+        log("row left out rule=%s status=%s kind=%s count=%d index=%s"
+            % (rule, status, kind, len(rows), ",".join(str(i) for i in rows[:10])))
+        seen["|".join((rule, status, kind))] = now
+    if due and path is not None:
+        try:
+            fresh = dict(sorted(seen.items(), key=lambda kv: kv[1])[-DROP_LOG_KEEP:])
+            scratch = path.with_name(path.name + ".tmp")
+            scratch.write_text(json.dumps(fresh))
+            os.replace(scratch, path)
+        except OSError:
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", type=int, choices=(1, 2, 3, 4), default=1,
@@ -921,13 +1135,20 @@ def main():
             doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V4 + 1), int(time.time()))
             print("Valid Cluster watch v%d snapshot." % doc["version"])
             return
-        body = export(version=args.version)
+        dropped = []
+        try:
+            body = export(version=args.version, dropped=dropped)
+        finally:
+            log_dropped(dropped, args.outbox, args.version, int(time.time()))
         if args.outbox is None:
             sys.stdout.buffer.write(body)
         else:
             save(body, args.outbox, FILES[args.version])
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError,
-            OverflowError, RecursionError, IndexError, subprocess.SubprocessError):
+            OverflowError, RecursionError, IndexError, subprocess.SubprocessError) as error:
+        # Name the rule that refused, never the data it refused.
+        log("export refused check=%s error=%s" % (getattr(error, "rule", None) or getattr(error, "check", "none"),
+                                                type(error).__name__))
         sys.exit("Cluster watch export unavailable. Keep the last valid snapshot.")
 
 

@@ -348,7 +348,7 @@ class Files(unittest.TestCase):
             with patch.object(feed, "export", return_value=FIXTURE.read_bytes()) as export, \
                     patch.object(sys, "argv", ["public_feed.py", "--version", "4", "--outbox", folder]):
                 feed.main()
-            export.assert_called_once_with(version=4)
+            export.assert_called_once_with(version=4, dropped=[])
             self.assertEqual([p.name for p in Path(folder).iterdir()], ["cluster-watch-v4.json"])
         out = io.StringIO()
         with patch.object(sys, "argv", ["public_feed.py", "--check"]), \

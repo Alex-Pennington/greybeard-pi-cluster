@@ -23,6 +23,7 @@ import test_public_feed as helpers
 import test_public_feed_v2 as v2
 import test_public_feed_v3 as v3
 import test_public_feed_v4 as v4
+import test_public_feed_heal as heal
 
 SITE = Path.home() / "greybeard-marscomap"
 REFS = ("origin/feat/cluster-watch", "feat/cluster-watch")
@@ -193,6 +194,13 @@ class ContractV3Test(unittest.TestCase):
     def test_fixture(self):
         self.accepts(v3.FIXTURE.read_bytes(), v3.NOW)
 
+    def test_unexportable_rows_still_yield_a_snapshot_the_site_accepts(self):
+        for data in heal.broken_ledgers():
+            dropped = []
+            doc = feed.project_v3(data, v3.NOW, lambda: True, dropped)
+            self.assertTrue(dropped)
+            self.accepts(v3.body_of(doc), v3.NOW)
+
     def test_producer_states(self):
         yielded = v3.general_viewer(status="queued", soak_info=v3.soak_info(yielded=True))
         yielded["job"].update(assigned=0, received=0)
@@ -285,6 +293,13 @@ class ContractV4Test(unittest.TestCase):
 
     def test_fixture(self):
         self.accepts(v4.FIXTURE.read_bytes(), v4.NOW)
+
+    def test_unexportable_rows_still_yield_a_snapshot_the_site_accepts(self):
+        for data in heal.broken_ledgers():
+            dropped = []
+            doc = feed.project_v4(data, v4.NOW, lambda: True, dropped)
+            self.assertTrue(dropped)
+            self.accepts(v4.body_of(doc), v4.NOW)
 
     def test_producer_states(self):
         host, group = v4.host, v4.group

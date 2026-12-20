@@ -114,13 +114,14 @@ class Projection(unittest.TestCase):
                           ({"until": NOW - 3600}, {"rule": "deadline", "deadline": "2025-12-31T23:00:00Z"})):
             data = general_viewer(soak_info=soak_info(stop=raw))
             self.assertEqual(make(data)["job"]["soak"]["stop"], rule)
-        for raw in ("forever", {"passes": 0}, {"passes": True}, {"until": "x"}, {"passes": 1, "until": 2}, None):
-            with self.assertRaises(ValueError):
-                make(general_viewer(soak_info=soak_info(stop=raw)))
-        with self.assertRaises(ValueError):  # a pass beyond its stop rule is refused, not clipped
-            make(general_viewer(soak_info=soak_info(stop={"passes": 2})))
-        with self.assertRaises(ValueError):  # a deadline over 366 days out
-            make(general_viewer(soak_info=soak_info(stop={"until": NOW + 367 * 86400})))
+        # A stop rule the contract cannot carry leaves that request out. It is never clipped or invented.
+        for raw in ("forever", {"passes": 0}, {"passes": True}, {"until": "x"}, {"passes": 1, "until": 2}, None,
+                    {"passes": 2}, {"until": NOW + 367 * 86400}):
+            dropped = []
+            doc = feed.project_v3(general_viewer(soak_info=soak_info(stop=raw)), NOW, lambda: True, dropped)
+            self.assertIsNone(doc["job"]["soak"], raw)
+            self.assertEqual(doc["job"]["kind"], "replay")
+            self.assertTrue(dropped and dropped[0]["index"] == 0 and dropped[0]["kind"] in ("general", "unknown"))
 
     def test_soak_yielded_while_a_primary_runs(self):
         data = v2.viewer()  # a running matrix primary is current
@@ -200,11 +201,12 @@ class Projection(unittest.TestCase):
         self.assertEqual((doc["job"], doc["waves"], doc["recent"], doc["dispatch"]), (None, [], [], "idle"))
         feed.decode_v3(body_of(doc), NOW)
 
-    def test_a_soak_row_without_its_fields_is_refused(self):
+    def test_a_soak_row_without_its_fields_is_left_out(self):
         data = general_viewer()
         data["job"]["soak_info"] = data["recent"][0]["soak_info"] = None
-        with self.assertRaises(ValueError):
-            make(data)
+        doc = make(data)
+        self.assertEqual(doc["job"]["kind"], "replay")
+        self.assertEqual(doc["queue"]["running"], 0)  # the request left out stops counting as running
 
     def test_nothing_private_leaves(self):
         data = general_viewer()
@@ -510,7 +512,7 @@ class Files(unittest.TestCase):
             with patch.object(feed, "export", return_value=FIXTURE.read_bytes()) as export, \
                     patch.object(sys, "argv", ["public_feed.py", "--version", "3", "--outbox", folder]):
                 feed.main()
-            export.assert_called_once_with(version=3)
+            export.assert_called_once_with(version=3, dropped=[])
             self.assertEqual([p.name for p in Path(folder).iterdir()], ["cluster-watch-v3.json"])
         out = io.StringIO()
         with patch.object(sys, "argv", ["public_feed.py", "--check"]), \

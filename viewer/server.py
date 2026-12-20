@@ -271,6 +271,21 @@ def shown_status(item):
     return "queued" if yielded_soak(item) else item["status"]
 
 
+def last_changed(item):
+    """When a request record last changed, or None. A failed request that never ran has no finished stamp.
+
+    spool.save() replaces the record file whole (atomic), so its modification time is the moment of
+    the last status change. spool.py is not touched.
+    """
+    try:
+        record = spool.path(item["id"]) / "job"
+        if record.is_symlink() or not record.is_file():
+            return None
+        return number(record.stat().st_mtime, 4102444800)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def describe(item, detail=False):
     general = item.get("runner") == "general"
     shown_unit = "tasks"
@@ -285,6 +300,11 @@ def describe(item, detail=False):
     job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
                completed=0, soak=bool(item.get("soak")))
+    if status == "failed" and job["finished"] is None:
+        # e.g. spool.py marks "reviewed build changed" failed without a finished stamp.
+        changed = last_changed(item)
+        started = job["started"]
+        job["finished"] = changed if changed is None or started is None else max(changed, started)
     if general:
         job["declared_unit"] = shown_unit  # Only general-runner rows carry the extra fields.
         job["soak_info"] = None

@@ -115,6 +115,17 @@ The v4 file has its own name, and the publisher keeps its sequences in `publish-
 
 `x86` is `null` when the viewer's `x86` key is missing, `available` is false, no host is designated, or the group is malformed or breaks the contract's agreement rules. x86 trouble never fails the Pi export. The validator enforces the whole version 3 contract on the rest of the body, the required `x86` key, the six counts (each 0 to 64, at most 64 together), the slot bounds (`slots_cap` is 0 exactly when no host is enabled, else `enabled` to `16 x enabled`; `slots_ready` is 0 exactly when none is ready, else `ready` to `16 x ready`; `slots_ready` at most `slots_cap` less the enabled hosts that are not ready) and `oldest_probe_s` null when no enabled host has a probe. The largest valid body, with 20 recent rows, is 9,994 bytes compact, 10,935 with default separators and 14,921 indented (the site measures its own worst case at 10,761, 11,724 and 15,782).
 
+### Rows the contract cannot carry (versions 3 and 4)
+
+The version 3 and 4 producer heals around a request the contract cannot carry, so one malformed ledger row never freezes the feed. Each viewer `recent` row is checked with the rules the validator applies to a `recent[]` row, by name: `keys`, `kind`, `status`, `total` (an integer from 1), `verified`, `completed`, `identity` (title, issue, `started` and `finished`; a finish needs a start), `unit` and `soak`. A row that fails, or cannot be projected at all (`projection`), is left out. Nothing is repaired or invented. The one value clamped is `finished`, into `started` to the snapshot time.
+
+- If the current job cannot be carried, or its live detail is refused, the newest carriable row is shown as the job with no live detail (as for an unsupported job in versions 1 and 2), and `recent[0]` is that row. When the request that cannot be carried was running or queued, `queue` stops counting that one request, so the queue still agrees with the job shown. A finished request leaves `queue` unchanged.
+- `recent[]` stays newest first, `recent[0]` equals `job`, and no status appears more often than `queue` counts it; rows beyond a count are trimmed.
+- The whole snapshot is still refused for what a row cannot fix, such as a malformed `fleet` or `queue`, and when no row can stand in for a job that `queue` still counts.
+- Journal: the export writes one line per rule, status and kind to standard error, at most once an hour each (the memory is `.row-drops-vN.json` in the outbox folder): `cluster-feed: row left out rule=total status=failed kind=general count=1 index=3`. It never logs a title or any row data. A refused export logs `cluster-feed: export refused check=<function:line or row rule> error=<type>` before the usual "Cluster watch export unavailable" exit.
+
+The viewer shows a failed request that has no `finished` stamp (the ledger marks "reviewed build changed" failed without one) at the time its request record last changed (`last_changed()` in `viewer/server.py`, the record file's modification time, never earlier than its start and bounded like every time).
+
 ## Publication boundary
 
 The receiving site and publisher are separate from this producer. A publisher needs only the validated file and its own site-issued, publish-only credential. Keep controller credentials on the controller. Keep the local viewer on loopback.
