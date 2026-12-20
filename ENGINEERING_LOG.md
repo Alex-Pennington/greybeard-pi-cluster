@@ -144,3 +144,7 @@ At 10:52:22 UTC the queue had returned all 1,024 accepted results and 2,048 repr
 The controller could recreate a cleared supply hold solely because an earlier warning kept the LED flashing on a clean boot. Reproduced this on a fixture. The power job now distinguishes the retained indication from a new firmware warning. The [post-inspection command](COMMISSIONING.md#return-a-flashing-board-to-service) checks the selected board with ordinary Ansible tests under the hold. A successful retest archives the original hold. Admission still waits for the protected PWR-off receipt.
 
 All 103 offline tests passed, including seven new tests for power recovery and adjacent maintenance. Reloaded the idle manager and compared every hold, drain and managed receipt. All matched. Neither flashing board has been released or claimed as physically inspected.
+
+## 2026-12-20 UTC · New tray 3 released
+
+The fresh burn reached 48 of 80 cards. Tray 3 completed writing and sync at 11:05:50 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.

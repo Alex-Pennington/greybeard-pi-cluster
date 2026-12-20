@@ -10,6 +10,7 @@ All counts in this table require a successful 16-output write, sync and 16 safe 
 |---|---:|---|---|---:|---:|---:|
 | 1 | 16 | 09:45:52 | 10:06:22 | 1,229.9 s | 44.60 MB/s | 16/80 |
 | 2 | 16 | 10:21:44 | 10:42:12 | 1,227.4 s | 44.69 MB/s | 32/80 |
+| 3 | 16 | 10:45:21 | 11:05:50 | 1,229.1 s | 44.63 MB/s | 48/80 |
 
 ### Managed fleet expansion
 
@@ -23,7 +24,7 @@ Each row is cumulative and represents one successful managed run at a specific f
 
 At 32 registered boards, all 32 reported synchronized clocks, four ARM64 cores, verified image installation, active check-in and 100 Mb/s full-duplex Ethernet. The first 16 completed a second Ansible configuration pass with zero changes and all 64 admission checks passing again.
 
-One returning board had a power hold from the previous campaign but clean flags on this boot. A different Pi recorded undervoltage and throttling during this boot. Its kernel logged 4.032 seconds between detection and recovery. The four-condition admission check stopped on that Pi. The flags were historical at inspection. Neither held board logged a storage fault during that check. Both timers read back 400 ms on and 600 ms off with alternating brightness. The physical supply paths remain unverified.
+One returning board had a power hold from the previous campaign but clean flags on this boot. A different Pi recorded undervoltage and throttling during this boot. Its kernel logged two drops, each with 4.032 seconds between detection and recovery. The four-condition admission check stopped on that Pi. The second drop occurred while the board was already excluded, 639 seconds after the first detection. The flags were historical at inspection. Neither held board logged a storage fault during that check. Both timers read back 400 ms on and 600 ms off with alternating brightness. The physical supply paths remain unverified.
 
 ### First 16 new boots · 10:36 UTC
 
