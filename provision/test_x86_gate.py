@@ -300,11 +300,18 @@ class Helper(unittest.TestCase):
         self.assertEqual(x86_gate.main_process("0"), {})
 
     def test_exec_lines_keep_path_argv_and_ignore_flag(self):
-        text = json.dumps({"type": "a(sasbttttuii)", "data": [["/usr/bin/python3", ["/usr/bin/python3", "-I"],
-                                                                False, 1, 2, 0, 0, 99, 0, 0]]})
-        with patch.object(x86_gate, "run", return_value=text):
+        start = json.dumps({"type": "a(sasbttttuii)", "data": [["/usr/bin/python3", ["/usr/bin/python3", "-I"],
+                                                                 False, 1, 2, 0, 0, 99, 0, 0]]})
+        empty = json.dumps({"type": "a(sasbttttuii)", "data": []})
+        # One busctl call; one JSON line per property, in the order x86_gate.EXEC asks for them.
+        text = "\n".join(start if prop == "ExecStart" else empty for prop in x86_gate.EXEC) + "\n"
+        calls = []
+        with patch.object(x86_gate, "run", lambda *a: calls.append(a) or text):
             found = x86_gate.exec_lines(UNIT + ".service")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][-len(x86_gate.EXEC):], x86_gate.EXEC)
         self.assertEqual(found["ExecStart"], [["/usr/bin/python3", ["/usr/bin/python3", "-I"], False]])
+        self.assertEqual(found["ExecStartPre"], [])
         with patch.object(x86_gate, "run", return_value=""):
             self.assertIsNone(x86_gate.exec_lines(UNIT + ".service")["ExecStart"])
         self.assertEqual(x86_gate.bus_path("a-b.service"), "/org/freedesktop/systemd1/unit/a_2db_2eservice")
