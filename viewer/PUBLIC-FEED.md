@@ -92,6 +92,29 @@ A yielded soak shown as the job makes `dispatch` `paused`. A yielded soak behind
 
 The validator enforces the whole contract: each version 2 rule, a unit that matches the kind for matrix, replay and synthetic, any of the three for general, the soak block's keys and bounds, `pass` at most `passes`, a deadline at most 366 days after `utc`, `yielded` only on a running or queued row, `dispatch` `paused` for a yielded job, waves only for matrix and general jobs, and the first `recent` row equal to `job` including `unit` and `soak`. The largest realistic body is about 4.4 KB compact.
 
+## Version 4
+
+Version 4 is version 3 plus an `x86` key: totals for the x86 worker hosts that sit beside the 80 boards, on the feed owner's ruling of 2026-12-20 (issue 14). The contract is the site's `docs/cluster-feed.md` at 2016b6a. [The synthetic example](public-v4.json.example) is a fixed test vector: Munin ready on 4 slots and Saga disabled. The cap stays 8,192 bytes. Versions 1, 2 and 3 stay as they were, and their output is byte-identical. Version 1 stays the default, and the unit templates still publish it.
+
+```sh
+python3 -I -B viewer/public_feed.py --version 4 --outbox local/cluster-watch   # writes cluster-watch-v4.json
+python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch-v4.json
+python3 -I -B viewer/publish_feed.py --url URL --outbox local/cluster-watch/cluster-watch-v4.json
+```
+
+The v4 file has its own name, and the publisher keeps its sequences in `publish-state-v4.json`. `--check` accepts all four versions.
+
+`x86` is an object or `null`. The x86 hosts are never counted in `fleet`. No host name, address, architecture or per-host row is in the body.
+
+| Field | Source |
+| --- | --- |
+| `x86.hosts` | Count of the viewer's `/api/status` `x86.hosts[]` by `state`: `ready`, `pending`, `held`, `offline`, `stale`, `disabled`. |
+| `x86.slots_cap` | Sum of `slots` over enabled hosts, whatever their state. A disabled host's cap is not counted, so it is 0 when none is enabled. |
+| `x86.slots_ready` | Sum of `slots` over `ready` hosts. |
+| `x86.oldest_probe_s` | The largest `probe_age_s` among enabled hosts that are not offline, capped at 604800 (a week or older reads as a week). Null when none has a readable age. |
+
+`x86` is `null` when the viewer's `x86` key is missing, `available` is false, no host is designated, or the group is malformed or breaks the contract's agreement rules. x86 trouble never fails the Pi export. The validator enforces the whole version 3 contract on the rest of the body, the required `x86` key, the six counts (each 0 to 64, at most 64 together), the slot bounds (`slots_cap` is 0 exactly when no host is enabled, else `enabled` to `16 x enabled`; `slots_ready` is 0 exactly when none is ready, else `ready` to `16 x ready`; `slots_ready` at most `slots_cap` less the enabled hosts that are not ready) and `oldest_probe_s` null when no enabled host has a probe. The largest valid body is about 4.5 KB compact and 6.9 KB indented.
+
 ## Publication boundary
 
 The receiving site and publisher are separate from this producer. A publisher needs only the validated file and its own site-issued, publish-only credential. Keep controller credentials on the controller. Keep the local viewer on loopback.
@@ -131,4 +154,5 @@ python3 -B -m unittest discover -s viewer
 python3 -I -B viewer/public_feed.py --check < viewer/public-v1.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v2.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v3.json.example
+python3 -I -B viewer/public_feed.py --check < viewer/public-v4.json.example
 ```

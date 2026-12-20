@@ -501,7 +501,7 @@ class Files(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             feed.main()
         self.assertEqual(out.getvalue(), "Valid Cluster watch v3 snapshot.\n")
-        with patch.object(sys, "argv", ["public_feed.py", "--version", "4"]), self.assertRaises(SystemExit):
+        with patch.object(sys, "argv", ["public_feed.py", "--version", "5"]), self.assertRaises(SystemExit):
             feed.main()
 
 
