@@ -91,6 +91,12 @@ def needs_twenty(module):
     return unittest.skipIf(old, "the receiver on the configured ref caps recent[] below 20 rows; use origin/main")
 
 
+def needs_failed_unstarted(module):
+    """Skip a test that sends a failed, never-started row to a receiver from before it accepted one (before 321d07f)."""
+    old = module is not None and "unless the job failed" not in Path(module.__file__).read_text()
+    return unittest.skipIf(old, "the receiver on the configured ref refuses a finish without a start; use origin/main")
+
+
 @unittest.skipIf(SITE_MODULE is None, WHY)
 class ContractTest(unittest.TestCase):
     def accepts(self, body, now):
@@ -156,6 +162,13 @@ class ContractV2Test(unittest.TestCase):
     def test_fixture(self):
         self.accepts(v2.FIXTURE.read_bytes(), v2.NOW)
 
+    @needs_failed_unstarted(SITE_V2)
+    def test_a_failed_row_that_never_started_is_accepted(self):
+        doc = v2.sample()
+        doc["queue"]["failed"] += 1
+        doc["recent"][1].update(status="failed", verified=3, started=None, finished="2025-12-31T21:59:59Z")
+        self.accepts(v2.body_of(doc), v2.NOW)
+
     def test_producer_states(self):
         completed = v2.completed_matrix()
         empty = v2.viewer()
@@ -193,6 +206,21 @@ class ContractV3Test(unittest.TestCase):
 
     def test_fixture(self):
         self.accepts(v3.FIXTURE.read_bytes(), v3.NOW)
+
+    @needs_failed_unstarted(SITE_V3)
+    def test_a_failed_row_that_never_started_is_accepted_and_other_unstarted_rows_refused(self):
+        data = heal.ledger(heal.unstarted_failed(), queue=dict(queued=0, running=1, completed=5, failed=1))
+        doc = feed.project_v3(data, v3.NOW, lambda: True, [])
+        self.assertIsNone(doc["recent"][1]["started"])
+        self.accepts(v3.body_of(doc), v3.NOW)
+        for status in ("completed", "running"):
+            doc["recent"][1].update(status=status, verified=4 if status == "completed" else 0)
+            doc["queue"].update(failed=0, **{status: doc["queue"][status] + 1})
+            body = v3.body_of(doc)
+            with self.assertRaises(ValueError):
+                feed.decode_v3(body, v3.NOW)
+            self.rejects(body, v3.NOW)
+            doc["queue"][status] -= 1
 
     def test_unexportable_rows_still_yield_a_snapshot_the_site_accepts(self):
         for data in heal.broken_ledgers():
@@ -293,6 +321,18 @@ class ContractV4Test(unittest.TestCase):
 
     def test_fixture(self):
         self.accepts(v4.FIXTURE.read_bytes(), v4.NOW)
+
+    @needs_failed_unstarted(SITE_V4)
+    def test_a_failed_row_that_never_started_is_accepted(self):
+        data = heal.ledger(heal.unstarted_failed(), queue=dict(queued=0, running=1, completed=5, failed=1))
+        doc = feed.project_v4(data, v4.NOW, lambda: True, [])
+        self.assertIsNone(doc["recent"][1]["started"])
+        self.accepts(v4.body_of(doc), v4.NOW)
+        doc["recent"][1].update(status="completed", verified=4)
+        doc["queue"].update(failed=0, completed=doc["queue"]["completed"] + 1)
+        with self.assertRaises(ValueError):
+            feed.decode_v4(v4.body_of(doc), v4.NOW)
+        self.rejects(v4.body_of(doc), v4.NOW)
 
     def test_unexportable_rows_still_yield_a_snapshot_the_site_accepts(self):
         for data in heal.broken_ledgers():

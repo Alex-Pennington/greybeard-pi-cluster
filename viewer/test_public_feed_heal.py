@@ -28,6 +28,13 @@ def failed_general(**over):
                           soak_info=None, issue=None, started=NOW - 900, **over)
 
 
+def unstarted_failed(**over):
+    """A general request that failed before it started: no start, a finish, work counted."""
+    row = dict(status="failed", total=4, completed=0, started=None, finished=NOW - 600,
+               soak=False, soak_info=None, issue=None)
+    return v3.general_row(**dict(row, **over))
+
+
 def ledger(*rows, current=None, queue=None):
     """A viewer snapshot: the replay completed at the end; `rows` follow the current request."""
     data = v3.general_viewer()
@@ -72,6 +79,37 @@ class Healing(unittest.TestCase):
             self.assertEqual(doc["queue"], data["queue"])  # the counts are the ledger's, unchanged
             self.assertEqual(dropped, [dict(rule="total", index=1, status="failed", kind="general")])
             invariants(self, doc, data)
+
+    def test_a_failed_general_row_that_never_started_is_carried(self):
+        for _, project in PROJECTIONS:
+            row = unstarted_failed()
+            data = ledger(row, queue=dict(queued=0, running=1, completed=5, failed=1))
+            dropped = []
+            doc = project(data, dropped)
+            self.assertEqual(dropped, [])
+            self.assertEqual(len(doc["recent"]), 3)
+            carried = doc["recent"][1]
+            self.assertEqual((carried["status"], carried["kind"], carried["started"]), ("failed", "general", None))
+            self.assertEqual(carried["finished"], feed.stamp_of(NOW - 600))  # not clamped or invented
+            invariants(self, doc, data)
+
+    def test_a_row_that_never_started_is_carried_only_when_failed(self):
+        for status in ("completed", "running", "queued"):
+            row = unstarted_failed(status=status, completed=4 if status == "completed" else 0)
+            for _, project in PROJECTIONS:
+                data = ledger(row, queue=dict(queued=1, running=1, completed=5, failed=1))
+                dropped = []
+                doc = project(data, dropped)
+                self.assertEqual(len(doc["recent"]), 2, status)
+                self.assertEqual([(d["rule"], d["index"]) for d in dropped], [("identity", 1)], status)
+
+    def test_a_failed_row_still_needs_a_finish_inside_the_snapshot(self):
+        for finished in (NOW + 60,):
+            data = ledger(unstarted_failed(finished=finished), queue=dict(queued=0, running=1, completed=5, failed=1))
+            for _, project in PROJECTIONS:
+                dropped = []
+                project(data, dropped)
+                self.assertEqual([d["rule"] for d in dropped], ["identity"])
 
     def test_rows_the_contract_cannot_carry_are_each_left_out_by_rule(self):
         replay = dict(issue=5, title=v2.TITLE5, status="completed", started=v2.OLD, finished=v2.OLD + 190,
