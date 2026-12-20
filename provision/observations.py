@@ -39,8 +39,11 @@ def observe(pool, name, row, source):
             # Only the pinned registration path admits a new boot.
             if not previous or previous["boot"] != row["boot"]:
                 return False
-            if previous.get("now", 0) > row["now"]:
-                return False
+        if (previous and previous["boot"] == row["boot"] and "now" in row
+                and previous.get("synced", "yes") == "yes"
+                and previous.get("now", 0) > row["now"]):
+            # A slow reply must not undo a more recent snapshot of this boot.
+            return False
         record = {k: row.get(k) for k in METRICS}
         record.update(received=time.time(), source=source, alerts=alerts(row.get("flags")))
         log.write(json.dumps(record, allow_nan=False, separators=(",", ":")) + "\n")

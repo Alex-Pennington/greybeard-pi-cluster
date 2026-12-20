@@ -246,6 +246,14 @@ def apply(names):
         return result
 
 
+def current_preflight(member, probe, latest, now):
+    """Allow a newer healthy observation of the very same boot to race the play."""
+    return (valid(member, probe, now) and valid(member, latest, now)
+            and latest["now"] >= probe["now"]
+            and all(probe.get(k) and probe[k] == latest.get(k)
+                    for k in ("boot", "serial", "machine", "card", "python", "kernel")))
+
+
 def audit(names):
     folder = new_dir("health")
     ok = play("verify", names, folder)
@@ -259,7 +267,9 @@ def audit(names):
         if row.get("name") != name or row.get("mac") != current[name]["mac"]:
             raise ValueError("Unexpected worker identity")
         # Preserve a negative preflight immediately, even if the campaign cannot start.
-        if observe(POOL, name, row, "audit") and valid(current[name], row, time.time()):
+        observe(POOL, name, row, "audit")
+        latest = read(POOL / "snapshots" / (name + ".json"))
+        if current_preflight(current[name], row, latest, time.time()):
             qualified.append(name)
     atomic(POOL / "latest-health", str(folder))
     return folder, sorted(qualified)

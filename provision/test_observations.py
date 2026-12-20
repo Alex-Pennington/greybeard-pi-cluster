@@ -5,6 +5,8 @@ import tempfile
 import unittest
 
 from observations import alerts, observe
+from unittest.mock import patch
+from manage import current_preflight
 
 
 class HealthLog(unittest.TestCase):
@@ -15,6 +17,18 @@ class HealthLog(unittest.TestCase):
         self.assertEqual(alerts("throttled=0x5"), ["active_undervoltage", "active_throttling"])
         self.assertEqual(alerts(""), ["unknown_telemetry"])
         self.assertEqual(alerts("throttled=0x100"), ["unknown_flag"])
+
+    def test_overlapping_same_boot_preflight(self):
+        a = dict(serial="a", machine="b", card="c", boot="d", python="p", kernel="k",
+                 now=15, healthy=True)
+        b = dict(a, now=18.1)
+        with patch("manage.valid", side_effect=lambda _, row, now: row["healthy"]):
+            self.assertTrue(current_preflight({}, a, b, 20))
+            self.assertFalse(current_preflight({}, b, a, 20))
+            self.assertFalse(current_preflight({}, dict(a, healthy=False), b, 20))
+            self.assertFalse(current_preflight({}, a, dict(b, healthy=False), 20))
+            for field in ("serial", "machine", "card", "boot", "python", "kernel"):
+                self.assertFalse(current_preflight({}, a, dict(b, **{field: "changed"}), 20))
 
     def test_invalid_run_preserved_on_clean_reboot(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -27,6 +41,7 @@ class HealthLog(unittest.TestCase):
             fault = dict(row, now=2, flags="throttled=0x50000")
             self.assertTrue(observe(base, name, fault, "audit"))
             self.assertFalse(observe(base, name, row, "audit"))
+            self.assertFalse(observe(base, name, row, "enrollment"))
             snapshot = base / "snapshots" / (name+".json")
             self.assertEqual(json.loads(snapshot.read_bytes())["flags"], fault["flags"])
             new = dict(row, now=3, boot="second")

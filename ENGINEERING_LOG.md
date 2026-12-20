@@ -92,3 +92,7 @@ One third-tray USB reader failed to enumerate. The first isolated reset failed. 
 ## 2026-12-20 UTC · Controller health history
 
 Stored the verified per-board health observations in private controller history. All 30 workers returned snapshots and 29 remained eligible. The original flagged boot still showed historical undervoltage and throttling. Verified the private log permissions and reran 83 offline tests and all Ansible syntax checks. Test fixtures cover retention of negative preflights after a subsequent clean boot.
+
+## 2026-12-20 UTC · Live controller race and pilot confirmation
+
+Verified 30 successful SSH logins with the Ansible ping module, including the held board. An initial 29-worker preflight stopped safely because a fresh background health check overtook one Ansible observation by 3.1 seconds. Kept each newer receipt, required both observations to pass and compared boot, hardware, kernel and runtime identities. Replayed the overlapping observations successfully. The negative cases still refused changed boots and power flags. All 84 offline tests passed. Repeated the live pilot on 29 Pis. The original ARM64 checker confirmed 64 tasks, 128 streams and the same four error totals.

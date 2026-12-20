@@ -114,12 +114,13 @@ All noisy totals passed the pilot's six-standard-deviation check against 0.5 erf
 
 ## Distributed execution · 2026-12-20 UTC
 
-The [Ansible role](provision/apply.yml) maintains the private worker pool. The workstation hosts authoritative manifests, independent receipts and atomic acceptance. The original [Slurm reference](reference/submit.sh) was not used. The controller and ARM Python patch versions differ. Validation reran the original checker on the Pi runtime, including strict four-host mode. The four- and fourteen-host pilots used identical tasks and produced exactly the error counts in the control table above.
+The [Ansible role](provision/apply.yml) maintains the private worker pool. The workstation hosts authoritative manifests, independent receipts and atomic acceptance. The original [Slurm reference](reference/submit.sh) was not used. The controller and ARM Python patch versions differ. Validation reran the original checker on the Pi runtime, including strict four-host mode. The four-, fourteen- and twenty-nine-host pilots used identical tasks and produced exactly the error counts in the control table above.
 
 | Workers | Distinct tasks per run | Streams | Bits | Observed worker window | Dispatch through collection | Peak °C |
 |---:|---:|---:|---:|---:|---:|---:|
 | 4 | 64 | 128 | 6,400,000 | 4.168 s | 7.703 s | 36.998 |
 | 14 | 64 | 128 | 6,400,000 | 1.602 s | 5.631 s | 36.511 |
+| 29 | 64 | 128 | 6,400,000 | 2.931 s | 9.607 s | 46.738 |
 
 GNU Parallel then dispatched the [expanded synthetic manifest](cluster/rehearse.py) in eight-task slices. An isolated process was deliberately terminated after returning one valid record. The controller reissued the same slice on a different Pi, preserved the original result, accepted the other seven, and rejected an injected conflicting retry. Revalidation confirmed 129 slice attempts including the planned failure, 1,024 accepted task IDs, 2,048 distinct streams, 102,400,000 bits and zero missing tasks. Every worker contributed 72–80 accepted tasks. The four error totals matched the workstation rehearsal below. The campaign took 33.826 s including recovery and ledger verification, excluding preflight and final health collection. Peak temperature was 38.459 °C and maximum reported process RSS was 21,288 KiB. No observed increase in RX/TX drops, RX/TX errors or collisions occurred between endpoint checks. Accepted task records occupied 680,342 bytes.
 
