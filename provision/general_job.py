@@ -30,8 +30,8 @@ STORE = POOL / "workloads" / "general"
 # Approved workloads: "project/job-name" -> SHA-256 of workloads/project/job-name/job.yaml.
 # An entry is added only by a reviewed change to this file.
 REGISTRY = {
-    "mars-suite/modem-110-short": "4c86890af77b524d216aa9978e86df1dd4a60a584b31794dfa00adf9d587b909",
-    "mars-suite/modem-110-peak": "02d16e127120f8b10befb39271da136789f5860b11686c66635b488e91aef133",
+    "mars-suite/modem-110-short": "3d12e63afcbbe3d3cd8d2905189937e0bba7d2060c0620f5f71cbb52ba8c1411",
+    "mars-suite/modem-110-peak": "30c46388b075482839072b26d92b8519872161311e6dc233db84b069cc7a6e81",
 }
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
