@@ -574,12 +574,12 @@ class Files(unittest.TestCase):
             with patch.object(feed, "export", return_value=body) as export, \
                     patch.object(sys, "argv", ["public_feed.py", "--version", "2", "--outbox", folder]):
                 feed.main()
-            export.assert_called_once_with(version=2)
+            export.assert_called_once_with(version=2, dropped=[])
             self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ["cluster-watch-v2.json"])
             with patch.object(feed, "export", return_value=v1tests.FIXTURE.read_bytes()) as export, \
                     patch.object(sys, "argv", ["public_feed.py", "--outbox", folder]):
                 feed.main()
-            export.assert_called_once_with(version=1)
+            export.assert_called_once_with(version=1, dropped=[])
             self.assertTrue((Path(folder) / "cluster-watch.json").is_file())
         for fixture, word in ((FIXTURE, "v2"), (v1tests.FIXTURE, "v1")):
             out = io.StringIO()

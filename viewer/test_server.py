@@ -306,6 +306,51 @@ class ViewerTests(unittest.TestCase):
         job = server.snapshot()["job"]  # no registered job file
         self.assertEqual((job["total"], job["declared_unit"]), (0, "tasks"))
 
+    def test_a_failed_request_with_no_finished_stamp_shows_when_its_record_last_changed(self):
+        import os
+        import public_feed
+        self.request_job(server.spool.kg7hf.WORKLOAD, "completed")
+        key = f"{2:019d}-000000000000"
+        record = self.pool / "requests" / key / "job"
+        put(record, dict(id=key, workload="example/unregistered-job", runner="general", attempts=0,
+                         status="failed", failure="reviewed build changed", started=1_700_000_000))
+        os.utime(record, (1_700_000_500, 1_700_000_500))
+        data = server.snapshot()  # nothing runs, so the newest request is current
+        self.assertEqual((data["job"]["status"], data["job"]["finished"]), ("failed", 1_700_000_500))
+        self.assertEqual(data["job"]["total"], 0)  # the registry holds no such job: the incident's row
+        os.utime(record, (1_699_999_000, 1_699_999_000))  # a record older than its start reads as the start
+        self.assertEqual(server.snapshot()["job"]["finished"], 1_700_000_000)
+        os.utime(record, (5_000_000_000, 5_000_000_000))  # out of bounds reads as unknown, never invented
+        self.assertIsNone(server.snapshot()["job"]["finished"])
+        record.unlink()
+        self.assertIsNone(server.describe(dict(id=key, workload="x", runner="general", attempts=0,
+                                               status="failed"))[0]["finished"])
+        # a finished stamp the ledger recorded is never replaced
+        put(record, dict(id=key, workload="example/unregistered-job", runner="general", attempts=0,
+                         status="failed", started=1_700_000_000, finished=1_700_000_100))
+        self.assertEqual(server.snapshot()["job"]["finished"], 1_700_000_100)
+
+    def test_a_total_zero_failed_general_request_projects_with_that_row_left_out(self):
+        import os
+        import public_feed
+        self.request_job(server.spool.kg7hf.WORKLOAD, "completed")
+        key = f"{2:019d}-000000000000"
+        record = self.pool / "requests" / key / "job"
+        put(record, dict(id=key, workload="example/unregistered-job", runner="general", attempts=0,
+                         status="failed", failure="reviewed build changed", started=1_700_000_000))
+        os.utime(record, (1_700_000_500, 1_700_000_500))
+        data = server.snapshot()
+        data.update(generated_at=1_700_001_000, fleet=dict(
+            ready=76, held=3, offline=1, drained=0, pending=0, expected=80, enrolled=80, peak_c=54.2,
+            min_available_mib=1203.5, swap_mib=12.254, history_warnings=2, oldest_sample_s=84,
+            holds=dict(power=1, swap=2, temperature=0, memory=0, other=0)))
+        for project in (public_feed.project_v3, public_feed.project_v4):
+            dropped = []
+            doc = project(data, 1_700_001_000, lambda: True, dropped)
+            self.assertEqual(doc["job"]["kind"], "replay")
+            self.assertEqual([r["status"] for r in doc["recent"]], ["completed"])
+            self.assertEqual(dropped[0]["rule"], "total")
+
     def test_queue_and_fixed_titles(self):
         self.request_job(server.spool.SYNTHETIC, "completed")
         self.request_job(server.spool.kg7hf.WORKLOAD, "failed", 2)
