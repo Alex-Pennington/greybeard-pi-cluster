@@ -16,7 +16,7 @@ From the trusted controller checkout, run
     ./fleet enqueue
     ./fleet jobs
 
-For the reviewed [issue 5 fixed-file replay](REPLAY.md), submit `./fleet enqueue --issue 5` instead of the default synthetic job. Retrieve either queued report with `./fleet result --job REQUEST_ID`. Use `./fleet submit` for a foreground synthetic run.
+For the reviewed [issue 5 fixed-file replay](REPLAY.md), submit `./fleet enqueue --issue 5` instead of the default synthetic job. For the full [issue 6 historical matrix](MATRIX.md), use `./fleet enqueue --issue 6`. Retrieve the queued report with `./fleet result --job REQUEST_ID`. Use `./fleet submit` for a foreground synthetic run.
 
 The managed image checks in automatically over wired Ethernet. Ansible maintains the workers. GNU Parallel submits 1,024 independent synthetic tasks through the pinned SSH inventory. `./fleet recovery` exercises a controlled process interruption and duplicate handling. Hardware acceptance and formal modem performance remain separate milestones.
 
