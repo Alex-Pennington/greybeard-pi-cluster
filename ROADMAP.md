@@ -11,7 +11,9 @@ The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONIN
 - [ ] Complete five 16-card writes with sync and ejection. Destination readback was waived by the operator.
 - [x] Confirm root and ordinary logins and the healthy LED state on the first 16 boards. Verify installation, removal, a headless reboot and renewed admission on one board.
 - [x] Complete the 64-task pilot, 1,024-task queued campaign and interrupted 1,024-task campaign on the first 16 boards.
-- [ ] Verify a live warning indication on a board with a power hold and investigate the supply path.
+- [x] Verify the flashing PWR indication on two physical Pis, one with a previous alert and one with a new undervoltage event. Both were excluded from the scheduler.
+- [ ] Check the supply paths of flagged Pis and verify a clean loaded boot before readmission.
+- [x] Repeat Ansible configuration on 16 current boots with zero changes and 64 successful controls.
 - [ ] Verify a real signed package version transition when an update is available. The canary was current after refreshing its indexes.
 - [ ] Reconcile 80 independent boot identities and run the distributed acceptance controls on the healthy roster.
 

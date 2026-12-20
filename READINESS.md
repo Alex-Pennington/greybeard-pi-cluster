@@ -11,6 +11,20 @@ All counts in this table require a successful 16-output write, sync and 16 safe 
 | 1 | 16 | 09:45:52 | 10:06:22 | 1,229.9 s | 44.60 MB/s | 16/80 |
 | 2 | 16 | 10:21:44 | 10:42:12 | 1,227.4 s | 44.69 MB/s | 32/80 |
 
+### Managed fleet expansion
+
+Each row is cumulative and represents one successful managed run at a specific fleet size. Both operator root login and ordinary Ansible ping were checked for every enrolled board. The power columns count red LEDs confirmed through the kernel. Each flashing board was excluded. Dispatch time runs from placement through acceptance. A pilot can use at most 64 boards for its 64 tasks. The 1,024-task run must have an accepted result from every scheduled worker.
+
+| Complete UTC | Enrolled | Root | Off | Flashing | Pilot workers | Queue workers | Accepted | Dispatch | Peak |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10:52:22 | 32 | 32 | 30 | 2 | 30 | 30 | 1,024 | 17.626 s | 39.433 °C |
+
+#### Power and management observations
+
+At 32 registered boards, all 32 reported synchronized clocks, four ARM64 cores, verified image installation, active check-in and 100 Mb/s full-duplex Ethernet. The first 16 completed a second Ansible configuration pass with zero changes and all 64 admission checks passing again.
+
+One returning board had a power hold from the previous campaign but clean flags on this boot. A different Pi recorded undervoltage and throttling during this boot. Its kernel logged 4.032 seconds between detection and recovery. The four-condition admission check stopped on that Pi. The flags were historical at inspection. Neither held board logged a storage fault during that check. Both timers read back 400 ms on and 600 ms off with alternating brightness. The physical supply paths remain unverified.
+
 ### First 16 new boots · 10:36 UTC
 
 All 16 Pi 4 Model B Rev 1.1 boards enrolled automatically over wired Ethernet. The interval from the first to last registration was 253 seconds. The controller checked distinct hardware serials, MAC addresses, machine IDs, boot IDs, card IDs, SSH host keys and names. All 16 returned a pinned direct operator root login and an ordinary Ansible ping. The first Ansible job confirmed red PWR off in the kernel on each board. No current power flags were set. The three earlier power holds remain in force on boards outside this group. No visual check is implied.
