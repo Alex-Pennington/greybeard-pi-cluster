@@ -115,9 +115,9 @@ The v4 file has its own name, and the publisher keeps its sequences in `publish-
 
 `x86` is `null` when the viewer's `x86` key is missing, `available` is false, no host is designated, or the group is malformed or breaks the contract's agreement rules. x86 trouble never fails the Pi export. The validator enforces the whole version 3 contract on the rest of the body, the required `x86` key, the six counts (each 0 to 64, at most 64 together), the slot bounds (`slots_cap` is 0 exactly when no host is enabled, else `enabled` to `16 x enabled`; `slots_ready` is 0 exactly when none is ready, else `ready` to `16 x ready`; `slots_ready` at most `slots_cap` less the enabled hosts that are not ready) and `oldest_probe_s` null when no enabled host has a probe. The largest valid body, with 20 recent rows, is 9,994 bytes compact, 10,935 with default separators and 14,921 indented (the site measures its own worst case at 10,761, 11,724 and 15,782).
 
-### Rows the contract cannot carry (versions 3 and 4)
+### Rows the contract cannot carry (versions 3, 4 and 5)
 
-The version 3 and 4 producer heals around a request the contract cannot carry, so one malformed ledger row never freezes the feed. Each viewer `recent` row is checked with the rules the validator applies to a `recent[]` row, by name: `keys`, `kind`, `status`, `total` (an integer from 1), `verified`, `completed`, `identity` (title, issue, `started` and `finished`; a finish needs a start, except on a `failed` row, which may finish without ever starting, as the site accepts since greybeard-marscomap 321d07f; the finish is still not before the start when there is one and not after the snapshot), `unit` and `soak`. A row that fails, or cannot be projected at all (`projection`), is left out. Nothing is repaired or invented. The one value clamped is `finished`, into `started` to the snapshot time.
+The version 3, 4 and 5 producer heals around a request the contract cannot carry, so one malformed ledger row never freezes the feed. Each viewer `recent` row is checked with the rules the validator applies to a `recent[]` row, by name: `keys`, `kind`, `status`, `total` (an integer from 1), `verified`, `completed`, `identity` (title, issue, `started` and `finished`; a finish needs a start, except on a `failed` row, which may finish without ever starting, as the site accepts since greybeard-marscomap 321d07f; the finish is still not before the start when there is one and not after the snapshot), `unit` and `soak`. A row that fails, or cannot be projected at all (`projection`), is left out. Nothing is repaired or invented. The one value clamped is `finished`, into `started` to the snapshot time.
 
 - If the current job cannot be carried, or its live detail is refused, the newest carriable row is shown as the job with no live detail (as for an unsupported job in versions 1 and 2), and `recent[0]` is that row. When the request that cannot be carried was running or queued, `queue` stops counting that one request, so the queue still agrees with the job shown. A finished request leaves `queue` unchanged.
 - `recent[]` stays newest first, `recent[0]` equals `job`, and no status appears more often than `queue` counts it; rows beyond a count are trimmed.
@@ -125,6 +125,46 @@ The version 3 and 4 producer heals around a request the contract cannot carry, s
 - Journal: the export writes one line per rule, status and kind to standard error, at most once an hour each (the memory is `.row-drops-vN.json` in the outbox folder): `cluster-feed: row left out rule=total status=failed kind=general count=1 index=3`. It never logs a title or any row data. A refused export logs `cluster-feed: export refused check=<function:line or row rule> error=<type>` before the usual "Cluster watch export unavailable" exit.
 
 The viewer shows a failed request that has no `finished` stamp (the ledger marks "reviewed build changed" failed without one) at the time its request record last changed (`last_changed()` in `viewer/server.py`, the record file's modification time, never earlier than its start and bounded like every time).
+
+## Version 5
+
+Version 5 is version 4 plus a `throughput` key, on the feed owner's ruling of 2026-12-20 (greybeard-marscomap#4): the page's Wave history panel says nothing useful about a short general job, so the site replaces it with the cluster's throughput over the last 24 hours. The contract is the site's `docs/cluster-feed.md` at 95684af, and the receiver was checked at 447c9ca. [The synthetic example](public-v5.json.example) is a fixed test vector. The cap is 16,384 bytes, and **a version 5 body must be compact**: the site's own worst case is 11,213 bytes compact and 16,605 indented. The producer writes `separators=(",", ":")`. Versions 1 to 4 stay as they were, and their output is byte-identical. Version 1 stays the default, and the unit templates still publish version 4 until the owner switches them after the site deploys.
+
+```sh
+python3 -I -B viewer/public_feed.py --version 5 --outbox local/cluster-watch   # writes cluster-watch-v5.json
+python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch-v5.json
+python3 -I -B viewer/publish_feed.py --url URL --outbox local/cluster-watch/cluster-watch-v5.json
+```
+
+The v5 file has its own name, and the publisher keeps its sequences in `publish-state-v5.json`. `--check` accepts all five versions. `waves[]` and every other version 4 key are unchanged.
+
+`throughput` is an object or `null`, with three keys:
+
+| Field | Meaning |
+| --- | --- |
+| `hour` | The start of the newest UTC hour, exactly on the hour, not after `utc` and at most 3600 s before it. |
+| `checked` | 24 integers, 0 to 1,000,000, oldest first. Element 23 is the hour starting at `hour`, still partial. |
+| `failed` | 24 integers, 0 to 1,000,000, same order. |
+
+Definitions (agreed on the issue):
+
+- `checked[h]` is the receipts the controller verified in waves that finished in UTC hour h, one per task, across all jobs and both hardware classes. The unit is the task, not the waveform: a matrix task with six waveforms counts 1.
+- `failed[h]` is the failed and lost receipts in those waves. A refusal at the first step costs no attempt and is not counted.
+- A wave counts in the hour it finishes. A wave in flight counts when it finishes, all of it in that hour.
+
+The viewer computes the hourly counts in `viewer/server.py` (`hourly_throughput`) and carries them in `/api/status` as `throughput` (`hour` as Unix seconds, and the two lists). It reads only the controller's job ledger, never writes it, never follows a symlink, and skips any wave whose files it cannot read. Every layout that records a finish is read:
+
+| Layout | Where | Checked | Failed | Finish |
+| --- | --- | --- | --- | --- |
+| General runner | `jobs/*/wave-NNNN/checked` | `verified` | `failed` plus `lost` | the wave's `finish` file, else when `checked` was written |
+| Issue 6 matrix | `jobs/*/wave-NNNN/checked` | `accepted` | `failed` | the wave's `finish` file |
+| Issue 5 replay | `jobs/*/qualification-1`, `qualification-2`, `fleet` | one per board in `plan` once `verified` exists | 0 (a failure fails the whole job) | the phase's `finish` file |
+| Synthetic on the Pis | `jobs/*/attempt-NNN/decisions` | outcomes of each batch | tasks a failed batch did not return | when `decisions` was written |
+| Synthetic on the x86 hosts | `x86/jobs/*/decisions`, and `x86-decisions` inside a Pi job | outcomes of each batch, less rows later moved to the Pis (`x86-dropped.json`) | the slice's tasks a failed batch did not return | when the file was written |
+
+The old 64-task pilot folders (`summary` only, no wave record) have no finish stamp for a wave and are not read. A wave is read once and kept until its files change, a folder untouched since before the window is skipped without being read, and one pass examines at most 20,000 folders and files. A count above 1,000,000 in an hour is held at the bound. A failure in the ledger sends `throughput` as `null` and never fails the snapshot.
+
+The producer checks the block with the contract's rules (`check_throughput`). A block that fails, or that the viewer could not build, is sent as `null`, and the failing check's name goes to the journal once an hour: `cluster-feed: throughput sent as null rule=check_throughput:NNN`. It never refuses the snapshot, and the log holds no figure. The largest valid body, with 20 recent rows and all 48 counts at 1,000,000, is 10,446 bytes compact in the producer's own worst case (the site measures its own at 11,213).
 
 ## Publication boundary
 
@@ -166,4 +206,5 @@ python3 -I -B viewer/public_feed.py --check < viewer/public-v1.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v2.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v3.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v4.json.example
+python3 -I -B viewer/public_feed.py --check < viewer/public-v5.json.example
 ```
