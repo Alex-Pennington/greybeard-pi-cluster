@@ -25,6 +25,7 @@ spec = importlib.util.spec_from_file_location("x86_slot", HERE / "x86_slot.py")
 slot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(slot)
 
+UNIT = "greybeard-x86-slot-test-0-0"
 FAKE_WORKER = b'''import json, os
 from pathlib import Path
 import pilot, rehearse
@@ -79,8 +80,12 @@ class Launcher(Area):
     def setUp(self):
         super().setUp()
         # Unconfined test process: the self-checks are exercised in their own tests below.
-        for name in ("selfcheck", "landlocked"):
+        for name in ("selfcheck", "landlocked", "watch_faults"):
             override = patch.object(slot, name, return_value=[])
+            override.start()
+            self.addCleanup(override.stop)
+        for name, value in (("open_watch", lambda cgroup: {}), ("close_watch", lambda fds: None)):
+            override = patch.object(slot, name, value)
             override.start()
             self.addCleanup(override.stop)
         inline = patch.object(slot, "supervise", lambda child, handle: (child(), 0)[1])
@@ -100,7 +105,7 @@ class Launcher(Area):
             (self.stage / "x86_worker.py").write_bytes(b"raise SystemExit('tampered')\n")
             return 8
         with patch.object(slot, "abi", return_value=8), patch.object(slot, "landlock", landlock):
-            slot.slot([self.code, "m" * 64, "16", "8", "4"])
+            slot.slot([UNIT, self.code, "m" * 64, "16", "8", "4"])
         worker = sys.modules["x86_worker"]
         code, work = str(self.scratch / "0" / "code"), str(self.scratch / "0" / "work")
         self.assertEqual(order, [("landlock", work, code, False)])
@@ -115,10 +120,10 @@ class Launcher(Area):
     def test_refuses_a_changed_or_incomplete_runner(self):
         with patch.object(slot, "abi", return_value=8), patch.object(slot, "landlock") as landlock:
             with self.assertRaises(SystemExit):
-                slot.slot(["0" * 64, "m", "0", "8", "4"])
+                slot.slot([UNIT, "0" * 64, "m", "0", "8", "4"])
             (self.stage / "audit.py").unlink()
             with self.assertRaises(SystemExit):
-                slot.slot([self.code, "m", "0", "8", "4"])
+                slot.slot([UNIT, self.code, "m", "0", "8", "4"])
         landlock.assert_not_called()
         self.assertEqual(list(self.scratch.iterdir()), [])
 
@@ -126,7 +131,7 @@ class Launcher(Area):
         for version in (0, 1, 4, 5):
             with self.subTest(version), patch.object(slot, "abi", return_value=version) as abi, \
                     self.assertRaises(SystemExit) as stop:
-                slot.slot([self.code, "m", "0", "8", "4"])
+                slot.slot([UNIT, self.code, "m", "0", "8", "4"])
             self.assertEqual(stop.exception.code, 70)
             abi.assert_called_once_with()
         self.assertEqual(list(self.runtime.iterdir()), [])
@@ -139,7 +144,7 @@ class Launcher(Area):
         with patch.object(slot, "abi", return_value=8), \
                 patch.object(slot, "selfcheck", return_value=["socket:2:1", "environment"]), \
                 patch.object(slot, "verified") as verified, self.assertRaises(SystemExit) as stop:
-            slot.slot([self.code, "m", "0", "8", "4"])
+            slot.slot([UNIT, self.code, "m", "0", "8", "4"])
         self.assertEqual(stop.exception.code, slot.REFUSED)
         verified.assert_not_called()
         self.assertEqual(list(self.runtime.iterdir()), [])
@@ -150,7 +155,7 @@ class Launcher(Area):
         with patch.object(slot, "abi", return_value=8), patch.object(slot, "landlock", return_value=8), \
                 patch.object(slot, "landlocked", return_value=["landlock-write"]), \
                 self.assertRaises(SystemExit) as stop:
-            slot.slot([self.code, "m" * 64, "0", "8", "4"])
+            slot.slot([UNIT, self.code, "m" * 64, "0", "8", "4"])
         self.assertEqual(stop.exception.code, slot.REFUSED)
         loaded = getattr(sys.modules.get("x86_worker"), "__file__", "") or ""
         self.assertFalse(loaded.startswith(str(self.scratch)))   # The verified copy never ran.
@@ -194,13 +199,102 @@ class Launcher(Area):
         self.assertTrue((self.scratch / "1" / "busy").exists())
 
     def test_bad_arguments_refuse(self):
-        for argv in ([], ["c", "m", "0", "8"], ["c", "m", "x", "8", "4"], ["c", "m", "0", "8", "17"]):
+        for argv in ([], [UNIT, "c", "m", "0", "8"], [UNIT, "c", "m", "x", "8", "4"],
+                     [UNIT, "c", "m", "0", "8", "17"], ["other-unit", "c", "m", "0", "8", "4"],
+                     [UNIT + ".service", "c", "m", "0", "8", "4"]):
             with self.subTest(argv), patch.object(slot, "abi", return_value=8), \
                     self.assertRaises(SystemExit):
                 slot.slot(argv)
         proc = subprocess.run([sys.executable, "-I", "-B", "-c", x86.launcher()],
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(proc.returncode, 70)
+
+
+    def test_a_raised_limit_or_joined_process_refuses_immediately_before_the_import(self):
+        with patch.object(slot, "abi", return_value=8), patch.object(slot, "landlock", return_value=8), \
+                patch.object(slot, "watch_faults", return_value=["memory.max"]), \
+                self.assertRaises(SystemExit) as stop:
+            slot.slot([UNIT, self.code, "m" * 64, "0", "8", "4"])
+        self.assertEqual(stop.exception.code, slot.REFUSED)
+        loaded = getattr(sys.modules.get("x86_worker"), "__file__", "") or ""
+        self.assertFalse(loaded.startswith(str(self.scratch)))   # The verified copy never ran.
+
+    def test_the_child_rereads_after_landlock_and_the_parent_after_the_run(self):
+        seen = []
+
+        def watch(fds, pids):
+            seen.append(sorted(pids))
+            return []
+        with patch.object(slot, "abi", return_value=8), patch.object(slot, "landlock", return_value=8), \
+                patch.object(slot, "watch_faults", watch):
+            slot.slot([UNIT, self.code, "m" * 64, "0", "8", "4"])
+        # Inline supervise: the "child" is this process, so its parent and itself; then the parent.
+        self.assertEqual(seen, [sorted([os.getppid(), os.getpid()]), [os.getpid()]])
+
+    def test_a_limit_raised_during_the_run_refuses_after_it(self):
+        answers = iter([[], ["cpu.max"]])
+        with patch.object(slot, "abi", return_value=8), patch.object(slot, "landlock", return_value=8), \
+                patch.object(slot, "watch_faults", lambda fds, pids: next(answers)), \
+                self.assertRaises(SystemExit) as stop:
+            slot.slot([UNIT, self.code, "m" * 64, "0", "8", "4"])
+        self.assertEqual(stop.exception.code, slot.REFUSED)
+        self.assertIn("after the run: cpu.max", sys.stderr.getvalue())
+
+
+class Gate(unittest.TestCase):
+    """The launcher waits on stdin for the controller's token before it does anything else."""
+
+    def launch(self, stdin, digest):
+        argv = [sys.executable, "-I", "-B", "-c", x86.launcher(), "slot", UNIT, digest,
+                "0" * 64, "m" * 64, "0", "8", "4"]
+        return subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=30,
+                              env=dict(PATH="/usr/bin:/bin"))
+
+    def test_no_or_wrong_token_refuses_before_the_self_check(self):
+        digest = x86.gate_digest("a" * 32)
+        for stdin in ("", "\n", "b" * 32 + "\n"):
+            with self.subTest(stdin):
+                proc = self.launch(stdin, digest)
+                self.assertEqual(proc.returncode, 70)
+                self.assertIn("gate not released", proc.stderr)
+        proc = self.launch("a" * 32 + "\n", "not-a-digest")
+        self.assertIn("gate not released", proc.stderr)
+
+    def test_the_right_token_passes_the_gate_and_reaches_the_self_check(self):
+        proc = self.launch("a" * 32 + "\n", x86.gate_digest("a" * 32))
+        self.assertNotIn("gate not released", proc.stderr)
+        # Past the gate: the ABI check (a kernel below Landlock ABI 6) or, unconfined, the self-check.
+        self.assertTrue(proc.returncode == slot.REFUSED and "confinement differs" in proc.stderr
+                        or proc.returncode == 70 and "Landlock ABI" in proc.stderr, proc.stderr)
+
+    def test_stdin_is_closed_to_the_slot_after_the_gate(self):
+        r, w = os.pipe()
+        os.write(w, b"tok\nmore input\n")
+        os.close(w)
+        saved = os.dup(0)
+        self.addCleanup(os.close, saved)
+        self.addCleanup(os.dup2, saved, 0)
+        os.dup2(r, 0)
+        os.close(r)
+        with patch.object(sys, "stdin", io.TextIOWrapper(io.FileIO(0, closefd=False))), \
+                patch.object(sys, "stderr", io.StringIO()):
+            slot.gate(hashlib.sha256(b"tok").hexdigest())
+        self.assertEqual(os.read(0, 100), b"")                # /dev/null now.
+
+
+class Watch(unittest.TestCase):
+    def test_limits_and_procs_are_reread_through_open_descriptors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, value in slot.LIMITS.items():
+                Path(folder, name).write_text(value + "\n")
+            Path(folder, "cgroup.procs").write_text("10\n11\n")
+            fds = slot.open_watch(folder)
+            self.addCleanup(slot.close_watch, fds)
+            self.assertEqual(slot.watch_faults(fds, [11, 10]), [])
+            self.assertEqual(slot.watch_faults(fds, [10]), ["cgroup.procs"])
+            Path(folder, "memory.max").write_text("max\n")   # Rewritten in place, as set-property does.
+            Path(folder, "cgroup.procs").write_text("10\n11\n12\n")
+            self.assertEqual(slot.watch_faults(fds, [10, 11]), ["memory.max", "cgroup.procs"])
 
 
 class Supervisor(Area):
@@ -243,7 +337,7 @@ class SelfCheck(unittest.TestCase):
         program = ("import json, sys\n"
                    "ns = {'__name__': 'x86_slot'}\n"
                    "exec(open(sys.argv[1]).read(), ns)\n"
-                   "print(json.dumps(ns['selfcheck']()))\n")
+                   "print(json.dumps(ns['selfcheck']('greybeard-x86-slot-test-0-0')))\n")
         proc = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(HERE / "x86_slot.py")],
                               capture_output=True, text=True, timeout=60, env=dict(env, PATH="/usr/bin:/bin"))
         return json.loads(proc.stdout)
@@ -253,6 +347,11 @@ class SelfCheck(unittest.TestCase):
         self.assertIn("socket:1:1", faults)
         self.assertIn("unit", faults)
         self.assertNotIn("environment", faults)
+        # Each added call is shaped so the kernel fails it with another errno when unfiltered, and
+        # W+X and setuid succeed unconfined: all must be faults here.
+        for name in ("unshare:user", "unshare:mount", "unshare:net", "ptrace", "mount", "bpf",
+                     "userfaultfd", "add_key", "request_key", "x32", "wx", "suid"):
+            self.assertIn(name, faults)
 
     def test_a_loader_variable_fails_the_self_check(self):
         self.assertIn("environment", self.run_selfcheck(LD_GREYBEARD_TEST="1"))
@@ -272,11 +371,24 @@ class SelfCheck(unittest.TestCase):
 
     def test_the_limits_and_unit_name_are_the_controllers(self):
         self.assertEqual(slot.REFUSED, x86.REFUSED)
-        for unit in ("greybeard-x86-slot-ab12-0-8.service", "greybeard-x86-slot-check-ab12.service",
-                     "greybeard-x86-slot-smoke-ab-cd-ef.service"):
+        for unit in ("greybeard-x86-slot-ab12-0-8", "greybeard-x86-slot-check-ab12",
+                     "greybeard-x86-slot-smoke-ab-cd-ef"):
             self.assertRegex(unit, slot.UNIT_NAME)
-        for unit in ("greybeard-x86-confcheck-ab.service", "pipewire.service", "session-1.scope"):
+        for unit in ("greybeard-x86-confcheck-ab", "pipewire.service", "session-1.scope",
+                     "greybeard-x86-slot-ab12-0-8.service"):
             self.assertIsNone(slot.UNIT_NAME.fullmatch(unit))
+
+    def test_the_cgroup_must_be_the_exact_unit_named_in_argv(self):
+        def faults(cgroup, unit):
+            with patch.object(slot, "own_cgroup", return_value=cgroup), \
+                    patch.object(slot, "open_watch", return_value={}), \
+                    patch.object(slot, "watch_faults", return_value=[]), \
+                    patch.object(slot, "close_watch"):
+                return "unit" in slot.selfcheck(unit)
+        base = "/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/"
+        self.assertFalse(faults(base + "greybeard-x86-slot-a-0-8.service", "greybeard-x86-slot-a-0-8"))
+        self.assertTrue(faults(base + "greybeard-x86-slot-other.service", "greybeard-x86-slot-a-0-8"))
+        self.assertTrue(faults(base + "greybeard-x86-slot-a-0-8.service", "greybeard-x86-slot-a"))
 
 
 class Ruleset(Area):
@@ -360,7 +472,7 @@ class Check(Area):
             "exec(open(sys.argv[1]).read(), ns)\n"
             "ns.update(HOME=sys.argv[2], STAGE=sys.argv[3], SCRATCH=sys.argv[4], RUNTIME=sys.argv[5],\n"
             "          SHARED_TMP=(), landlock=lambda work, code=None: 8)\n"
-            "ns['check']()\n")
+            "ns['check']('greybeard-x86-slot-check-test')\n")
         proc = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(HERE / "x86_slot.py"),
                                str(self.home), str(self.stage), str(self.scratch), str(self.runtime)],
                               capture_output=True, text=True, timeout=60)

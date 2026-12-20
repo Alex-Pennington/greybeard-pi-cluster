@@ -342,6 +342,10 @@ def code():
 
 
 def probe(launcher="", properties=()):
+    # Hooks first: a drop-in directory in the transient directory applies to the next slot-named
+    # transient unit, and systemd deletes it when that unit is collected (measured on Munin), so
+    # the check units below would consume it before a later listing could see it.
+    found_hooks = hooks()
     uid = os.getuid()
     nic = default_route()
     net = Path("/sys/class/net") / nic if nic else None
@@ -368,7 +372,7 @@ def probe(launcher="", properties=()):
         running=len([line for line in units.splitlines() if line.strip()]),
         confinement=confinement(launcher, properties),
         home=layout(),
-        hooks=hooks(),
+        hooks=found_hooks,
         code=code(),
         # Pi-only evidence. Recorded as not applicable, never as passing.
         power="n/a", gpio="n/a", led="n/a", sd_card="n/a",

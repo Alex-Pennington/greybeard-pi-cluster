@@ -3,6 +3,7 @@
 Offline. SSH, systemd-run and Ansible are mocked. The launcher's Landlock and check are
 covered in test_x86_slot.py.
 """
+import hashlib
 import importlib.util
 import io
 import json
@@ -18,6 +19,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import x86  # noqa: E402
+import x86_gate  # noqa: E402
 import x86_hosts  # noqa: E402
 import x86_probe  # noqa: E402
 import x86_synthetic  # noqa: E402
@@ -35,7 +37,7 @@ SILENT = ("PrivateNetwork", "ProtectSystem", "ProtectHome", "PrivateTmp", "IPAdd
 
 class Confinement(unittest.TestCase):
     def test_slot_is_a_confined_service_not_a_bare_scope(self):
-        argv = x86.slot_argv("m" * 64, 0, 8, 4, "greybeard-x86-slot-t")
+        argv = x86.slot_argv("m" * 64, 0, 8, 4, "greybeard-x86-slot-t", "g" * 64)
         self.assertEqual(argv[:len(x86.UNIT)], list(x86.UNIT))
         self.assertNotIn("--scope", argv)
         self.assertIn("--wait", argv)
@@ -43,25 +45,23 @@ class Confinement(unittest.TestCase):
         head = argv[:argv.index("--")]
         self.assertEqual([a[2:] for a in head if a.startswith("-p")], list(x86.CONFINEMENT))
         self.assertEqual(argv[argv.index("--") + 1:], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(),
-                                                      "slot", x86.code_hash(), "m" * 64, "0", "8", "4"])
+                                                      "slot", "greybeard-x86-slot-t", "g" * 64,
+                                                      x86.code_hash(), "m" * 64, "0", "8", "4"])
 
     def test_slot_never_runs_an_installed_launcher_or_runner_path(self):
-        argv = x86.slot_argv("m" * 64, 0, 8, 4, "u")
+        argv = x86.slot_argv("m" * 64, 0, 8, 4, "u", "g" * 64)
         self.assertFalse(any(".local/lib" in a for a in argv if a != x86.launcher()))
         self.assertEqual(x86.launcher(), (HERE / "x86_slot.py").read_text())
-
-    def test_launcher_passes_through_ansible_untemplated(self):
-        # x86.play hands the source to the role as a variable; Ansible would template these.
-        for delimiter in ("{{", "}}", "{%", "%}", "{#", "#}"):
-            self.assertNotIn(delimiter, x86.launcher())
+        self.assertEqual(x86.gate_source(), (HERE / "x86_gate.py").read_text())
 
     def test_every_program_is_named_by_absolute_path(self):
         self.assertEqual(x86.UNIT[0], "/usr/bin/systemd-run")
         self.assertTrue(x86.CLEAN_ENV.startswith("exec /usr/bin/env -i PATH=/usr/bin:/bin "))
-        text = (HERE / "x86_role.yml").read_text()
-        for program in ("/usr/bin/env", "/usr/bin/cat", "/usr/bin/id", "/usr/bin/python3"):
-            self.assertIn(program, text)
-        self.assertNotIn("command: cat", text)
+        import re
+        programs = re.findall(r'run\("([^"]+)"', x86.gate_source())
+        self.assertTrue(programs)
+        self.assertTrue(all(p.startswith("/usr/bin/") for p in programs), programs)
+        self.assertEqual(x86_gate.ENV["PATH"], "/usr/bin:/bin")
 
     def test_io_uring_keyring_and_lifetime(self):
         for prop in ("SystemCallFilter=~io_uring_setup", "SystemCallFilter=~io_uring_enter",
@@ -128,14 +128,16 @@ class Confinement(unittest.TestCase):
         with patch.object(x86, "UNIT", x86.UNIT[:-1]):
             self.assertNotEqual(x86.role_fingerprint(), before)
         self.assertIn("x86_slot.py", x86.ROLE)
+        self.assertIn("x86_gate.py", x86.ROLE)
 
-    def test_role_smoke_uses_the_same_unit_and_properties(self):
+    def test_the_role_runs_no_slot(self):
+        # Every slot, the admission smoke included, runs from the controller behind the gate.
         text = (HERE / "x86_role.yml").read_text()
-        self.assertNotIn("--scope", text)
-        self.assertIn("x86_unit", text)
-        self.assertIn("x86_confinement | map('regex_replace', '^', '-p')", text)
-        self.assertIn('"-c", x86_launcher, "slot", x86_code,', text)
-        self.assertNotIn("x86_cpu_quota", text)
+        for word in ("systemd-run", "x86_launcher", "x86_confinement", "command:", "smoke_digest"):
+            self.assertNotIn(word, text)
+
+    def test_userfaultfd_is_denied(self):
+        self.assertIn("SystemCallFilter=~userfaultfd", x86.CONFINEMENT)
 
 
 class Probe(unittest.TestCase):
@@ -160,7 +162,7 @@ class Probe(unittest.TestCase):
         def run(cmd, **kw):
             captured["cmd"] = cmd
             return subprocess.CompletedProcess(cmd, 0, b"", b"")
-        argv = x86.slot_argv("m", 0, 8, 4, "u")
+        argv = x86.slot_argv("m", 0, 8, 4, "u", "g" * 64)
         with patch.object(x86_hosts, "command", return_value=["/usr/bin/ssh", "h"]), \
                 patch.object(x86, "base", return_value=HERE / "nonexistent"), \
                 patch("pathlib.Path.mkdir"), patch.object(subprocess, "run", run):
@@ -185,7 +187,7 @@ class Probe(unittest.TestCase):
 
         def run(argv, **kw):
             calls.append((argv, kw))
-            body = observed if argv[-1] == "check" else dict(landlock_tcp=True)
+            body = observed if "check" in argv[-2:] else dict(landlock_tcp=True)
             return subprocess.CompletedProcess(argv, 0, "noise\n" + json.dumps(body) + "\n", "")
         with patch.object(subprocess, "run", run), \
                 patch.object(x86_probe, "remove_check_scratch") as remove:
@@ -197,7 +199,9 @@ class Probe(unittest.TestCase):
         self.assertTrue(argv[7].startswith("--unit=greybeard-x86-slot-check-"))
         self.assertEqual([a[2:] for a in argv[:argv.index("--")] if a.startswith("-p")],
                          list(x86.CONFINEMENT))
-        self.assertEqual(argv[argv.index("--") + 1:], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "check"])
+        # check is told its own unit name, which its self-check compares with its cgroup.
+        self.assertEqual(argv[argv.index("--") + 1:], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "check",
+                                                      argv[7][len("--unit="):]])
         self.assertEqual(kw["env"], dict(PATH="/usr/bin:/bin", XDG_RUNTIME_DIR="/run/user/%d" % os.getuid()))
         # The tcp unit differs only in allowing socket(): Landlock's TCP rule is measured alone.
         self.assertEqual(tcp[7], argv[7] + "-tcp")
@@ -272,8 +276,9 @@ class Probe(unittest.TestCase):
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             row = x86_probe.probe()
         self.assertTrue(all(q[0].startswith("/usr/bin/") for q in queries))
-        listing = next(q for q in queries if "list-units" in q)
-        self.assertIn("--type=service,scope", listing)
+        listing = next(q for q in queries if "list-units" in q and "--state=running" in q
+                       and "--type=service,scope" in q)
+        self.assertIn("greybeard-x86-slot-*", listing)
         self.assertEqual(row["confinement"], {})
 
 
@@ -306,6 +311,10 @@ class Hooks(unittest.TestCase):
             return self.env
         if "DropInPaths" in args:
             return self.dropin_paths
+        if "list-units" in args and x86_probe.SLOT_PREFIX + "*" in args:   # Running slot services.
+            return "".join(line + "\n" for line in self.units.splitlines()
+                           if line.startswith(x86_probe.SLOT_PREFIX) and ".service " in line
+                           and " running " in line)
         if "list-units" in args:
             return self.units
         return ""
@@ -360,6 +369,61 @@ class Hooks(unittest.TestCase):
         self.assertEqual(found["cron"], "empty")
         for key in set(found) - {"processes"}:    # processes: its own test below.
             self.assertNotEqual(found[key], x86.expected_hooks()[key], key)
+
+    def test_the_slot_prefix_exempts_nothing_in_the_transient_directory(self):
+        # B3: a slot-named timer, a drop-in directory and a stale unit file were all invisible.
+        transient = self.runtime / "systemd/transient"
+        transient.mkdir(parents=True, exist_ok=True)
+        (transient / "greybeard-x86-slot-a-0-0.service").write_text("")      # Running: allowed.
+        (transient / "greybeard-x86-slot-b3.timer").write_text("")
+        (transient / "greybeard-x86-slot-b3.service").write_text("")         # Not running.
+        (transient / "greybeard-x86-slot-.service.d").mkdir()
+        (transient / "greybeard-x86-slot-x.path").write_text("")
+        (transient / "greybeard-x86-slot-y.socket").write_text("")
+        (transient / "greybeard-x86-slot-l-0-0.service").symlink_to("/dev/null")
+        self.units += ("greybeard-x86-slot-a-0-0.service loaded active running x\n"
+                       "greybeard-x86-slot-b3.timer loaded active waiting x\n"
+                       "greybeard-x86-slot-z.path loaded inactive dead x\n"
+                       "greybeard-x86-slot-q.service loaded active exited x\n")
+        found = self.hooks()
+        self.assertEqual(found["transient"], sorted(["greybeard-x86-slot-b3.timer", "greybeard-x86-slot-b3.service",
+                                                     "greybeard-x86-slot-.service.d", "greybeard-x86-slot-x.path",
+                                                     "greybeard-x86-slot-y.socket",
+                                                     "greybeard-x86-slot-l-0-0.service"]))
+        # Timers, paths and sockets count; a slot-named non-service counts in any state; an active
+        # slot service that is not running counts too.
+        self.assertEqual(found["units"], ["greybeard-x86-slot-b3.timer", "greybeard-x86-slot-q.service",
+                                          "greybeard-x86-slot-z.path"])
+
+    def test_the_transient_directory_is_read_before_any_probe_unit_starts(self):
+        # A transient drop-in directory is consumed by the next slot-named unit (measured), so the
+        # probe lists hooks before its check units, and lists the directory before its helper.
+        order = []
+        with patch.object(x86_probe, "hooks", lambda: order.append("hooks") or {}), \
+                patch.object(x86_probe, "confinement", lambda *a: order.append("confinement") or {}), \
+                patch.object(subprocess, "run", self.fake_run), patch.object(x86_probe, "query", self.fake_query):
+            x86_probe.probe("src", x86.CONFINEMENT)
+        self.assertEqual(order, ["hooks", "confinement"])
+        order.clear()
+        with patch.object(x86_probe, "transient", lambda running: order.append("transient") or []), \
+                patch.object(x86_probe, "dropins", lambda: order.append("dropins") or []):
+            self.hooks()
+        self.assertEqual(order, ["transient", "dropins"])
+
+    def test_generator_output_beyond_xdg_autostart_is_a_hook(self):
+        late = self.runtime / "systemd/generator.late"
+        (late / "app-x@autostart.service").write_text("")
+        (late / "xdg-desktop-autostart.target.wants").mkdir()
+        (late / "xdg-desktop-autostart.target.wants/app-x@autostart.service").symlink_to("../app-x@autostart.service")
+        self.assertEqual(self.hooks()["dropins"], [])
+        (late / "xdg-desktop-autostart.target.wants/evil.service").symlink_to("/tmp/evil.service")
+        (late / "app-y@autostart.service.d").mkdir()
+        (late / "greybeard-x86-slot-x.timer").write_text("")
+        (late / "default.target.wants").mkdir()
+        self.assertEqual(self.hooks()["dropins"], sorted([
+            "generator.late/xdg-desktop-autostart.target.wants/evil.service",
+            "generator.late/app-y@autostart.service.d", "generator.late/greybeard-x86-slot-x.timer",
+            "generator.late/default.target.wants"]))
 
     def test_a_helper_that_cannot_start_is_not_a_pass(self):
         def run(argv, **kw):
@@ -460,14 +524,14 @@ class Admission(Pool):
         rec = dict({r["name"]: r for r in x86_hosts.records()}["x86-munin"], slots=1)
         calls = []
 
-        def run(rec, argv, timeout=60):
+        def run(rec, argv, timeout=60, token=None):
             calls.append(argv)
             return x86.REFUSED, b""
         with tempfile.TemporaryDirectory() as root, patch.object(sys, "stderr", io.StringIO()) as err:
             log = x86.dispatch(Path(root), "m" * 64, {"tasks": []}, {}, [rec], [0, 8, 16], 0, run)
         self.assertEqual([ok for _, _, ok, _ in log], [False, False, False])
         self.assertEqual(len(calls), 1)            # No further slices go to a refusing host.
-        self.assertIn("refused a slot", err.getvalue())
+        self.assertIn("slot refused: confinement differs", err.getvalue())
         record = json.loads(x86.fault_path("x86-munin").read_text())
         self.assertEqual(record["status"], x86.REFUSED)
         status, _, _, found = x86.state()["x86-munin"]
@@ -480,6 +544,41 @@ class Admission(Pool):
         self.assertEqual(x86.clear("x86-munin"), dict(cleared=False))
         with self.assertRaises(ValueError):
             x86.clear("x86-nonesuch")
+
+    def test_a_gate_refusal_holds_the_host_and_records_what_differed(self):
+        self.admit()
+        rec = dict({r["name"]: r for r in x86_hosts.records()}["x86-munin"], slots=1)
+        calls = []
+
+        def run(rec, argv, timeout=60, token=None):
+            calls.append(argv)
+            return x86.GATED, json.dumps(["DropInPaths", "ExecStart"]).encode()
+        with tempfile.TemporaryDirectory() as root, patch.object(sys, "stderr", io.StringIO()) as err:
+            log = x86.dispatch(Path(root), "m" * 64, {"tasks": []}, {}, [rec], [0, 8], 0, run)
+        self.assertEqual([ok for _, _, ok, _ in log], [False, False])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("gate refused", err.getvalue())
+        record = json.loads(x86.fault_path("x86-munin").read_text())
+        self.assertEqual((record["status"], record["faults"]), (x86.GATED, ["DropInPaths", "ExecStart"]))
+        self.assertEqual(x86.state()["x86-munin"][0], "held")
+
+    def test_every_slot_gets_its_own_token_and_only_its_digest_travels(self):
+        self.admit()
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        seen = []
+
+        def run(rec, argv, timeout=60, token=None):
+            seen.append((argv, token))
+            return 1, b""
+        with tempfile.TemporaryDirectory() as root:
+            x86.dispatch(Path(root), "m" * 64, {"tasks": []}, {}, [rec], [0, 8], 0, run)
+        tokens = [token for _, token in seen]
+        self.assertEqual(len(set(tokens)), 2)
+        for argv, token in seen:
+            body = argv[argv.index("--") + 1:]
+            unit = next(a for a in argv if a.startswith("--unit="))[len("--unit="):]
+            self.assertEqual(body[5:8], ["slot", unit, hashlib.sha256(token.encode()).hexdigest()])
+            self.assertNotIn(token, " ".join(argv))
 
     def test_an_ordinary_refusal_is_not_a_fault(self):
         self.admit()
@@ -499,7 +598,7 @@ class Admission(Pool):
             self.assertEqual(x86.state()["x86-munin"][0], "pending")
             self.assertFalse(x86.status()["released_role"])
 
-    def test_play_passes_the_unit_and_properties_to_the_role(self):
+    def test_play_stages_files_only(self):
         captured = {}
 
         class Proc:
@@ -513,10 +612,9 @@ class Admission(Pool):
         folder = self.pool / "job"
         folder.mkdir()
         with patch.object(subprocess, "Popen", Proc):
-            x86.play(["x86-munin"], folder, "d" * 64)
-        extra = json.loads(captured["cmd"][-1])
-        self.assertEqual(extra, dict(x86_unit=list(x86.UNIT), x86_confinement=list(x86.CONFINEMENT),
-                                     x86_launcher=x86.launcher(), x86_code=x86.code_hash()))
+            x86.play(["x86-munin"], folder)
+        self.assertNotIn("-e", captured["cmd"])
+        self.assertFalse(any(x86.launcher() in a for a in captured["cmd"]))
 
 
 class Lifetime(Pool):
@@ -525,7 +623,7 @@ class Lifetime(Pool):
     def dispatch(self, outcome):
         calls = []
 
-        def run(rec, argv, timeout=60):
+        def run(rec, argv, timeout=60, token=None):
             calls.append((argv, timeout))
             if argv[0] == "/usr/bin/systemctl":
                 return 0, b""
@@ -563,8 +661,10 @@ class SyntheticDispatch(Pool):
     def test_every_x86_synthetic_slot_is_confined_and_landlocked(self):
         seen = []
 
-        def remote(rec, argv, stdin=b"", timeout=60):
+        def remote(rec, argv, stdin=b"", timeout=60, token=None):
             seen.append(argv)
+            if argv[0] != "/usr/bin/systemctl":
+                self.assertEqual(argv[argv.index("--") + 8], hashlib.sha256(token.encode()).hexdigest())
             return 1, b""
         rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
         with tempfile.TemporaryDirectory() as root, patch.object(x86, "remote", remote):
@@ -575,13 +675,13 @@ class SyntheticDispatch(Pool):
         for argv in slots:
             unit = next(a for a in argv if a.startswith("--unit="))
             self.assertEqual(argv, x86.slot_argv("m" * 64, int(unit.rsplit("-", 1)[1]), x86.SLICE,
-                                                 rec["slots"], unit[len("--unit="):]))
+                                                 rec["slots"], unit[len("--unit="):], argv[argv.index("--") + 8]))
             self.assertEqual(argv[:len(x86.UNIT)], list(x86.UNIT))
             self.assertEqual([a[2:] for a in argv[:argv.index("--")] if a.startswith("-p")],
                              list(x86.CONFINEMENT))
             body = argv[argv.index("--") + 1:]
-            self.assertEqual(body[:7], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "slot",
-                                        x86.code_hash()])
+            self.assertEqual(body[:6], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "slot"])
+            self.assertEqual(body[8], x86.code_hash())
 
 
 class Account(Pool):
