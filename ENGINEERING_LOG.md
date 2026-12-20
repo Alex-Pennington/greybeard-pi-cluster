@@ -88,3 +88,7 @@ Rewrote all 16 original second-tray cards from the managed physical-pilot image.
 All 16 managed cards joined over Ethernet without manual lease entries. The controller verified 30 distinct physical workers in total. One new worker had historical undervoltage and throttle flags. Confirmed the flags again directly over pinned SSH and kept that boot out of the workload pool. Automated admission now holds unhealthy boots ahead of Ansible retry. The other 15 new Pis joined the 14 original workers for a 1,024-task run. Independent ledger verification confirmed participation of all 29 with no missing results or endpoint counter growth. See [readiness](READINESS.md).
 
 One third-tray USB reader failed to enumerate. The first isolated reset failed. A longer, isolated 75-second power cycle restored the reader without disturbing neighboring cards. Confirmed all 16 original factory signatures and unused delivery records. Began a new guarded 16-output run.
+
+## 2026-12-20 UTC · Controller health history
+
+Stored the verified per-board health observations in private controller history. All 30 workers returned snapshots and 29 remained eligible. The original flagged boot still showed historical undervoltage and throttling. Verified the private log permissions and reran 83 offline tests and all Ansible syntax checks. Test fixtures cover retention of negative preflights after a subsequent clean boot.

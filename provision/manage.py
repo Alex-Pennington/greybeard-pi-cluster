@@ -18,6 +18,7 @@ import time
 import spool
 
 from inventory import POOL, ROOT, atomic, records
+from observations import alerts, observe
 from native import native_check
 from verify_batch import pilot
 
@@ -140,6 +141,8 @@ def status():
                                       .get("conditions") == 4 and s == "ready"
                                       for name, (s, _) in members.items()),
                 **{k: counts[k] for k in ("ready", "pending", "held", "offline", "drained")},
+                firmware_alerts=dict(collections.Counter(alert for _, row in members.values()
+                                                         if row for alert in alerts(row.get("flags")))),
                 known_boot_warnings=sum(v.get("cloud") == "degraded-netplan-module"
                                         for _, v in members.values()),
                 enrollment_window_open=bool(cfg.get("invitation") and time.time() < cfg["expires"]),
@@ -253,13 +256,11 @@ def audit(names):
             raise ValueError("Incomplete or repeated " + key)
     qualified = []
     for name, row in rows.items():
-        anchor = read(POOL / "snapshots" / (name + ".json"))
-        if valid(current[name], row, time.time()) and all(
-                anchor.get(k) == row[k] for k in ("boot", "serial", "card", "machine")):
+        if row.get("name") != name or row.get("mac") != current[name]["mac"]:
+            raise ValueError("Unexpected worker identity")
+        # Preserve a negative preflight immediately, even if the campaign cannot start.
+        if observe(POOL, name, row, "audit") and valid(current[name], row, time.time()):
             qualified.append(name)
-            # A verified fresh preflight can promote a just-booted worker immediately.
-            if row["now"] >= anchor.get("now", 0):
-                atomic(POOL / "snapshots" / (name + ".json"), json.dumps(row))
     atomic(POOL / "latest-health", str(folder))
     return folder, sorted(qualified)
 

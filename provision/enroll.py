@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 
+from observations import observe
 from inventory import LOCAL, POOL, atomic, node_name, records
 
 LOCK = threading.Lock()
@@ -125,7 +126,7 @@ def process(cfg, peer, raw):
                 require(all(row[k] != other[k] for k in ("serial", "machine", "card", "boot")))
         if not old:
             old = dict(source="image", first=time.time())
-        atomic(audit, json.dumps(row))
+        observe(POOL, name, row, "enrollment")
         atomic(path, json.dumps(dict(old, **dev)))
         atomic(seen, json.dumps(dict(checked_in=time.time(), boot=data["boot"])))
 
