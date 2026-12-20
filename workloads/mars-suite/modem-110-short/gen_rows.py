@@ -2,8 +2,8 @@
 """Write rows.txt and row_table.tsv from the pinned modem tables.
 
 Usage: python3 -I gen_rows.py MODEM_SRC [OUT]
-row_table.tsv (id, rate_bps, kind, max_ber) is the pinned table resolution (runner_lib.row_rate, the
-row's kind and max_ber) that verify_task.py binds a record to; the record is never the source.
+row_table.tsv (id, rate_bps, kind, max_ber, snr_db) is the pinned table resolution (runner_lib.row_rate, the
+row's kind, max_ber and snr_db) that verify_task.py binds a record to; the record is never the source.
 MODEM_SRC is a directory holding the pinned tree's conformance/ (see README "Check the row list").
 A row is runnable when the pinned runner's plan_row() picks a TX/RX pair for it; the other rows
 raise Gap. The ids come from the `id` field of the table JSON, in table order, never from a
@@ -39,7 +39,7 @@ def table_lines(modem_src, ids):
     for i in ids:
         r = rows[i]
         mb = r.get("max_ber")
-        out.append(f"{i}\t{R.row_rate(r)}\t{r['kind']}\t{'-' if mb is None else repr(float(mb))}\n")
+        out.append(f"{i}\t{R.row_rate(r)}\t{r['kind']}\t{'-' if mb is None else repr(float(mb))}\t{r['snr_db']}\n")
     return out
 
 

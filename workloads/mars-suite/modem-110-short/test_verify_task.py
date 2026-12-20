@@ -19,7 +19,7 @@ D, C = 1, 1
 def good(group, row=None):
     """A valid synthetic record for the group, shaped like the runner's output at the pinned commit."""
     row = row or (SMOKE if group == "smoke" else "110A-2400L-1fixed" if group != "short" else "110B-C-3200VL-awgn")
-    rate, tkind, tmax = V.load_table()[row]
+    rate, tkind, tmax, tsnr = V.load_table()[row]
     secs = V.expected_seconds(group, row)
     bits = (int(rate * secs) // 8) * 8
     zero = group in ("smoke", "zero")
@@ -43,7 +43,9 @@ def good(group, row=None):
     }
     if bad:
         r["bit_errors"] = bits // 3
-        r["precheck"] = {"kind": "known-bad", "expected": "fail", "satisfied": True, "snr_row_db": 17, "snr_used_db": 7}
+        r["precheck"] = {"kind": "known-bad", "expected": "fail", "satisfied": True, "snr_row_db": tsnr,
+                         "snr_used_db": tsnr - 10, "offset_db": 10,
+                         "steps": [{"offset_db": 10, "snr_db": tsnr - 10, "bit_errors": r["bit_errors"], "result": "fail"}]}
     elif zero:
         r["precheck"] = {"kind": "zero", "expected": "pass", "satisfied": True, "snr_row_db": 9, "snr_used_db": 9}
     return r
@@ -121,7 +123,7 @@ class Cases(unittest.TestCase):
         self.reject(Attempt(self.tmp, "short", r, 0), "disagrees")
 
     def test_second_review_knownbad_zero_errors_failed_verdict(self):
-        r = good("knownbad"); r["bit_errors"] = 0
+        r = good("knownbad"); r["bit_errors"] = 0; r["precheck"]["steps"][0]["bit_errors"] = 0
         self.assertEqual(r["result"], "fail")
         self.reject(Attempt(self.tmp, "knownbad", r, 0), "disagrees")
 
@@ -307,8 +309,8 @@ class Cases(unittest.TestCase):
         self.reject(Attempt(self.tmp, "zero", r), "acquire")
 
     def test_knownbad_pass_means_modem_did_not_fail(self):
-        r = good("knownbad"); r["result"] = "pass"; r["bit_errors"] = 0
-        r["precheck"]["satisfied"] = False
+        r = self.kb("110A-2400L-1fixed", [10, 20, 30], [0, 0, 0])
+        self.assertEqual((r["result"], r["precheck"]["satisfied"]), ("pass", False))
         self.reject(Attempt(self.tmp, "knownbad", r, 1), "not satisfied")
 
     def test_knownbad_result_pass_claims_satisfied(self):
@@ -320,7 +322,122 @@ class Cases(unittest.TestCase):
 
     def test_knownbad_wrong_snr(self):
         r = good("knownbad"); r["precheck"]["snr_used_db"] = 17
-        self.reject(Attempt(self.tmp, "knownbad", r), "known-bad SNR")
+        self.reject(Attempt(self.tmp, "knownbad", r), "snr_used_db")
+
+    # ---- stepped known-bad pre-check (mARScom-modem PR #27: 10, 20, 30 dB under the row, first failing step)
+    def kb(self, row, offsets, errs_per_step, **kw):
+        """A known-bad record stepping through offsets; the last step's errors are the record's."""
+        r = good("knownbad", row)
+        rate, tkind, tmax, tsnr = V.load_table()[row]
+        bits = r["bits_sent"]
+        maxe = V.pass_line_errors(tmax, bits) if tmax is not None else None
+        steps = []
+        for o, e in zip(offsets, errs_per_step):
+            sync = e in ("P", "F")           # a sync verdict is not a function of the bit errors
+            res = ("fail" if e == "F" else "pass") if sync else ("fail" if e > maxe else "pass")
+            steps.append({"offset_db": o, "snr_db": tsnr - o, "bit_errors": 0 if sync else e, "result": res})
+        last = steps[-1]
+        r["bit_errors"] = last["bit_errors"]
+        r["result"] = last["result"]
+        r["precheck"].update(snr_used_db=last["snr_db"], offset_db=last["offset_db"], steps=steps,
+                             satisfied=last["result"] == "fail")
+        return r
+
+    def test_stepped_first_failure_at_each_offset(self):
+        row = "110A-2400L-2f-2ms-5hz"           # table SNR 30
+        bits = good("knownbad", row)["bits_sent"]
+        bad = bits // 3
+        for offs, errs in (([10], [bad]), ([10, 20], [0, bad]), ([10, 20, 30], [0, 0, bad])):
+            r = self.kb(row, offs, errs)
+            self.assertTrue(self.run_v(Attempt(self.tmp, "knownbad", r, 0)).startswith("accept"))
+
+    def test_stepped_floor_row_and_sync_row(self):
+        row = "110D-D-static-3k-wid2L"          # 50 dB: steps from the -10 dB floor, offsets 60, 70, 80
+        bad = good("knownbad", row)["bits_sent"] // 3
+        r = self.kb(row, [60, 70], [0, bad])
+        self.assertEqual([s["snr_db"] for s in r["precheck"]["steps"]], [-10, -20])
+        self.assertTrue(self.run_v(Attempt(self.tmp, "knownbad", r, 0)).startswith("accept"))
+        row = "110B-C-9600VL-doppler-shift-p75"   # sync, 30 dB: floor ladder, offsets 40, 50, 60
+        r = self.kb(row, [40, 50], ["P", "F"])
+        r["receiver"]["eom"] = False; r["precheck"]["steps"][1]["bit_errors"] = r["bit_errors"] = 123
+        self.assertTrue(self.run_v(Attempt(self.tmp, "knownbad", r, 0)).startswith("accept"))
+        r["precheck"]["steps"][1]["snr_db"] = -10   # a sync row's second step is -20 dB
+        self.reject(Attempt(self.tmp, "knownbad", r, 0), "ladder")
+
+    def test_stepped_wrong_snr_in_a_step(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        r = self.kb(row, [10, 20], [0, good("knownbad", row)["bits_sent"] // 3])
+        r["precheck"]["steps"][0]["snr_db"] += 1
+        self.reject(Attempt(self.tmp, "knownbad", r), "SNR")
+
+    def test_stepped_wrong_offset_order(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        bad = good("knownbad", row)["bits_sent"] // 3
+        r = self.kb(row, [20, 10], [0, bad])
+        self.reject(Attempt(self.tmp, "knownbad", r), "ladder")
+
+    def test_stepped_step_after_first_failure(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        bad = good("knownbad", row)["bits_sent"] // 3
+        r = self.kb(row, [10, 20], [bad, bad])
+        self.reject(Attempt(self.tmp, "knownbad", r), "first failing step")
+
+    def test_stepped_stopped_before_failing(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        r = self.kb(row, [10, 20], [0, 0])      # ladder has a third step the record never ran
+        r["precheck"]["satisfied"] = False; r["result"] = "pass"
+        self.reject(Attempt(self.tmp, "knownbad", r, 1), "passed, with steps left")
+
+    def test_stepped_offset_db_mismatch(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        r = self.kb(row, [10, 20], [0, good("knownbad", row)["bits_sent"] // 3])
+        r["precheck"]["offset_db"] = 10
+        self.reject(Attempt(self.tmp, "knownbad", r), "offset_db")
+
+    def test_stepped_snr_used_mismatch(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        r = self.kb(row, [10, 20], [0, good("knownbad", row)["bits_sent"] // 3])
+        r["precheck"]["snr_used_db"] = 20
+        self.reject(Attempt(self.tmp, "knownbad", r), "snr_used_db")
+
+    def test_stepped_satisfied_mismatch(self):
+        r = self.kb("110A-2400L-1fixed", [10], [good("knownbad")["bits_sent"] // 3])
+        r["precheck"]["satisfied"] = False
+        self.reject(Attempt(self.tmp, "knownbad", r), "satisfied")
+        row = "110A-2400L-2f-2ms-5hz"           # three passing steps recorded as satisfied
+        r = self.kb(row, [10, 20, 30], [0, 0, 0]); r["precheck"]["satisfied"] = True
+        self.reject(Attempt(self.tmp, "knownbad", r), "satisfied")
+
+    def test_stepped_verdict_contradicts_errors(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        bad = good("knownbad", row)["bits_sent"] // 3
+        r = self.kb(row, [10, 20], [0, bad]); r["precheck"]["steps"][0]["result"] = "fail"
+        self.reject(Attempt(self.tmp, "knownbad", r), "disagrees with its")
+        r = self.kb(row, [10, 20], [0, bad]); r["precheck"]["steps"][0]["bit_errors"] = bad
+        self.reject(Attempt(self.tmp, "knownbad", r), "disagrees with its")
+
+    def test_stepped_last_step_differs_from_record(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        bad = good("knownbad", row)["bits_sent"] // 3
+        r = self.kb(row, [10, 20], [0, bad]); r["bit_errors"] = bad + 8
+        self.reject(Attempt(self.tmp, "knownbad", r), "last step bit_errors")
+
+    def test_stepped_steps_missing(self):
+        r = good("knownbad"); del r["precheck"]["steps"]
+        self.reject(Attempt(self.tmp, "knownbad", r), "steps")
+        r = good("knownbad"); r["precheck"]["steps"] = []
+        self.reject(Attempt(self.tmp, "knownbad", r), "steps")
+
+    def test_stepped_row_snr_not_the_tables(self):
+        r = good("knownbad"); r["precheck"]["snr_row_db"] += 5
+        self.reject(Attempt(self.tmp, "knownbad", r), "snr_row_db")
+
+    def test_stepped_unsatisfied_record_is_rejected(self):
+        row = "110A-2400L-2f-2ms-5hz"
+        r = self.kb(row, [10, 20, 30], [0, 0, 0])
+        r["precheck"]["note"] = "no step failed the row: the control is unsatisfied"
+        self.assertFalse(r["precheck"]["satisfied"])
+        self.reject(Attempt(self.tmp, "knownbad", r, 1), "not satisfied")
 
     def test_precheck_kind_swapped(self):
         r = good("knownbad"); r["precheck"]["kind"] = "zero"

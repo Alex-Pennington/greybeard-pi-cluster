@@ -4,7 +4,7 @@ project: mars-suite
 job_name: modem-110-short
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: a7594169f354b167c62ca47d1b573ba5b1f1f08b
+  git_commit: 3ca1b7b979a458985d5968662d92d6949d2e74d4
   working_directory: .
 target:
   architecture: arm64
@@ -21,7 +21,7 @@ target:
     - "python3 -I -c 'import numpy, scipy' succeeds, NumPy 1.26 or later and SciPy 1.11 or later (Debian and Raspberry Pi OS packages python3-numpy and python3-scipy, installed by the cluster side before admission)"
     - "the seven pinned binaries exist and run from the build directory"
     - "scratch directory on the node's own disk with at least 1024 MiB free (task need 250 MiB; four times margin)"
-    - "MemAvailable in /proc/meminfo at least 579 MiB with the node idle: 1.5 x the largest x86_64 peak measured (385.4 MiB), above the 512 MiB task limit; replace with 1.5 x the ARM64 peak from the cluster's single-node qualification run"
+    - "MemAvailable in /proc/meminfo at least 675 MiB with the node idle: 1.5 x the largest x86_64 peak measured at b3d937d (449.4 MiB), above the 512 MiB task limit; replace with 1.5 x the ARM64 peak from the cluster's single-node qualification run"
     - "swap off or unused: SwapTotal 0, or SwapFree equal to SwapTotal, at admission and after each task"
     - "no other task running on the node: one process group, one CPU"
 task:
@@ -34,7 +34,7 @@ task:
   expected_result: "smoke: 96000 bits, 0 errors, exit 0. zero: exit 0 (0 errors) on all 91 rows. knownbad: exit 0 with result fail (the modem failed as required; a pass is a rejected task) on all 91 rows. short: exit 0 (result pass) or 1 (result fail) with a valid record; exit 2 or 3 is rejected. Each accepted record names the pinned commit, the row, the record class, the seed pair and the received digest; a missing or extra record is rejected"
 resources:
   cpus: 1  # one process group on one CPU per worker for initial qualification
-  peak_ram_mib: 512  # the one memory figure: also run_line.py --max-rss-mb and verify_task.py MAX_RSS_MB; measured peaks 101-385 MiB
+  peak_ram_mib: 512  # the one memory figure: also run_line.py --max-rss-mb and verify_task.py MAX_RSS_MB; measured peaks 101-449 MiB
   scratch_mib: 250
   expected_seconds: 900
   timeout_seconds: 3600

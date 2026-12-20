@@ -19,13 +19,13 @@ from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PINNED_COMMIT = "a7594169f354b167c62ca47d1b573ba5b1f1f08b"
+PINNED_COMMIT = "3ca1b7b979a458985d5968662d92d6949d2e74d4"
 MAX_RSS_MB = 512          # the one memory figure: job.yaml peak_ram_mib, run_line.py --max-rss-mb
 SCHEMA = "mARScom-conformance-record/1"
 REPO = "Alex-Pennington/mARScom-modem"
 SMOKE_ROW = "110B-C-3200VL-awgn"
 ZERO_SECONDS = 30
-BAD_OFFSET_DB, BAD_FLOOR_DB = 10, -10
+BAD_OFFSETS_DB, BAD_FLOOR_DB = (10, 20, 30), -10   # runner_lib.py BAD_OFFSETS_DB, BAD_FLOOR_DB
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 ROWRE = re.compile(r"^[0-9A-Za-z_-]+$")
 RECORD_CLASS = {"smoke": "precheck-zero", "zero": "precheck-zero",
@@ -66,12 +66,59 @@ def no_const(name):
 
 
 def load_table():
-    """row_table.tsv: the pinned table resolution (rate, kind, max_ber) per runnable row."""
+    """row_table.tsv: the pinned table resolution (rate, kind, max_ber, snr_db) per runnable row."""
     t = {}
     for line in (HERE / "row_table.tsv").read_text().splitlines():
-        rid, rate, kind, mb = line.split("\t")
-        t[rid] = (int(rate), kind, None if mb == "-" else float(mb))
+        rid, rate, kind, mb, snr = line.split("\t")
+        t[rid] = (int(rate), kind, None if mb == "-" else float(mb), int(snr))
     return t
+
+
+def known_bad_steps(snr_row, kind):
+    """The SNRs the known-bad pre-check may try, in order (runner_lib.known_bad_steps with no explicit
+    offset): 10, 20 and 30 dB under the row, or from the floor for a sync row or a row at 40 dB or more."""
+    if kind == "sync" or snr_row >= 40:
+        return [BAD_FLOOR_DB - (o - BAD_OFFSETS_DB[0]) for o in BAD_OFFSETS_DB]
+    return [snr_row - o for o in BAD_OFFSETS_DB]
+
+
+def check_known_bad_steps(pc, tkind, tmax_ber, tsnr, bits, errs, rslt, legacy_reference):
+    """Bind the stepped known-bad block to the table: every step at the row SNR less its offset, the
+    steps the runner's ladder gives in order and stopping at the first failing step, each verdict derived
+    from the step's bit errors against the row's BER limit, satisfied exactly when the last step fails."""
+    want = known_bad_steps(tsnr, tkind)
+    need(pc.get("snr_row_db") == tsnr, f"precheck.snr_row_db {pc.get('snr_row_db')!r} is not the table's {tsnr}")
+    steps = pc.get("steps")
+    if steps is None and legacy_reference:
+        # records written before the stepped pre-check: one step, 10 dB under (or at the floor)
+        need(pc.get("snr_used_db") == want[0], f"known-bad SNR {pc.get('snr_used_db')!r} is not {want[0]}")
+        return
+    need(isinstance(steps, list) and steps, "precheck.steps missing or empty")
+    need(len(steps) <= len(want), f"precheck.steps has {len(steps)} steps, the ladder has {len(want)}")
+    maxe = pass_line_errors(tmax_ber, bits) if tkind != "sync" else None
+    for i, st in enumerate(steps):
+        need(isinstance(st, dict), f"precheck.steps[{i}] is not an object")
+        need(is_num(st.get("snr_db")) and is_num(st.get("offset_db")), f"precheck.steps[{i}] SNR or offset missing or not finite")
+        need(st["snr_db"] == want[i], f"step {i} SNR {st['snr_db']} is not the ladder's {want[i]}")
+        need(st["offset_db"] == tsnr - want[i],
+             f"step {i} offset {st['offset_db']} is not the row SNR {tsnr} less step SNR {want[i]}, {tsnr - want[i]}")
+        e = st.get("bit_errors")
+        need(is_int(e) and 0 <= e <= bits, f"step {i} bit_errors {e!r} is not an integer in 0..{bits}")
+        need(st.get("result") in ("pass", "fail"), f"step {i} result {st.get('result')!r}")
+        if maxe is not None:
+            derived = "pass" if e <= maxe else "fail"
+            need(st["result"] == derived, f"step {i} result {st['result']} disagrees with its {e} errors against the limit {maxe}: {derived}")
+        last = i == len(steps) - 1
+        if not last:
+            need(st["result"] == "pass", f"step {i} failed but steps follow it: the ladder stops at the first failing step")
+    end = steps[-1]
+    if end["result"] == "pass":
+        need(len(steps) == len(want), f"the ladder stopped after step {len(steps) - 1}, which passed, with steps left")
+    need(pc.get("satisfied") == (end["result"] == "fail"), "precheck.satisfied disagrees with the last step")
+    need(pc.get("snr_used_db") == end["snr_db"], f"precheck.snr_used_db {pc.get('snr_used_db')!r} is not the last step's {end['snr_db']}")
+    need(pc.get("offset_db") == end["offset_db"], f"precheck.offset_db {pc.get('offset_db')!r} is not the last step's {end['offset_db']}")
+    need(end["bit_errors"] == errs, f"last step bit_errors {end['bit_errors']} differs from the record's {errs}")
+    need(end["result"] == rslt, f"last step result {end['result']} differs from the record's {rslt}")
 
 
 def pass_line_errors(max_ber, bits):
@@ -117,7 +164,7 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
     need(row in rows, f"row {row!r} is not in rows.txt")
     table = load_table()
     need(row in table, f"row {row!r} is not in row_table.tsv")
-    trate, tkind, tmax_ber = table[row]
+    trate, tkind, tmax_ber, tsnr = table[row]
     if group == "smoke":
         need(row == SMOKE_ROW, f"smoke runs {SMOKE_ROW} only")
     need(is_int(data_seed) and is_int(chan_seed), "seeds must be integers")
@@ -213,6 +260,8 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
         need(pc.get("expected") == exp, f"precheck.expected {pc.get('expected')!r} is not {exp}")
         need(isinstance(pc.get("satisfied"), bool), "precheck.satisfied missing")
         need(pc["satisfied"] == (r["result"] == exp), "precheck.satisfied disagrees with result")
+        if kind == "known-bad":
+            check_known_bad_steps(pc, tkind, tmax_ber, tsnr, bits, errs, r["result"], legacy_reference)
         need(pc["satisfied"] is True, f"precheck not satisfied (result {r['result']})")
         need(code == 0, f"exit {code} but the pre-check is satisfied: exit 0 required")
         snr_row, snr_used = pc.get("snr_row_db"), pc.get("snr_used_db")
@@ -222,9 +271,7 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
             need(errs == 0, f"zero pre-check has {errs} bit errors")
             need(al["missing_bits"] == 0 and rx["acquired"] is True, "zero pre-check did not acquire the full message")
         else:
-            floor = tkind == "sync" or snr_row >= 40
-            want = BAD_FLOOR_DB if floor else snr_row - BAD_OFFSET_DB
-            need(snr_used == want, f"known-bad SNR {snr_used} is not {want}")
+            pass    # the stepped block was bound to the table above
         if group == "smoke":
             need(bits == 96000 and errs == 0, f"smoke answer is 96000 bits and 0 errors, got {bits} and {errs}")
     # verdict derived from the runner's scoring rules (runner_lib.py L1038-1063), not read from the record
