@@ -1,4 +1,4 @@
-"""Write one authorized tray of 16 cards, sync and eject. No destination readback."""
+"""Write one authorized tray of cards, sync and eject. No destination readback."""
 import argparse
 import fcntl
 import hashlib
@@ -94,10 +94,27 @@ def inspect(disk, bounds, seeds, template):
     return dict(device=disk, prior_identity=identity)
 
 
-def check_rows(rows, ports, prior, unused, source):
-    d.require(len(rows) == 16 and [r["device"]["port"] for r in rows] == ports, "Incomplete bank")
+def output_ports(ports, tray, reserve):
+    d.require(len(ports) == len(set(ports)) == 16, "Incomplete reader bank")
+    if reserve is None:
+        return ports
+    d.require(tray == 5 and reserve in ports and not d.inserted(d.reader(reserve)),
+              "Reserve only the released pilot socket on the final tray")
+    return [p for p in ports if p != reserve]
+
+
+def released(outputs, ports):
+    return (len(outputs) == len(ports) == len(set(ports)) in (15, 16)
+            and sorted(r["port"] for r in outputs) == sorted(ports)
+            and all(r["exit"] == 0 for r in outputs))
+
+
+def check_rows(rows, ports, prior, unused, source, *, final_partial=False):
+    count = 15 if final_partial else 16
+    d.require(not final_partial or len(prior) == 64, "Incomplete four-tray history")
+    d.require(len(rows) == len(set(ports)) == count and [r["device"]["port"] for r in rows] == ports, "Incomplete bank")
     for field in ("name", "major_minor", "diskseq"):
-        d.require(len({r["device"][field] for r in rows}) == 16, "Duplicate device")
+        d.require(len({r["device"][field] for r in rows}) == count, "Duplicate device")
     all_rows = prior + rows
     seq = [r["device"]["diskseq"] for r in all_rows]
     d.require(len(seq) == len(set(seq)) and source not in seq, "Reused media or pilot")
@@ -115,7 +132,7 @@ def targets(rows):
         current, link, _ = d.device(disk["port"])
         d.require(current == disk and not d.mounts(current), "Changed or busy media")
         paths.append(link)
-    d.require(len({link.resolve(strict=True) for link in paths}) == 16, "Missing unique outputs")
+    d.require(len({link.resolve(strict=True) for link in paths}) == len(rows) in (15, 16), "Missing unique outputs")
     return paths
 
 
@@ -135,12 +152,12 @@ def eject(folder, rows, paths, ports):
         outputs.append(dict(port=port, exit=result.returncode))
         atomic(folder/"eject.json", json.dumps(outputs))
     d.command("udevadm", "settle", "--timeout=15")
-    d.require(d.all_ejected(outputs, ports) and all(not d.inserted(d.reader(p)) for p in ports),
+    d.require(released(outputs, ports) and all(not d.inserted(d.reader(p)) for p in ports),
               "Ejection incomplete")
-    print("16 written, synced and ejected. No readback.", flush=True)
+    print(len(rows), "written, synced and ejected. No readback.", flush=True)
 
 
-def run(tray, review=False):
+def run(tray, review=False, reserve=None):
     base, tool, sealed = load_release()
     ports, earlier, unused = d.original_records(4)
     folder = base / f"tray-{tray:02}"
@@ -148,29 +165,33 @@ def run(tray, review=False):
     prior = previous(base, tray, ports, sealed["sha256"])
     seeds = legacy_seeds(base)
     d.command("udevadm", "settle", "--timeout=15")
+    bank = ports
+    ports = output_ports(bank, tray, reserve)
     current = [d.device(port) for port in ports]
     rows = []
     for device, _, bounds in current:
         d.unmount(device, factory=False)
         rows.append(inspect(device, bounds, seeds, earlier[0]))
-    check_rows(rows, ports, prior, unused, d.read(base/"captured.json")["source_diskseq"])
+    check_rows(rows, ports, prior, unused, d.read(base/"captured.json")["source_diskseq"],
+               final_partial=reserve is not None)
     paths = targets(rows)
-    print("16 matched destinations, including", sum("prior_identity" in r for r in rows),
+    print(len(rows), "matched destinations, including", sum("prior_identity" in r for r in rows),
           "previous clones.", flush=True)
     if review:
         return
+    d.require(output_ports(bank, tray, reserve) == ports, "Changed reserved socket")
     folder.mkdir(mode=0o700)
     atomic(folder/"intake.json", json.dumps(rows))
     baseline = {p: int((Path("/sys/block")/s.resolve().name/"stat").read_text().split()[6])*512
                 for p, s in zip(ports, paths)}
     d.require(paths == targets(rows), "Path changed immediately before writing")
-    record = dict(start=time.time(), ports=ports, baseline=baseline, size=sealed["bytes"],
+    record = dict(start=time.time(), ports=ports, reserved=reserve, baseline=baseline, size=sealed["bytes"],
                   sha256=sealed["sha256"], verification="write-and-sync-only")
     with (folder/"batch-started.json").open("x") as f:
         json.dump(record, f)
     cmd = ["sudo", "-n", str(tool), "bs=64k", "if="+str(base/"master.img"),
            *["of="+str(s) for s in paths], "status=on", "sizeprobe=if", "statusinterval=512"]
-    print("Starting one 16-output write.", flush=True)
+    print(f"Starting one {len(paths)}-output write.", flush=True)
     with (folder/"dcfldd.log").open("xb") as log:
         try:
             result = subprocess.run(cmd, stdout=log, stderr=log)
@@ -188,10 +209,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tray", type=int, choices=range(1, 6))
     parser.add_argument("--review", action="store_true")
+    parser.add_argument("--reserve-pilot-port", help="Final tray only. Exclude one ejected pilot socket.")
     args = parser.parse_args()
     with (d.LEDGER/"tray.lock").open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            run(args.tray, args.review)
+            run(args.tray, args.review, args.reserve_pilot_port)
         except subprocess.CalledProcessError as error:
             raise SystemExit(f"Media command failed with status {error.returncode}") from None

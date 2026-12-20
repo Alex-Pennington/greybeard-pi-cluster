@@ -1,8 +1,8 @@
-# Clone the physical pilot onto 16 cards
+# Clone the physical pilot with the 16-port reader
 
-**New 80-card campaign.** Use [commissioning](COMMISSIONING.md) and the protected administration release. Both earlier images deny direct root login. Sections below document the original process, including the historical readback procedure. The new operator instruction requires immediate ejection after write and sync, without destination readback or sampling.
+**Current 80-board campaign.** Four full trays and one 15-card tray account for the 79 available worker cards. The reserved pilot socket is omitted only from the last tray. Use [commissioning](COMMISSIONING.md) and the protected administration release. Both earlier images deny direct root login. Sections below document the original process, including the historical readback procedure. The new operator instruction requires immediate ejection after write and sync, without destination readback or sampling.
 
-Follow [Kennesaw State’s microSD duplicator procedure](https://campus.kennesaw.edu/colleges-departments/ccse/outreach/raspberry-pi/resources/duplicate-sd.php). The source is the **actual development Pi's card** in the separate reader. The workstation stores the image. The 16 hub cards are disposable destinations. Do not back them up. Never use an emulator, alternative OS build or preboot file as the source for this rollout.
+Follow [Kennesaw State’s microSD duplicator procedure](https://campus.kennesaw.edu/colleges-departments/ccse/outreach/raspberry-pi/resources/duplicate-sd.php). The source is the **actual development Pi's card** in the separate reader. The workstation stores the image. Only positively identified delivery cards are disposable destinations. Do not back them up. Never use an emulator, alternative OS build or preboot file as the source for this rollout.
 
 ## 1. Capture the pilot
 

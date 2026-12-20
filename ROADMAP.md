@@ -8,7 +8,9 @@ The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONIN
 
 - [x] Preserve the earlier registry, independent workload results and three power holds.
 - [x] Seal the corrected pilot-derived image with separate operator and Ansible public authorizations and the first red LED job.
-- [ ] Complete five 16-card writes with sync and ejection. Destination readback was waived by the operator.
+- [x] Complete four 16-card trays with sync and ejection. Destination readback was waived by the operator.
+- [ ] Complete the final 15 worker cards and preserve the original pilot. A separate delivery card is missing from the earlier 48 copies.
+- [x] Verify 64 distinct registrations, operator root logins and ordinary Ansible pings. Run both controls on all 57 eligible workers and verify seven flashing power exclusions.
 - [x] Confirm root and ordinary logins and the healthy LED state on the first 16 boards. Verify installation, removal, a headless reboot and renewed admission on one board.
 - [x] Complete the 64-task pilot, 1,024-task queued campaign and interrupted 1,024-task campaign on the first 16 boards.
 - [x] Verify the flashing PWR indication on two physical Pis, one with a previous alert and one with a new undervoltage event. Both were excluded from the scheduler.

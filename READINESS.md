@@ -1,10 +1,10 @@
 # Readiness review · updated 2026-12-20 UTC
 
-**New campaign in progress.** The operator subsequently authorized all 80 cards to be written with a corrected release and no destination readback. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. Earlier media, SSH and workload results below remain historical. No initial campaign worker is counted in the new registry.
+**New campaign in progress.** The operator subsequently authorized all 80 cards to be written with a corrected release and no destination readback. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. Earlier media, SSH and workload results below remain historical. Each returning worker needs fresh enrollment and its own current-boot evidence.
 
 ## New physical release · 2026-12-20 UTC
 
-All counts in this table require a successful 16-output write, sync and 16 safe ejections. The operator waived destination readback. Each card received the same 3,428,360,704-byte sealed image. Enrollment and administrative access are counted separately.
+All counts in this table require a successful write, sync and safe ejection of each selected output. Four trays had 16 delivery cards. The last tray had 15 plus the original physical pilot, which was identified and ejected separately. The operator waived destination readback. Each card received the same 3,428,360,704-byte sealed image. Enrollment and administrative access are counted separately.
 
 | Tray | Ejected | Start UTC | Synced UTC | Write duration | Throughput | Cumulative |
 |---|---:|---|---|---:|---:|---:|
@@ -21,8 +21,11 @@ Each row is cumulative and represents one successful managed run at a specific f
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 10:52:22 | 32 | 32 | 30 | 2 | 30 | 30 | 1,024 | 17.626 s | 39.433 °C |
 | 11:16:21 | 48 | 48 | 44 | 4 | 44 | 44 | 1,024 | 12.425 s | 46.738 °C |
+| 11:37:52 | 64 | 64 | 57 | 7 | 57 | 57 | 1,024 | 11.791 s | 56.478 °C |
 
 #### Power and management observations
+
+At 64 boards, 256 ARM64 cores had checked in. All 64 passed ordinary Ansible and direct operator root access. The latest 16 included three more boards with undervoltage and throttling flags. Their journals showed five, one and one voltage drops respectively, with matching recovery messages at inspection. The four earlier holds had clean current flags. All seven boards were flashing and excluded. None of the seven showed storage faults in that check.
 
 At 32 registered boards, all 32 reported synchronized clocks, four ARM64 cores, verified image installation, active check-in and 100 Mb/s full-duplex Ethernet. The first 16 completed a second Ansible configuration pass with zero changes and all 64 admission checks passing again.
 

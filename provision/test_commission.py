@@ -214,3 +214,31 @@ class FreshCards(unittest.TestCase):
             self.assertRaises(ValueError, check, args[0], ports, args[1], set(), args[2])
         rows[-1]["prior_identity"] = rows[0]["prior_identity"]
         self.assertRaises(ValueError, check, rows, ports, [], set(), 1)
+
+    def test_only_final_bank_can_reserve_one_empty_pilot_socket(self):
+        ports = [f"reader-{x}" for x in range(16)]
+        select = commission_cards.output_ports
+        self.assertEqual(select(ports, 5, None), ports)
+        with patch.object(commission_cards.d, "reader", return_value="fixture"), \
+                patch.object(commission_cards.d, "inserted", return_value=[]) as inserted:
+            self.assertRaises(ValueError, select, ports, 4, ports[-1])
+            self.assertRaises(ValueError, select, ports, 5, "outside")
+            selected = select(ports, 5, ports[-1])
+            self.assertEqual(selected, ports[:-1])
+            inserted.return_value = ["occupied"]
+            self.assertRaises(ValueError, select, ports, 5, ports[-1])
+        prior = [dict(device=dict(diskseq=1+i), reported_address=i) for i in range(32)]
+        prior.extend(dict(device=dict(diskseq=33+i), prior_identity=str(i)) for i in range(32))
+        rows = [dict(device=dict(name=str(i), major_minor=i, port=p, diskseq=65+i),
+                     prior_identity=str(i+32)) for i,p in enumerate(selected)]
+        check = commission_cards.check_rows
+        check(rows, selected, prior, set(range(32)), 0, final_partial=True)
+        self.assertRaises(ValueError, check, rows, selected, prior, set(range(32)), 0)
+        self.assertRaises(ValueError, check, rows, selected, prior[:-1], set(range(32)), 0, final_partial=True)
+        self.assertRaises(ValueError, check, rows, selected, prior, set(range(32)), 66, final_partial=True)
+        receipts = [dict(port=p, exit=0) for p in selected]
+        self.assertTrue(commission_cards.released(receipts, selected))
+        self.assertFalse(commission_cards.released(receipts, ports))
+        self.assertFalse(commission_cards.released(receipts[:-1], selected))
+        receipts[-1]["exit"] = 1
+        self.assertFalse(commission_cards.released(receipts, selected))

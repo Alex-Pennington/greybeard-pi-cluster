@@ -160,3 +160,13 @@ At 11:16:21 UTC the queue had returned all 1,024 accepted results and 2,048 repr
 ## 2026-12-20 UTC · New tray 4 released
 
 The fresh burn reached 64 of 80 cards. Tray 4 completed writing and sync at 11:28:50 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+## 2026-12-20 UTC · 64 administered workers
+
+At 11:37:52 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 11.791 seconds of dispatch time. All 57 eligible boards contributed. Each contributed 16 to 24 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 57 boards. Verified operator and ordinary access on all 64. Red PWR was off on 57 boards. Verified a 400/600 ms flashing timer and both brightness levels on 7 held boards. Both job rosters excluded every power hold.
+
+## 2026-12-20 UTC · Final bank and original source
+
+Destination checks stopped the first attempt before any write. The smaller card matched the original pilot's public SSH identity. Ejected it without writing. The operator reported that these were all available cards, leaving 15 authorized outputs after four full trays. The final intake accounts for 32 original delivery cards and 47 previous copies in total. One earlier clone remains unaccounted for. Its former board has already registered with a different card.
+
+Added an explicit final-tray option that requires one excluded, empty socket in the same 16-reader bank and all four prior successful write and ejection histories. The ordinary mode continues to require a complete bank. The final write uses one dcfldd invocation, sync and immediate ejection. All 104 offline tests passed. Count this tray only after its final receipts.
