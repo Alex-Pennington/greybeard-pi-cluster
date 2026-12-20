@@ -216,10 +216,11 @@ class Unchanged(unittest.TestCase):
         doc = json.loads(feed.export(NOW, version=5, running=lambda: True))
         self.assertIsNone(doc["throughput"])
 
-    def test_publisher_template_still_sends_version_4(self):
-        # Switching the installed publisher to 5 is a separate step, after the site deploys.
+    def test_publisher_template_sends_version_5(self):
+        # The site deployed the v5 receiver on 2026-12-20 (greybeard-marscomap 7fecf51).
         text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
-        self.assertIn("public_feed.py --version 4 ", text)
+        self.assertIn("public_feed.py --version 5 ", text)
+        self.assertIn("cluster-watch-v5.json", text)
 
 
 def put(doc, path, value):

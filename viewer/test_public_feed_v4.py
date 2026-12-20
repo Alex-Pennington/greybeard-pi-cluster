@@ -207,12 +207,15 @@ class Unchanged(unittest.TestCase):
         response.read.return_value = json.dumps(v1tests.local()).encode()
         self.assertEqual(feed.export(v1tests.NOW), body_of(v1tests.sample()))
 
-    def test_publisher_template_sends_version_4(self):
-        # Alex ruled 2026-12-20 to publish v4; the export and the sent file must agree.
+    def test_publisher_template_export_and_send_agree(self):
+        # The export version and the file sent must name the same version, whichever it is.
+        # Alex ruled v5 (throughput) on 2026-12-20; the v4 switch once left them apart.
+        import re
         text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
-        self.assertIn("public_feed.py --version 4 ", text)
-        self.assertIn("--outbox @ROOT@/local/cluster-watch/cluster-watch-v4.json", text)
-
+        exported = re.findall(r"public_feed\.py --version (\d+) ", text)
+        sent = re.findall(r"cluster-watch-v(\d+)\.json", text)
+        self.assertEqual(exported, ["5"])
+        self.assertEqual(sent, ["5"])
 
 def put(doc, path, value):
     row = doc
