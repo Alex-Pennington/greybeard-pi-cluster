@@ -84,6 +84,12 @@ if SITE_V4 is None and not WHY_V4.startswith(("the site repository", "the receiv
     WHY_V4 = "the site's cluster.py on %s has no version 4 yet" % " or ".join(REFS_V4)
 
 
+def needs_twenty(module):
+    """Skip a test that sends 20 recent rows to a receiver that still caps recent[] at 5 (a pre-70b4682 ref)."""
+    old = module is not None and getattr(module, "RECENT_MAX", 5) < 20
+    return unittest.skipIf(old, "the receiver on the configured ref caps recent[] below 20 rows; use origin/main")
+
+
 @unittest.skipIf(SITE_MODULE is None, WHY)
 class ContractTest(unittest.TestCase):
     def accepts(self, body, now):
@@ -131,6 +137,21 @@ class ContractV2Test(unittest.TestCase):
         site.ensure(db)
         self.assertEqual(site.ingest(db, body, now), (True, json.loads(body)["seq"]))
 
+    def rejects(self, body, now):
+        with self.assertRaises(Exception):
+            SITE_V2.validate(SITE_V2.parse(body), now)
+
+    @needs_twenty(SITE_V2)
+    def test_twenty_recent_rows_are_accepted_and_twenty_one_refused(self):
+        doc = v2.worst_doc()
+        self.assertEqual(len(doc["recent"]), 20)
+        self.accepts(v2.body_of(doc), v2.NOW)
+        doc["recent"].append(dict(doc["recent"][1]))
+        doc["queue"]["failed"] += 1
+        with self.assertRaises(ValueError):
+            feed.decode_v2(v2.body_of(doc), v2.NOW)
+        self.rejects(v2.body_of(doc), v2.NOW)
+
     def test_fixture(self):
         self.accepts(v2.FIXTURE.read_bytes(), v2.NOW)
 
@@ -157,6 +178,17 @@ class ContractV3Test(unittest.TestCase):
     def rejects(self, body, now):
         with self.assertRaises(Exception):
             SITE_V3.validate(SITE_V3.parse(body), now)
+
+    @needs_twenty(SITE_V3)
+    def test_twenty_recent_rows_are_accepted_and_twenty_one_refused(self):
+        doc = v3.Sizes().worst()
+        self.assertEqual(len(doc["recent"]), 20)
+        self.accepts(v3.body_of(doc), v3.NOW)
+        doc["recent"].append(dict(doc["recent"][1]))
+        doc["queue"]["failed"] += 1
+        with self.assertRaises(ValueError):
+            feed.decode_v3(v3.body_of(doc), v3.NOW)
+        self.rejects(v3.body_of(doc), v3.NOW)
 
     def test_fixture(self):
         self.accepts(v3.FIXTURE.read_bytes(), v3.NOW)
@@ -239,6 +271,17 @@ class ContractV4Test(unittest.TestCase):
         with self.assertRaises(Exception):
             SITE_V4.validate(SITE_V4.parse(body), now)
 
+    @needs_twenty(SITE_V4)
+    def test_twenty_recent_rows_are_accepted_and_twenty_one_refused(self):
+        doc = v4.Sizes().worst()
+        self.assertEqual(len(doc["recent"]), 20)
+        self.accepts(v4.body_of(doc), v4.NOW)
+        doc["recent"].append(dict(doc["recent"][1]))
+        doc["queue"]["failed"] += 1
+        with self.assertRaises(ValueError):
+            feed.decode_v4(v4.body_of(doc), v4.NOW)
+        self.rejects(v4.body_of(doc), v4.NOW)
+
     def test_fixture(self):
         self.accepts(v4.FIXTURE.read_bytes(), v4.NOW)
 
@@ -252,6 +295,7 @@ class ContractV4Test(unittest.TestCase):
             with self.subTest(case=str(case)[:50]):
                 self.accepts(v4.body_of(v4.make(v4.viewer(case))), v4.NOW)
 
+    @needs_twenty(SITE_V4)
     def test_worst_case_is_accepted(self):
         self.accepts(v4.body_of(v4.Sizes().worst()), v4.NOW)
 

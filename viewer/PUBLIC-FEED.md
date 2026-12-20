@@ -20,7 +20,7 @@ The producer validates the whole snapshot before publishing a file, serializes c
 
 ## Version 1
 
-[The synthetic example](public-v1.json.example) is a fixed test vector. Every key is required. The validator rejects extra and repeated keys, non-finite measurements, booleans in integer fields and bodies over 4,096 bytes.
+[The synthetic example](public-v1.json.example) is a fixed test vector. Every key is required. The validator rejects extra and repeated keys, non-finite measurements, booleans in integer fields and bodies over 16,384 bytes (the cap was 4,096 until version 2 and 8,192 until `recent` widened to 20 rows). Version 1 has no `recent` list.
 
 | Field | Meaning |
 | --- | --- |
@@ -40,7 +40,7 @@ The feed excludes raw evidence, board and request identifiers, site credentials,
 
 ## Version 2
 
-Version 2 carries everything the local viewer shows: job titles and issue numbers, UTC start and finish times, the exact-deliveries outcome panel, memory and swap, historical warnings, up to 18 checked waves, failed attempts and up to 5 recent jobs. It adds one required field, `dispatch`, and the body cap is 8,192 bytes. The contract is the site's `docs/cluster-feed.md`. [The synthetic example](public-v2.json.example) is a fixed test vector. Version 1 stays the default and its output does not change.
+Version 2 carries everything the local viewer shows: job titles and issue numbers, UTC start and finish times, the exact-deliveries outcome panel, memory and swap, historical warnings, up to 18 checked waves, failed attempts and up to 20 recent jobs. It adds one required field, `dispatch`, and the body cap is 16,384 bytes, the same for every version. The contract is the site's `docs/cluster-feed.md`. [The synthetic example](public-v2.json.example) is a fixed test vector. Version 1 stays the default and its output does not change.
 
 ```sh
 python3 -I -B viewer/public_feed.py --version 2 --outbox local/cluster-watch   # writes cluster-watch-v2.json
@@ -60,11 +60,11 @@ The validator enforces every rule of the contract: exact keys, counts as integer
 | `paused` | A request is running or queued and the manager service is not active (stopped, failed or restarting). |
 | `idle` | No request is running or queued. The manager is not consulted. |
 
-If the service manager cannot be asked, or answers with anything unexpected, the export fails and the last good file stays. A running manager can still be waiting on boards, so `active` means the dispatcher is up, not that boards are being assigned this minute. Truncation follows the contract's list bounds: the newest 18 waves and the 5 recent rows the viewer already sends. The largest realistic body is about 3.4 KB compact.
+If the service manager cannot be asked, or answers with anything unexpected, the export fails and the last good file stays. A running manager can still be waiting on boards, so `active` means the dispatcher is up, not that boards are being assigned this minute. Truncation follows the contract's list bounds: the newest 18 waves and the recent rows the viewer sends, 20 at most (`RECENT_ROWS` in `viewer/server.py`; no more rows than jobs in `queue`). The largest realistic body, with 20 recent rows, is 6,014 bytes compact, 6,662 with default separators and 8,954 indented.
 
 ## Version 3
 
-Version 3 is version 2 plus general jobs and soaks, on the operator's ruling that the public page reports soaks. It adds kind `general`, a `unit` on the job and every recent row (`base_cases`, `fixed_cases` or `tasks`) and a nullable `soak` block on both. The contract is the site's `docs/cluster-feed.md` at d92d263. [The synthetic example](public-v3.json.example) is a fixed test vector: a soak running its third pass. The cap stays 8,192 bytes. Versions 1 and 2 stay as they were, and their output is byte-identical. Version 1 stays the default.
+Version 3 is version 2 plus general jobs and soaks, on the operator's ruling that the public page reports soaks. It adds kind `general`, a `unit` on the job and every recent row (`base_cases`, `fixed_cases` or `tasks`) and a nullable `soak` block on both. The contract is the site's `docs/cluster-feed.md` at d92d263. [The synthetic example](public-v3.json.example) is a fixed test vector: a soak running its third pass. The cap is 16,384 bytes. Versions 1 and 2 stay as they were, and their output is byte-identical. Version 1 stays the default.
 
 ```sh
 python3 -I -B viewer/public_feed.py --version 3 --outbox local/cluster-watch   # writes cluster-watch-v3.json
@@ -82,19 +82,19 @@ In version 3 general and soak jobs are shown, not hidden, and the queue counts t
 | `job.total` | Progress file, else the registered job file's task count. |
 | `job.waveforms`, `records`, `outcome` | Null for a general job. |
 | `waves[]`, `last_wave` | The general runner's checked waves. A wave counts the units its check settled, so a wave lost to a controller restart is left out. `seconds` is null, because the runner records no wave duration. |
-| `job.issue` | The issue the soak was approved for. A general primary has none. |
+| `job.issue`, `recent[].issue` | A general request's recorded issue (a soak records the one it was approved for), else the reviewed `GENERAL_ISSUES` entry in `viewer/server.py` for its workload, else null. The map applies to past ledger rows as well, because it is read at export time. It is an integer 1 to 100000 or null, as in every version. |
 | `soak.pass` | The ledger's `soak_pass`. |
 | `soak.stop` | The ledger's `until-removed`, `{passes: N}` or `{until: EPOCH}`, as `{"rule": "until-removed"}`, `{"rule": "passes", "passes": N}` or `{"rule": "deadline", "deadline": T}`. An unreadable stop, or a deadline more than 366 days past `utc`, refuses the export. |
-| `soak.repeats` | The public issue of the soak's primary request, or null when that request has none. |
+| `soak.repeats` | The public issue of the soak's primary request, resolved the same way as `job.issue`, or null when that request has none and its workload is unmapped. |
 | `soak.yielded` | The ledger's `paused` marker, true only while the pass is running or queued. |
 
 A yielded soak shown as the job makes `dispatch` `paused`. A yielded soak behind a running primary is a second running ticket, and the producer allows it only as far as the viewer counts yielded soaks. There is no `soak` dispatch value.
 
-The validator enforces the whole contract: each version 2 rule, a unit that matches the kind for matrix, replay and synthetic, any of the three for general, the soak block's keys and bounds, `pass` at most `passes`, a deadline at most 366 days after `utc`, `yielded` only on a running or queued row, `dispatch` `paused` for a yielded job, waves only for matrix and general jobs, and the first `recent` row equal to `job` including `unit` and `soak`. The largest realistic body is about 4.4 KB compact.
+The validator enforces the whole contract: each version 2 rule, a unit that matches the kind for matrix, replay and synthetic, any of the three for general, the soak block's keys and bounds, `pass` at most `passes`, a deadline at most 366 days after `utc`, `yielded` only on a running or queued row, `dispatch` `paused` for a yielded job, waves only for matrix and general jobs, and the first `recent` row equal to `job` including `unit` and `soak`. The largest realistic body, with 20 recent rows, is 9,846 bytes compact, 10,767 with default separators and 14,689 indented.
 
 ## Version 4
 
-Version 4 is version 3 plus an `x86` key: totals for the x86 worker hosts that sit beside the 80 boards, on the feed owner's ruling of 2026-12-20 (issue 14). The contract is the site's `docs/cluster-feed.md` at 2016b6a. [The synthetic example](public-v4.json.example) is a fixed test vector: Munin ready on 4 slots and Saga disabled. The cap stays 8,192 bytes. Versions 1, 2 and 3 stay as they were, and their output is byte-identical. Version 1 stays the default, and the unit templates still publish it.
+Version 4 is version 3 plus an `x86` key: totals for the x86 worker hosts that sit beside the 80 boards, on the feed owner's ruling of 2026-12-20 (issue 14). The contract is the site's `docs/cluster-feed.md` at 2016b6a. [The synthetic example](public-v4.json.example) is a fixed test vector: Munin ready on 4 slots and Saga disabled. The cap is 16,384 bytes. Versions 1, 2 and 3 stay as they were, and their output is byte-identical. Version 1 stays the default, and the unit templates still publish it.
 
 ```sh
 python3 -I -B viewer/public_feed.py --version 4 --outbox local/cluster-watch   # writes cluster-watch-v4.json
@@ -113,7 +113,7 @@ The v4 file has its own name, and the publisher keeps its sequences in `publish-
 | `x86.slots_ready` | Sum of `slots` over `ready` hosts. |
 | `x86.oldest_probe_s` | The largest `probe_age_s` among enabled hosts that are not offline, capped at 604800 (a week or older reads as a week). Null when none has a readable age. |
 
-`x86` is `null` when the viewer's `x86` key is missing, `available` is false, no host is designated, or the group is malformed or breaks the contract's agreement rules. x86 trouble never fails the Pi export. The validator enforces the whole version 3 contract on the rest of the body, the required `x86` key, the six counts (each 0 to 64, at most 64 together), the slot bounds (`slots_cap` is 0 exactly when no host is enabled, else `enabled` to `16 x enabled`; `slots_ready` is 0 exactly when none is ready, else `ready` to `16 x ready`; `slots_ready` at most `slots_cap` less the enabled hosts that are not ready) and `oldest_probe_s` null when no enabled host has a probe. The largest valid body is about 4.5 KB compact and 6.9 KB indented.
+`x86` is `null` when the viewer's `x86` key is missing, `available` is false, no host is designated, or the group is malformed or breaks the contract's agreement rules. x86 trouble never fails the Pi export. The validator enforces the whole version 3 contract on the rest of the body, the required `x86` key, the six counts (each 0 to 64, at most 64 together), the slot bounds (`slots_cap` is 0 exactly when no host is enabled, else `enabled` to `16 x enabled`; `slots_ready` is 0 exactly when none is ready, else `ready` to `16 x ready`; `slots_ready` at most `slots_cap` less the enabled hosts that are not ready) and `oldest_probe_s` null when no enabled host has a probe. The largest valid body, with 20 recent rows, is 9,994 bytes compact, 10,935 with default separators and 14,921 indented (the site measures its own worst case at 10,761, 11,724 and 15,782).
 
 ## Publication boundary
 
