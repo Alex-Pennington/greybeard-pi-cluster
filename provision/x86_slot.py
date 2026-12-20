@@ -664,7 +664,9 @@ def open_beneath(root_fd, path, directory=False):
             nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
             os.close(fd)
             fd = nxt
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_DIRECTORY if directory else 0)
+        # O_NONBLOCK: a FIFO swapped in after the listing must not hang the launcher; fstat refuses it.
+        flags = (os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+                 | (os.O_DIRECTORY if directory else 0))
         return os.open(parts[-1], flags, dir_fd=fd)
     finally:
         os.close(fd)

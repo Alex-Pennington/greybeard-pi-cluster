@@ -182,9 +182,20 @@ class VerifyStep(Home):
         self.refused(digest, "bundle file unreadable or linked: design/cases.csv",
                      call=lambda d: slot.copy_bundle(d, files, str(self.dest / "bundle")))
 
+    def test_a_file_swapped_for_a_link_to_the_same_bytes_refuses(self):
+        digest = self.put(self.good())
+        files = slot.staged_bundle(digest)
+        twin = self.home / "twin.py"
+        twin.write_bytes(b"print('ok')\n")
+        target = self.bundles / digest / "replay.py"
+        target.unlink()
+        target.symlink_to(twin)
+        self.refused(digest, "bundle file unreadable or linked: replay.py",
+                     call=lambda d: slot.copy_bundle(d, files, str(self.dest / "bundle")))
+
     def test_traversal_and_hidden_paths(self):
         for path in ("../escape", "a/../b", "/etc/passwd", ".hidden", "a//b", "a/", "./a", "a/./b", "",
-                     "a" * 161, "a b", "a\\b"):
+                     "a" * 161, "a/" * 80 + "aa", "a b", "a\\b"):
             with self.subTest(path=path):
                 entries = [dict(path=path, mode=0o400, sha256="0" * 64)]
                 raw = slot.canonical(dict(files=entries))
@@ -239,6 +250,22 @@ class VerifyStep(Home):
                 digest = hashlib.sha256(raw).hexdigest()
                 (self.bundles / (digest + ".json")).write_bytes(raw)
                 self.refused(digest, "bundle manifest entry malformed", call=slot.bundle_manifest)
+
+    def test_a_fifo_swapped_in_after_the_listing_refuses_without_blocking(self):
+        digest = self.put(self.good())
+        files = slot.staged_bundle(digest)
+        target = self.bundles / digest / "replay.py"
+        target.unlink()
+        os.mkfifo(target)
+        self.refused(digest, "bundle special file: replay.py",
+                     call=lambda d: slot.copy_bundle(d, files, str(self.dest / "bundle")))
+
+    def test_the_copy_rechecks_the_total(self):
+        digest = self.put(self.good())
+        files = slot.staged_bundle(digest)
+        with patch.object(slot, "BUNDLE_TOTAL_MAX", 20):
+            self.refused(digest, "bundle oversize",
+                         call=lambda d: slot.copy_bundle(d, files, str(self.dest / "bundle")))
 
     def test_each_file_is_read_once(self):
         digest = self.put(self.good())
@@ -346,7 +373,9 @@ class Launch(Home):
             real_close()
         with patch.object(slot, "open_watch", return_value={}), \
                 patch.object(slot, "own_cgroup", return_value="/x"), \
-                patch.object(slot, "landlock", side_effect=lambda *a: events.append("landlock") or 8), \
+                patch.object(slot, "landlock", side_effect=lambda w, c, b=None: events.append(
+                    "landlock" if (w, c, b) == tuple(os.path.join(scratch, n) for n in ("work", "code", "bundle"))
+                    else "landlock-wrong") or 8), \
                 patch.object(slot, "landlocked", side_effect=lambda b: events.append("landlocked") or list(faults)), \
                 patch.object(slot, "watch_faults", side_effect=lambda *a: events.append("watch") or []), \
                 patch.object(slot, "close_watch"), patch.object(slot, "close_inherited", close), \
