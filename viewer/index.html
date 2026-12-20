@@ -53,6 +53,17 @@
           <div><dt>Failed attempts</dt><dd id="rejected">—</dd></div>
         </dl>
         <p class="hint">The controller verifies returned results after each wave.</p>
+        <div id="outcome" hidden>
+          <p class="result-label">Exact deliveries out of <strong id="wav-count"></strong> WAVs</p>
+          <dl class="deliveries">
+            <div><dt>KG7HF</dt><dd id="kg7hf">—</dd></div>
+            <div><dt>Greybeard whole</dt><dd id="whole">—</dd></div>
+            <div><dt>Greybeard stream</dt><dd id="stream">—</dd></div>
+          </dl>
+          <p class="summary hint" id="network"></p>
+          <p class="summary hint" id="peaks"></p>
+          <p class="hint">Historical comparison only. Compliance remains unassessed.</p>
+        </div>
       </div>
       <p id="work-empty" class="muted">Connecting to the controller…</p>
     </section>
@@ -67,6 +78,7 @@
         <div id="tiles" aria-hidden="true"></div>
         <dl id="legend"></dl>
       </div>
+      <p class="hint" id="holds" hidden></p>
       <p class="hint fleet-caption">One tile per board, grouped by status.</p>
     </section>
 
@@ -108,6 +120,10 @@
         <div>
           <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 3 8M3 5v6h6m3-4v5l3 2"/></svg>Historical warnings</dt>
           <dd id="warnings">—</dd>
+        </div>
+        <div id="age-row" hidden>
+          <dt><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Oldest online sample</dt>
+          <dd id="age">—</dd>
         </div>
       </dl>
       <p class="hint">Recovered boards can retain historical warnings.</p>

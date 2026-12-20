@@ -54,10 +54,66 @@ class ViewerTests(unittest.TestCase):
         data = server.snapshot()
         self.assertEqual(data["fleet"], dict(expected=80, enrolled=6, ready=1, held=1, pending=2,
                                               offline=1, drained=1, peak_c=76, min_available_mib=128,
-                                              swap_mib=1, history_warnings=1))
+                                              swap_mib=1, history_warnings=1, oldest_sample_s=None,
+                                              holds=dict(power=0, swap=0, temperature=1, memory=0, other=0)))
         self.assertIsNone(data["job"])
         self.assertEqual(data["recent"], [])
         self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_holds_and_sample_age(self):
+        put(self.pool / "power-hold" / "PRIVATE", "PRIVATE")
+        self.members.update({
+            "PRIVATE": ("held", dict(flags="throttled=0x0", swap=32, now=998.5)),
+            "a": ("held", dict(flags="throttled=0x50005", temp="77000", now=930)),
+            "b": ("held", dict(temp="75000", available=131072, swap=10, now=1001)),
+            "c": ("held", dict(swap=1, available=1000, flags="throttled=0x50000",
+                               power=dict(uptime=500, lost=100, restored=120))),
+            "d": ("held", dict(available=131072, now="PRIVATE")),
+            "e": ("held", dict(flags="PRIVATE", temp="PRIVATE", swap=True, available=-1)),
+            "f": ("offline", dict(now=10)),
+            "g": ("ready", dict(now=990, flags="throttled=0x50000")),
+        })
+        with patch.object(server.time, "time", return_value=1000):
+            fleet = server.fleet()
+        self.assertEqual(fleet["holds"], dict(power=2, temperature=1, swap=1, memory=1, other=1))
+        self.assertEqual(sum(fleet["holds"].values()), fleet["held"])
+        self.assertEqual(fleet["oldest_sample_s"], 70)
+        self.assertNotIn("PRIVATE", json.dumps(fleet))
+
+    def test_published_matrix_outcome(self):
+        matrix = server.spool.matrix_job
+        observed = dict(paul_exact=100, alex_whole_exact=200, alex_stream_exact=150)
+        result = dict(workload=matrix.WORKLOAD, bundle=matrix.BUNDLE, reference=matrix.REFERENCE,
+                      accepted=4752, bases=792, records=9504, invalid=0, missing=0,
+                      scheduled_workers=8, stable_workers=7, peak_c=65.2, peak_rss_kib=1536,
+                      cpu_seconds=200.5, network_delta=dict(rx_dropped=4, tx_dropped=0,
+                      rx_errors=2, tx_errors=1, private="PRIVATE"), private="PRIVATE",
+                      exact={key: value * 18 for key, value in observed.items()},
+                      groups=[dict(group=[i], count=264, observed=observed) for i in range(18)])
+        self.request_job(matrix.WORKLOAD, "running")
+        published = next(self.pool.glob("requests/*")) / "result"
+        put(published, result)
+        self.assertIsNone(server.snapshot()["job"]["outcome"])
+        self.request_job(matrix.WORKLOAD, "completed")
+        self.assertIsNone(server.snapshot()["job"]["outcome"])  # Insufficient result evidence.
+        put(published, result)
+        data = server.snapshot()
+        self.assertEqual(data["job"]["outcome"], dict(kg7hf=1800, whole=3600, stream=2700,
+                         stable_workers=7, peak_c=65.2, peak_mib=1.5, cpu_seconds=200.5,
+                         rx_dropped=4, tx_dropped=0, rx_errors=2, tx_errors=1))
+        self.assertNotIn("outcome", data["recent"][0])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        result.update(network_delta={"rx_errors": True, "tx_errors": "PRIVATE", "rx_dropped": -1},
+                      peak_c=999, peak_rss_kib="PRIVATE", cpu_seconds=float("nan"), stable_workers=1000)
+        put(published, result)
+        safe = server.snapshot()["job"]["outcome"]
+        self.assertTrue(all(v is None for k, v in safe.items() if k not in ("kg7hf", "whole", "stream")))
+        self.assertNotIn("PRIVATE", json.dumps(safe, allow_nan=False))
+        result["exact"]["paul_exact"] += 1
+        put(published, result)
+        self.assertIsNone(server.snapshot()["job"]["outcome"])
+        self.request_job(server.spool.kg7hf.WORKLOAD, "completed")
+        self.assertIsNone(server.snapshot()["job"]["outcome"])
 
     def test_wave_transitions(self):
         root = self.request_job(server.spool.matrix_job.WORKLOAD, "running")
@@ -71,7 +127,7 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(data["job"], dict(issue=6, title="KG7HF 110A full matrix", status="running",
                                          started=123, finished=None, wave=1, assigned=2, received=1,
                                          completed=0, total=792, unit="bases", waveforms=0,
-                                         records=0, rejected=0))
+                                         records=0, rejected=0, outcome=None))
         put(folder / "start", 100)
         put(folder / "finish", 110.25)
         put(folder / "checked", dict(accepted=["a"], failed={"b": ["PRIVATE"]},

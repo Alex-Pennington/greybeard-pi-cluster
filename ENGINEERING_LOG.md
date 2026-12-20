@@ -210,3 +210,9 @@ Keep native execution on one CPU per pair. No RF, live channel, formal modem acc
 ## 2026-12-20 UTC · Revised PR 1 verifier
 
 The [third intake review](workloads/reviews/1-modem-110-short.md) reproduced both 91-row files and passed all 78 offline checks. All 80 ready boards cleared the revised idle memory threshold in the saved observations. The author still requests review only, pending the updated modem pin and real reference records. No Pi was changed and no PR 1 task was dispatched.
+
+## 2026-12-20 UTC · Local cluster viewer
+
+[Cluster watch](viewer/README.md) reads the existing queue, wave checks and worker observations through a loopback-only user service. The read-only interface separates returned files, verified bases, failed attempts and completed requests. It groups holds by cause and shows the oldest available online sample. The service does not dispatch workloads or address boards. The controller and running ticket retained the same executable fingerprint.
+
+Checked read-only access, response privacy, failure recovery, chart selection and phone layouts. Keep a future public site separate from the controller and export only reviewed aggregates.

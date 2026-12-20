@@ -30,31 +30,58 @@ def number(value, maximum, minimum=0):
     return None
 
 
+def hold_reason(marked, row, alerts, temp, swap, available):
+    # Follow admission order. Missing or malformed telemetry alone is not a power warning.
+    if (marked or "active_undervoltage" in alerts
+            or ("historical_undervoltage" in alerts and not manage.power_ok(row))):
+        return "power"
+    if temp is not None and temp >= 75:
+        return "temperature"
+    if swap is not None and swap > 0:
+        return "swap"
+    if available is not None and available <= 131072:
+        return "memory"
+    return "other"
+
+
 def fleet():
     counts = Counter()
-    temps, memory, swap = [], [], []
+    holds = dict.fromkeys(("power", "swap", "temperature", "memory", "other"), 0)
+    temps, memory, swap, ages = [], [], [], []
+    now = time.time()
     warnings = 0
     if not (spool.POOL / "enrolled").is_dir():
         raise FileNotFoundError
     members = manage.state()
-    for state, row in members.values():
+    marked = {p.name for p in (spool.POOL / "power-hold").glob("*") if not p.is_symlink() and p.is_file()}
+    for name, (state, row) in members.items():
         counts["pending" if state == "awaiting_admin" else state] += 1
         if state == "offline":
             continue
-        temp = row.get("temp")
-        if isinstance(temp, str) and re.fullmatch(r"[0-9]{1,6}", temp) and 0 < int(temp) <= 120000:
-            temps.append(int(temp) / 1000)
-        for values, key in ((memory, "available"), (swap, "swap")):
-            kib = number(row.get(key), 16 * 1024**2)
-            if kib is not None:
-                values.append(kib / 1024)
-        warnings += any(a.startswith("historical_") for a in manage.alerts(row.get("flags")))
+        sample = number(row.get("now"), now + 30, 1)
+        if sample is not None:
+            ages.append(max(0, int(now - sample)))
+        raw = row.get("temp")
+        temp = None
+        if isinstance(raw, str) and re.fullmatch(r"[0-9]{1,6}", raw) and 0 < int(raw) <= 120000:
+            temp = int(raw) / 1000
+            temps.append(temp)
+        available = number(row.get("available"), 16 * 1024**2)
+        used = number(row.get("swap"), 16 * 1024**2)
+        if available is not None:
+            memory.append(available / 1024)
+        if used is not None:
+            swap.append(used / 1024)
+        alerts = manage.alerts(row.get("flags"))
+        warnings += any(a.startswith("historical_") for a in alerts)
+        if state == "held":
+            holds[hold_reason(name in marked, row, alerts, temp, used, available)] += 1
     result = {s: counts[s] for s in ("ready", "held", "offline", "drained", "pending")}
     if sum(result.values()) != len(members):
         raise ValueError
     return dict(result, expected=EXPECTED, enrolled=len(members), peak_c=max(temps, default=None),
                 min_available_mib=min(memory, default=None), swap_mib=sum(swap) if swap else None,
-                history_warnings=warnings)
+                history_warnings=warnings, holds=holds, oldest_sample_s=max(ages, default=None))
 
 
 def read(path):
@@ -123,13 +150,37 @@ def matrix(root, job, extra):
     return history[-48:]
 
 
+def outcome(result):
+    """Expose only approved aggregate measures from the published matrix result."""
+    try:
+        spool.matrix_job.validate(result)
+    except (ValueError, KeyError, TypeError):
+        return None
+
+    def count(value, limit):
+        return value if type(value) is int and 0 <= value <= limit else None
+
+    exact = result["exact"]
+    scores = {label: count(exact[key], result["accepted"]) for label, key in (
+        ("kg7hf", "paul_exact"), ("whole", "alex_whole_exact"), ("stream", "alex_stream_exact"))}
+    network = result.get("network_delta")
+    network = network if isinstance(network, dict) else {}
+    counters = {key: count(network.get(key), 2**53 - 1)
+                for key in ("rx_dropped", "tx_dropped", "rx_errors", "tx_errors")}
+    rss = count(result.get("peak_rss_kib"), 16 * 1024**2)
+    return dict(**scores, **counters, stable_workers=count(result.get("stable_workers"), EXPECTED),
+                peak_c=number(result.get("peak_c"), 120, 1),
+                peak_mib=rss / 1024 if rss else None,
+                cpu_seconds=number(result.get("cpu_seconds"), 365 * 86400 * EXPECTED))
+
+
 def describe(item, detail=False):
     issue, title, total, unit = JOBS[item["workload"]]
     status = item["status"]
     job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
                completed=0)
-    extra = dict(wave=None, assigned=0, received=0, rejected=0)
+    extra = dict(wave=None, assigned=0, received=0, rejected=0, outcome=None)
     waves = []
     attempt = item["attempts"]
     if type(attempt) is not int or not 0 <= attempt <= 3:
@@ -139,6 +190,8 @@ def describe(item, detail=False):
         if result["accepted"] != total * (6 if issue == 6 else 1) or result["missing"] != 0:
             raise ValueError
         job["completed"] = total
+        if issue == 6 and detail:
+            extra["outcome"] = outcome(result)
     if attempt and (detail or status in ("failed", "running")):
         # spool.get() validates the identifier, and attempts are bounded integers.
         root = spool.POOL / "jobs" / f'{item["id"]}-{attempt}'

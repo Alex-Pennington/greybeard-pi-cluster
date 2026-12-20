@@ -8,7 +8,8 @@ The page refreshes automatically. Freshness reflects the latest controller snaps
 
 - The top panel shows the running job, the first queued job or the most recent finished job. Returned files remain provisional until checked. Failed attempts can be retried within the same job.
 - Choose **Cases**, **Time** or **Temp** to compare checked waves. Select a bar for its figures. A wave includes transfer and controller overhead in addition to computation.
-- The health readings cover boards that are checking in. RAM is the lowest available on any one board. Swap is summed across these boards. A historical warning can outlast the condition that triggered it.
+- The health readings cover boards that are checking in. RAM is the lowest available on any one board. Swap is summed across these boards. A historical warning can outlast the condition that triggered it. Each held board contributes to one reason. The age shown is the oldest available health sample among boards online. A new page snapshot can still contain earlier worker readings.
+- For a completed full matrix, **Exact deliveries** uses the number of verified WAVs as the denominator for each receiver path. RX and TX totals are changes in endpoint counters on workers that passed postflight on the same boot. The panel reports measured historical replay outcomes only.
 - The queue totals cover the request ledger. The status filter applies to the five recent rows. Times use UTC.
 - **Offline** or **Stale** at the top means the display lacks fresh data. The last valid figures stay visible while the page retries.
 

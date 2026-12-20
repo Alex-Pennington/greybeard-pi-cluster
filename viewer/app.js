@@ -84,8 +84,36 @@ function renderWork(job) {
   outputs.replaceChildren();
   if (job.waveforms != null) outputs.append(count(job.waveforms, "waveforms"));
   if (job.records != null) outputs.append(count(job.records, "receiver records"));
-  byId("current-wave").hidden = job.issue !== 6;
+  const finishedMatrix = job.issue === 6 && status === "completed";
+  byId("current-wave").hidden = job.issue !== 6 || finishedMatrix;
   for (const key of ["wave", "assigned", "received", "rejected"]) show(key, number(job[key]));
+  byId("outcome").hidden = !finishedMatrix || !job.outcome;
+  if (!byId("outcome").hidden) renderOutcome(job.outcome, job.waveforms);
+}
+
+function renderOutcome(result, waveforms) {
+  show("wav-count", number(waveforms));
+  for (const key of ["kg7hf", "whole", "stream"]) show(key, number(result[key]));
+
+  const stat = (label, value) => {
+    const span = element("span", label + " ");
+    span.append(element("strong", value));
+    return span;
+  };
+  const pair = key => number(result["rx_" + key]) + " / " + number(result["tx_" + key]);
+  byId("network").replaceChildren(
+    count(result.stable_workers, result.stable_workers === 1 ? "stable worker" : "stable workers"),
+    stat("RX/TX drops", pair("dropped")), stat("RX/TX errors", pair("errors"))
+  );
+  byId("peaks").replaceChildren(stat("Run peak", temp(result.peak_c)),
+    stat("Peak RSS", memory(result.peak_mib)), stat("CPU time", duration(result.cpu_seconds)));
+}
+
+function sampleAge(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds < 60) return Math.floor(seconds) + " s";
+  if (seconds < 3600) return Math.floor(seconds / 60) + " m " + Math.floor(seconds % 60) + " s";
+  return Math.floor(seconds / 3600) + " h " + Math.floor(seconds / 60 % 60) + " m";
 }
 
 function renderFleet(fleet) {
@@ -107,6 +135,13 @@ function renderFleet(fleet) {
   byId("legend").replaceChildren(...legend);
   byId("tiles").replaceChildren(...tiles);
 
+  const causes = ["power", "swap", "temperature", "memory", "other"]
+    .filter(key => fleet.holds?.[key] > 0)
+    .map(key => element("span", label(key) + " " + number(fleet.holds[key])));
+  byId("holds").hidden = !fleet.held || !causes.length;
+  byId("holds").replaceChildren(element("strong", "Held by cause"), ...causes);
+  byId("age-row").hidden = !("oldest_sample_s" in fleet);
+  show("age", sampleAge(fleet.oldest_sample_s));
   show("temp", temp(fleet.peak_c));
   show("ram", memory(fleet.min_available_mib));
   show("swap", memory(fleet.swap_mib));
