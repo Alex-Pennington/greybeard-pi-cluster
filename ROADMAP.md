@@ -9,14 +9,14 @@ The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONIN
 - [x] Preserve the earlier registry, independent workload results and three power holds.
 - [x] Seal the corrected pilot-derived image with separate operator and Ansible public authorizations and the first red LED job.
 - [x] Complete four 16-card trays with sync and ejection. Destination readback was waived by the operator.
-- [x] Complete the final 15 worker cards and preserve the original pilot. All 79 delivery cards supplied to the reader were synced and safely ejected.
-- [ ] Account for one missing delivery card from the earlier 48 copies or provision a replacement for the last board.
+- [x] Complete the final 15 worker cards and preserve the original pilot. All 79 delivery cards in the five trays were synced and safely ejected.
+- [x] Provision the separately supplied replacement for the one missing delivery card. Verify 80 successful writes, syncs and ejections.
 - [x] Verify 79 distinct headless boots, both login paths, all 635 package versions and actual LED states. Complete the 64-task pilot and both 1,024-task campaigns with eight supply holds.
 - [x] Verify 64 distinct registrations, operator root logins and ordinary Ansible pings. Run both controls on all 57 eligible workers and verify seven flashing power exclusions.
 - [x] Confirm root and ordinary logins and the healthy LED state on the first 16 boards. Verify installation, removal, a headless reboot and renewed admission on one board.
 - [x] Complete the 64-task pilot, 1,024-task queued campaign and interrupted 1,024-task campaign on the first 16 boards.
 - [x] Verify the flashing PWR indication on two physical Pis, one with a previous alert and one with a new undervoltage event. Both were excluded from the scheduler.
-- [ ] Check the supply paths of flagged Pis and verify a clean loaded boot before readmission.
+- [x] Record voltage events and restore workers automatically after 300 seconds of good power, four admission checks and a protected LED confirmation. Verify that a recurring drop restarts the wait.
 - [x] Repeat Ansible configuration on 16 current boots with zero changes and 64 successful controls.
 - [ ] Verify a real signed package version transition when an update is available. The canary was current after refreshing its indexes.
 - [ ] Reconcile 80 independent boot identities and run the distributed acceptance controls on the healthy roster.
@@ -49,7 +49,7 @@ The [recovery plan](RECOVERY_PLAN.md) and [adversarial review](ADVERSARIAL_REVIE
 - [x] Verify automatic first boot, SSH registration and user-level Ansible configuration on a 16-card tray. Confirm 30 boards enrolled and 29 workload-tested.
 - [x] Confirm 45 distinct ordinary SSH logins and four admission conditions on 42 workers.
 - [ ] Reconcile the three written-card gaps through trusted inventory evidence.
-- [ ] Review the three historical undervoltage and throttling events. Verify the supply path, clean boot and loaded interval before readmission.
+- [x] Carry the three earlier power holds through reimaging and verify the automatic five-minute return policy on those boards. Physical wiring remains a separate hardware check.
 - [ ] Verify the GPIO 21 button, UPS shutdown and restored power on isolated hardware.
 - [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
 - [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).

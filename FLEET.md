@@ -1,6 +1,6 @@
 # Greybeard hardware and network plan
 
-**79 of 80 delivery cards released.** The original development pilot is separate. See [current commissioning](COMMISSIONING.md) for operator access, power indication and previous campaign isolation. Counts for the original 48 cards are historical.
+**All 80 worker cards released, including one separately supplied replacement.** The original development pilot is separate. See [current commissioning](COMMISSIONING.md) for operator access, power indication and previous campaign isolation. Counts for the original 48 cards are historical.
 
 Follow [the 16-port duplicator procedure](CLONING.md) for a common image, automatic first-boot identity and staged admission. Keep the original test card available for rollback.
 

@@ -186,3 +186,9 @@ At 79 boards, all 316 ARM64 cores were visible on Pi 4 Model B Rev 1.1 hardware.
 The first 71-worker recovery exercise interrupted one disposable process after publishing its first result. Another Pi replayed that result and finished the remaining seven tasks in the slice. The conflicting duplicate was rejected. All 1,024 results reconciled in 14.271 seconds with no counter increases and a peak of 56.965 °C.
 
 The operator specified automatic return following five minutes of good power. Use the current boot’s monotonic voltage history, preserve raw firmware readings and verify recovery under load.
+
+## 2026-12-20 UTC · Automatic recovery and the 80th card
+
+The controller now logs boot-relative voltage transitions. The first seven return checks passed after 300 seconds of good power, with the same board, boot, card and SSH pin. Four had clean boots and three had historical firmware flags. The latter retained their original flags. All seven passed four synthetic controls, the second live health check and the protected red-off confirmation. An eighth board had another dip before admission and its timer restarted. No Pi reboot, LED override, manual acknowledgment or change to the shared UPS was needed. The isolated suite passed 114 tests and all five Ansible syntax checks.
+
+The operator provided a separate replacement for the missing delivery card. The original physical pilot remained excluded. The replacement matched the sole new media insertion and differed from the factory image. After validating the original release digest, enrollment settings, privileged authorizations and remaining slot, the controller wrote one output in 139.8 s. The write and sync finished at 12:22:11 UTC and ejection succeeded. All 80 receipts reconciled. No destination backup or verification read was made.

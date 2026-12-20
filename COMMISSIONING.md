@@ -1,13 +1,13 @@
 # Commissioning the new 80-card release
 
-The operator authorized a fresh burn of all 80 destination cards on 20 December 2026. The previous 48 copies are superseded. Only 79 worker cards were present. The 80th card supplied to the reader was identified as the original development pilot and stays separate. Every new card gets the same private, sealed image. Each board boots on wired DHCP and generates its own SSH host keys and machine ID.
+The operator authorized a fresh burn of all 80 destination cards on 20 December 2026. The previous 48 copies are superseded. The first five trays contained 79 worker cards and the original development pilot. The pilot was ejected separately and preserved. The operator then supplied one replacement worker card. Every new card gets the same private, sealed image. Each board boots on wired DHCP and generates its own SSH host keys and machine ID.
 
 ## Lights and status
 
 | Red PWR indication | Meaning |
 |---|---|
-| Off | The first Ansible job confirmed administrative access and a clean power reading. Check workload readiness separately. |
-| Flashing, 400 ms on and 600 ms off | A current or recorded power event needs inspection. The board remains out of the workload pool. |
+| Off | Ansible confirmed administrative access and acceptable power on this boot. Check workload readiness separately. |
+| Flashing, 400 ms on and 600 ms off | A power warning is logged. The board is excluded until five minutes of good power and a successful retest. |
 | Steady or unknown | Booting, no managed indication yet, or another firmware alert. Check power and the roster. |
 
 A dark board can also be unpowered. Never use an LED alone as permission to remove a card. The green activity LED and the GPIO 21 UPS input are untouched.
@@ -32,21 +32,17 @@ The maintenance commands drain exactly one healthy board. Specify the intended p
     ./fleet maintain BOARD reboot
     ./fleet maintain BOARD release
 
-A reboot is a separate operation. Wait for the new boot and administrative receipt before release. Release rechecks health and runs the four ordinary admission controls on the named, still-drained board. Failed checks leave the drain in place. Power holds are independent and persist across reboots. The controller keeps the prior supply warnings by board label. Check the supply, physical identity and a clean loaded boot before clearing any power hold. Do not use a shared UPS action to test one board.
+A reboot is a separate operation. Wait for the new boot and administrative receipt before release. Release rechecks health and runs the four ordinary admission controls on the named, still-drained board. Failed checks leave the drain in place. Power holds are independent of maintenance drains. The controller keeps prior warnings by board label and rechecks held boards automatically. Do not use a shared UPS action to test one board.
 
 The previous ordinary Ansible role and synthetic queue still use the unprivileged worker account. Review the hard-coded package and Python versions before upgrading those components. A pending software change may need a revised acceptance baseline. See [recovery tests](ADVERSARIAL_REVIEW.md) for preconditions and independent checks.
 
 ## Return a flashing board to service
 
-Keep a flashing board out of the queue until its power connection and supply have been physically checked. Match its label to the private inventory. An earlier power event can leave the current firmware flags clear, while an event on the present boot can leave historical flags set. Check the board with `./fleet root BOARD vcgencmd get_throttled`. If this boot recorded a fault, correct its cause first and obtain a clean new boot on that board alone. Avoid shared UPS controls.
+The controller logs power events and returns a worker automatically after **300 consecutive seconds of good power** and a successful load check. No acknowledgment, card edit or reboot is needed. A new voltage drop restarts the interval. If the same Pi keeps flashing, check its power lead and supply. Leave the shared UPS and GPIO 21 alone.
 
-Once the supply has been inspected and the board reports clean power, use its exact inventory label.
-
-    ./fleet maintain BOARD power-inspected
-    ./fleet status
-    ./fleet inventory
-
-This command records the operator's inspection by archiving the power hold in the private test evidence after a successful retest. It targets only that board. A current boot receipt, matching board identity, clean firmware, health checks before and after load and four verified synthetic results are required. An unrelated drain stays in force. Ansible must confirm red off on the same boot before the worker becomes eligible. Check the private roster for the resulting state. A failed test retains the hold.
+- The worker reads live firmware flags and monotonic kernel event times for this boot. An active warning blocks work immediately when observed. Historical undervoltage and associated throttling remain in raw evidence. If those flags are set, the latest voltage restoration must follow the last drop by event order, with 300 seconds elapsed since restoration. Missing, unordered or incomplete evidence cannot qualify the board. A clean reboot under a prior hold must reach 300 seconds of uptime.
+- The controller rechecks identity and health, runs the four synthetic admission controls and checks health again. It archives the matching power hold and any identified legacy power drain with a private recovery record. A separate maintenance drain remains in place. The protected Ansible job independently checks power again before switching the red LED off. Work can resume only after the LED receipt confirms the same boot and card.
+- Use `./fleet status` for current counts. Historical firmware alerts can remain visible on an admitted board. Use `./fleet inventory` for the private roster. The manager polls for due retests between jobs, so a busy queue, retest and LED confirmation can add time beyond the five-minute interval. The operator's earlier manual inspection procedure has been superseded.
 
 ## Release and media
 
@@ -55,5 +51,7 @@ Use the physical PiShrink master and its existing private receipts. The [seed bu
 For an authorized new tray use `python3 -B provision/commission_cards.py N` with the new run's sequential tray number, 1 through 5. The first run is already recorded. The private `commission-release.json` references the sealed release path, SHA-256 and verified dcfldd. The program checks original delivery cards and earlier Greybeard copies, excludes the spare reader and rejects repeated destinations. It verifies the source, issues one multi-output write, syncs and ejects immediately. The operator specifically waived destination readback and sampling for this campaign. Count only outputs with successful write, sync and ejection receipts. Boot and workload evidence are separate.
 
 The first four trays use all 16 outputs. For this final tray only, the operator reported no other cards after the original pilot was found in one hub socket. The pilot matched the protected host key and source capacity. It was ejected before opening any destination. The writer accepts `5 --reserve-pilot-port PORT` only after four completed trays and only when that specific reader has no media. It still requires 15 separate recognized delivery cards, with the full provenance, unmount, identity and ejection checks. Use the private receipt for the recorded socket. Never count the preserved pilot as a provisioned worker.
+
+The operator then supplied a single replacement for worker 80. The replacement was identified by its new insertion, physical reader, media sequence and capacity. The controller verified that it was the only inserted removable card, unmounted, writable and separate from the protected pilot. The same sealed image was checked against its original bootstrap sources at [the pre-update revision](https://github.com/Alex-Pennington/greybeard-pi-cluster/tree/dbd1d6ca6606a7bb5c806a0689a240611e735585/provision). The live Ansible role updates the heartbeat and runner after enrollment. The single output has its own private write, sync and safe ejection receipts. The five original tray records remain intact.
 
 Administrative configuration is stored outside Git. Preserve the controller's protected credentials, prior membership, evidence and trusted pins. `provision/setup-indicators` restores only the management runtime from those existing records. It does not create keys or reset worker trust. Never install a changed privileged playbook from an unreviewed checkout.

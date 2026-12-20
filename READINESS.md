@@ -1,10 +1,10 @@
 # Readiness review · updated 2026-12-20 UTC
 
-**79 worker cards released for 80 boards.** Four full trays and one tray of 15 have been written, synced and ejected. The original pilot was preserved. All 32 stock cards and 47 of the previous 48 copies were available. The one missing copy had registered previously. Its original board has already checked in with another card. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
+**80 worker cards released.** The five trays supplied 32 stock cards and 47 earlier copies. One of the earlier 48 copies was missing. Its original board checked in with a different card. The operator supplied a separate replacement for worker 80. The original development pilot was preserved. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
 
 ## New physical release · 2026-12-20 UTC
 
-All counts in this table require a successful write, sync and safe ejection of each selected output. Four trays had 16 delivery cards. The last tray had 15 plus the original physical pilot, which was identified and ejected separately. The operator waived destination readback. Each card received the same 3,428,360,704-byte sealed image. Enrollment and administrative access are counted separately.
+All counts in this table require a successful write, sync and safe ejection of each selected output. Four trays had 16 delivery cards. The last tray had 15 plus the original physical pilot, which was identified and ejected separately. The operator then designated one separate replacement card. The operator waived destination readback. Each card received the same 3,428,360,704-byte sealed image. Enrollment and administrative access are counted separately.
 
 | Tray | Ejected | Start UTC | Synced UTC | Write duration | Throughput | Cumulative |
 |---|---:|---|---|---:|---:|---:|
@@ -13,6 +13,7 @@ All counts in this table require a successful write, sync and safe ejection of e
 | 3 | 16 | 10:45:21 | 11:05:50 | 1,229.1 s | 44.63 MB/s | 48/80 |
 | 4 | 16 | 11:08:21 | 11:28:50 | 1,229.0 s | 44.63 MB/s | 64/80 |
 | 5 | 15 | 11:37:48 | 11:56:59 | 1,151.3 s | 44.67 MB/s | 79/80 |
+| Replacement | 1 | 12:19:51 | 12:22:11 | 139.8 s | 24.53 MB/s | 80/80 |
 
 ### Managed fleet expansion
 
