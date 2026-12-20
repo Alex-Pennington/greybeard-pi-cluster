@@ -112,3 +112,7 @@ An independent agent rejected the first proposal. The [revised plan](RECOVERY_PL
 The operator pulled the cards and authorized a complete fresh burn of 80, with ejection immediately after write and sync and no readback. The old root policy failure reproduced against the earlier images. Both new key authorizations are distinct from the worker account. Verified the effective candidate policy with native OpenSSH, both filesystems and the sealed source digest. The original pilot and previous enrollment and job evidence are preserved. The three supply holds follow board identity.
 
 The protected Ansible account now controls the red PWR indication before worker configuration. Normal power requests red off. A current or retained power warning requests flashing. The controller records the resulting trigger and boot identity separately from synthetic results. Verified account isolation, temporary credentials, installed file consistency, play syntax and 95 offline tests. Physical login and visual confirmation require the new boots. See [commissioning](COMMISSIONING.md).
+
+## 2026-12-20 UTC · New tray 1 released
+
+The fresh burn reached 16 of 80 cards. Tray 1 completed writing and sync at 10:06:22 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.

@@ -2,7 +2,15 @@
 
 **New campaign in progress.** The operator subsequently authorized all 80 cards to be written with a corrected release and no destination readback. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. Earlier media, SSH and workload results below remain historical. No initial campaign worker is counted in the new registry.
 
-## Headless fleet · 2026-12-20 UTC
+## New physical release · 2026-12-20 UTC
+
+All counts in this table require a successful 16-output write, sync and 16 safe ejections. The operator waived destination readback. Each card received the same 3,428,360,704-byte sealed image. Enrollment and administrative access are counted separately.
+
+| Tray | Ejected | Start UTC | Synced UTC | Write duration | Throughput | Cumulative |
+|---|---:|---|---|---:|---:|---:|
+| 1 | 16 | 09:45:52 | 10:06:22 | 1,229.9 s | 44.60 MB/s | 16/80 |
+
+## Earlier headless fleet · 2026-12-20 UTC
 
 **Controller snapshot at 09:28 UTC.** This review used existing receipts. No new remote probes, card handling or workloads were performed for the plan.
 
