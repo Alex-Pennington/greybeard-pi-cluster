@@ -178,7 +178,7 @@ def title(value):
 
 
 def check_identity(row, utc):
-    """issue, title, started and finished, shared by job and recent[]."""
+    """issue, title, started and finished, shared by job and recent[]. A finish needs a start unless the job failed."""
     if row["issue"] is not None:
         integer(row["issue"], 100000, 1)
     title(row["title"])
@@ -186,7 +186,9 @@ def check_identity(row, utc):
     finish = None if row["finished"] is None else moment(row["finished"])
     for stamp in (start, finish):
         require(stamp is None or stamp <= utc)
-    require(finish is None or (start is not None and finish >= start))
+    # A finish needs a start, except on a job that failed before it started (the site's rule).
+    require(finish is None or (start is None and row["status"] == "failed")
+            or (start is not None and finish >= start))
 
 
 def check_outcome(o, waveforms, expected):

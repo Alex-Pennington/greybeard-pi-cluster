@@ -324,6 +324,20 @@ class Validator(unittest.TestCase):
         with self.assertRaises(ValueError):
             feed.decode_v2(json.dumps(doc).encode(), now)
 
+    def test_a_failed_row_may_finish_without_starting_and_no_other_may(self):
+        doc = sample()
+        doc["queue"]["failed"] += 1
+        doc["recent"][1].update(status="failed", verified=3, started=None, finished="2025-12-31T21:59:59Z")
+        feed.decode_v2(json.dumps(doc).encode(), NOW)
+        for status in ("completed", "running", "queued"):
+            with self.subTest(status=status):
+                self.reject(lambda d: (d["queue"].update(failed=d["queue"]["failed"] + 1,
+                                                         **{status: d["queue"][status] + 1}),
+                                       d["recent"][1].update(status=status, verified=8 if status == "completed" else 3,
+                                                             started=None, finished="2025-12-31T21:59:59Z")))
+        self.reject(lambda d: d["recent"][1].update(status="failed", verified=3, started=None,
+                                                    finished="2026-01-01T00:00:01Z"))  # still not after the snapshot
+
     def test_value_rejections(self):
         cases = [
             ("version", 1), ("version", 3), ("version", True), ("seq", 0), ("seq", True), ("seq", 2**53),
