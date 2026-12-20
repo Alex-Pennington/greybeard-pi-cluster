@@ -16,12 +16,12 @@ sys.path.insert(0, str(SHORT))
 import gen_job as S
 import verify_task as V
 
-PEAK_RAM_MIB = 512           # the most a task can hold on the lowest surveyed board (see README): 536 MiB less a margin
+PEAK_RAM_MIB = 480           # the most a task can hold at the 690 MiB admission floor (see README): 501 MiB less a margin
 SMOKE = ("short", "110A-2400L-2f-2ms-1hz")          # passes at 60 s on x86 (exit 0), so it is a known-answer smoke
 SHORT_ROWS = ("110A-2400L-1fixed", "110A-2400L-2f-2ms-1hz")
 KNOWN_BAD_ROWS = ("110A-2400L-2f-2ms-5hz", "110B-2400L-2f-5ms-1hz")
 RESOURCES = dict(cpus=1, peak_ram_mib=PEAK_RAM_MIB, scratch_mib=64, timeout_seconds=3600, output_mib=1,
-                 min_available_mib=710, expected_seconds=600)
+                 min_available_mib=690, expected_seconds=600)
 
 
 def spec(pins):

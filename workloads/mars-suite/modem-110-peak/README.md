@@ -20,9 +20,9 @@ Seeds 1 and 1. **Smoke:** `short/110A-2400L-2f-2ms-1hz/d1c1`, one board, expecte
 
 ## Limits
 
-`peak_ram_mib` 512, `--max-rss-mb 512` in the commands and in the verifier. Scratch 64 MiB, `timeout_seconds` 3600, `expected_seconds` 600, `min_available_mib` 710.
+`peak_ram_mib` 480, `--max-rss-mb 480` in the commands and in the verifier. Scratch 64 MiB, `timeout_seconds` 3600, `expected_seconds` 600, `min_available_mib` 690.
 
-Basis, the same arithmetic as `../modem-110-short/README.md`: the attempt holds the bundle ZIP (12.4 MiB), the unpacked bundle (40.8 MiB) and the scratch in `/dev/shm`, and the worker stops a task when `MemAvailable` falls to 128 MiB. The lowest surveyed board offers 734.30 MiB, which leaves 536 MiB for a task after the 17 MiB of scratch of the 300 s rows; this job runs only 60 s and 30 s rows, whose scratch measured 7.3 MiB at most, so it budgets 8 MiB. The task limit of 640 MiB, the runner's maximum, did not fit, so 512 MiB is the limit, and a task that reaches it is stopped as a memory error with its peak in the receipt. The floor is the total, 12.4 + 40.8 + 8 + 512 + 128 = 701.2 MiB, plus a margin of 9 MiB, so 710 MiB; the lowest surveyed board clears it by 24 MiB.
+Basis, the same arithmetic as `../modem-110-short/README.md`: the attempt holds the bundle ZIP (12.4 MiB), the unpacked bundle (40.8 MiB) and the scratch in `/dev/shm`, and the worker stops a task when `MemAvailable` falls to 128 MiB. The fleet measurement (80 boards, `MemTotal` 906 MiB) shows idle `MemAvailable` mostly 697-728 MiB with occasional dips to the 670s, so the admission floor is 690 MiB. At that floor a task has 690 - 128 (worker stop) - about 61 (bundle ZIP, unpacked bundle and scratch) = about 501 MiB, so the task limit is 480 MiB, and a task that reaches it is stopped as a memory error with its peak in the receipt. Measured peaks: 293.7 MiB on a physical ARM64 board (Pi 4, 60 s `110A-2400L-2f-2ms-1hz`, 1 Hz) and at most 347.5 MiB under QEMU (an upper bound), both under 480.
 
 ## Use
 
