@@ -6,10 +6,10 @@ project: mars-suite
 job_name: modem-110-short
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+  git_commit: 740c967b4dd440868e94ef1a6abdf7fb9bcecabb
   working_directory: .
 bundle:
-  sha256: 9af900d72904e75f58603a3dc918480753deee48a3e3c11c0707069b6cadca64
+  sha256: f20bf647bfe8d702b02efeaeba0406b9c582cc04f67c22e5721bffa42ac0b7b5
 build:
   architecture: arm64
   command: cross-compiled on x86-64 from git_commit with g++-aarch64-linux-gnu 13, Release, per conformance/cluster.md;
@@ -1786,7 +1786,7 @@ commands:
     - --chan-seed
     - '{param.chan_seed}'
     - --modem-commit
-    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - 740c967b4dd440868e94ef1a6abdf7fb9bcecabb
     - --no-git-metadata
     - --precheck
     - zero
@@ -1813,7 +1813,7 @@ commands:
     - --chan-seed
     - '{param.chan_seed}'
     - --modem-commit
-    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - 740c967b4dd440868e94ef1a6abdf7fb9bcecabb
     - --no-git-metadata
     - --precheck
     - zero
@@ -1840,7 +1840,7 @@ commands:
     - --chan-seed
     - '{param.chan_seed}'
     - --modem-commit
-    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - 740c967b4dd440868e94ef1a6abdf7fb9bcecabb
     - --no-git-metadata
     - --precheck
     - known-bad
@@ -1868,7 +1868,7 @@ commands:
     - --chan-seed
     - '{param.chan_seed}'
     - --modem-commit
-    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - 740c967b4dd440868e94ef1a6abdf7fb9bcecabb
     - --no-git-metadata
     - --seconds
     - '{param.seconds}'

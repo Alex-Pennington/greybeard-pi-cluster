@@ -24,7 +24,7 @@ from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PINNED_COMMIT = "c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2"
+PINNED_COMMIT = "740c967b4dd440868e94ef1a6abdf7fb9bcecabb"
 MAX_RSS_MB = 448          # the default memory figure: job.yaml peak_ram_mib, run_line.py --max-rss-mb (--max-rss-mb overrides)
 SCHEMA = "mARScom-conformance-record/1"
 REPO = "Alex-Pennington/mARScom-modem"
