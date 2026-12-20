@@ -51,6 +51,19 @@ The controller logs power events and returns a worker automatically after **300 
 - The controller rechecks identity and health, runs the four synthetic admission controls and checks health again. It archives the matching power hold and any identified legacy power drain with a private recovery record. A separate maintenance drain remains in place. The protected Ansible job independently checks power again before switching the red LED off. Work can resume only after the LED receipt confirms the same boot and card.
 - Use `./fleet status` for current counts. Historical firmware alerts can remain visible on an admitted board. Use `./fleet inventory` for the private roster. The manager polls for due retests between jobs, so a busy queue, retest and LED confirmation can add time beyond the five-minute interval. The operator's earlier manual inspection procedure has been superseded.
 
+## Tolerate historical under-voltage on a named board
+
+The operator can let one board work although its power warning keeps recurring. Create an empty, owner-only file named with the board label from the private inventory:
+
+    mkdir -p -m 0700 local/controller/power-tolerate
+    install -m 0600 /dev/null local/controller/power-tolerate/BOARD_LABEL
+
+The controller then does not hold that board for power and the indicator pass does not create a new power hold for it. An existing hold file stays in place and is ignored while the marker exists. The red LED keeps flashing, because the warning is real. Admission accepts its confirmed flashing indication. The admission smoke and the general runner's worker record the condition in each sample instead of stopping, and the controller accepts those samples for that board only. Every tolerated event is appended to `local/controller/power-tolerate-events/BOARD_LABEL.jsonl`. History sampling is unchanged.
+
+The marker covers historical and recurring under-voltage only. Any active firmware condition (bits 0 to 3 of `get_throttled`) still stops work, because a board browning out during a task can corrupt its card and its results. Swap, temperature, memory and identity checks are never relaxed. Only the general runner carries the tolerance to a worker. The synthetic control, the issue 5 replay and the issue 6 matrix never receive a board admitted only by tolerance. Maintenance commands still treat a power-hold file as a hold.
+
+To remove tolerance, delete the marker. The board then follows the ordinary rules: a retained or new power hold applies, and the automatic recovery returns it after five good minutes.
+
 ## Release and media
 
 Use the physical PiShrink master and its existing private receipts. The [seed builder](provision/seed_master.py) reads `admin.json` next to the private controller `join.json`. It requires distinct operator and maintenance public identities and the management LAN. [Sealing](provision/seal_master.py) compares the exact seed and the signed-index package set. The pre-existing controller registry is preserved separately in `local/controller/previous-commission/`. The fresh campaign has its own enrollment invitation and pinned worker registry.

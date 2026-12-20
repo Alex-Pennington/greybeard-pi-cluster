@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-20 · General runner, soak scheduler and power tolerance
+
+- Operator ruling relayed by the cluster coordinator: build a general runner and a soak scheduler, and let two named low-voltage boards run after issue 6. Independent review shaped the design.
+- Added `provision/general_job.py`, one reviewed adapter for schema_version 2 job files, with a hash-pinned registry, bundle and binary pins, a fingerprint rechecked before each wave, a smoke qualification phase, ramped waves, three attempts per task on distinct boards and first-receipt hard links. The project verifier runs through a root-owned systemd-run wrapper as a DynamicUser with no network. Its one-time install needs sudo (`provision/setup-verify-sandbox`). A fixture in #1's shape passes the contract. #1 itself is not converted and nothing is registered.
+- Added soaks to the existing manager from an operator-edited private file, with priority order, pass, deadline or until-removed stops, a link to a completed primary, and logged skips for unregistered entries. Primaries preempt at a wave boundary. Each pass is a new request.
+- Added an operator marker for power tolerance on named boards. Active firmware conditions, swap and temperature still stop work. No marker was created.
+- Offline tests only. No fleet, service or controller state was touched. Changed `power_window.py`, `apply.yml`, `batch_worker.py`, `pilot_worker.py` and `campaign.py` alter the released policy and the synthetic manifest, so the role needs review and `./fleet activate` before the manager uses them.
+
 ## 2026-12-18 · Pilot history and readiness review
 
 - Reviewed mars-suite branch codex/pi-lab-handoff at 60c8935. Its x86 rehearsal and planning documents predate hardware measurements.
