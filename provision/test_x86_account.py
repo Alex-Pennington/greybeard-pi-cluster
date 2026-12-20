@@ -44,6 +44,11 @@ class Confinement(unittest.TestCase):
         self.assertFalse(any(".local/lib" in a for a in argv if a != x86.launcher()))
         self.assertEqual(x86.launcher(), (HERE / "x86_slot.py").read_text())
 
+    def test_launcher_passes_through_ansible_untemplated(self):
+        # x86.play hands the source to the role as a variable; Ansible would template these.
+        for delimiter in ("{{", "}}", "{%", "%}", "{#", "#}"):
+            self.assertNotIn(delimiter, x86.launcher())
+
     def test_every_program_is_named_by_absolute_path(self):
         self.assertEqual(x86.UNIT[0], "/usr/bin/systemd-run")
         self.assertTrue(x86.CLEAN_ENV.startswith("exec /usr/bin/env -i PATH=/usr/bin:/bin "))
