@@ -10,6 +10,25 @@ All counts in this table require a successful 16-output write, sync and 16 safe 
 |---|---:|---|---|---:|---:|---:|
 | 1 | 16 | 09:45:52 | 10:06:22 | 1,229.9 s | 44.60 MB/s | 16/80 |
 
+### First 16 new boots · 10:36 UTC
+
+All 16 Pi 4 Model B Rev 1.1 boards enrolled automatically over wired Ethernet. The interval from the first to last registration was 253 seconds. The controller checked distinct hardware serials, MAC addresses, machine IDs, boot IDs, card IDs, SSH host keys and names. All 16 returned a pinned direct operator root login and an ordinary Ansible ping. The first Ansible job confirmed red PWR off in the kernel on each board. No current power flags were set. The three earlier power holds remain in force on boards outside this group. No visual check is implied.
+
+| Check | Result |
+|---|---|
+| Capacity | 64 observed ARM64 cores, 927,312–927,316 KiB visible memory per board, 16 provisional synthetic slots |
+| Baseline | 16 expanded filesystems, four required package versions, active check-in, GPIO 21 configured, Python 3.13.5 |
+| Health | 16 synchronized clocks and 100 Mb/s full duplex. Zero swap use. Lowest sampled available memory 693,236 KiB |
+| Admission | Each current boot returned four accepted synthetic controls against controller replay |
+| Pilot | 16 contributors, 64 tasks, 128 streams, 6.4 million bits, native validation passed. Error totals 0, 125,898, 36,449 and 3,848 |
+| Managed queue | 16 contributors, 64 tasks each. All 1,024 accepted in one attempt, 2,048 streams. Dispatch through acceptance took 25.736 s. Submission through publication took 39.215 s. Peak 36.511 °C, maximum process RSS 21,356 KiB |
+| Interruption | Interrupted a single process after its first result. A different Pi replayed that result and completed the slice. The conflicting duplicate was rejected. All 1,024 accepted in 29.827 s, peak 36.998 °C |
+| Cross-check | Both 1,024-task runs produced the reference error totals 0, 2,013,622, 585,448 and 60,891. No increase in RX or TX errors, drops or collisions during either run |
+
+The drained maintenance Pi refreshed signed indexes and had no outstanding package upgrades. Ansible installed `pv` 1.9.31-1, confirmed the executable, applied an upgrade request with zero changes and restored the original 635-package state. The package database check was clean. This demonstrates installation, removal and a no-op upgrade. A version transition still needs a newer candidate. The [reboot fix](ENGINEERING_LOG.md) and renewed admission were verified on this same Pi.
+
+All 16 clocks synchronized despite the known cloud-init warning about the missing netplan patch module. One other board changed boot during installation, then rejoined with unchanged identity. The prior boot journal was unavailable. No cause was established. Keep watching this board. The short synthetic controls establish dispatch and result handling only. Sustained load, full-fleet acceptance, GPIO wiring and modem performance remain open.
+
 ## Earlier headless fleet · 2026-12-20 UTC
 
 **Controller snapshot at 09:28 UTC.** This review used existing receipts. No new remote probes, card handling or workloads were performed for the plan.

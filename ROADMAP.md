@@ -9,7 +9,10 @@ The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONIN
 - [x] Preserve the earlier registry, independent workload results and three power holds.
 - [x] Seal the corrected pilot-derived image with separate operator and Ansible public authorizations and the first red LED job.
 - [ ] Complete five 16-card writes with sync and ejection. Destination readback was waived by the operator.
-- [ ] Confirm root and ordinary logins, LED state, package maintenance, reboot and renewed admission on actual hardware.
+- [x] Confirm root and ordinary logins and the healthy LED state on the first 16 boards. Verify installation, removal, a headless reboot and renewed admission on one board.
+- [x] Complete the 64-task pilot, 1,024-task queued campaign and interrupted 1,024-task campaign on the first 16 boards.
+- [ ] Verify a live warning indication on a board with a power hold and investigate the supply path.
+- [ ] Verify a real signed package version transition when an update is available. The canary was current after refreshing its indexes.
 - [ ] Reconcile 80 independent boot identities and run the distributed acceptance controls on the healthy roster.
 
 ## Earlier recovery decision · 2026-12-20
