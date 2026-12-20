@@ -7,15 +7,15 @@ import json
 import os
 
 import manage
-import x86
 
 
 def status():
     result = manage.status()
     try:
+        import x86
         result["x86"] = x86.status()
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        # A bad x86 record must never hide the Pi report.
+    except Exception as error:  # noqa: BLE001
+        # Any x86 failure, including a bad import or deep JSON, must never hide the Pi report.
         result["x86"] = {"error": type(error).__name__ + ": " + str(error)}
     return result
 

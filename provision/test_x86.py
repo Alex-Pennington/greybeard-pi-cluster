@@ -646,6 +646,20 @@ class Status(Pool):
         self.assertEqual(result["expected"], 80)
         self.assertIn("error", result["x86"])
 
+    def test_corrupt_x86_files_never_hide_the_pi_report(self):
+        self.admit()
+        for label, text in (("list", "[1]"), ("string", '"str"'), ("deep", "[" * 100000)):
+            for target in ("snapshots/x86-munin.json", "release", "managed/x86-munin.json"):
+                with self.subTest(label=label, target=target):
+                    path = self.pool / "x86" / target
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text(text)
+                    with patch.object(manage, "status", return_value=dict(expected=80)):
+                        result = fleet_status.status()
+                    self.assertEqual(result["expected"], 80)
+                    self.assertIn("x86", result)
+                    self.admit()
+
 
 if __name__ == "__main__":
     unittest.main()
