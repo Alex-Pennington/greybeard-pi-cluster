@@ -124,10 +124,10 @@ class Projection(unittest.TestCase):
 
     def test_soak_yielded_while_a_primary_runs(self):
         data = v2.viewer()  # a running matrix primary is current
-        data["recent"].insert(1, general_row(yielded=None, status="running",
+        data["recent"].insert(1, general_row(yielded=None, status="queued", assigned=0,
                                              soak_info=soak_info(yielded=True)))
         del data["recent"][1]["yielded"]
-        data["queue"].update(running=2)
+        data["queue"].update(running=1, queued=1)  # the yielded soak waits, so it counts queued
         data["yielded"] = 1
         doc = make(data)
         self.assertEqual((doc["job"]["kind"], doc["job"]["unit"], doc["job"]["soak"], doc["dispatch"]),
@@ -135,13 +135,18 @@ class Projection(unittest.TestCase):
         self.assertEqual([r["kind"] for r in doc["recent"]], ["matrix", "general", "replay"])
         self.assertTrue(doc["recent"][1]["soak"]["yielded"])
         feed.decode_v3(body_of(doc), NOW)
-        data["yielded"] = 0  # two running tickets with no yielded soak is not one FIFO
+        data["yielded"] = 2  # more yielded soaks than queued tickets is not one FIFO
+        with self.assertRaises(ValueError):
+            make(data)
+        data["yielded"] = 1
+        data["queue"].update(running=2, queued=0)  # a second running ticket is never one FIFO
         with self.assertRaises(ValueError):
             make(data)
 
     def test_yielded_soak_shown_as_the_job_is_paused(self):
-        data = general_viewer(soak_info=soak_info(yielded=True))
-        data["queue"].update(running=1, queued=1)
+        data = general_viewer(status="queued", soak_info=soak_info(yielded=True))
+        data["job"].update(assigned=0, received=0)
+        data["queue"].update(running=0, queued=2)  # the yielded soak reads queued, with its progress kept
         data["yielded"] = 1
         data["recent"].append(dict(issue=None, title="Synthetic BPSK control", status="queued", started=None,
                                    finished=None, completed=0, total=1024, unit="tasks", soak=False))

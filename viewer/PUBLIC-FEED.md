@@ -88,7 +88,7 @@ In version 3 general and soak jobs are shown, not hidden, and the queue counts t
 | `soak.repeats` | The public issue of the soak's primary request, resolved the same way as `job.issue`, or null when that request has none and its workload is unmapped. |
 | `soak.yielded` | The ledger's `paused` marker, true only while the pass is running or queued. |
 
-A yielded soak shown as the job makes `dispatch` `paused`. A yielded soak behind a running primary is a second running ticket, and the producer allows it only as far as the viewer counts yielded soaks. There is no `soak` dispatch value.
+A yielded soak shown as the job makes `dispatch` `paused`. A yielded soak behind a running primary waits for the boards, so its row reads `queued` and `queue.queued` counts it, although the ledger still holds it as running. Only the primary is a running ticket, so `queue.running` is at most 1, and the producer allows a yielded soak only as far as the viewer's yielded count stays within `queue.queued`. A yielded soak shown as the job reads `queued` with `assigned` 0 and keeps the passes it has verified. There is no `soak` dispatch value.
 
 The validator enforces the whole contract: each version 2 rule, a unit that matches the kind for matrix, replay and synthetic, any of the three for general, the soak block's keys and bounds, `pass` at most `passes`, a deadline at most 366 days after `utc`, `yielded` only on a running or queued row, `dispatch` `paused` for a yielded job, waves only for matrix and general jobs, and the first `recent` row equal to `job` including `unit` and `soak`. The largest realistic body, with 20 recent rows, is 9,846 bytes compact, 10,767 with default separators and 14,689 indented.
 
