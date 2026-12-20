@@ -152,9 +152,19 @@ def update(name, slots=None, enable=None, pool=None):
 
 
 def pin_file(rec, where):
+    """Write the per-host pin atomically, and only when it changes, so a concurrent SSH read of
+    the same file never sees it truncated or half written."""
     path = Path(where) / (rec["name"] + ".pin")
-    path.write_text(rec["name"] + " " + rec["ssh"] + "\n")
-    os.chmod(path, 0o600)
+    content = rec["name"] + " " + rec["ssh"] + "\n"
+    try:
+        if path.read_text() == content and stat.S_IMODE(path.stat().st_mode) == 0o600:
+            return path
+    except (FileNotFoundError, UnicodeDecodeError):
+        pass
+    with tempfile.NamedTemporaryFile("w", dir=where, prefix="." + rec["name"] + ".", delete=False) as tmp:
+        tmp.write(content)
+    os.chmod(tmp.name, 0o600)
+    os.replace(tmp.name, path)
     return path
 
 

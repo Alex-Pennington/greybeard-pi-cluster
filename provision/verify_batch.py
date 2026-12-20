@@ -72,7 +72,9 @@ def verify(folder):
                   bits=sum(t["bits"] for t in tasks), errors=[totals[k] for k in (None, 0, 3, 6)],
                   peak_c=max(temps)/1000, peak_kib=max(row["rss_KiB"] for row in receipts.values()),
                   worker_window_s=round(max(ends)-min(starts), 3),
-                  dispatch_elapsed_s=round(elapsed, 3), verified=True)
+                  dispatch_elapsed_s=round(elapsed, 3), verified=True,
+                  # Grouped by class like the synthetic campaign. The 64-task pilot is Pi-only.
+                  classes={"pi4": dict(arch="aarch64", workers=len(selected), tasks=len(receipts))})
     (folder / "summary").write_text(json.dumps(result, indent=2))
     return result
 

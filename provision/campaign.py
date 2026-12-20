@@ -1,10 +1,11 @@
 """Schedule the expanded synthetic workload and reconcile private attempt records.
 
 The synthetic campaign is the one Pi workload that also uses x86 slots. Ready Pis run their
-slices through GNU Parallel as before; enabled, ready x86 hosts that pass a live pinned
-preflight run a slot-weighted share of the slices through x86.dispatch at the same time. Each
-class keeps its own manifest, row checks and retries, so a slice never moves between classes.
-Issues 5 and 6, the general runner, soaks and the 64-task pilot never reach this module's x86 path.
+slices through GNU Parallel as before. The x86 share lives in its own x86-class module, which
+x86_class() loads only for a campaign: Pi admission, issues 5 and 6 and the rest of the Pi
+code import this module without loading any x86 code. Each class keeps its own manifest, row
+checks and retries. An x86 fault never fails the campaign: its slices fall back to the Pis.
+Issues 5 and 6, the general runner, soaks and the 64-task pilot never reach the x86 path.
 """
 from collections import Counter, defaultdict
 import concurrent.futures
@@ -21,9 +22,17 @@ import time
 
 from batch import dispatch, pilot, rehearse, spec_for
 from inventory import POOL, ROOT, atomic, records
-import x86
-
 PI_CLASS, PI_ARCH = "pi4", "aarch64"
+X86_CLASS = "x86"
+
+
+def x86_class():
+    """The x86 share module, or None when it cannot load. Never imported at module level."""
+    try:
+        import x86_synthetic
+    except Exception:  # A broken x86 module must never break the Pi workload.
+        return None
+    return x86_synthetic
 
 
 def require(ok, why):
@@ -159,25 +168,23 @@ def validate(root):
     machines = json.loads((root / "x86-roster").read_bytes()) if (root / "x86-roster").is_file() else {}
     mid = pilot.digest(pilot.canonical(spec))
     specs = {PI_CLASS: (mid, spec)}
+    module = x86_class() if machines else None
     if machines:
-        other = json.loads((root / "x86-manifest").read_bytes())
-        require(other == x86.spec_for(other["python"]), "Controller x86 build differs from job")
-        specs[x86.HW_CLASS] = (pilot.digest(pilot.canonical(other)), other)
+        require(module is not None, "x86 module unavailable at validation")
+        x86_mid, x86_check = module.checker(root)
+        specs[X86_CLASS] = (x86_mid, spec)  # Same task table; controls() checks the digest only.
     result = controls(accepted, specs)
-    by_host = {v["host"]: v for v in machines.values()}
-    rows = {PI_CLASS: [], x86.HW_CLASS: []}
+    rows = {PI_CLASS: [], X86_CLASS: []}
     for task in spec["tasks"]:
         row = json.loads((accepted / f"{task['id']}.json").read_bytes())
         if row["hw_class"] == PI_CLASS:
             check_row(row, task, mid, row["host"], roster[row["host"]])
         else:
-            x86.check_row(row, task, specs[x86.HW_CLASS][0], by_host[row["host"]])
+            x86_check(row, task)
         rows[row["hw_class"]].append(row)
     attempts = [entry for folder in sorted(root.glob("attempt-*"))
                 for entry in json.loads((folder / "decisions").read_bytes())]
-    remote = [dict(start=start, host=name, failed=not ok, outcomes=outcomes)
-              for start, name, ok, outcomes in
-              (json.loads((root / "x86-decisions").read_bytes()) if machines else [])]
+    remote = module.decisions(root) if machines else []
     wins = Counter(r["start"] + i for r in attempts + remote
                    for i, decision in enumerate(r["outcomes"]) if decision == "accepted")
     require(wins == Counter(range(1024)), "Scheduler accounting did not reconcile")
@@ -190,9 +197,9 @@ def validate(root):
                   smallest_share=min(used.values(), default=0), largest_share=max(used.values(), default=0),
                   classes={PI_CLASS: pi})
     if machines:
-        result["x86_manifest"] = specs[x86.HW_CLASS][0]
-        result["classes"][x86.HW_CLASS] = class_summary(
-            rows[x86.HW_CLASS], x86.ARCH, len(machines), remote,
+        result["x86_manifest"] = x86_mid
+        result["classes"][X86_CLASS] = class_summary(
+            rows[X86_CLASS], "x86_64", len(machines), remote,
             slots=sum(v["slots"] for v in machines.values()))
     return result
 
@@ -207,69 +214,6 @@ def compare(before, after, names):
             require(change >= 0, "Network counter reset")
             deltas[key] += change
     return dict(deltas)
-
-
-def x86_hosts(stack):
-    """Enabled x86 hosts in state "ready" that pass a live pinned preflight, and why others are out.
-
-    Never a disabled, stale, offline, pending or held host. Any x86 fault leaves the Pi campaign
-    to run on its own: the x86 class adds slots, it never gates the Pi workload.
-    """
-    excluded = {}
-    try:
-        stack.enter_context(x86.exclusive())
-        members = x86.state()
-    except BlockingIOError:
-        return [], {}, None, {"*": "x86 class busy"}
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        return [], {}, None, {"*": "x86 records unreadable: " + type(error).__name__}
-    release, now = x86.read(x86.base() / "release"), time.time()
-    hosts, before = [], {}
-    for name, (status, rec, _, _) in sorted(members.items()):
-        if status != "ready":
-            excluded[name] = status
-            continue
-        try:
-            row = x86.probe(rec)
-            receipt = x86.read(x86.base() / "managed" / (name + ".json"))
-            ok = x86.passing(x86.checks(rec, row, receipt, release, now))
-        except (OSError, ValueError, KeyError, TypeError):
-            ok = False
-        if not ok:
-            excluded[name] = "preflight failed"
-            continue
-        hosts.append(rec)
-        before[name] = row
-    pythons = {row["python"] for row in before.values()}
-    if len(pythons) > 1:
-        excluded.update({rec["name"]: "x86 Python versions differ" for rec in hosts})
-        return [], {}, None, excluded
-    return hosts, before, (pythons.pop() if pythons else None), excluded
-
-
-def x86_share(starts, pi_slots, slots):
-    """The tail of the slice list, weighted by slot count. The Pis always keep at least one slice."""
-    share = min(len(starts) - 1, round(len(starts) * slots / (pi_slots + slots))) if slots else 0
-    return starts[:len(starts) - share], starts[len(starts) - share:]
-
-
-def x86_run(root, mid, spec, roster, hosts, starts):
-    """x86.campaign's dispatch and retry rule, on the x86 share only. Slices stay on x86."""
-    log = x86.dispatch(root, mid, spec, roster, hosts, starts, 0)
-    for attempt in (1, 2, 3):
-        done = {start for start, _, ok, _ in log if ok}
-        failed = [start for start in starts if start not in done]
-        if not failed:
-            break
-        require(attempt < 3, "Two x86 retries exhausted")
-        log += x86.dispatch(root, mid, spec, roster, hosts, failed, attempt)
-    atomic(root / "x86-decisions", json.dumps(log))
-    accepted = root / "accepted"
-    replay = starts[0], starts[-1] + x86.SLICE - 1
-    for i in replay:
-        row = json.loads((accepted / f"{i}.json").read_bytes())
-        require(row["errors"] == pilot.simulate(spec["tasks"][i]), "Controller replay of an x86 row differs")
-    return len(replay)
 
 
 def submit(state, audit, recovery=False, folder_name=None):
@@ -287,7 +231,9 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
     versions = {state[k][1]["python"] for k in names}
     require(len(versions) == 1, "Python versions differ")
     spec = spec_for(versions.pop())
-    hosts, x86_before, x86_python, excluded = x86_hosts(stack)
+    module = x86_class()
+    hosts, x86_before, x86_python, excluded = (module.select(stack) if module else
+                                               ([], {}, None, {"*": "x86 module unavailable"}))
     folder = POOL / "jobs"
     folder.mkdir(mode=0o700, exist_ok=True)
     if folder_name is None:
@@ -304,10 +250,8 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
     (accepted / "manifest").write_bytes(pilot.canonical(spec))
     machines, x86_spec = {}, None
     if hosts:
-        x86_spec = x86.spec_for(x86_python)
-        machines = {rec["name"]: dict(host=x86_before[rec["name"]]["name"],
-                                      boot=x86_before[rec["name"]]["boot"],
-                                      slots=rec["slots"], digest=rec["digest"]) for rec in hosts}
+        x86_spec = module.spec_for(x86_python)
+        machines = module.roster(hosts, x86_before)
         atomic(root / "x86-roster", json.dumps(machines))
         atomic(root / "x86-manifest", pilot.canonical(x86_spec).decode())
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
@@ -316,7 +260,7 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
                                              started=begin, controller="GNU Parallel",
                                              x86=dict(hosts=sorted(machines), excluded=excluded))))
     size = 8
-    require(x86.SLICE == size, "x86 and Pi slice sizes differ")
+    require(module is None or module.SLICE == size, "x86 and Pi slice sizes differ")
     if recovery:
         log = attempt(root, spec, roster, names[:1], [0], size, interrupt=True)
         require(log[0]["failed"] and log[0]["outcomes"] == ["accepted"],
@@ -332,20 +276,32 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
             atomic(root / "conflict-test", "rejected")
         else:
             raise ValueError("Contradictory result was not rejected")
-    starts, elsewhere = x86_share(list(range(size if recovery else 0, 1024, size)), len(names),
-                                  sum(v["slots"] for v in machines.values()))
+    starts = list(range(size if recovery else 0, 1024, size))
+    if machines:
+        starts, elsewhere = module.share(starts, len(names), sum(v["slots"] for v in machines.values()))
+    else:
+        elsewhere = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as side:
-        remote = (side.submit(x86_run, root, pilot.digest(pilot.canonical(x86_spec)), x86_spec,
-                              machines, hosts, elsewhere) if elsewhere else None)
+        remote = (side.submit(module.run, root, module.digest(x86_spec), x86_spec, machines, hosts,
+                              elsewhere) if elsewhere else None)
         log = attempt(root, spec, roster, names, starts, size)
         recover(root, spec, roster, names, [r for r in log if r["failed"]])
-        replayed = remote.result() if remote else 0
+        outcome = remote.result() if remote else dict(fallback=[], reasons=[], replays=0)
+    if machines:
+        # An x86 fault never fails the campaign. Its slices, and every row from a host that
+        # rebooted, move back to the Pis and are recorded there honestly as pi4.
+        post = module.post_check(hosts, machines)
+        rebooted = {machines[n]["host"] for n, v in post.items() if v == "rebooted"}
+        reasons = outcome["reasons"] + (["x86 host rebooted during campaign"] if rebooted else [])
+        fallback = module.drop(root, outcome["fallback"], rebooted)
+        outcome.update(reasons=reasons, fallback_all=fallback)
+        if fallback:
+            log = attempt(root, spec, roster, names, fallback, size)
+            recover(root, spec, roster, names, [r for r in log if r["failed"]])
+        atomic(root / "x86-outcome", json.dumps(dict(outcome, post_check=post)))
     result = validate(root)
     if machines:
-        result["classes"][x86.HW_CLASS]["controller_replays"] = replayed
-        for rec in hosts:
-            row = x86.probe(rec)
-            require(row.get("boot") == machines[rec["name"]]["boot"], "x86 host rebooted during campaign")
+        result["classes"][X86_CLASS].update(module.summary_extra(root, machines, outcome, post))
     result["elapsed_s"] = round(time.time()-begin, 3)
     result["conflict_rejected"] = (root / "conflict-test").is_file()
     after, admitted = audit(names)
@@ -355,4 +311,5 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
     atomic(root / "after", str(after))
     atomic(root / "summary", json.dumps(result, indent=2))
     result.pop("manifest")
+    result.pop("x86_manifest", None)
     return result

@@ -40,8 +40,20 @@ PIN_MODULES = {"manage", "spool", "kg7hf", "matrix_job", "general_job"}
 PIN_DEFINITION = re.compile(r"^def (?:policy\(\)|(?:fingerprint|build)\(policy\b)", re.M)
 # The synthetic campaign is the one Pi workload that uses x86 slots (#15). Its pin reads exactly
 # these x86 files and its modules may name the class; every other pin and module stays x86-free.
-SYNTHETIC_X86_INPUTS = {"x86.py", "x86_hosts.py", "x86_worker.py"}
-SYNTHETIC_MODULES = {"campaign.py", "spool.py"}
+SYNTHETIC_X86_INPUTS = {"x86_synthetic.py", "x86.py", "x86_hosts.py", "x86_worker.py"}
+# The only places a Pi module may name the x86 class: the synthetic pin's file list and the
+# function that lazily loads the x86 share. Never a module-level import.
+SCOPED = {"spool.py": "def build(policy):", "campaign.py": "def x86_class():"}
+
+
+def unscoped(path):
+    """The module text with its one scoped function (if any) cut out."""
+    text = path.read_text()
+    if path.name not in SCOPED:
+        return text
+    start = text.index(SCOPED[path.name])
+    end = text.index("\ndef ", start + 1)
+    return text[:start] + text[end:]
 X86_REFERENCE = re.compile(r"\bx86\w*\.(?:py|yml)\b|\b(?:import|from)\s+x86\w*|\bfleet_status\b")
 
 
@@ -188,12 +200,34 @@ class PinsExcludeX86(Pool):
 
     def test_no_pi_module_names_the_x86_class(self):
         for path in sorted(HERE.glob("*.py")) + sorted(HERE.glob("*.yml")):
-            if (path.name.startswith(("test_", "x86")) or path.name == "fleet_status.py"
-                    or path.name in SYNTHETIC_MODULES):
+            if path.name.startswith(("test_", "x86")) or path.name == "fleet_status.py":
                 continue
             with self.subTest(path.name):
-                self.assertIsNone(X86_REFERENCE.search(path.read_text()))
+                self.assertIsNone(X86_REFERENCE.search(unscoped(path)))
         self.assertIsNotNone(X86_REFERENCE.search("import x86_hosts"))
+
+    def test_campaign_loads_x86_only_lazily(self):
+        text = (HERE / "campaign.py").read_text()
+        self.assertIsNotNone(X86_REFERENCE.search(text))
+        self.assertIsNone(X86_REFERENCE.search(unscoped(HERE / "campaign.py")))
+        import ast
+        tree = ast.parse(text)
+        top = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        names = {a.name for n in top for a in n.names} | {n.module for n in top if isinstance(n, ast.ImportFrom)}
+        self.assertFalse({n for n in names if n and n.startswith("x86")})
+
+    def test_broken_x86_never_breaks_pi_admission_or_issues_5_and_6(self):
+        with tempfile.TemporaryDirectory() as broken:
+            for name in ("x86.py", "x86_synthetic.py", "x86_hosts.py"):
+                Path(broken, name).write_text("raise RuntimeError('broken x86 module')\n")
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import manage, kg7hf, matrix_job, campaign;"
+                    "assert manage.smoke_receipt and campaign.check_row;"
+                    "assert campaign.x86_class() is None;"
+                    "assert not [m for m in sys.modules if m.startswith('x86')], sorted(sys.modules);"
+                    "print('ok')")
+            proc = subprocess.run([sys.executable, "-B", "-c", code, broken], cwd=HERE,
+                                  capture_output=True, text=True, timeout=60)
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "ok"), proc.stderr)
 
     def test_spool_names_x86_only_in_the_synthetic_pin(self):
         text = (HERE / "spool.py").read_text()
@@ -261,6 +295,22 @@ class Records(Pool):
         self.assertEqual(argv[-1], "op@munin.internal")
         pin = (self.pool / "x86-munin.pin").read_text().split()
         self.assertEqual(pin[0], "x86-munin")
+
+    def test_pin_file_is_replaced_atomically_and_only_on_change(self):
+        rec = dict(self.munin)
+        where = self.pool / "pins"
+        where.mkdir()
+        path = x86_hosts.pin_file(rec, where)
+        first = path.stat().st_ino
+        self.assertEqual(path.read_text(), rec["name"] + " " + rec["ssh"] + "\n")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        with patch.object(x86_hosts.os, "replace", side_effect=AssertionError("rewrote")):
+            self.assertEqual(x86_hosts.pin_file(rec, where), path)  # Unchanged: never rewritten.
+        rec["ssh"] = key()
+        x86_hosts.pin_file(rec, where)
+        self.assertNotEqual(path.stat().st_ino, first)  # A new file renamed over, never truncated.
+        self.assertEqual(path.read_text(), rec["name"] + " " + rec["ssh"] + "\n")
+        self.assertEqual(sorted(p.name for p in where.iterdir()), [path.name])
 
     def test_example_template_parses(self):
         example = json.loads((HERE / "x86-hosts.example").read_text())
@@ -981,6 +1031,9 @@ class MixedSynthetic(Pool):
                     for i in range(2)}
         self.audits, self.pi_calls, self.x86_calls, self.probes = [], [], [], []
         self.fail_x86 = False
+        self.diverge = set()          # Task IDs the x86 stand-in miscomputes, every time.
+        self.after = None             # Post-run probe row factory, once dispatch has started.
+        self.python = {}              # Per-host Python override for the preflight probe.
         self.manage_state = manage.state  # The real Pi roster, before the stand-in below.
 
         def expected(task):
@@ -995,7 +1048,8 @@ class MixedSynthetic(Pool):
                          patch.object(x86, "probe", self.x86_probe),
                          patch.object(x86.pilot, "simulate", side_effect=expected),
                          # 1,024 durable publishes per run; durability is not under test here.
-                         patch.object(x86.pilot.os, "fsync", lambda fd: None)):
+                         patch.object(x86.pilot.os, "fsync", lambda fd: None),
+                         patch("x86_synthetic.PROBE_BACKOFF", (0, 0))):
             override.start()
             self.addCleanup(override.stop)
 
@@ -1032,7 +1086,9 @@ class MixedSynthetic(Pool):
 
     def x86_probe(self, rec):
         self.probes.append(rec["name"])
-        return good_row()
+        if self.after and self.x86_calls:
+            return self.after()
+        return good_row(python=self.python.get(rec["name"], platform.python_version()))
 
     def x86_remote(self, rec, argv, stdin=b"", timeout=60):
         mid, start, count, slots = argv[-4], int(argv[-3]), int(argv[-2]), int(argv[-1])
@@ -1042,7 +1098,8 @@ class MixedSynthetic(Pool):
         spec = x86.spec_for(platform.python_version())
         sample = dict(utc=time.time(), temp=45000, available=20 << 20, load=0.1)
         return 0, "\n".join(json.dumps(dict(
-            manifest=mid, task=task, errors=x86.pilot.simulate(task), host="munin", boot="boot-1",
+            manifest=mid, task=task, errors=x86.pilot.simulate(task) + (task["id"] in self.diverge),
+            host="munin", boot="boot-1",
             seconds=0.05, before=sample, after=sample, slot=0, rss_KiB=20000, cpu=0,
             hw_class="x86", arch="x86_64")) for task in spec["tasks"][start:start + count]).encode()
 
@@ -1062,6 +1119,7 @@ class MixedSynthetic(Pool):
         self.admit()
         result = self.fleet("submit")
         self.assertEqual((result["accepted"], result["streams"], result["missing"]), (1024, 2048, 0))
+        self.assertFalse({"manifest", "x86_manifest"} & set(result))
         pi, other = result["classes"]["pi4"], result["classes"]["x86"]
         self.assertEqual((pi["arch"], other["arch"]), ("aarch64", "x86_64"))
         self.assertGreater(pi["tasks"], 0)
@@ -1096,6 +1154,8 @@ class MixedSynthetic(Pool):
         report = spool.report(key)
         self.assertEqual(report["status"], "completed")
         self.assertEqual(set(report["result"]["classes"]), {"pi4", "x86"})
+        self.assertNotIn("x86_manifest", report["result"])
+        self.assertNotIn("manifest", report["result"])
         self.assertTrue(self.x86_calls)
 
     def test_disabled_host_is_never_selected_even_with_passing_evidence(self):
@@ -1148,12 +1208,115 @@ class MixedSynthetic(Pool):
         self.assertEqual(spool.report(key)["status"], "queued")
         self.assertEqual(self.x86_calls, [])
 
-    def test_failed_x86_slices_stay_on_x86(self):
+    def assert_all_on_pis(self, result, reason):
+        other = result["classes"]["x86"]
+        self.assertEqual(other["tasks"], 0)
+        self.assertIn(reason, other["dropped_reasons"])
+        self.assertGreater(other["fallback_slices"], 0)
+        self.assertEqual(result["classes"]["pi4"]["tasks"], 1024)
+        root, rows = self.accepted()
+        self.assertEqual({(r["hw_class"], r["arch"]) for r in rows}, {("pi4", "aarch64")})
+        return root
+
+    def test_failed_x86_slices_fall_back_to_the_pis(self):
         self.admit()
         self.fail_x86 = True
-        with self.assertRaisesRegex(ValueError, "Two x86 retries exhausted"):
+        result = self.fleet("submit")
+        self.assert_all_on_pis(result, "x86 retries exhausted")
+        self.assertEqual(len([c for c in self.x86_calls if c[1] == self.x86_calls[0][1]]), 3)
+
+    def test_controller_replay_divergence_falls_back_to_the_pis(self):
+        self.admit()
+        # Noisy tasks only, so the row passes check_row and only the controller replay catches it.
+        self.diverge = set(range(7, 1024, 8))
+        result = self.fleet("submit")
+        root = self.assert_all_on_pis(result, "controller replay differs")
+        self.assertEqual(result["classes"]["x86"]["controller_replays"], 0)
+        self.assertTrue(list((root / "x86-dropped").glob("*.json")))
+
+    def test_x86_dispatch_fault_falls_back_to_the_pis(self):
+        self.admit()
+
+        def broken(rec, argv, stdin=b"", timeout=60):
+            self.x86_calls.append((rec["name"], int(argv[-3])))
+            raise RuntimeError("stand-in fault")
+        with patch.object(x86, "remote", broken):
+            result = self.fleet("submit")
+        self.assert_all_on_pis(result, "x86 dispatch fault: RuntimeError")
+
+    def test_rebooted_x86_host_falls_back_to_the_pis(self):
+        self.admit()
+        self.after = lambda: good_row(boot="boot-2")
+        result = self.fleet("submit")
+        self.assert_all_on_pis(result, "x86 host rebooted during campaign")
+        self.assertEqual(result["classes"]["x86"]["post_check"], {"rebooted": 1})
+
+    def test_unreadable_post_run_probe_is_not_a_reboot(self):
+        self.admit()
+        self.after = lambda: dict(now=time.time(), error="probe failed")
+        before = len(self.probes)
+        result = self.fleet("submit")
+        other = result["classes"]["x86"]
+        self.assertEqual(other["post_check"], {"probe failed": 1})
+        self.assertGreater(other["tasks"], 0)
+        self.assertEqual(other["dropped_reasons"], [])
+        self.assertEqual(len(self.probes) - before, 4)  # One preflight, three post-run tries.
+
+    def test_python_version_guard_excludes_every_x86_host(self):
+        x86_hosts.update("x86-saga", enable=True)
+        self.admit("x86-saga")
+        self.admit("x86-munin")
+        self.python = {"x86-saga": "3.0.0"}
+        result = self.fleet("submit")
+        self.assertEqual(set(result["classes"]), {"pi4"})
+        self.assertEqual(self.x86_calls, [])
+        root, _ = self.accepted()
+        excluded = json.loads((root / "context").read_bytes())["x86"]["excluded"]
+        self.assertEqual(excluded, {"x86-saga": "x86 Python versions differ",
+                                    "x86-munin": "x86 Python versions differ"})
+
+    def test_missing_python_field_or_unreadable_release_excludes_x86(self):
+        self.admit()
+        row = good_row()
+        del row["python"]
+        with patch.object(x86, "probe", lambda rec: row):
+            self.assertEqual(set(self.fleet("submit")["classes"]), {"pi4"})
+        real = x86.read
+
+        def denied(path):
+            if Path(path).name == "release":
+                raise PermissionError(path)
+            return real(path)
+        with patch.object(x86, "read", denied):
+            self.assertEqual(set(self.fleet("submit")["classes"]), {"pi4"})
+        self.assertEqual(self.x86_calls, [])
+
+    def test_x86_lock_is_taken_only_when_a_host_is_ready(self):
+        self.admit(now=time.time() - 5000)
+        with x86.exclusive():
             self.fleet("submit")
-        self.assertFalse({s for _, s in self.x86_calls} & {s for _, s in self.pi_calls})
+        root, _ = self.accepted()
+        self.assertEqual(json.loads((root / "context").read_bytes())["x86"]["excluded"],
+                         {"x86-munin": "stale", "x86-saga": "disabled"})
+
+    def test_broken_x86_module_runs_the_campaign_on_the_pis(self):
+        self.admit()
+        with patch.dict(sys.modules, {"x86_synthetic": None}):
+            result = self.fleet("submit")
+        self.assertEqual(set(result["classes"]), {"pi4"})
+        self.assertEqual(self.x86_calls, [])
+        root, _ = self.accepted()
+        self.assertEqual(json.loads((root / "context").read_bytes())["x86"]["excluded"],
+                         {"*": "x86 module unavailable"})
+
+    def test_pis_always_keep_at_least_one_slice(self):
+        import x86_synthetic
+        starts = list(range(0, 1024, 8))
+        pis, rest = x86_synthetic.share(starts, 2, 10 ** 6)
+        self.assertEqual((len(pis), len(rest)), (1, 127))
+        self.assertEqual(x86_synthetic.share(starts, 2, 0), (starts, []))
+        pis, rest = x86_synthetic.share(starts, 2, 2)
+        self.assertEqual((len(pis), len(rest), pis + rest), (64, 64, starts))
 
     def test_x86_records_stay_out_of_the_pi_counts(self):
         self.admit()
@@ -1250,9 +1413,66 @@ class PiRecordsCarryClass(unittest.TestCase):
         self.assertEqual({(r["hw_class"], r["arch"]) for r in rows}, {("pi4", "aarch64")})
 
     def test_pilot_worker_rows_carry_the_class(self):
+        """Run pilot_worker.main on a stand-in Pi: every row it prints names pi4 and aarch64."""
         import pilot_worker
-        self.assertEqual((pilot_worker.HW_CLASS, pilot_worker.ARCH), ("pi4", "aarch64"))
-        self.assertIn("hw_class=HW_CLASS, arch=ARCH", (HERE / "pilot_worker.py").read_text())
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home) / "greybeard"
+            root.mkdir()
+            for name in ("pilot.py", "audit.py"):
+                shutil.copy(ROOT / "reference" / name, root / name)
+            expected = hashlib.sha256(b"".join((root / n).read_bytes() for n in ("pilot.py", "audit.py"))).hexdigest()
+            sample = dict(temp=40000, available=700000, utc=1.0, flags="throttled=0x0")
+            out = __import__("io").StringIO()
+            scratch = tempfile.TemporaryDirectory
+            with patch.object(pilot_worker.Path, "home", return_value=Path(home)), \
+                    patch.object(pilot_worker.platform, "node", return_value="gb-000000000000"), \
+                    patch.object(pilot_worker.platform, "machine", return_value="aarch64"), \
+                    patch.object(pilot_worker.resource, "setrlimit"), \
+                    patch.object(pilot_worker.os, "umask"), \
+                    patch.object(pilot_worker, "health", return_value=sample), \
+                    patch.object(pilot_worker.tempfile, "TemporaryDirectory",
+                                 lambda dir=None: scratch(dir=home)), \
+                    patch.object(sys, "argv", ["pilot_worker.py", "gb-000000000000", expected, "0", "32"]), \
+                    patch.dict(sys.modules), \
+                    __import__("contextlib").redirect_stdout(out):
+                sys.modules.pop("pilot", None)
+                pilot_worker.main()
+        rows = json.loads(out.getvalue())["rows"]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({(r["hw_class"], r["arch"]) for r in rows}, {("pi4", "aarch64")})
+
+    def pilot_folder(self, tmp, hw_class="pi4"):
+        """A one-worker, 64-task pilot run directory as pilot.yml and the verify play leave it."""
+        import verify_batch
+        folder, health = Path(tmp) / "run", Path(tmp) / "health"
+        folder.mkdir()
+        health.mkdir()
+        name, python = "gb-000000000000", "3.13.5"
+        tasks = list(verify_batch.pilot.tasks())
+        manifest = dict(tasks=tasks, code_sha256=verify_batch.pilot.build(), python=python)
+        mid = verify_batch.pilot.digest(verify_batch.pilot.canonical(manifest))
+        samples = [dict(flags="throttled=0x0", temp=40000, available=700000, utc=float(i)) for i in range(65)]
+        rows = [dict(task=t, manifest=mid, errors=round(t["bits"] * verify_batch.pilot.expected(t)),
+                     seconds=1.0, host=name, boot="b", model="Raspberry Pi 4 Model B", rss_KiB=1000,
+                     flags=["throttled=0x0"] * 2, hw_class=hw_class, arch="aarch64") for t in tasks]
+        (folder / "selected").write_text(name + "\n")
+        (folder / "health").write_text(str(health))
+        (folder / "start").write_text("0")
+        (folder / "finish").write_text("70")
+        (folder / (name + ".json")).write_text(json.dumps(dict(manifest=manifest, rows=rows, samples=samples)))
+        (health / (name + ".json")).write_text(json.dumps(dict(boot="b", python=python, name=name,
+                                                              model="Raspberry Pi 4 Model B")))
+        return folder
+
+    def test_pilot_verification_demands_and_groups_the_class(self):
+        import verify_batch
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = verify_batch.verify(self.pilot_folder(tmp))
+        self.assertEqual(summary["classes"], {"pi4": dict(arch="aarch64", workers=1, tasks=64)})
+        for wrong in ("x86", None):
+            with self.subTest(wrong), tempfile.TemporaryDirectory() as tmp, \
+                    self.assertRaisesRegex(ValueError, "hardware class"):
+                verify_batch.verify(self.pilot_folder(tmp, wrong))
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ def build(policy):
     h = hashlib.sha256(policy.encode())
     for name in ("campaign.py", "transport.py", "remote.py", "batch.py",
                  "../reference/pilot.py", "../reference/audit.py",
-                 "x86.py", "x86_hosts.py", "x86_worker.py"):
+                 "x86_synthetic.py", "x86.py", "x86_hosts.py", "x86_worker.py"):
         h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
     return h.hexdigest()
 
@@ -74,6 +74,7 @@ def report(identifier):
     if job["status"] == "completed":
         summary = json.loads((path(identifier) / "result").read_bytes())
         summary.pop("manifest", None)
+        summary.pop("x86_manifest", None)
         public["result"] = summary
     return public
 
