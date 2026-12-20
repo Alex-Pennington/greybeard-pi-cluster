@@ -132,6 +132,34 @@ class AdminTests(unittest.TestCase):
 
 
 class PowerTests(unittest.TestCase):
+    def test_inspected_clean_flash_does_not_recreate_the_hold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            for sub in ("snapshots", "seen", "power-hold", "verified", "incoming"):
+                (p/sub).mkdir()
+            (p/"admin.json").touch()
+            rec = dict(name="board", address="192.0.2.11", mac="test", ssh="test", digest="test")
+            row = dict(boot="now", serial="test", card="test", flags="throttled=0x0")
+            proof = dict(**row, uid=0, verified=True, address=rec["address"], digest="test", mode="flash")
+            hold = p/"power-hold/board"
+            hold.write_text("Power warning requiring inspection\n")
+            (p/"snapshots/board.json").write_text(json.dumps(row))
+            (p/"seen/board.json").write_text(json.dumps(dict(boot="now", checked_in=time.time())))
+            (p/"verified/board.json").write_text(json.dumps(proof))
+            with patch.object(indicators, "POOL", p), patch.object(indicators, "STATE", p), \
+                    patch.object(indicators, "records", return_value=[rec]):
+                indicators.send()
+                self.assertTrue(hold.exists())
+                self.assertFalse((p/"incoming/board.json").exists())
+                hold.rename(p/"inspected")
+                indicators.send()
+                self.assertFalse(hold.exists())
+                self.assertEqual(indicators.read(p/"incoming/board.json")["mode"], "off")
+                proof["flags"] = "throttled=0x50000"
+                (p/"verified/board.json").write_text(json.dumps(proof))
+                indicators.send()
+                self.assertTrue(hold.exists())
+
     def test_modes(self):
         for mask, expected in ((0, "off"), (1, "flash"), (0x50000, "flash"), (0x50005, "flash"),
                                (0x80000, "on"), (0x20002, "on")):

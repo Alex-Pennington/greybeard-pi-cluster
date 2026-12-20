@@ -36,6 +36,18 @@ A reboot is a separate operation. Wait for the new boot and administrative recei
 
 The previous ordinary Ansible role and synthetic queue still use the unprivileged worker account. Review the hard-coded package and Python versions before upgrading those components. A pending software change may need a revised acceptance baseline. See [recovery tests](ADVERSARIAL_REVIEW.md) for preconditions and independent checks.
 
+## Return a flashing board to service
+
+Keep a flashing board out of the queue until its power connection and supply have been physically checked. Match its label to the private inventory. An earlier power event can leave the current firmware flags clear, while an event on the present boot can leave historical flags set. Check the board with `./fleet root BOARD vcgencmd get_throttled`. If this boot recorded a fault, correct its cause first and obtain a clean new boot on that board alone. Avoid shared UPS controls.
+
+Once the supply has been inspected and the board reports clean power, use its exact inventory label.
+
+    ./fleet maintain BOARD power-inspected
+    ./fleet status
+    ./fleet inventory
+
+This command records the operator's inspection by archiving the power hold in the private test evidence after a successful retest. It targets only that board. A current boot receipt, matching board identity, clean firmware, health checks before and after load and four verified synthetic results are required. An unrelated drain stays in force. Ansible must confirm red off on the same boot before the worker becomes eligible. Check the private roster for the resulting state. A failed test retains the hold.
+
 ## Release and media
 
 Use the physical PiShrink master and its existing private receipts. The [seed builder](provision/seed_master.py) reads `admin.json` next to the private controller `join.json`. It requires distinct operator and maintenance public identities and the management LAN. [Sealing](provision/seal_master.py) compares the exact seed and the signed-index package set. The pre-existing controller registry is preserved separately in `local/controller/previous-commission/`. The fresh campaign has its own enrollment invitation and pinned worker registry.

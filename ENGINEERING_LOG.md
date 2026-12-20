@@ -138,3 +138,9 @@ The fresh burn reached 32 of 80 cards. Tray 2 completed writing and sync at 10:4
 ## 2026-12-20 UTC · 32 administered workers
 
 At 10:52:22 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 17.626 seconds of dispatch time. All 30 eligible boards contributed. Each contributed 32 to 40 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 30 boards. Verified operator and ordinary access on all 32. Red PWR was off on 30 boards. Verified a 400/600 ms flashing timer and both brightness levels on 2 held boards. Both job rosters excluded every power hold.
+
+## 2026-12-20 UTC · Return after a supply inspection
+
+The controller could recreate a cleared supply hold solely because an earlier warning kept the LED flashing on a clean boot. Reproduced this on a fixture. The power job now distinguishes the retained indication from a new firmware warning. The [post-inspection command](COMMISSIONING.md#return-a-flashing-board-to-service) checks the selected board with ordinary Ansible tests under the hold. A successful retest archives the original hold. Admission still waits for the protected PWR-off receipt.
+
+All 103 offline tests passed, including seven new tests for power recovery and adjacent maintenance. Reloaded the idle manager and compared every hold, drain and managed receipt. All matched. Neither flashing board has been released or claimed as physically inspected.

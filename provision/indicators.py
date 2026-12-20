@@ -59,7 +59,9 @@ def send():
                 time.time() - seen.get("checked_in", 0) > 450):
             continue
         proof = confirmed(rec, row)
-        if display_mode(row, False) == "flash" or proof.get("mode") == "flash":
+        # A retained warning makes even a clean boot flash until inspection.
+        if display_mode(row, False) == "flash" or (
+                proof.get("mode") == "flash" and proof.get("flags") != "throttled=0x0"):
             hold = POOL / "power-hold" / name
             if not hold.exists():
                 hold.parent.mkdir(exist_ok=True, mode=0o700)
