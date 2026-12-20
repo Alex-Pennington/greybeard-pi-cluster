@@ -72,3 +72,9 @@ Ran the four- and fourteen-board synthetic pilots. Both passed native checks. GN
 ## 2026-12-20 UTC · Controller acceptance on first workers
 
 Reapplied the controller installer. Both user services remained enabled, and all 14 workers passed verification. A direct four-board pilot and normal 1,024-task submission passed. Confirmed separate campaign records. The controller now refreshes newly booted workers while clocks or cloud-init are settling. Pending groups rotate so one incomplete group cannot hold up the rest. Verified 65 offline tests and three Ansible syntax checks.
+
+## 2026-12-20 UTC · Automated admission and detached requests
+
+Added four synthetic conditions to the per-boot Ansible role. All 14 current workers matched the controller replay, with a maximum observed 36.998 °C during admission. Added a private, refreshable worker CSV. The unattended queue completed one ordinary request and recovered another after its process was deliberately restarted during isolated test work. Both returned the expected 1,024 results with clean endpoint counters. Checked both terminal reports through the operator command. No worker or controller host was rebooted.
+
+Verified the versioned release checker on the existing sealed image. The single-tray program matched every live second-tray reader identity and partition boundary in read-only checks. The first two tray intake ledgers account for 32 distinct destination cards. The remaining three tray operations require the physical card exchanges.

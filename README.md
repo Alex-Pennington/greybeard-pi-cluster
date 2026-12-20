@@ -11,7 +11,10 @@ From the trusted controller checkout, run
     ./fleet status
     ./fleet verify
     ./fleet pilot
-    ./fleet submit
+    ./fleet enqueue
+    ./fleet jobs
+
+Use `./fleet submit` to wait in the foreground or `./fleet result --job REQUEST_ID` to retrieve a queued report.
 
 The managed image checks in automatically over wired Ethernet. Ansible maintains the workers. GNU Parallel submits 1,024 independent synthetic tasks through the pinned SSH inventory. `./fleet recovery` exercises a controlled process interruption and duplicate handling. Hardware acceptance and formal modem performance remain separate milestones.
 

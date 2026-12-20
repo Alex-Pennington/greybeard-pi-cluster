@@ -139,7 +139,7 @@ def compare(before, after, names):
     return dict(deltas)
 
 
-def submit(state, audit, recovery=False):
+def submit(state, audit, recovery=False, folder_name=None):
     names = sorted(k for k, (s, _) in state.items() if s == "ready")
     require(len(names) >= 2, "At least two ready Pi workers required")
     before, admitted = audit(names)
@@ -151,7 +151,13 @@ def submit(state, audit, recovery=False):
     spec = spec_for(versions.pop())
     folder = POOL / "jobs"
     folder.mkdir(mode=0o700, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix="ber-", dir=folder))
+    if folder_name is None:
+        root = Path(tempfile.mkdtemp(prefix="ber-", dir=folder))
+    else:
+        if Path(folder_name).name != folder_name or folder_name in ("", ".", ".."):
+            raise ValueError("Invalid request path")
+        root = folder / folder_name
+        root.mkdir(mode=0o700)
     atomic(POOL / "latest-campaign", str(root))
     atomic(root / "roster", json.dumps(roster))
     accepted = root / "accepted"

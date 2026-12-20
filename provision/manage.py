@@ -2,6 +2,8 @@
 import argparse
 import collections
 import contextlib
+import csv
+import io
 import fcntl
 import hashlib
 import json
@@ -12,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+import spool
 
 from inventory import POOL, ROOT, atomic, records
 from native import native_check
@@ -81,12 +85,45 @@ def state():
             status = "drained"
         elif applied.get("boot") != facts["boot"] or applied.get("policy") != desired:
             status = "pending"
-        elif not valid(rec, facts, now):
+        elif not applied.get("smoke") or not valid(rec, facts, now):
             status = "held"
         else:
             status = "ready"
         result[name] = (status, facts)
     return result
+
+
+def export_inventory():
+    """Write an operator-only roster. Include no login credentials or public key material."""
+    members, current = state(), roster()
+    fields = ("worker", "address", "mac", "state", "last_checkin_utc", "origin", "model",
+              "memory_kib", "arch", "cpus", "kernel", "python", "speed_mbps", "duplex",
+              "clock_synced", "temp_c", "throttle", "boot_report", "workload_checks")
+    fp = io.StringIO(newline="")
+    writer = csv.writer(fp)
+    writer.writerow(fields)
+    for name, (status_name, row) in members.items():
+        record = current[name]
+        check = read(POOL / "seen" / (name + ".json"))
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(check["checked_in"])) if check else ""
+        receipt = read(POOL / "managed" / (name + ".json"))
+        checks = receipt.get("smoke", {}).get("conditions", 0) if (
+            receipt and row.get("boot") and receipt.get("boot") == row["boot"]
+            and receipt.get("policy") == policy()) else 0
+        values = (name, record["address"], record["mac"], status_name, when,
+                  record.get("source"), row.get("model"), row.get("kib"), row.get("arch"),
+                  row.get("cpus"), row.get("kernel"), row.get("python"), row.get("speed"),
+                  row.get("duplex"), row.get("synced"), int(row["temp"])/1000 if row.get("temp") else "",
+                  row.get("flags"), row.get("cloud"), checks)
+        writer.writerow([safe_cell(value) for value in values])
+    atomic(POOL / "workers.csv", fp.getvalue())
+    return dict(workers=len(members), private_file="local/controller/workers.csv")
+
+
+def safe_cell(value):
+    # Treat returned data as plain text even if a spreadsheet opens the file.
+    text = "" if value is None else str(value).replace("\n", " ").replace("\r", " ")
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
 
 
 def status():
@@ -95,6 +132,9 @@ def status():
     cfg = read(POOL / "listener.json")
     return dict(expected=80, enrolled=len(members), missing=80-len(members),
                 checked_in=len(members)-counts["offline"],
+                workload_verified=sum(read(POOL / "managed" / (name + ".json")).get("smoke", {})
+                                      .get("conditions") == 4 and s == "ready"
+                                      for name, (s, _) in members.items()),
                 **{k: counts[k] for k in ("ready", "pending", "held", "offline", "drained")},
                 known_boot_warnings=sum(v.get("cloud") == "degraded-netplan-module"
                                         for _, v in members.values()),
@@ -145,14 +185,37 @@ def play(what, names, folder, extra=()):
     return result
 
 
+def smoke_manifest():
+    from batch import spec_for
+    # A runtime change is a new experiment build requiring review.
+    spec = spec_for("3.13.5")
+    tasks = spec["tasks"][:4]
+    return dict(digest=pilot.digest(pilot.canonical(spec)), tasks=tasks,
+                errors=[pilot.simulate(task) for task in tasks])
+
+
+def smoke_receipt(file, name, boot, spec):
+    from campaign import check_row
+    rows = [json.loads(line) for line in file.read_bytes().splitlines()]
+    if len(rows) != 4:
+        raise ValueError("Incomplete synthetic admission test")
+    for row, task, errors in zip(rows, spec["tasks"], spec["errors"]):
+        check_row(row, task, spec["digest"], name, dict(boot=boot))
+        if row["errors"] != errors:
+            raise ValueError("Synthetic admission result differs from controller replay")
+    return dict(conditions=4, bits=400000, source=spec["digest"],
+                peak_c=max(r["after"]["temp"] for r in rows)/1000)
+
+
 def apply(names):
     if not names:
         return dict(configured=0, changed=0, failed=0)
-    with exclusive("configure"):
+    with exclusive("configure"), exclusive("workload"):
         folder = new_dir("apply")
         before = {n: read(POOL / "seen" / (n + ".json")).get("boot") for n in names}
         version = policy()
-        ok = play("apply", names, folder)
+        smoke = smoke_manifest()
+        ok = play("apply", names, folder, ("-e", "smoke_digest=" + smoke["digest"]))
         if version != policy():
             raise ValueError("Policy changed during deployment")
         managed = POOL / "managed"
@@ -161,8 +224,13 @@ def apply(names):
         for name, changes in ok.items():
             seen = read(POOL / "seen" / (name + ".json"))
             if seen and (not before[name] or seen["boot"] == before[name]):
+                try:
+                    result = smoke_receipt(folder / (name + ".smoke"), name, seen["boot"], smoke)
+                except (ValueError, TypeError, KeyError, OSError):
+                    continue
                 atomic(managed / (name + ".json"), json.dumps(
-                    dict(boot=seen["boot"], policy=version, utc=time.time(), changed=changes)))
+                    dict(boot=seen["boot"], policy=version, utc=time.time(), changed=changes,
+                         smoke=result, evidence=str(folder))))
                 confirmed[name] = changes
         result = dict(configured=len(confirmed), changed=sum(confirmed.values()),
                       failed=len(names) - len(confirmed))
@@ -234,9 +302,10 @@ def reconcile():
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "activate", "apply", "verify", "pilot",
+    parser.add_argument("action", choices=("status", "inventory", "enqueue", "jobs", "result", "activate", "apply", "verify", "pilot",
                                            "watch", "reconcile", "submit", "recovery"))
     parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--job", help="Queued campaign ID")
     args = parser.parse_args()
     if args.action == "watch":
         while True:
@@ -244,12 +313,26 @@ def main():
                 result = reconcile()
                 if result.get("configured") or result.get("failed"):
                     print(json.dumps(result), flush=True)
+                if not result.get("policy_update_required") and spool.next_job():
+                    from campaign import submit
+                    with exclusive("workload"):
+                        spool.consume(policy(), state(), audit, submit)
                 time.sleep(90 if result.get("failed") else 15)
             except (BlockingIOError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                 print("Reconciliation deferred", type(exc).__name__, flush=True)
                 time.sleep(60)
     if args.action == "status":
         result = status()
+    elif args.action == "enqueue":
+        result = spool.enqueue(policy())
+    elif args.action == "jobs":
+        result = {"jobs": [spool.report(key) for key in spool.ids()[-10:]]}
+    elif args.action == "result":
+        if not args.job:
+            parser.error("Use --job with a queued campaign ID")
+        result = spool.report(args.job)
+    elif args.action == "inventory":
+        result = export_inventory()
     elif args.action == "activate":
         atomic(POOL / "release", json.dumps(dict(policy=policy(), utc=time.time())))
         result = reconcile()

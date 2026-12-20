@@ -66,3 +66,26 @@
       until: checkin.rc == 0
       changed_when: false
       no_log: true
+
+    - name: Exercise all four synthetic conditions on the installed runner
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -B
+          - .config/greybeard/batch_worker.py
+          - "{{ smoke_digest }}"
+          - "0"
+          - "4"
+      changed_when: false
+      register: smoke
+      no_log: true
+
+    - name: Preserve the four task receipts for controller validation
+      ansible.builtin.copy:
+        content: "{{ smoke.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.smoke"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true
+      changed_when: false

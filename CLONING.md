@@ -51,9 +51,10 @@ All 16 original boot partitions specified `dtoverlay=gpio-shutdown,gpio_pin=21`.
 
 ## Managed release for remaining trays
 
-Use the [controller setup](MANAGEMENT.md). Start from the sealed physical capture above, with its private capture and release receipts. With `base` pointing to its private directory and `out` an unused directory, run
+Use the [controller setup](MANAGEMENT.md). Start from the sealed physical capture above, with its private capture and release receipts. Use a child directory of that master for the derivative. With `base` pointing to its private directory and `out` an unused directory, run
 
     python3 -B provision/seed_master.py "$base" "$out"
+    python3 -B provision/seal_master.py "$out"
 
 This attaches cloud-init files for controller check-in to a new derivative of the same pilot. The program checks capture provenance and SHA-256, validates the cloud-init schema, reads back the seed, compares the boot record and full Linux partition to the physical master and runs the release screen again. Verify both filesystems and seal the new image against its own SHA-256 before duplication. Keep the original master and the derivative private. The release has a shared time-limited enrollment invitation and controller certificate. No individual addresses or private SSH keys are injected. Preserve the original account, firmware, GPIO 21, package updates and automatic expansion.
 
@@ -70,6 +71,18 @@ Recheck all 16 physical paths, logical units, insertion sequence numbers, capaci
     )
 
 Flush the block buffers and independently read exactly the image length from each unmounted card. Check every byte count and SHA-256 against the sealed image. Retain a private result per port. Keep interrupted or mismatched media out of service. Eject safely once verification completes.
+
+### Remaining production trays
+
+Use the [single-tray program](provision/duplicate.py) on this controller. It uses the private delivery ledger and the existing tray 1 and 2 intake records. The operator only needs to exchange the physical cards after a verified ejection and boot the copies over Ethernet. A previous ejection receipt, private sealed master, correct hub mapping and original factory signatures are required. The private `local/duplicate-review/managed-release.json` contains the absolute directory under `master`, the verified executable path under `dcfldd` and the independently sealed digest under `sha256`. It is owner-only. The program verifies these against both the capture chain and the signed-package duplicator digest before opening a destination.
+
+For each full bank of original cards, select the corresponding tray number from 3 through 5. For example, run
+
+    python3 -B provision/duplicate.py run 3
+
+This single invocation checks the historical ejections, original card labels, factory image fingerprints, block devices, insertion sequence numbers, reader ports, partition layouts, mounts, swap and holders. It unmounts only operator media mounts on the designated hub. It excludes the separate reader. It makes one 16-output write, synchronizes, rechecks the release, reads four cards concurrently, and ejects only a complete verified tray. It never proceeds to a subsequent tray. An error leaves the review evidence in place.
+
+The `review` action checks and unmounts a new original tray without writing it. `verify` accepts a completed write with an untouched verification directory. `eject` requires the complete hash and layout evidence. Never reuse a tray's write receipt on moved or interrupted media. The issued invitation is time-limited. Keep the listener and Ansible manager running.
 
 ## 4. Boot headlessly
 

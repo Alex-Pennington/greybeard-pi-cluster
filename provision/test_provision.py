@@ -157,6 +157,24 @@ class Boot(unittest.TestCase):
 
 
 class Workload(unittest.TestCase):
+    def test_admission_requires_measured_results_and_boot_match(self):
+        spec = manage.smoke_manifest()
+        sample = dict(flags="throttled=0x0", temp=39000, available=700000, utc=time.time())
+        name = device()["name"]
+        rows = [dict(manifest=spec["digest"], task=task, host=name, boot=BOOT, cpu=1,
+                     errors=errors, seconds=0.5, rss_KiB=20000, before=sample, after=sample)
+                for task, errors in zip(spec["tasks"], spec["errors"])]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"results"
+            path.write_text("\n".join(json.dumps(r) for r in rows))
+            self.assertEqual(manage.smoke_receipt(path, name, BOOT, spec)["bits"], 400000)
+            self.assertRaises(ValueError, manage.smoke_receipt, path, name, "other", spec)
+            rows[1]["errors"] += 1
+            path.write_text("\n".join(json.dumps(r) for r in rows))
+            self.assertRaises(ValueError, manage.smoke_receipt, path, name, BOOT, spec)
+            path.write_text(json.dumps(rows[0]))
+            self.assertRaises(ValueError, manage.smoke_receipt, path, name, BOOT, spec)
+
     def test_manifest_and_result(self):
         spec = batch.spec_for("3.13.5")
         tasks = spec["tasks"]
@@ -178,6 +196,19 @@ class Workload(unittest.TestCase):
         with patch.object(campaign, "attempt", return_value=[]) as dispatch:
             campaign.recover(None, {}, {}, ["one", "two"], [dict(host="one", count=8, start=0)])
             self.assertEqual(dispatch.call_args.args[3:], (["two"], [0], 8))
+
+    def test_private_roster(self):
+        rec = device()
+        name = rec["name"]
+        with tempfile.TemporaryDirectory() as folder, patch.object(manage, "POOL", Path(folder)), \
+                patch.object(manage, "roster", return_value={name: rec}), \
+                patch.object(manage, "state", return_value={name: ("offline", {"model": "=1+1"})}):
+            self.assertEqual(manage.export_inventory()["workers"], 1)
+            roster = Path(folder)/"workers.csv"
+            text = roster.read_text()
+            self.assertEqual(roster.stat().st_mode & 0o777, 0o600)
+            self.assertIn("'=1+1", text)
+            self.assertNotIn(rec["ssh"], text)
 
     def test_incomplete_facts_never_admit(self):
         self.assertFalse(manage.valid(device(), {}, time.time()))

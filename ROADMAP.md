@@ -13,6 +13,7 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [x] Verify the entire image on all 16 physical destination cards after a single dcfldd write.
 - [x] Demonstrate distinct headless boots, expansion and four installed updates on 14 identical copies.
 - [x] Establish [Ansible management](MANAGEMENT.md), strict SSH pins, checked-in worker health and repeat application with zero changes across 14 boards.
+- [x] Automatically validate four reference results per configured boot before admitting workers. Exercise 14 live boards with zero additional configuration changes.
 - [ ] Verify automated managed-image enrollment after a fresh physical boot, GPIO 21 button, UPS shutdown and restored power.
 - [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
 - [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).
@@ -33,6 +34,7 @@ Exit when the fleet reliably sustains the measured load. Use the [rollout gates]
 - [x] Run the original 64-task synthetic control across four and fourteen physical Pis with matching manifests, identities, health, all 128 streams and native validation.
 - [x] Interrupt a disposable process, migrate the slice, retain the accepted retry winner, reject a conflict and reconcile every scheduled attempt.
 - [x] Execute 1,024 distinct experiments through the distributed scheduler on 14 workers with 2,048 streams and zero missing results.
+- [x] Submit a detached request and recover a second one after restarting the controller queue process. Verify retained evidence and one final report.
 - [ ] Exercise the [Slurm reference](reference/README.md) in an isolated partition and demonstrate whole-worker and controller failure recovery.
 
 Exit when every experiment has exactly one accepted result and all missing, failed and repeated attempts are accounted for.
