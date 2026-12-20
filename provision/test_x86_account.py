@@ -1,13 +1,15 @@
 """The dedicated x86 slot account and the confinement every slot runs under (issue 18).
 
-Offline. SSH, systemd-run and Ansible are mocked; the probe's check program runs locally,
-unconfined, only to show it reports every field and denies nothing by itself.
+Offline. SSH, systemd-run and Ansible are mocked. The launcher's Landlock and check are
+covered in test_x86_slot.py.
 """
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +18,7 @@ sys.path.insert(0, str(HERE))
 import x86  # noqa: E402
 import x86_hosts  # noqa: E402
 import x86_probe  # noqa: E402
+import x86_synthetic  # noqa: E402
 from test_x86 import Pool, good_row  # noqa: E402
 
 # These need a mount or network namespace, or root. A user manager on a host that restricts
@@ -33,7 +36,39 @@ class Confinement(unittest.TestCase):
         self.assertIn("--pipe", argv)
         head = argv[:argv.index("--")]
         self.assertEqual([a[2:] for a in head if a.startswith("-p")], list(x86.CONFINEMENT))
-        self.assertEqual(argv[argv.index("--") + 1:][-4:], ["m" * 64, "0", "8", "4"])
+        self.assertEqual(argv[argv.index("--") + 1:], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(),
+                                                      "slot", x86.code_hash(), "m" * 64, "0", "8", "4"])
+
+    def test_slot_never_runs_an_installed_launcher_or_runner_path(self):
+        argv = x86.slot_argv("m" * 64, 0, 8, 4, "u")
+        self.assertFalse(any(".local/lib" in a for a in argv if a != x86.launcher()))
+        self.assertEqual(x86.launcher(), (HERE / "x86_slot.py").read_text())
+
+    def test_every_program_is_named_by_absolute_path(self):
+        self.assertEqual(x86.UNIT[0], "/usr/bin/systemd-run")
+        self.assertTrue(x86.CLEAN_ENV.startswith("exec /usr/bin/env -i PATH=/usr/bin:/bin "))
+        text = (HERE / "x86_role.yml").read_text()
+        for program in ("/usr/bin/env", "/usr/bin/cat", "/usr/bin/id", "/usr/bin/python3"):
+            self.assertIn(program, text)
+        self.assertNotIn("command: cat", text)
+
+    def test_io_uring_keyring_and_lifetime(self):
+        for prop in ("SystemCallFilter=~io_uring_setup", "SystemCallFilter=~io_uring_enter",
+                     "SystemCallFilter=~io_uring_register", "SystemCallFilter=~@keyring",
+                     "KeyringMode=private", "SystemCallFilter=landlock_create_ruleset",
+                     "SystemCallFilter=landlock_add_rule", "SystemCallFilter=landlock_restrict_self"):
+            self.assertIn(prop, x86.CONFINEMENT)
+        self.assertIn("RuntimeMaxSec=%d" % x86.SLOT_RUNTIME_MAX, x86.CONFINEMENT)
+        self.assertLess(x86.SLOT_RUNTIME_MAX, x86.SLOT_TIMEOUT)
+        # The deny entries follow the allow list, so they remove from it.
+        self.assertLess(x86.CONFINEMENT.index("SystemCallFilter=@system-service"),
+                        x86.CONFINEMENT.index("SystemCallFilter=~io_uring_setup"))
+
+    def test_one_syscall_or_group_per_filter_property(self):
+        for prop in x86.CONFINEMENT:
+            if prop.startswith("SystemCallFilter="):
+                self.assertNotIn(" ", prop)
+                self.assertRegex(prop, x86_probe.PROPERTY)
 
     def test_existing_per_slot_limits_are_kept(self):
         for prop in ("CPUQuota=100%", "MemoryMax=512M", "MemorySwapMax=0", "TasksMax=32"):
@@ -50,7 +85,9 @@ class Confinement(unittest.TestCase):
 
     def test_expected_observation_matches_the_limits(self):
         self.assertEqual(x86.expected_confinement(), dict(
-            network=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True, suid=True,
+            landlock=True, scratch_write=True, outside_write=True, signal=True, tcp=True,
+            socket=True, network=True, io_uring=True, x32=True, keyring=True,
+            namespaces=True, no_new_privs=True, seccomp=True, wx=True, suid=True,
             users=True, cpu="100000 100000", memory=str(512 << 20), swap="0", tasks="32"))
 
     def test_confinement_is_in_the_role_fingerprint(self):
@@ -58,12 +95,16 @@ class Confinement(unittest.TestCase):
         with patch.object(x86, "CONFINEMENT", x86.CONFINEMENT[:-1]):
             self.assertNotEqual(x86.role_fingerprint(), before)
         self.assertEqual(x86.role_fingerprint(), before)
+        with patch.object(x86, "UNIT", x86.UNIT[:-1]):
+            self.assertNotEqual(x86.role_fingerprint(), before)
+        self.assertIn("x86_slot.py", x86.ROLE)
 
     def test_role_smoke_uses_the_same_unit_and_properties(self):
         text = (HERE / "x86_role.yml").read_text()
         self.assertNotIn("--scope", text)
         self.assertIn("x86_unit", text)
         self.assertIn("x86_confinement | map('regex_replace', '^', '-p')", text)
+        self.assertIn('"-c", x86_launcher, "slot", x86_code,', text)
         self.assertNotIn("x86_cpu_quota", text)
 
 
@@ -75,11 +116,13 @@ class Probe(unittest.TestCase):
             seen["argv"] = argv
             return 1, b""
         rec = dict(name="x86-t", enabled=True)
+        source = x86.launcher()
         with patch.object(x86, "remote", remote), patch.object(x86, "atomic"), \
+                patch.object(x86, "launcher", return_value=source), \
                 patch.object(x86, "base", return_value=Path("/nonexistent")), \
                 patch("pathlib.Path.mkdir"), patch("pathlib.Path.open"):
             x86.probe(rec)
-        self.assertEqual(seen["argv"], ["/usr/bin/python3", "-I", "-B", "-", *x86.CONFINEMENT])
+        self.assertEqual(seen["argv"], ["/usr/bin/python3", "-I", "-B", "-", source, *x86.CONFINEMENT])
 
     def test_remote_arguments_reach_the_host_unchanged(self):
         captured = {}
@@ -93,13 +136,17 @@ class Probe(unittest.TestCase):
                 patch("pathlib.Path.mkdir"), patch.object(subprocess, "run", run):
             x86.remote({}, argv)
         self.assertEqual(captured["cmd"][:2], ["/usr/bin/ssh", "h"])
-        self.assertEqual(shlex.split(captured["cmd"][2]), argv)
+        words = shlex.split(captured["cmd"][2])
+        self.assertEqual(words[:5], ["exec", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin",
+                                     "XDG_RUNTIME_DIR=/run/user/$(/usr/bin/id -u)"])
+        self.assertEqual(words[5:], argv)
 
     def test_no_properties_means_no_unit_and_no_evidence(self):
         with patch.object(subprocess, "run") as run:
-            self.assertEqual(x86_probe.confinement(()), {})
-            self.assertEqual(x86_probe.confinement(("NoNewPrivileges=yes; id",)), {})
-            self.assertEqual(x86_probe.confinement(("NoNewPrivileges=yes", "x y")), {})
+            self.assertEqual(x86_probe.confinement("src", ()), {})
+            self.assertEqual(x86_probe.confinement("", x86.CONFINEMENT), {})
+            self.assertEqual(x86_probe.confinement("src", ("NoNewPrivileges=yes; id",)), {})
+            self.assertEqual(x86_probe.confinement("src", ("NoNewPrivileges=yes", "x y")), {})
         run.assert_not_called()
 
     def test_probe_starts_one_confined_unit_and_reports_what_it_saw(self):
@@ -107,35 +154,65 @@ class Probe(unittest.TestCase):
         calls = []
 
         def run(argv, **kw):
-            calls.append(argv)
+            calls.append((argv, kw))
             return subprocess.CompletedProcess(argv, 0, "noise\n" + json.dumps(observed) + "\n", "")
-        with patch.object(subprocess, "run", run):
-            self.assertEqual(x86_probe.confinement(x86.CONFINEMENT), observed)
-        argv = calls[0]
-        self.assertEqual(argv[:6], ["systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect"])
-        self.assertTrue(argv[6].startswith("--unit=greybeard-x86-confcheck-"))
+        with patch.object(subprocess, "run", run), patch.object(x86_probe.shutil, "rmtree") as rmtree:
+            self.assertEqual(x86_probe.confinement(x86.launcher(), x86.CONFINEMENT), observed)
+        rmtree.assert_called_once_with(x86_probe.CHECK_SCRATCH, ignore_errors=True)
+        argv, kw = calls[0]
+        self.assertEqual(argv[:6], ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect"])
+        self.assertTrue(argv[7].startswith("--unit=greybeard-x86-confcheck-"))
         self.assertEqual([a[2:] for a in argv[:argv.index("--")] if a.startswith("-p")],
                          list(x86.CONFINEMENT))
-        self.assertEqual(argv[argv.index("--") + 1:-1], ["/usr/bin/python3", "-I", "-B", "-c"])
+        self.assertEqual(argv[argv.index("--") + 1:], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "check"])
+        self.assertEqual(kw["env"], dict(PATH="/usr/bin:/bin", XDG_RUNTIME_DIR="/run/user/%d" % os.getuid()))
 
     def test_failed_or_garbled_check_is_no_evidence(self):
         for proc in (subprocess.CompletedProcess([], 1, json.dumps(x86.expected_confinement()), ""),
                      subprocess.CompletedProcess([], 0, "not json", ""),
                      subprocess.CompletedProcess([], 0, "", ""),
                      subprocess.CompletedProcess([], 0, "[1]", "")):
-            with self.subTest(proc.stdout), patch.object(subprocess, "run", return_value=proc):
-                self.assertEqual(x86_probe.confinement(x86.CONFINEMENT), {})
-        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 15)):
-            self.assertEqual(x86_probe.confinement(x86.CONFINEMENT), {})
+            with self.subTest(proc.stdout), patch.object(subprocess, "run", return_value=proc), \
+                    patch.object(x86_probe.shutil, "rmtree"):
+                self.assertEqual(x86_probe.confinement("src", x86.CONFINEMENT), {})
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 15)), \
+                patch.object(x86_probe.shutil, "rmtree"):
+            self.assertEqual(x86_probe.confinement("src", x86.CONFINEMENT), {})
 
-    def test_check_program_reports_every_field_and_grants_nothing_unconfined(self):
-        proc = subprocess.run([sys.executable, "-I", "-B", "-c", x86_probe.CHECK],
-                              capture_output=True, text=True, timeout=30)
-        row = json.loads(proc.stdout)
-        self.assertEqual(set(row), set(x86.expected_confinement()))
-        self.assertFalse(row["network"])
-        self.assertFalse(row["seccomp"] and row["network"] and row["wx"])
-        self.assertNotEqual(row, x86.expected_confinement())
+    def test_every_probe_program_is_absolute_with_a_fixed_environment(self):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((argv, kw))
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        with patch.object(subprocess, "run", run):
+            x86_probe.probe()
+        self.assertTrue(calls)
+        for argv, kw in calls:
+            self.assertTrue(argv[0].startswith("/usr/bin/"), argv)
+            self.assertEqual(kw["env"]["PATH"], "/usr/bin:/bin")
+
+    def test_home_layout_classifies_owner_and_writability(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch)
+            (home / "scratch").mkdir()
+            (home / ".pam_environment").write_text("")
+            real = Path.lstat
+
+            def lstat(path):
+                info = real(path)
+                mode = {".config": 0o40750, ".local": 0o40770}.get(path.name)
+                return info if mode is None else os.stat_result((mode, *info[1:4], 0, *info[5:]))
+            (home / ".config").mkdir()
+            (home / ".local").mkdir()
+            with patch.object(x86_probe, "HOME", home), patch.object(Path, "lstat", lstat):
+                found = x86_probe.layout()
+        self.assertEqual(found["scratch"], "user")
+        self.assertEqual(found[".config"], "root")
+        self.assertEqual(found[".local"], "other")        # Root-owned but group-writable.
+        self.assertEqual(found[".pam_environment"], "other")  # The account's own file.
+        self.assertEqual(found[".ssh/rc"], "absent")
+        self.assertEqual(set(found), set(x86.HOME_LAYOUT))
 
     def test_running_count_includes_slot_services(self):
         queries = []
@@ -145,6 +222,7 @@ class Probe(unittest.TestCase):
             return ""
         with patch.object(x86_probe, "query", query):
             row = x86_probe.probe()
+        self.assertTrue(all(q[0].startswith("/usr/bin/") for q in queries))
         listing = next(q for q in queries if "list-units" in q)
         self.assertIn("--type=service,scope", listing)
         self.assertEqual(row["confinement"], {})
@@ -177,6 +255,26 @@ class Admission(Pool):
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(snapshot))
         self.assertEqual(x86.state()["x86-munin"][0], "held")
 
+    def test_home_layout_must_match(self):
+        for broken in ({}, dict(x86.HOME_LAYOUT, **{".config": "user"}),
+                       dict(x86.HOME_LAYOUT, **{".pam_environment": "absent"})):
+            with self.subTest(broken):
+                self.admit(home=broken)
+                status, _, _, found = x86.state()["x86-munin"]
+                self.assertEqual(status, "held")
+                self.assertIs(found["home"], False)
+
+    def test_receipt_must_record_the_records_account(self):
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        x86_hosts.update("x86-munin", user="gbx86")
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+        receipt = json.loads((x86.base() / "managed" / "x86-munin.json").read_text())
+        del receipt["user"]
+        x86_hosts.update("x86-munin", user="op")
+        x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(receipt))
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+
     def test_pids_controller_must_be_delegated(self):
         self.admit(delegated=["cpu", "memory"])
         self.assertEqual(x86.state()["x86-munin"][0], "held")
@@ -203,21 +301,96 @@ class Admission(Pool):
         with patch.object(subprocess, "Popen", Proc):
             x86.play(["x86-munin"], folder, "d" * 64)
         extra = json.loads(captured["cmd"][-1])
-        self.assertEqual(extra, dict(x86_unit=list(x86.UNIT), x86_confinement=list(x86.CONFINEMENT)))
+        self.assertEqual(extra, dict(x86_unit=list(x86.UNIT), x86_confinement=list(x86.CONFINEMENT),
+                                     x86_launcher=x86.launcher(), x86_code=x86.code_hash()))
+
+
+class Lifetime(Pool):
+    """A lost slot unit is stopped from the controller; RuntimeMaxSec is the backstop."""
+
+    def dispatch(self, outcome):
+        calls = []
+
+        def run(rec, argv, timeout=60):
+            calls.append((argv, timeout))
+            if argv[0] == "/usr/bin/systemctl":
+                return 0, b""
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome, b""
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        with tempfile.TemporaryDirectory() as root:
+            x86.dispatch(Path(root), "m" * 64, {"tasks": []}, {}, [rec], [0], 0, run)
+        return calls
+
+    def stops(self, calls):
+        return [argv for argv, _ in calls if argv[0] == "/usr/bin/systemctl"]
+
+    def test_timeout_stops_the_unit(self):
+        calls = self.dispatch(subprocess.TimeoutExpired("ssh", x86.SLOT_TIMEOUT))
+        unit = next(a for a in calls[0][0] if a.startswith("--unit="))[len("--unit="):]
+        self.assertEqual(calls[0][1], x86.SLOT_TIMEOUT)
+        self.assertEqual(self.stops(calls), [["/usr/bin/systemctl", "--user", "stop", unit]])
+
+    def test_ssh_failure_stops_the_unit(self):
+        self.assertEqual(len(self.stops(self.dispatch(255))), 1)
+        self.assertEqual(len(self.stops(self.dispatch(OSError("link")))), 1)
+
+    def test_a_finished_slot_is_not_stopped(self):
+        self.assertEqual(self.stops(self.dispatch(0)), [])
+        self.assertEqual(self.stops(self.dispatch(70)), [])
+
+
+class SyntheticDispatch(Pool):
+    """The mixed synthetic campaign's x86 share runs every slot under the confined launcher."""
+
+    def test_every_x86_synthetic_slot_is_confined_and_landlocked(self):
+        seen = []
+
+        def remote(rec, argv, stdin=b"", timeout=60):
+            seen.append(argv)
+            return 1, b""
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        with tempfile.TemporaryDirectory() as root, patch.object(x86, "remote", remote):
+            outcome = x86_synthetic.run(Path(root), "m" * 64, {"tasks": []}, {}, [rec], [0, 8])
+        self.assertEqual(outcome["reasons"], ["x86 retries exhausted"])
+        slots = [argv for argv in seen if argv[0] != "/usr/bin/systemctl"]
+        self.assertEqual(len(slots), 6)   # Two slices, three attempts each.
+        for argv in slots:
+            unit = next(a for a in argv if a.startswith("--unit="))
+            self.assertEqual(argv, x86.slot_argv("m" * 64, int(unit.rsplit("-", 1)[1]), x86.SLICE,
+                                                 rec["slots"], unit[len("--unit="):]))
+            self.assertEqual(argv[:len(x86.UNIT)], list(x86.UNIT))
+            self.assertEqual([a[2:] for a in argv[:argv.index("--")] if a.startswith("-p")],
+                             list(x86.CONFINEMENT))
+            body = argv[argv.index("--") + 1:]
+            self.assertEqual(body[:7], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "slot",
+                                        x86.code_hash()])
 
 
 class Account(Pool):
+    def setUp(self):
+        super().setUp()
+        self.key = self.pool / "gbx86_ed25519"
+        self.key.write_text("private\n")
+
+    def test_set_refuses_a_missing_key_file(self):
+        with self.assertRaisesRegex(ValueError, "No private key"):
+            x86_hosts.update("x86-munin", user="gbx86", identity=str(self.pool / "absent"))
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        self.assertEqual((rec["user"], rec["identity"]), ("op", "/home/op/.ssh/id_ed25519"))
+
     def test_set_switches_account_and_key_and_keeps_the_pin(self):
         before = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
-        result = x86_hosts.update("x86-munin", user="gbx86", identity="/srv/keys/gbx86_ed25519")
+        result = x86_hosts.update("x86-munin", user="gbx86", identity=str(self.key))
         self.assertEqual(result["ssh"], "<pinned>")
         after = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
-        self.assertEqual((after["user"], after["identity"]), ("gbx86", "/srv/keys/gbx86_ed25519"))
+        self.assertEqual((after["user"], after["identity"]), ("gbx86", str(self.key)))
         for field in ("host", "ssh", "digest", "slots", "enabled"):
             self.assertEqual(after[field], before[field])
         hostvars = x86_hosts.inventory()["_meta"]["hostvars"]["x86-munin"]
         self.assertEqual(hostvars["ansible_user"], "gbx86")
-        self.assertEqual(hostvars["ansible_ssh_private_key_file"], "/srv/keys/gbx86_ed25519")
+        self.assertEqual(hostvars["ansible_ssh_private_key_file"], str(self.key))
         self.assertIn("gbx86@munin.internal", x86_hosts.command(after, self.pool))
 
     def test_set_refuses_a_bad_account_or_relative_key(self):
@@ -235,10 +408,10 @@ class Account(Pool):
 
     def test_cli_set_user_and_identity(self):
         with patch("builtins.print") as out:
-            x86.main(["set", "x86-munin", "--user", "gbx86", "--identity", "/srv/keys/k"])
+            x86.main(["set", "x86-munin", "--user", "gbx86", "--identity", str(self.key)])
         shown = json.loads(out.call_args[0][0])
         self.assertEqual((shown["user"], shown["identity"], shown["ssh"]),
-                         ("gbx86", "/srv/keys/k", "<pinned>"))
+                         ("gbx86", str(self.key), "<pinned>"))
 
 
 if __name__ == "__main__":

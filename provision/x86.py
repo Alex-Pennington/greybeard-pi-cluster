@@ -36,9 +36,10 @@ import pilot  # noqa: E402
 ARCH = "x86_64"
 WORKLOAD = "synthetic-BPSK-AWGN-1024-v1/x86"
 # Every file that shapes what an x86 host runs or how it is reached. `x86 activate` approves it.
-ROLE = ("x86_role.yml", "x86_worker.py", "x86_probe.py", "x86_hosts.py", "x86_inventory.py",
+ROLE = ("x86_role.yml", "x86_worker.py", "x86_probe.py", "x86_slot.py", "x86_hosts.py", "x86_inventory.py",
         "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
-# Installed on the host, hashed there by x86_probe.code() in the same order.
+# Staged on the host by the role, hashed there by x86_probe.code() and, before every slot, by
+# x86_slot.verified() against code_hash(). Same order on both sides.
 CODE = ("x86_worker.py", "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
 TEMP_LIMIT = 75000          # The Pi limit, applied only when the host exposes a sensor.
 MIN_MBPS = 100
@@ -53,19 +54,43 @@ REFRESH_SECONDS = 200       # No new probe starts after this. Each probe is capp
 REPLAYED = (0, 1, 2, 3, 1020, 1021, 1022, 1023)
 SLOT_TASKS_MAX = 32
 # Every slot, the role's smoke and the probe's check run as a transient user service under these
-# properties, in the dedicated account's user manager. Only properties a confined process can be
-# seen to obey are listed. On a host that restricts unprivileged user namespaces a user manager
-# starts the unit without PrivateNetwork, ProtectSystem or ProtectHome in force, and ignores
-# IPAddressDeny without root, so they are left out rather than claimed. The socket syscalls are removed entirely, so no address family,
-# AF_UNIX included, is reachable: the slot cannot reach the network or the user manager's bus.
+# properties, in the dedicated account's user manager, and then under x86_slot's Landlock ruleset.
+# Only properties a confined process can be seen to obey are listed; x86_slot.check() observes
+# each one. On a host that restricts unprivileged user namespaces a user manager starts the unit
+# without PrivateNetwork, ProtectSystem or ProtectHome in force and ignores IPAddressDeny without
+# root, so they are left out. What they would give is supplied instead by seccomp and Landlock:
+# @network-io is removed, so socket() fails with EPERM for every address family; io_uring, which
+# has its own socket and connect operations the filter cannot see, is denied outright; Landlock
+# denies every TCP bind and connect, every write outside the slot's fresh scratch directory, and
+# signals and abstract unix sockets outside the slot's own domain. The Landlock syscalls are
+# allowed by name because @system-service lacks them. One syscall or group per property, so the
+# probe can validate each one. RuntimeMaxSec ends a slot the controller has lost (an SSH drop
+# leaves a --wait unit running); dispatch also stops the unit when its call fails or times out.
+SLOT_RUNTIME_MAX = 240
+SLOT_TIMEOUT = 300           # The controller's SSH wait for one slot. Longer than RuntimeMaxSec.
 CONFINEMENT = (
     "PrivateUsers=yes", "NoNewPrivileges=yes", "RestrictNamespaces=yes",
     "RestrictAddressFamilies=AF_UNIX", "SystemCallArchitectures=native",
-    "SystemCallFilter=@system-service", "SystemCallFilter=~@network-io",
-    "SystemCallErrorNumber=EPERM", "MemoryDenyWriteExecute=yes", "RestrictSUIDSGID=yes",
+    "SystemCallFilter=@system-service", "SystemCallFilter=landlock_create_ruleset",
+    "SystemCallFilter=landlock_add_rule", "SystemCallFilter=landlock_restrict_self",
+    "SystemCallFilter=~@network-io", "SystemCallFilter=~@keyring",
+    "SystemCallFilter=~io_uring_setup", "SystemCallFilter=~io_uring_enter",
+    "SystemCallFilter=~io_uring_register", "SystemCallErrorNumber=EPERM",
+    "MemoryDenyWriteExecute=yes", "RestrictSUIDSGID=yes", "KeyringMode=private",
     "CPUQuota=" + SLOT_CPU_QUOTA, "MemoryMax=" + SLOT_MEMORY_MAX, "MemorySwapMax=0",
-    "TasksMax=" + str(SLOT_TASKS_MAX))
-UNIT = ("systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir")
+    "TasksMax=" + str(SLOT_TASKS_MAX), "RuntimeMaxSec=" + str(SLOT_RUNTIME_MAX),
+    "TimeoutStopSec=10")
+UNIT = ("/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir")
+# Every remote command runs under this prefix: an empty environment, a fixed PATH, and the
+# runtime directory systemctl --user and systemd-run need to find the user manager.
+CLEAN_ENV = ('exec /usr/bin/env -i PATH=/usr/bin:/bin '
+             'XDG_RUNTIME_DIR=/run/user/"$(/usr/bin/id -u)" ')
+# The home layout the probe must observe. "root": owned by root and not group or world
+# writable. "user": owned by the slot account. "absent": does not exist.
+HOME_LAYOUT = {".": "root", ".ssh": "root", ".ssh/authorized_keys": "root", ".ssh/rc": "absent",
+               ".config": "root", ".pam_environment": "root", ".local": "root",
+               ".local/share": "root", ".local/lib": "root", ".local/state": "root",
+               ".cache": "root", ".local/lib/greybeard-x86": "user", "scratch": "user"}
 
 
 def require(ok, why):
@@ -96,14 +121,22 @@ def role_fingerprint():
     for name in ROLE:
         h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
     h.update(hashlib.sha256("\n".join(CONFINEMENT).encode()).digest())
+    h.update(hashlib.sha256("\n".join(UNIT).encode()).digest())
     return h.hexdigest()
 
 
 def expected_confinement():
-    """What x86_probe.CHECK must observe inside a unit started under CONFINEMENT."""
-    return dict(network=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
+    """What x86_slot.check() must observe inside a unit started under CONFINEMENT."""
+    return dict(landlock=True, scratch_write=True, outside_write=True, signal=True, tcp=True,
+                socket=True, network=True, io_uring=True, x32=True, keyring=True,
+                namespaces=True, no_new_privs=True, seccomp=True, wx=True,
                 suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
                 memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
+
+
+def launcher():
+    """The slot launcher source, streamed into every slot unit. Never installed on a host."""
+    return (HERE / "x86_slot.py").read_text()
 
 
 def code_hash():
@@ -131,8 +164,9 @@ def remote(rec, argv, stdin=b"", timeout=60):
     """Run one argv on a host over its pinned SSH route. Output is data, never a command."""
     pins = base() / "pins"
     pins.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # One quoted string, so the remote shell passes each argument through unchanged.
-    proc = subprocess.run(x86_hosts.command(rec, pins) + [shlex.join(argv)], input=stdin,
+    # One quoted string, so the remote shell passes each argument through unchanged, behind a
+    # fixed prefix that empties the environment before any program the argv names runs.
+    proc = subprocess.run(x86_hosts.command(rec, pins) + [CLEAN_ENV + shlex.join(argv)], input=stdin,
                           capture_output=True, timeout=timeout)
     return proc.returncode, proc.stdout
 
@@ -145,7 +179,7 @@ def probe(rec, keep_evidence=False):
     """
     require(rec["enabled"], "A disabled x86 host is never probed")
     try:
-        rc, out = remote(rec, ["/usr/bin/python3", "-I", "-B", "-", *CONFINEMENT],
+        rc, out = remote(rec, ["/usr/bin/python3", "-I", "-B", "-", launcher(), *CONFINEMENT],
                          (HERE / "x86_probe.py").read_bytes(), timeout=40)
         row = json.loads(out) if rc == 0 else {}
         if not isinstance(row, dict):
@@ -201,9 +235,10 @@ def checks(rec, row, receipt, release, now):
         arch=test(lambda: row["arch"] == ARCH),
         fresh=test(lambda: -30 <= now - row["now"] < FRESH_SECONDS),
         boot=test(lambda: row["boot"] and receipt.get("boot") == row["boot"]),
-        # The receipt also records the slot cap installed on the host, so `set --slots` re-applies.
+        # The receipt also records the slot cap installed on the host and the account the role
+        # ran as, so `set --slots` or `set --user` re-applies before the host is admitted.
         role=test(lambda: receipt.get("role") == role == release.get("role")
-                  and receipt.get("slots") == rec["slots"]),
+                  and receipt.get("slots") == rec["slots"] and receipt.get("user") == rec["user"]),
         code=test(lambda: row["code"] == code_hash()),
         smoke=test(lambda: receipt["smoke"]["conditions"] == 4),
         clock=test(lambda: row["synced"] == "yes"),
@@ -217,6 +252,8 @@ def checks(rec, row, receipt, release, now):
         cgroup=test(lambda: {"cpu", "memory", "pids"} <= set(row["delegated"])),
         # Every confinement property observed in force. One missing property holds the host.
         confined=test(lambda: row["confinement"] == expected_confinement()),
+        # The slot account's home is root-owned where a write could persist or reach a login.
+        home=test(lambda: row["home"] == HOME_LAYOUT),
     )
     result.update({key: "n/a" for key in NOT_APPLICABLE})
     return result
@@ -298,7 +335,8 @@ def play(names, folder, digest):
            str(HERE / "x86_role.yml"), "--limit", "@" + str(selected),
            "--forks", str(len(names)), "-e", "evidence_dir=" + str(folder),
            "-e", "smoke_digest=" + digest,
-           "-e", json.dumps(dict(x86_unit=list(UNIT), x86_confinement=list(CONFINEMENT)))]
+           "-e", json.dumps(dict(x86_unit=list(UNIT), x86_confinement=list(CONFINEMENT),
+                                 x86_launcher=launcher(), x86_code=code_hash()))]
     with (folder / "log").open("wb") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
                                 start_new_session=True)
@@ -338,9 +376,17 @@ def check_row(row, task, mid, worker):
 
 
 def slot_argv(mid, start, count, slots, unit):
+    """One confined slot: the launcher verifies the staged runner against code_hash(), applies
+    Landlock, then runs it. The launcher travels in the argv, so the host cannot change it."""
     return [*UNIT, "--unit=" + unit, *("-p" + p for p in CONFINEMENT),
-            "--", "/usr/bin/python3", "-I", "-B", ".local/lib/greybeard-x86/x86_worker.py",
+            "--", "/usr/bin/python3", "-I", "-B", "-c", launcher(), "slot", code_hash(),
             mid, str(start), str(count), str(slots)]
+
+
+def stop(run, rec, unit):
+    """Stop a slot unit the controller lost. Best effort: RuntimeMaxSec is the backstop."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        run(rec, ["/usr/bin/systemctl", "--user", "stop", unit], timeout=30)
 
 
 def apply():
@@ -377,7 +423,7 @@ def apply():
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
                 atomic(base() / "managed" / (name + ".json"), json.dumps(dict(
-                    boot=before["boot"], role=release["role"], slots=rec["slots"],
+                    boot=before["boot"], role=release["role"], slots=rec["slots"], user=rec["user"],
                     utc=time.time(), evidence=str(folder),
                     smoke=dict(conditions=4, bits=400000, source=mid))))
                 confirmed.append(name)
@@ -402,9 +448,12 @@ def dispatch(root, mid, spec, roster, hosts, starts, attempt, run=None):
         try:
             unit = f"greybeard-x86-slot-{tag}-{attempt}-{start}"
             try:
-                rc, out = run(rec, slot_argv(mid, start, SLICE, rec["slots"], unit), timeout=300)
+                rc, out = run(rec, slot_argv(mid, start, SLICE, rec["slots"], unit), timeout=SLOT_TIMEOUT)
             except (OSError, subprocess.SubprocessError):
+                stop(run, rec, unit)  # A timeout or a dropped link can leave the unit running.
                 return start, rec["name"], False, []
+            if rc == 255:             # ssh's own failure: the unit may still be running.
+                stop(run, rec, unit)
         finally:
             tokens.put(rec)
         rows = []
@@ -508,7 +557,7 @@ def main(argv=None):
     change.add_argument("name")
     change.add_argument("--slots", type=int)
     change.add_argument("--user", help="Account the slots run under on that host")
-    change.add_argument("--identity", help="Controller private key for that account")
+    change.add_argument("--identity", help="Controller private key for that account. Must exist")
     toggle = change.add_mutually_exclusive_group()
     toggle.add_argument("--enable", dest="enable", action="store_true", default=None)
     toggle.add_argument("--disable", dest="enable", action="store_false")

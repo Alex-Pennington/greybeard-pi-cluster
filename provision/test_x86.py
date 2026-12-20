@@ -74,7 +74,8 @@ def good_row(**changes):
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
-               code=x86.code_hash(), confinement=x86.expected_confinement(), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
+               code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT),
+               power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)
     return row
 
@@ -104,7 +105,7 @@ class Pool(unittest.TestCase):
         x86.atomic(x86.base() / "snapshots" / (name + ".json"), json.dumps(row))
         x86.atomic(x86.base() / "managed" / (name + ".json"), json.dumps(dict(
             boot=row["boot"], role=x86.role_fingerprint(), slots={r["name"]: r for r in x86_hosts.records()}[name]["slots"],
-            smoke=dict(conditions=4))))
+            user={r["name"]: r for r in x86_hosts.records()}[name]["user"], smoke=dict(conditions=4))))
         return row
 
 

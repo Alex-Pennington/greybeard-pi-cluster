@@ -1,9 +1,10 @@
 """One x86 slot of the versioned 1,024-task synthetic control.
 
-The controller starts it as a transient user service of the host's dedicated slot account, under
-x86.CONFINEMENT: no sockets, no namespaces, no new privileges, a syscall filter, CPUQuota,
-MemoryMax, no swap and a task cap. It also holds one of the host's slot locks, so the host never
-runs more slots than its record allows.
+In production the slot launcher (x86_slot.py) imports this module from a verified scratch copy
+and calls run() inside a transient user unit of the host's dedicated slot account, under
+x86.CONFINEMENT and Landlock. The launcher holds the slot lock, with the same rule as claim():
+never more slots than min(installed cap, the record's cap). main() and claim() keep that rule
+for a direct run.
 """
 import fcntl
 import hashlib

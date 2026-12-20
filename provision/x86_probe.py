@@ -1,59 +1,46 @@
 """Read-only facts from one designated x86 host. Streamed over pinned SSH, never installed.
 
-It changes nothing on the host. Missing evidence is reported as empty, never as a pass.
-Given the slot confinement properties as arguments, it starts one harmless transient unit under
-them and reports what the confined process actually observed, never what was requested.
+It changes nothing on the host beyond one short-lived scratch directory, which it removes.
+Missing evidence is reported as empty, never as a pass. Given the slot launcher source and the
+slot confinement properties as arguments, it starts one transient unit under them, runs the
+launcher's check under the same Landlock ruleset a slot gets, and reports what the confined
+process observed, never what was requested.
+
+What it trusts: root-owned code and configuration only. The controller starts it as
+`/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -` from the account's /bin/sh, so
+no environment variable, user site directory or working-directory module reaches it, and every
+program it runs is named by absolute path under /usr/bin. What sshd and PAM load before that
+(~/.ssh/rc, ~/.ssh/authorized_keys, ~/.pam_environment) is root-owned, and the probe reports
+that layout (home) so admission holds a host where it has been undone. The staged runner is
+the slot account's to write, so `code` is informational: every slot re-verifies it against the
+controller's hash before it runs.
 """
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import re
 import secrets
+import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
 
-RUNNER = Path.home() / ".local/lib/greybeard-x86"
+HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+RUNNER = HOME / ".local/lib/greybeard-x86"
+CHECK_SCRATCH = HOME / "scratch/check"
 # Order matters: the controller hashes the same files in the same order.
 CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py")
+# One systemd property per argument, and one syscall or syscall group per SystemCallFilter=.
 PROPERTY = re.compile(r"[A-Z][A-Za-z]+=[~@A-Za-z0-9_%.-]+")
-# Runs inside the confined unit. Each entry is an effect observed from inside, not a setting.
-CHECK = r"""
-import json, mmap, os, socket, tempfile
-def denied(fn):
-    try:
-        fn()
-    except OSError:
-        return True
-    return False
-def sock(family, kind):
-    return lambda: socket.socket(family, kind).close()
-def suid():
-    with tempfile.NamedTemporaryFile(dir=os.environ.get("XDG_RUNTIME_DIR") or None) as f:
-        os.chmod(f.name, 0o4700)
-status = dict(line.split(":\t", 1) for line in open("/proc/self/status").read().splitlines() if ":\t" in line)
-cgroup = "/sys/fs/cgroup" + open("/proc/self/cgroup").read().strip().split(":", 2)[2]
-def limit(name):
-    try:
-        return open(cgroup + "/" + name).read().strip()
-    except OSError:
-        return ""
-uid = os.getuid()
-print(json.dumps(dict(
-    network=all(map(denied, (sock(socket.AF_INET, socket.SOCK_STREAM), sock(socket.AF_INET6, socket.SOCK_STREAM),
-                             sock(socket.AF_NETLINK, socket.SOCK_RAW), sock(socket.AF_PACKET, socket.SOCK_DGRAM),
-                             sock(socket.AF_UNIX, socket.SOCK_STREAM), socket.socketpair))),
-    namespaces=denied(lambda: os.unshare(os.CLONE_NEWUSER)) and denied(lambda: os.unshare(os.CLONE_NEWNET)),
-    no_new_privs=status.get("NoNewPrivs", "").strip() == "1",
-    seccomp=status.get("Seccomp", "").strip() == "2",
-    wx=denied(lambda: mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC).close()),
-    suid=denied(suid),
-    users=open("/proc/self/uid_map").read().split() == [str(uid), str(uid), "1"],
-    cpu=limit("cpu.max"), memory=limit("memory.max"), swap=limit("memory.swap.max"), tasks=limit("pids.max"))))
-"""
+LAYOUT = (".", ".ssh", ".ssh/authorized_keys", ".ssh/rc", ".config", ".pam_environment",
+          ".local", ".local/share", ".local/lib", ".local/state", ".cache",
+          ".local/lib/greybeard-x86", "scratch")
+ENV = dict(PATH="/usr/bin:/bin", XDG_RUNTIME_DIR="/run/user/%d" % os.getuid())
 
 
 def read(file):
@@ -65,7 +52,7 @@ def read(file):
 
 def query(*args):
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=6)
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=6, env=ENV)
         return proc.stdout.strip() if proc.returncode == 0 else ""
     except (subprocess.TimeoutExpired, OSError):
         return ""
@@ -74,8 +61,8 @@ def query(*args):
 def manager():
     """User manager state. is-system-running exits non-zero for "degraded", so keep its output."""
     try:
-        proc = subprocess.run(["systemctl", "--user", "is-system-running"],
-                              capture_output=True, text=True, timeout=6)
+        proc = subprocess.run(["/usr/bin/systemctl", "--user", "is-system-running"],
+                              capture_output=True, text=True, timeout=6, env=ENV)
     except (subprocess.TimeoutExpired, OSError):
         return "unknown"
     return proc.stdout.strip() or "unknown"
@@ -103,19 +90,43 @@ def temperature():
     return str(max(values)) if values else ""
 
 
-def confinement(properties):
+def confinement(launcher, properties):
     """What one confined transient unit observes. Empty when unasked, refused or unreadable."""
-    if not properties or not all(PROPERTY.fullmatch(p) for p in properties):
+    if not launcher or not properties or not all(PROPERTY.fullmatch(p) for p in properties):
         return {}
-    argv = ["systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect",
+    argv = ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir",
             "--unit=greybeard-x86-confcheck-" + secrets.token_hex(6),
-            *("-p" + p for p in properties), "--", "/usr/bin/python3", "-I", "-B", "-c", CHECK]
+            *("-p" + p for p in properties), "--", "/usr/bin/python3", "-I", "-B", "-c", launcher, "check"]
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                              env=ENV, cwd=HOME)
         row = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.returncode == 0 else {}
     except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
         return {}
+    finally:
+        shutil.rmtree(CHECK_SCRATCH, ignore_errors=True)
     return row if isinstance(row, dict) else {}
+
+
+def layout():
+    """Who owns each home path that sshd, PAM, the user manager or Python would read."""
+    uid, found = os.getuid(), {}
+    for name in LAYOUT:
+        try:
+            info = (HOME / name).lstat()
+        except FileNotFoundError:
+            found[name] = "absent"
+            continue
+        except OSError:
+            found[name] = ""
+            continue
+        if info.st_uid == 0 and not info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode):
+            found[name] = "root"
+        elif info.st_uid == uid and stat.S_ISDIR(info.st_mode):
+            found[name] = "user"
+        else:
+            found[name] = "other"
+    return found
 
 
 def code():
@@ -125,14 +136,14 @@ def code():
     return hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
 
 
-def probe(properties=()):
+def probe(launcher="", properties=()):
     uid = os.getuid()
     nic = default_route()
     net = Path("/sys/class/net") / nic if nic else None
     info = {line.split(":")[0]: int(line.split()[1])
             for line in read("/proc/meminfo").splitlines() if line.endswith("kB")}
     delegated = read(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers")
-    units = query("systemctl", "--user", "list-units", "--type=service,scope", "--state=running",
+    units = query("/usr/bin/systemctl", "--user", "list-units", "--type=service,scope", "--state=running",
                    "--plain", "--no-legend", "greybeard-x86-slot-*")
     return dict(
         hw_class="x86", name=socket.gethostname(), arch=platform.machine(),
@@ -141,16 +152,17 @@ def probe(properties=()):
         os=read("/etc/os-release").splitlines()[0] if read("/etc/os-release") else "",
         cpus=os.cpu_count(), kib=info.get("MemTotal", 0), available=info.get("MemAvailable", 0),
         swap=info.get("SwapTotal", 0) - info.get("SwapFree", 0),
-        synced=query("timedatectl", "show", "-p", "NTPSynchronized", "--value"),
+        synced=query("/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"),
         now=time.time(), load=read("/proc/loadavg").split()[:3],
         nic=nic, speed=read(net / "speed") if net else "", duplex=read(net / "duplex") if net else "",
         carrier=read(net / "carrier") if net else "", operstate=read(net / "operstate") if net else "",
         temp=temperature(),
         manager=manager(),
-        linger=query("loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
+        linger=query("/usr/bin/loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
         delegated=delegated.split(),
         running=len([line for line in units.splitlines() if line.strip()]),
-        confinement=confinement(properties),
+        confinement=confinement(launcher, properties),
+        home=layout(),
         code=code(),
         # Pi-only evidence. Recorded as not applicable, never as passing.
         power="n/a", gpio="n/a", led="n/a", sd_card="n/a",
@@ -158,4 +170,4 @@ def probe(properties=()):
 
 
 if __name__ == "__main__":
-    print(json.dumps(probe(tuple(sys.argv[1:]))))
+    print(json.dumps(probe(sys.argv[1] if len(sys.argv) > 1 else "", tuple(sys.argv[2:]))))

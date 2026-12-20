@@ -34,7 +34,7 @@ def good_row(**changes):
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
-               code=x86.code_hash(), confinement=x86.expected_confinement(), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
+               code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)
     return row
 
@@ -55,7 +55,7 @@ class X86Tests(unittest.TestCase):
         row = good_row(**changes)
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
         x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(
-            boot=row["boot"], role=x86.role_fingerprint(), slots=4, smoke=dict(conditions=4))))
+            boot=row["boot"], role=x86.role_fingerprint(), slots=4, user="op", smoke=dict(conditions=4))))
         return row
 
     def hosts(self, group=None):
