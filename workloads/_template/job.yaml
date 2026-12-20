@@ -11,13 +11,19 @@ source:
   working_directory: null
 bundle:
   sha256: null           # SHA-256 of the worker bundle ZIP the operator stages on the controller
+# arm64 runs on the Pi 4 boards only. x86_64 runs on the confined x86 slots only (Ubuntu 24.04,
+# Python 3.12), never on a Pi; build and target architecture must match. An x86_64 workload must
+# fit one slot: resources.peak_ram_mib <= 448 and timeout_seconds <= 200, and it may write only
+# under {attempt_dir} and {work_dir} (no /tmp, so glibc tmpfile() fails). Its pinned binaries may
+# be static or dynamically linked against /lib64/ld-linux-x86-64.so.2; see MANAGEMENT.md,
+# "General runner on x86 slots".
 build:
-  architecture: arm64
-  command: null          # how the ARM64 bundle was built from git_commit (review text)
+  architecture: arm64    # or x86_64
+  command: null          # how the bundle was built from git_commit (review text)
   binaries: {}           # relative path inside the bundle -> SHA-256, one entry per executable
 target:
-  architecture: arm64
-  os: Raspberry Pi OS Lite 64-bit Trixie
+  architecture: arm64    # the same as build.architecture
+  os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
   dependencies: []
 tasks:                   # stable IDs; a retry reuses the same ID, seed and parameters
   - id: null             # letters, digits and . _ + / -

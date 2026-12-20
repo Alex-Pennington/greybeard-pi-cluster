@@ -195,6 +195,25 @@ class PinsExcludeX86(Pool):
                 else:
                     self.assertEqual(self.pin_values[label], value)
 
+    def test_an_x86_general_request_pin_reads_exactly_the_x86_route(self):
+        """An x86_64 manifest runs on x86 slots, so its general pin reads the route, the dispatch,
+        the launcher, the gate and the slot-side task runner. An arm64 manifest's pin reads none."""
+        import x86_general
+        original, seen = Path.read_bytes, set()
+        spec = dict(bundle=dict(sha256="b" * 64), target=dict(architecture="x86_64"))
+
+        def recording(path):
+            seen.add(Path(path).resolve())
+            return original(path)
+        with patch.object(general_job, "approved", return_value=(spec, "p" * 64)), \
+                patch.object(general_job, "digest", return_value="b" * 64), \
+                patch.object(Path, "read_bytes", recording):
+            general_job.fingerprint("policy", "project/job")
+        self.assertEqual({p.name for p in seen & x86_class_files()}, set(x86_general.PIN_FILES))
+        self.assertEqual(set(x86_general.PIN_FILES), {"x86_general.py", "x86.py", "x86_hosts.py",
+                                                      "x86_slot.py", "x86_gate.py", "x86_task.py"})
+        self.assertEqual(self.reads()["general"] & x86_class_files(), set())
+
     def test_adding_x86_to_a_pin_is_caught(self):
         with patch.object(manage, "POLICY", manage.POLICY + ("x86.py",)):
             self.assertTrue(self.reads()["policy"] & x86_class_files())
