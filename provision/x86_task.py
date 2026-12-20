@@ -283,7 +283,7 @@ def execute(work, bundle, spec, info, procs):
         child(kind, target, spec["argv"], bundle, work, limits, log_fd, procs, ready)
     os.close(log_fd)
     os.close(ready)
-    status, usage, survivors = None, None, 0
+    status, usage, survivors, reaped = None, None, 0, False
     try:
         scoped = os.read(wait_r, 1) == b"1"
         os.close(wait_r)
@@ -293,6 +293,7 @@ def execute(work, bundle, spec, info, procs):
             done, status, usage = os.wait4(pid, os.WNOHANG)
             polls += 1           # Every check counts, so a task faster than the first check has one.
             if done:
+                reaped = True
                 break
             check(time.monotonic() - start < seconds, "Timeout")
             if polls % 30 == 0:
@@ -300,7 +301,7 @@ def execute(work, bundle, spec, info, procs):
                 check(used(scratch) + used(attempt) <= limits["scratch_mib"] * MIB, "Scratch")
             time.sleep(POLL)
     finally:
-        if usage is None:
+        if not reaped:           # wait4(WNOHANG) fills usage even while the leader runs.
             for kill in (os.killpg, os.kill):
                 try:
                     kill(pid, signal.SIGKILL)

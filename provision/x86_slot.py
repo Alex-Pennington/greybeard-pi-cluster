@@ -673,8 +673,10 @@ def reap_children():
 def scratch_used(work, pids):
     """Disk a bundle run holds: allocated blocks of everything beneath work, plus regular files
     the unit's processes hold open after unlinking them (seen through /proc/PID/fd, which this
-    process, outside the Landlock domain, may read). Each inode counts once. A tree with more
-    than SCRATCH_ENTRIES_MAX entries counts as unbounded."""
+    process, outside the Landlock domain, may read). Each inode counts once. Unbounded (inf):
+    more than SCRATCH_ENTRIES_MAX entries; a process whose /proc/PID/fd or maps this process may
+    not read (made non-dumpable, which hides both); a mapping of a deleted file other than memfd
+    or shared anonymous memory, whose blocks cannot be measured (map_files needs CAP_SYS_ADMIN)."""
     total, seen, entries = 0, set(), 0
     for root, dirs, files in os.walk(work):
         for name in dirs + files:
@@ -692,8 +694,14 @@ def scratch_used(work, pids):
         base = "/proc/%d/fd" % pid
         try:
             fds = os.listdir(base)
+            with open("/proc/%d/maps" % pid) as fp:
+                maps = fp.read()
+        except PermissionError:
+            return float("inf")
         except OSError:
-            continue
+            continue             # Exited since the listing.
+        if any(hidden_mapping(line) for line in maps.splitlines()):
+            return float("inf")
         for fd in fds:
             try:
                 info = os.stat(os.path.join(base, fd))
@@ -956,6 +964,14 @@ def remove_scratch(scratch):
             if not os.path.islink(path):
                 os.chmod(path, 0o700)
     shutil.rmtree(scratch, ignore_errors=True)
+
+
+def hidden_mapping(line):
+    """A /proc/PID/maps line mapping a deleted file whose blocks cannot be measured."""
+    fields = line.split(None, 5)
+    name = fields[5].strip() if len(fields) > 5 else ""
+    return (name.endswith(" (deleted)") and not name.startswith(("/memfd:", "/dev/zero", "/SYSV"))
+            and fields[4] != "0")
 
 
 def close_inherited(keep):

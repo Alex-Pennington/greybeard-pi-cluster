@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -502,6 +503,19 @@ class Launch(Home):
         self.assertEqual(events, ["watch", "kill", "remove"])
         slot.remove_scratch(str(self.scratch / "0"))
 
+    def test_an_over_limit_run_is_killed_before_the_unit_is_checked(self):
+        # Killed first, so the run's own processes are not taken for an escape (71).
+        digest = self.put(self.good())
+        events = []
+        with self.quiet(), patch.object(slot, "supervise", side_effect=slot.OverLimit()), \
+                patch.object(slot, "watch_faults", side_effect=lambda *a: events.append("watch") or []), \
+                patch.object(slot, "kill_unit", side_effect=lambda w: events.append("kill") or True), \
+                patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stop:
+            slot.bundle_slot(self.argv(digest))
+        self.assertEqual(stop.exception.code, slot.SCRATCH_EXCEEDED)
+        self.assertEqual(events, ["kill", "watch", "kill"])
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
     def test_an_assignment_without_disk_limits_refuses_before_a_slot(self):
         digest = self.put(self.good())
         for assignment in (dict(task="t"), dict(task="t", limits=dict(scratch_mib=1)),
@@ -598,6 +612,16 @@ def alive(pid):
 
 
 REAL_SCOPE = x86_task.scope_signals   # Before any test patches it.
+
+
+def user_scope():
+    """True when this account can start a transient scope (a private cgroup) here."""
+    try:
+        return subprocess.run(["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "--",
+                               "/usr/bin/true"], capture_output=True, timeout=20,
+                              stdin=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def not_a_subreaper():
@@ -743,10 +767,12 @@ class TaskRunner(unittest.TestCase):
         self.assertEqual(descendants(os.getpid()), set())   # Reaped: not even a zombie is left.
 
     def test_a_timeout_kills_the_leader_and_every_orphan(self):
+        start = time.monotonic()
         with self.assertRaises(SystemExit):
             x86_task.run(self.assignment(["/usr/bin/python3", "-I", "orphan.py", "30"], timeout_seconds=1),
                          str(self.bundle), str(self.work), 0, self.procs)
         self.assertEqual(self.receipt()[1]["reason"], "Timeout")
+        self.assertLess(time.monotonic() - start, 10)        # The leader was killed, not waited for.
         self.assertFalse(alive(self.orphan_pid()))
         self.assertEqual(descendants(os.getpid()), set())
 
@@ -827,6 +853,37 @@ class TaskRunner(unittest.TestCase):
             finally:
                 os._exit(code)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+
+    @unittest.skipUnless(user_scope(), "needs a systemd user manager for a private scope")
+    def test_a_real_cgroup_is_emptied_of_a_setsid_orphan(self):
+        # The PoC in a private cgroup: the runner reads the scope's own cgroup.procs, nothing
+        # stubbed but health, the emitter and the signal scope (Landlock ABI 6 is not on every host).
+        program = (
+            "import io, json, os, sys, zipfile\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import x86_task\n"
+            "spec = json.loads(sys.argv[4])\n"
+            "cgroup = '/sys/fs/cgroup' + open('/proc/self/cgroup').read().strip().split(':', 2)[2]\n"
+            "procs = os.open(cgroup + '/cgroup.procs', os.O_RDONLY | os.O_CLOEXEC)\n"
+            "out = []\n"
+            "x86_task.health = lambda: dict(utc=0, temp=None, available=8 << 20, load=0.0)\n"
+            "x86_task.emit = out.append\n"
+            "x86_task.scope_signals = lambda: None\n"
+            "try:\n"
+            "    x86_task.run(spec, sys.argv[2], sys.argv[3], 0, procs)\n"
+            "except SystemExit as stop:\n"
+            "    code = stop.code\n"
+            "row = json.loads(zipfile.ZipFile(io.BytesIO(out[-1])).read('metrics.json'))\n"
+            "pid = int(open(os.path.join(sys.argv[3], 'pid')).read())\n"
+            "print(json.dumps(dict(code=code, reason=row.get('reason'), orphan=os.path.exists('/proc/%d' % pid),\n"
+            "                      left=sorted(x86_task.members(procs) - {os.getpid()}))))\n")
+        spec = self.assignment(["/usr/bin/python3", "-I", "orphan.py"])
+        proc = subprocess.run(["/usr/bin/systemd-run", "--user", "--scope", "--quiet", "--collect", "--",
+                               sys.executable, "-I", "-B", "-c", program, str(HERE), str(self.bundle),
+                               str(self.work), json.dumps(spec)],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        seen = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(seen, dict(code=2, reason="Task left processes running", orphan=False, left=[]))
 
     def test_the_receipt_passes_the_controller_check(self):
         argv = ["/usr/bin/python3", "-I", "task.py", "--out", "../work/attempt/records", "0"]
@@ -1234,3 +1291,37 @@ class ScratchMeasure(unittest.TestCase):
             self.assertEqual(slot.scratch_used(str(self.work), []), float("inf"))
         with patch.object(slot, "SCRATCH_ENTRIES_MAX", 5):
             self.assertLess(slot.scratch_used(str(self.work), []), float("inf"))
+
+    def test_a_process_that_hides_its_descriptors_counts_as_unbounded(self):
+        # PR_SET_DUMPABLE 0 makes /proc/PID/fd and maps unreadable to the launcher (measured).
+        ready_r, ready_w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            x86_task.syscall(x86_task.SYS_PRCTL, x86_task.ctypes.c_int(4), x86_task.ctypes.c_ulong(0),
+                             x86_task.ctypes.c_ulong(0), x86_task.ctypes.c_ulong(0), x86_task.ctypes.c_ulong(0))
+            os.write(ready_w, b"1")
+            time.sleep(30)
+            os._exit(0)
+        self.addCleanup(lambda: (os.kill(pid, signal.SIGKILL), os.waitpid(pid, 0)))
+        os.close(ready_w)
+        os.read(ready_r, 1)
+        os.close(ready_r)
+        self.assertEqual(slot.scratch_used(str(self.work), [pid]), float("inf"))
+
+    def test_a_mapped_deleted_file_counts_as_unbounded(self):
+        import mmap
+        path = self.work / "mapped"
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        os.ftruncate(fd, 4096)
+        mapping = mmap.mmap(fd, 4096)
+        os.close(fd)
+        self.addCleanup(mapping.close)
+        self.assertLess(slot.scratch_used(str(self.work), [os.getpid()]), float("inf"))
+        path.unlink()
+        self.assertEqual(slot.scratch_used(str(self.work), [os.getpid()]), float("inf"))
+
+    def test_memory_mappings_are_not_hidden_files(self):
+        self.assertFalse(slot.hidden_mapping("7f00-7f01 rw-s 00000000 00:01 5 /memfd:libffi (deleted)"))
+        self.assertFalse(slot.hidden_mapping("7f00-7f01 rw-s 00000000 00:01 5 /dev/zero (deleted)"))
+        self.assertFalse(slot.hidden_mapping("7f00-7f01 r-xp 00000000 fc:00 9 /usr/lib/libc.so.6"))
+        self.assertTrue(slot.hidden_mapping("7f00-7f01 rw-s 00000000 fc:00 9 /home/x/scratch/0/work/f (deleted)"))
