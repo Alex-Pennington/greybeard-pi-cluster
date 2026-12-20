@@ -24,12 +24,18 @@ tasks:
   params:
     mode: datac1
     channel: awgn
-- id: qam64c2.ccir-poor.s01
+- id: datac1.ccir-flutter.s01
   group: sweep
   seed: 1
   params:
-    mode: qam64c2
-    channel: ccir-poor
+    mode: datac1
+    channel: ccir-flutter
+- id: datac17.ccir-flutter.s01
+  group: sweep
+  seed: 1
+  params:
+    mode: datac17
+    channel: ccir-flutter
 commands:
   smoke:
     argv:
@@ -74,11 +80,11 @@ verifier:
   memory_mib: 64
 resources:
   cpus: 1
-  peak_ram_mib: 640
+  peak_ram_mib: 480
   scratch_mib: 1
   timeout_seconds: 3600
   output_mib: 1
-  min_available_mib: 700
+  min_available_mib: 690
   expected_seconds: 1800
 outputs:
 - sweep.txt (Mercury stdout with seed header) or reference.txt and negative.txt (smoke)

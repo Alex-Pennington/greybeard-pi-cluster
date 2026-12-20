@@ -1,4 +1,4 @@
-"""Generate the full submission and the two-board measurement submission."""
+"""Generate the full submission and the peak measurement submission."""
 import json
 from pathlib import Path
 import sys
@@ -18,7 +18,7 @@ def spec(pins, peak=False):
 
     tasks = [dict(id=SMOKE, group="smoke", seed=1, params=dict(mode="datac1", channel="awgn"))]
     if peak:
-        tasks.append(task("qam64c2", "ccir-poor", 1))
+        tasks.extend(task(mode, "ccir-flutter", 1) for mode in ("datac1", "datac17"))
     else:
         tasks.extend(task(m, c, s) for m in MODES for c in CHANNELS for s in range(1, 11))
 
@@ -39,8 +39,8 @@ def spec(pins, peak=False):
         verifier=dict(argv=["/usr/bin/python3", "-I", "verify.py", "{attempt_dir}",
                             "{task_id}", "{seed}", "{exit}"],
                       accept_exit=[0], timeout_seconds=15, memory_mib=64),
-        resources=dict(cpus=1, peak_ram_mib=640 if peak else 128, scratch_mib=1,
-                       timeout_seconds=3600, output_mib=1, min_available_mib=700 if peak else 256,
+        resources=dict(cpus=1, peak_ram_mib=480 if peak else 128, scratch_mib=1,
+                       timeout_seconds=3600, output_mib=1, min_available_mib=690 if peak else 256,
                        expected_seconds=1800),
         outputs=["sweep.txt (Mercury stdout with seed header) or reference.txt and negative.txt (smoke)",
                  "exit (decimal status)", "runner.log (diagnostics)"],

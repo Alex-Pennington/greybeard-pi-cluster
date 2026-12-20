@@ -28,9 +28,14 @@ class Submission(unittest.TestCase):
         self.assertEqual(gen_job.render(pins, False), (HERE / "job.yaml").read_text())
         self.assertEqual(gen_job.render(pins, True), PEAK.read_text())
         peak = yaml.safe_load(PEAK.read_bytes())
-        self.assertEqual(peak["resources"]["peak_ram_mib"], 640)
+        self.assertEqual(peak["resources"]["peak_ram_mib"], 480)
+        self.assertEqual(peak["resources"]["min_available_mib"], 690)
+        self.assertEqual(peak["resources"]["timeout_seconds"], 3600)
+        self.assertEqual(peak["commands"], JOB["commands"])
         self.assertEqual([t["id"] for t in peak["tasks"]],
-                         [verify.SMOKE, "qam64c2.ccir-poor.s01"])
+                         [verify.SMOKE, "datac1.ccir-flutter.s01", "datac17.ccir-flutter.s01"])
+        for task in peak["tasks"]:
+            self.assertIn(task, JOB["tasks"])
 
     def test_matrix(self):
         self.assertEqual(JOB["smoke"], dict(task=verify.SMOKE, boards=1, expect_exit=0))

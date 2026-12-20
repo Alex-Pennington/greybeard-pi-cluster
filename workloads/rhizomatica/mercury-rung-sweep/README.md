@@ -10,6 +10,12 @@ How much does each of Mercury's OFDM data modes deliver over S/N on the standard
 - Channels: `awgn`, `ccir-good`, `ccir-moderate`, `ccir-poor`, `ccir-flutter`.
 - Exclusions: no ARQ sessions, no on-air or sound-card paths, and no candidate (`x:`) modes.
 
+**Question for the submitting project.** Should the ten seeds sample
+independent fades? On all four CCIR channels, `utils/rung_sweep.c:289`
+uses the fixed seed `1234u` for the in-burst fade and noise. The task seed
+varies the payload and the noise after each burst. The fade realisation
+stays the same across seeds.
+
 ## Submission
 
 The 250 matrix IDs use two-digit seeds `01` through `10`, for example
@@ -105,7 +111,7 @@ and all 31 rows (SHA-256
 `7bcbd9acd57d0c11b3d64374eae129e09aabf86e93fdbfea8395c20af941d343`).
 The verifier requires that exact native fixture after the seed line. Both
 negative controls delivered 0/20. QEMU and native outputs also agreed for
-all 26 points of the measured heavy task. This comparison covers seed 1 only.
+all 26 points of `qam64c2.ccir-poor.s01`. This comparison covers seed 1 only.
 
 | qam64c2.ccir-poor.s01 | Peak RSS (KiB) | Wall time (s) | stdout (bytes) | Attempt (bytes) |
 |---|---:|---:|---:|---:|
@@ -122,8 +128,9 @@ scratch files. Smoke returns 2,566 bytes. The worker also holds the ZIP
 7 MiB for both plus the 128 MiB process allowance and 1 MiB for scratch
 including outputs. Admission requires 256 MiB available.
 
-The 1,800 s expectation is provisional, about eight times the native time.
-QEMU took longer than the runner's maximum 3,600 s. Test the actual Pi 4
-through the measurement job first. Confirm timeout headroom and process-tree
-RSS including Python before requesting the matrix. This sample does not
-establish a worst case across modes or seeds.
+The sweep's `expected_seconds` remains provisional at 1,800 s. Wait for
+Pi 4 measurements of `datac1.ccir-flutter.s01` and `datac17.ccir-flutter.s01`
+before revising it or deciding whether to split the flutter cases. Splitting
+by S/N can change the output bytes because the receiver carries state between
+S/N points. Check timeout headroom and process-tree RSS including Python
+before requesting the matrix.
