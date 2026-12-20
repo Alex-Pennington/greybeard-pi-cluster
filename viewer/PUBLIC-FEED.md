@@ -46,6 +46,30 @@ The proposed publishing interval is one minute. Forward only the latest valid sn
 
 This repository change enables no transfer, timer or public listener. A production handoff requires approval of the host arrangement and page wording.
 
+## Publisher
+
+[publish_feed.py](publish_feed.py) sends the file the producer wrote to the receiving site. It uses only the standard library and does one send per run, so a timer starts it. It has no default URL. Nothing is sent unless the caller passes `--url`, and plain `http` is accepted only for loopback.
+
+```sh
+python3 -I -B viewer/publish_feed.py --url URL [--outbox FILE] [--token-file FILE] [--state FILE]
+```
+
+- It validates the file with the producer's own validator and refuses to send an invalid one.
+- It reads the Bearer token from `~/.config/marscom-cluster/token`. The directory must be mode 0700 and the file mode 0600, both owned by the running user. The token is never printed or logged.
+- It sends the file's exact bytes with a 10 second timeout. After no answer, a timeout, a 5xx or a 429 it resends after 15, 30 and 60 seconds, switching to a newer valid snapshot if one has appeared, then stops for that run.
+- `publish-state.json` beside the snapshot file holds the last sequence the site accepted and the sequences it rejected. A snapshot that is not newer is not sent.
+- A 400, 413 or 409 answer is logged with the site's reason, truncated, and that sequence is never resent. A 401 or 403 writes `publish-state.json.stop`. While that file exists every run refuses to send. Fix the token, then remove the file.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Sent, or nothing new to send |
+| 1 | Not delivered after the retries. The next run continues |
+| 2 | Refused before sending: token files, invalid or missing snapshot, bad URL or stop marker |
+| 3 | The site rejected the snapshot or the request |
+| 4 | Token fault. The stop marker is written |
+
+[The unit templates](systemd/) run the producer and then the publisher once a minute. They are templates. No unit is installed or enabled by this repository, and the site address is left for the owner to supply. The tests use a stub on loopback and compare the output with the site's validator when that repository is available locally.
+
 ## Verification
 
 ```sh
