@@ -247,7 +247,10 @@ def move(name, address):
 
 
 def healthy(facts):
-    """The checked-in hold tests of manage.py:91-94."""
+    """The checked-in hold tests of manage.state(), without operator power tolerance.
+
+    A marked board admitted only by tolerance is "held" here, never a clean "target".
+    """
     return (manage.power_ok(facts) and facts.get("temp", "").isdigit()
             and 0 < int(facts["temp"]) < 75000 and facts.get("swap") == 0
             and facts.get("available", 0) > 131072)

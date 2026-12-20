@@ -109,6 +109,70 @@ class Projection(unittest.TestCase):
         data["recent"][0].update(status="failed")
         self.assertEqual(feed.project_v2(data, NOW, refuse)["dispatch"], "idle")
 
+    def general_running(self, soak=True):
+        """A soak (or general primary) is current; the last finished request is a replay."""
+        data = viewer()
+        soak_row = dict(issue=None, title="mars-suite/modem-110-short", status="running", started=START,
+                        finished=None, completed=3, total=274, unit="units", soak=soak)
+        data["job"] = dict(soak_row, wave=None, assigned=0, received=0, rejected=0, outcome=None,
+                           waveforms=None, records=None)
+        data["waves"] = []
+        data["recent"] = [soak_row,
+                          dict(issue=5, title=TITLE5, status="completed", started=OLD, finished=OLD + 190,
+                               completed=8, total=8, unit="cases", soak=False),
+                          dict(soak_row, status="completed", completed=274, finished=OLD + 300)]
+        data["queue"] = dict(queued=0, running=1, completed=6, failed=0)
+        data["general"] = dict(queued=0, running=1, completed=1, failed=0)
+        return data
+
+    def test_general_job_never_stops_the_feed(self):
+        for soak in (True, False):
+            with self.subTest(soak=soak):
+                doc = feed.project_v2(self.general_running(soak), NOW, lambda: self.fail("asked"))
+                # The most recent supported request, as the viewer listed it.
+                self.assertEqual((doc["job"]["kind"], doc["job"]["status"], doc["job"]["verified"],
+                                  doc["job"]["waveforms"], doc["job"]["records"]),
+                                 ("replay", "completed", 8, 8, 16))
+                self.assertEqual([r["kind"] for r in doc["recent"]], ["replay"])
+                self.assertEqual(doc["queue"], dict(queued=0, running=1, completed=6, failed=0))  # counts all
+                self.assertEqual(doc["dispatch"], "idle")
+                self.assertNotIn("mars-suite", json.dumps(doc))
+                feed.decode_v2(body_of(doc), NOW)
+                doc1 = feed.project(self.general_running(soak), NOW)
+                self.assertEqual(doc1["job"]["kind"], "replay")
+                feed.decode(json.dumps(doc1).encode(), NOW)
+
+    def test_general_job_with_no_supported_history_exports_null(self):
+        data = self.general_running()
+        data["recent"] = [data["recent"][0]]
+        data["queue"] = dict(queued=0, running=1, completed=0, failed=0)
+        data["general"] = dict(data["queue"])
+        doc = feed.project_v2(data, NOW, lambda: self.fail("asked"))
+        self.assertEqual((doc["job"], doc["recent"], doc["waves"], doc["dispatch"]), (None, [], [], "idle"))
+        self.assertEqual(doc["queue"]["running"], 1)
+        feed.decode_v2(body_of(doc), NOW)
+        self.assertIsNone(feed.project(data, NOW)["job"])
+
+    def test_primary_preempting_a_soak_is_shown(self):
+        data = viewer()   # a running matrix primary
+        data["recent"].insert(1, dict(issue=None, title="mars-suite/modem-110-short", status="running",
+                                      started=OLD, finished=None, completed=3, total=274, unit="units",
+                                      soak=True))
+        data["queue"].update(running=2)   # the paused soak is still "running"
+        data["general"] = dict(queued=0, running=1, completed=0, failed=0)
+        doc = make(data)
+        self.assertEqual((doc["job"]["kind"], [r["kind"] for r in doc["recent"]]), ("matrix", ["matrix", "replay"]))
+        feed.decode_v2(body_of(doc), NOW)
+
+    def test_hidden_counts_must_fit_the_queue(self):
+        data = self.general_running()
+        data["general"]["running"] = 2
+        self.assertRaises(ValueError, make, data)
+
+    def test_public_kind_is_the_one_mapping(self):
+        self.assertEqual(feed.public_kind(dict(issue=6, unit="bases")), "matrix")
+        self.assertIsNone(feed.public_kind(dict(issue=None, unit="units", soak=True)))
+
     def test_empty_ledger(self):
         data = viewer()
         data.update(job=None, waves=[], recent=[], queue=dict(queued=0, running=0, completed=0, failed=0))
@@ -199,7 +263,7 @@ class Projection(unittest.TestCase):
         data["job"].update(wave=48, rejected=100000)
         data["waves"] = [dict(wave=n, assigned=80, accepted=79, failed=1, seconds=123456.78,
                               peak_c=119.99) for n in range(31, 49)]
-        data["queue"].update(completed=99990)
+        data["queue"].update(completed=99990, failed=3)  # recent rows are real requests
         data["recent"][0].update(title=TITLE6)
         data["recent"] += [dict(issue=5, title=TITLE5, status="failed", started=OLD, finished=OLD + 190,
                                 completed=8, total=8, unit="cases") for _ in range(3)]

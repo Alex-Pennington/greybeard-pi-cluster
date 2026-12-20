@@ -17,6 +17,7 @@ import time
 
 import spool
 import indicators
+import tolerance
 from power_window import GOOD_SECONDS, power_ok
 
 from inventory import POOL, ROOT, atomic, records
@@ -55,7 +56,7 @@ def valid(rec, row, now):
             row["name"] == rec["name"] and row["mac"] == rec["mac"] and row["boot"]
             and row["model"].startswith("Raspberry Pi 4 Model B") and row["arch"] == "aarch64"
             and row["cpus"] == 4 and row["kib"] >= 800000 and row["available"] > 131072
-            and row["swap"] == 0 and power_ok(row)
+            and row["swap"] == 0 and tolerance.admit(rec["name"], row)
             and 0 < int(row["temp"]) < 75000 and row["synced"] == "yes"
             and row["speed"] == "100" and row["duplex"] == "full" and row["carrier"] == "1"
             and row["worker"] == "inactive" and row["checkin"] == "active"
@@ -84,16 +85,17 @@ def state():
         applied = read(POOL / "managed" / file)
         if not seen or now - seen["checked_in"] > 450 or seen["boot"] != facts.get("boot"):
             status = "offline"
-        elif (POOL / "power-hold" / name).exists():
+        elif (POOL / "power-hold" / name).exists() and not tolerance.tolerated(name):
             status = "held"
         elif (POOL / "drain" / name).exists():
             status = "drained"
-        elif (not power_ok(facts) or not facts.get("temp", "").isdigit()
+        elif (not tolerance.admit(name, facts) or not facts.get("temp", "").isdigit()
               or not 0 < int(facts["temp"]) < 75000 or facts.get("swap") != 0
               or facts.get("available", 0) <= 131072):
             status = "held"
         elif ((POOL / "admin.json").exists() and
-              indicators.confirmed(rec, facts).get("mode") != "off"):
+              indicators.confirmed(rec, facts).get("mode") not in
+              (("off", "flash") if tolerance.tolerated(name) else ("off",))):
             status = "awaiting_admin"
         elif applied.get("boot") != facts["boot"] or applied.get("policy") != desired:
             status = "pending"
@@ -186,13 +188,13 @@ def play(what, names, folder, extra=()):
                ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")
     env["PATH"] = str(POOL / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(POOL / "venv/bin/ansible-playbook"), str(HERE / (what + ".yml")),
-           "--limit", "@" + str(selected), "--forks", str(min(80 if what == "matrix" else 16, len(names))),
+           "--limit", "@" + str(selected), "--forks", str(min(80 if what in ("matrix", "general") else 16, len(names))),
            "-e", "evidence_dir=" + str(folder), *extra]
     start = time.time()
     (folder / "start").write_text(str(start))
     with (folder / "log").open("wb") as log:
         child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
-                               timeout=(1500 if what == "matrix" else 360 + 20 * len(names) +
+                               timeout=(1500 if what == "matrix" else 4500 if what == "general" else 360 + 20 * len(names) +
                                         (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0)))
     (folder / "finish").write_text(str(time.time()))
     result = {}
@@ -217,13 +219,13 @@ def smoke_manifest():
                 errors=[pilot.simulate(task) for task in tasks])
 
 
-def smoke_receipt(file, name, boot, spec):
+def smoke_receipt(file, name, boot, spec, tolerate=False):
     from campaign import check_row
     rows = [json.loads(line) for line in file.read_bytes().splitlines()]
     if len(rows) != 4:
         raise ValueError("Incomplete synthetic admission test")
     for row, task, errors in zip(rows, spec["tasks"], spec["errors"]):
-        check_row(row, task, spec["digest"], name, dict(boot=boot))
+        check_row(row, task, spec["digest"], name, dict(boot=boot), tolerate)
         if row["errors"] != errors:
             raise ValueError("Synthetic admission result differs from controller replay")
     return dict(conditions=4, bits=400000, source=spec["digest"],
@@ -275,7 +277,9 @@ def apply(names, *, recovering=False):
         before = {n: read(POOL / "seen" / (n + ".json")).get("boot") for n in names}
         version = policy()
         smoke = smoke_manifest()
-        ok = play("apply", names, folder, ("-e", "smoke_digest=" + smoke["digest"]))
+        marked = sorted(tolerance.marked() & set(names))
+        ok = play("apply", names, folder, ("-e", "smoke_digest=" + smoke["digest"],
+                                           "-e", json.dumps(dict(tolerate_power=marked))))
         if version != policy():
             raise ValueError("Policy changed during deployment")
         managed = POOL / "managed"
@@ -285,13 +289,16 @@ def apply(names, *, recovering=False):
             seen = read(POOL / "seen" / (name + ".json"))
             if seen and (not before[name] or seen["boot"] == before[name]):
                 try:
-                    result = smoke_receipt(folder / (name + ".smoke"), name, seen["boot"], smoke)
+                    result = smoke_receipt(folder / (name + ".smoke"), name, seen["boot"], smoke,
+                                           tolerance.tolerated(name))
                 except (ValueError, TypeError, KeyError, OSError):
                     continue
                 atomic(managed / (name + ".json"), json.dumps(
                     dict(boot=seen["boot"], policy=version, utc=time.time(), changed=changes,
                          smoke=result, evidence=str(folder))))
                 confirmed[name] = changes
+        # Admission is a write path: log the boards it admitted only by operator tolerance.
+        tolerance.note({n: ("ready", read(POOL / "snapshots" / (n + ".json"))) for n in confirmed}, "admission")
         result = dict(configured=len(confirmed), changed=sum(confirmed.values()),
                       failed=len(names) - len(confirmed))
         if recovering and confirmed:
@@ -353,7 +360,8 @@ def audit(names):
 
 
 def distributed_pilot(count):
-    names = sorted(k for k, (s, row) in state().items() if s == "ready"
+    # The pilot never carries power tolerance: a marked board joins only on its own evidence.
+    names = sorted(k for k, (s, row) in state().items() if s == "ready" and power_ok(row)
                    and (count != 4 or row["flags"] == "throttled=0x0"))[:count]
     if len(names) != count or not 1 <= count <= 64:
         raise ValueError("Insufficient healthy workers or more than 64 workers requested")
@@ -404,16 +412,17 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--job", help="Queued campaign ID")
     parser.add_argument("--issue", type=int, choices=(5, 6), help="Reviewed workload for enqueue")
+    parser.add_argument("--workload", help="Registered general-runner workload (project/job-name) for enqueue")
     args = parser.parse_args()
-    if args.issue is not None and args.action != "enqueue":
-        parser.error("--issue applies to enqueue only")
+    if (args.issue is not None or args.workload is not None) and args.action != "enqueue":
+        parser.error("--issue and --workload apply to enqueue only")
     if args.action == "watch":
         while True:
             try:
                 result = reconcile()
                 if result.get("configured") or result.get("failed"):
                     print(json.dumps(result), flush=True)
-                if not result.get("policy_update_required") and spool.next_job():
+                if not result.get("policy_update_required") and (spool.next_job() or spool.soak_due(policy())):
                     from campaign import submit
                     with exclusive("workload"):
                         spool.consume(policy(), state(), audit, submit)
@@ -424,7 +433,7 @@ def main():
     if args.action == "status":
         result = status()
     elif args.action == "enqueue":
-        result = spool.enqueue(policy(), args.issue)
+        result = spool.enqueue(policy(), args.issue, args.workload)
     elif args.action == "jobs":
         result = {"jobs": [spool.report(key) for key in spool.ids()[-10:]]}
     elif args.action == "result":

@@ -55,7 +55,7 @@ function renderWork(job) {
   byId("job-state").hidden = byId("progress-info").hidden = !job;
   byId("work-empty").hidden = Boolean(job);
   show("issue", Number.isInteger(job?.issue) ? "Issue #" + job.issue : "");
-  show("title", job ? job.title : "No active job");
+  show("title", job ? (job.soak === true ? job.title + " (soak)" : job.title) : "No active job");
   if (!job) {
     show("elapsed", "—");
     show("work-empty", "The controller has no work to display.");
@@ -157,7 +157,7 @@ function renderJobs() {
     const row = element("tr");
     const title = element("td");
     if (Number.isInteger(job.issue)) title.append(element("span", "#" + job.issue, "mono"));
-    title.append(job.title);
+    title.append(job.soak === true ? job.title + " (soak)" : job.title);
     const badge = element("td");
     badge.append(element("span", label(state(job)), "badge " + state(job)));
     const progress = number(job.completed) + " / " + number(job.total) + " " + units(job);

@@ -29,7 +29,7 @@ The producer validates the whole snapshot before publishing a file, serializes c
 | `fleet.holds` | One reason per held board. Power, temperature, swap, memory and other must sum to held. |
 | `fleet.peak_c`, `fleet.oldest_sample_s` | Peak temperature and oldest available online health sample age at collection. Missing readings are null. |
 | `queue` | Counts of running, queued, completed and failed requests. |
-| `job` | The running request, first waiting request or most recent finished request. Null for an empty ledger. |
+| `job` | The running request, first waiting request or most recent finished request. Null for an empty ledger. General-runner and soak requests have no kind in either version: the producer shows the most recent request of a supported kind instead, or null, and leaves them out of `recent`. `queue` still counts every request. |
 | `job.kind`, `job.status` | Fixed workload family and request state. The page supplies its own labels. |
 | `job.verified`, `job.total` | Units the controller has accepted and units planned. |
 | `job.assigned`, `job.received` | Current assignments and provisional returns. Never add returns to the verified total. |

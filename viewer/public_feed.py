@@ -297,9 +297,70 @@ def select(row, keys):
     return {key: row[key] for key in keys}
 
 
-def coherent(doc):
-    """The local controller has one FIFO. Refuse mixed snapshots during a transition."""
-    q, j = doc["queue"], doc["job"]
+def public_kind(row):
+    """The one mapping from a viewer request row to its public kind, or None.
+
+    Version 2 has kinds matrix, replay and synthetic. General-runner requests (primary
+    or soak, unit "units") have none yet: a later contract version adds their kind here,
+    and reads the soak fields (soak, soak_pass, stop, primary, paused) the ledger records.
+    """
+    require(type(row) is dict)
+    return KINDS.get((row.get("issue"), row.get("unit")))
+
+
+def supported(row):
+    return public_kind(row) is not None
+
+
+def shown_counts(data):
+    """Queue counts less the general-runner requests the contract cannot show.
+
+    The public queue still counts every request. This is the part the job and recent
+    rows can account for, and the coherence and recent-row checks use it.
+    """
+    q = select(data["queue"], QUEUE)
+    check_queue(q)
+    hidden = data.get("general")
+    hidden = dict.fromkeys(QUEUE, 0) if hidden is None else select(hidden, QUEUE)
+    for state in QUEUE:
+        integer(hidden[state], q[state])
+    return {state: q[state] - hidden[state] for state in QUEUE}
+
+
+def visible(data, rows=True):
+    """The job, waves and recent rows the contract can carry. Never fails on a general job.
+
+    When the current request is a general-runner job (a soak, or a primary run through the
+    general runner), the job shown is the most recent request of a supported kind, as the
+    viewer listed it, or null if there is none. General rows are left out of recent[].
+    """
+    job, waves = data["job"], data["waves"]
+    general = job is not None and not supported(job)
+    # Version 1 never reads recent[] unless it needs the fallback job.
+    recent = [row for row in data["recent"] if supported(row)] if rows or general else []
+    if general:
+        job, waves = None, []
+        if recent:
+            row = recent[0]
+            multiplier = WAVS[public_kind(row)]
+            wavs = None if multiplier is None else row["completed"] * multiplier
+            job = dict(row, assigned=0, received=0, rejected=0, wave=None, outcome=None,
+                       waveforms=wavs, records=None if wavs is None else wavs * 2)
+    return job, waves, recent
+
+
+def recent_within_counts(doc, counts):
+    """No status appears in recent[] more often than the queue counts it."""
+    for state in QUEUE:
+        require(sum(row["status"] == state for row in doc.get("recent", ())) <= counts[state])
+
+
+def coherent(doc, counts=None):
+    """The local controller has one FIFO. Refuse mixed snapshots during a transition.
+
+    counts: the queue counts the job can account for (shown_counts), default the queue.
+    """
+    q, j = (doc["queue"] if counts is None else counts), doc["job"]
     require(q["running"] <= 1)
     if j is None:
         require(not any(q.values()))
@@ -324,17 +385,18 @@ def project(data, now):
     public["peak_c"] = fleet["peak_c"]
     doc = dict(version=1, seq=epoch, utc=time.strftime(STAMP, time.gmtime(epoch)),
                fleet=public, queue=select(data["queue"], QUEUE), job=None)
-    job = data["job"]
+    counts = shown_counts(data)
+    job, waves, _ = visible(data, rows=False)
     if job is not None:
         require(job["issue"] is None or type(job["issue"]) is int)
-        kind = KINDS[(job["issue"], job["unit"])]
+        kind = public_kind(job)
         out = select(job, ("status", "total", "assigned", "received", "waveforms", "records"))
         out.update(kind=kind, verified=job["completed"], last_wave=None)
-        if kind == "matrix" and data["waves"]:
-            out["last_wave"] = select(data["waves"][-1], ("accepted", "seconds", "peak_c"))
+        if kind == "matrix" and waves:
+            out["last_wave"] = select(waves[-1], ("accepted", "seconds", "peak_c"))
         doc["job"] = out
     validate(doc, now)
-    coherent(doc)
+    coherent(doc, counts)
     return doc
 
 
@@ -385,10 +447,11 @@ def project_v2(data, now, running=manager_running):
     public["swap_mib"] = places2(fleet["swap_mib"])
     doc = dict(version=2, seq=epoch, utc=stamp_of(epoch), dispatch="idle", fleet=public,
                queue=select(data["queue"], QUEUE), job=None, waves=[], recent=[])
-    job = data["job"]
+    counts = shown_counts(data)
+    job, waves, recent = visible(data)
     if job is not None:
         require(job["issue"] is None or type(job["issue"]) is int)
-        kind = KINDS[(job["issue"], job["unit"])]
+        kind = public_kind(job)
         out = select(job, ("status", "total", "assigned", "received", "waveforms", "records",
                            "issue", "title", "rejected"))
         out.update(kind=kind, verified=job["completed"], last_wave=None,
@@ -400,7 +463,7 @@ def project_v2(data, now, running=manager_running):
         out["wave"] = wave if type(wave) is int else None
         if kind == "matrix":
             rows = []
-            for row in data["waves"][-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
+            for row in waves[-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
                 seconds = places2(row["seconds"])
                 rows.append(dict(select(row, ("wave", "assigned", "accepted", "failed")),
                                  seconds=seconds if seconds is not None and seconds > 0 else None,
@@ -417,15 +480,16 @@ def project_v2(data, now, running=manager_running):
                     shown["peak_mib"] = None  # rounds to nothing; the contract wants above 0
                 out["outcome"] = shown
         doc["job"] = out
-        doc["recent"] = [select(dict(item, kind=KINDS[(item["issue"], item["unit"])],
+        doc["recent"] = [select(dict(item, kind=public_kind(item),
                                      verified=item["completed"],
                                      started=stamp_of(item["started"]),
                                      finished=stamp_of(item["finished"])), V2_ROW)
-                         for item in data["recent"]]
+                         for item in recent]
         if out["status"] in ("running", "queued"):
             doc["dispatch"] = "active" if running() else "paused"
     validate_v2(doc, now)
-    coherent(doc)
+    coherent(doc, counts)
+    recent_within_counts(doc, counts)
     return doc
 
 

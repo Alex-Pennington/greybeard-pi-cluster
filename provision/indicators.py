@@ -68,7 +68,10 @@ def send():
                 proof.get("mode") == "flash" and not power_ok(proof)
                 and proof.get("utc", float("inf")) >= row.get("now", 0)):
             hold = POOL / "power-hold" / name
-            if not hold.exists():
+            from tolerance import record, tolerated
+            if tolerated(name):
+                record(name, row, "indicator")  # Logged; a marked board is not held for power.
+            elif not hold.exists():
                 hold.parent.mkdir(exist_ok=True, mode=0o700)
                 atomic(hold, "Power warning requiring inspection\n")
         req = requested(rec, row)

@@ -129,7 +129,7 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(data["job"], dict(issue=6, title="KG7HF 110A full matrix", status="running",
                                          started=123, finished=None, wave=1, assigned=2, received=1,
                                          completed=0, total=792, unit="bases", waveforms=0,
-                                         records=0, rejected=0, outcome=None))
+                                         records=0, rejected=0, outcome=None, soak=False))
         put(folder / "start", 100)
         put(folder / "finish", 110.25)
         put(folder / "checked", dict(accepted=["a"], failed={"b": ["PRIVATE"]},
@@ -148,6 +148,32 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(data["job"]["records"], 24)
         self.assertEqual(data["job"]["rejected"], 1)
         self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_general_and_soak_jobs_are_marked(self):
+        self.request_job(server.spool.SYNTHETIC, "completed")
+        key = f"{2:019d}-000000000000"
+        put(self.pool / "requests" / key / "job", dict(
+            id=key, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=123, issue=1, primary="PRIVATE"))
+        put(self.pool / "jobs" / (key + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        put(self.pool / "jobs" / (key + "-1") / "accepted" / "x.zip", "")
+        data = server.snapshot()
+        self.assertTrue(data["job"]["soak"])
+        self.assertEqual((data["job"]["completed"], data["job"]["total"], data["job"]["unit"]), (1, 274, "units"))
+        self.assertEqual([j["soak"] for j in data["recent"]], [True, False])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_primary_preempting_a_soak_is_the_current_job(self):
+        soak = f"{1:019d}-000000000000"
+        put(self.pool / "requests" / soak / "job", dict(
+            id=soak, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=100, paused=True))
+        put(self.pool / "jobs" / (soak + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        self.request_job(server.spool.SYNTHETIC, "running", 2)
+        data = server.snapshot()
+        self.assertEqual((data["job"]["title"], data["job"]["soak"]), ("Synthetic BPSK control", False))
+        self.assertEqual(data["queue"]["running"], 2)
+        self.assertEqual(data["general"], dict(queued=0, running=1, completed=0, failed=0))
 
     def test_queue_and_fixed_titles(self):
         self.request_job(server.spool.SYNTHETIC, "completed")

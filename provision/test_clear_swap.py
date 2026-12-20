@@ -141,12 +141,33 @@ class ClearSwap(unittest.TestCase):
             self.assertEqual(self.power.read_bytes(), content)
             self.assertFalse(self.drain.exists())
 
-    def test_power_hold_after_clear_blocks_release(self):
+    def test_power_hold_after_clear_hands_drain_to_power_recovery(self):
+        # The live deadlock: clear-swap's reboot, then a boot-time under-voltage writes a power
+        # hold. Release refuses a power-held board and recovery skips a drained one.
         self.invoke()
+        warning = b"Power warning requiring inspection\n"
+        self.power.write_bytes(warning)
+        self.set_boot(dict(self.row, boot="second", swap=0, flags="throttled=0x50000"))
+        self.assertEqual(indicators.release_markers("board", dict(self.row, boot="second")), [])
+        self.assertIn("power hold stays", self.invoke("release"))
+        self.assertFalse(self.drain.exists())
+        self.assertEqual(self.power.read_bytes(), warning)          # never touched
+        record, = self.root.glob("maintenance-*/swap-drain-handover")
+        self.assertEqual(json.loads(record.read_text())["drain"], cli.SWAP)
+        self.assertEqual((record.parent/"drain").read_text(), cli.SWAP)  # archived, not deleted
+        self.play.assert_not_called()                                # no role run, no admission
+        self.assertEqual(manage.state()["board"][0], "held")
+        # Automatic power recovery can now archive the power hold on its own schedule.
+        self.assertEqual(indicators.release_markers("board", dict(self.row, boot="second")), [self.power])
+
+    def test_handover_only_for_clear_swaps_own_drain(self):
         self.power.write_bytes(b"Power warning requiring inspection\n")
-        self.assertRaises(SystemExit, self.invoke, "release")
-        self.assertEqual(self.power.read_bytes(), b"Power warning requiring inspection\n")
-        self.assertEqual(self.drain.read_text(), cli.SWAP)
+        for content in (cli.OWN, "Operator hold\n", "Previous power or maintenance hold. Retest after inspection.\n"):
+            with self.subTest(content=content):
+                self.drain.write_text(content)
+                self.assertRaises(SystemExit, self.invoke, "release")
+                self.assertEqual(self.drain.read_text(), content)
+        self.assertEqual(list(self.root.glob("maintenance-*/swap-drain-handover")), [])
 
     def test_refuse_health_held_for_other_reasons(self):
         cases = (
@@ -222,6 +243,52 @@ class ClearSwap(unittest.TestCase):
             id=REQUEST, status="completed", attempts=1, workload=matrix_job.WORKLOAD)))
         self.invoke()
         self.assertTrue(self.drain.exists())
+
+    def general(self, soak=True):
+        job = self.request(workload="mars-suite/modem-110-short")
+        (self.root/"requests"/REQUEST/"job").write_text(json.dumps(dict(
+            id=REQUEST, status="running", attempts=1, workload="mars-suite/modem-110-short",
+            runner="general", soak=soak, created=0, build="pin")))
+        return job
+
+    def test_running_soak_blocks_only_boards_in_its_waves(self):
+        job = self.general()
+        self.wave(job, 0, ["board"])
+        self.wave(job, 1, ["peer"], checked=False)
+        (job/"progress").write_text(json.dumps(dict(completed=1, wave=2, assigned=0, total=274)))
+        # The general runner's cleanup plans are not waves and never block.
+        (job/"cleanup-x1").mkdir()
+        (job/"cleanup-x1"/"plan").write_text(json.dumps(dict(assignments={"board": dict(boot="-")})))
+        self.invoke()
+        self.assertEqual(self.drain.read_text(), cli.SWAP)
+
+    def test_running_general_request_blocks_a_board_in_its_unchecked_or_current_wave(self):
+        for soak in (True, False):
+            with self.subTest(soak=soak):
+                job = self.general(soak)
+                self.wave(job, 0, ["board"], checked=False)
+                self.refused("Running request " + REQUEST)
+                (job/"wave-0000"/"checked").write_text("{}")
+                (job/"progress").write_text(json.dumps(dict(completed=0, wave=1, assigned=1, total=274)))
+                self.refused("Running request " + REQUEST)
+                import shutil
+                shutil.rmtree(self.root/"requests"/REQUEST)
+                shutil.rmtree(job)
+
+    def test_paused_soak_does_not_block(self):
+        job = self.general()
+        self.wave(job, 0, ["board"])
+        # Stale progress from the wave in flight when the primary preempted it.
+        (job/"progress").write_text(json.dumps(dict(completed=0, wave=1, assigned=1, total=274)))
+        (job/"paused").write_text("{}")
+        self.invoke()
+        self.assertEqual(self.drain.read_text(), cli.SWAP)
+
+    def test_paused_soak_with_wave_left_by_a_restart_still_blocks(self):
+        job = self.general()
+        self.wave(job, 0, ["board"], checked=False)
+        (job/"paused").write_text("{}")
+        self.refused("Running request " + REQUEST)
 
     def test_busy_controller_is_a_clear_refusal(self):
         with (self.root/"workload.lock").open("a") as lock:

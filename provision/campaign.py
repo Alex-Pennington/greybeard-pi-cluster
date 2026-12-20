@@ -4,7 +4,7 @@ import csv
 import json
 import math
 
-from power_window import power_ok
+from power_window import power_ok, power_tolerable
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,7 +19,7 @@ def require(ok, why):
         raise ValueError(why)
 
 
-def check_row(row, task, digest, name, worker):
+def check_row(row, task, digest, name, worker, tolerate=False):
     require(row["manifest"] == digest and pilot.canonical(row["task"]) == pilot.canonical(task),
             "Result input differs from the approved manifest")
     require(row["host"] == name and row["boot"] == worker["boot"], "Result host or boot mismatch")
@@ -29,7 +29,7 @@ def check_row(row, task, digest, name, worker):
             and type(row["cpu"]) is int and 0 <= row["cpu"] < 4, "Invalid task measurements")
     for point in ("before", "after"):
         sample = row[point]
-        require(power_ok(sample) and 0 < sample["temp"] < 75000
+        require((power_ok(sample) or (tolerate and power_tolerable(sample))) and 0 < sample["temp"] < 75000
                 and sample["available"] > 131072 and math.isfinite(sample["utc"]),
                 "Worker guard failed")
 
