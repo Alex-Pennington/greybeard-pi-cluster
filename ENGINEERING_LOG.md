@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-20 · x86 slot account setup script
+
+- Ruling: Alex ruled Saga ready for cluster work. Saga's record (`x86-saga`, designated, disabled, 2 slots) leaves `disabled` through the new host setup sequence in [MANAGEMENT.md](MANAGEMENT.md#x86-host-setup).
+- Script: [`provision/setup-x86-account`](provision/setup-x86-account) replaces the hand setup that gave Munin its `gbx86`. It is root-run and idempotent, and plans everything first. It refuses an existing account or home it would have to destroy to fix, refuses while `/etc/cron.allow` exists, and makes every change through no-follow directory descriptors. The user-unit masks are worked out on each host from its enablement links, and linger is enabled last. `--dry-run` runs without root.
+- Saga dry run, unprivileged, against its real state: 15 masks (dirmngr, the five gpg-agent sockets and `gpg-agent.service`, keyboxd, `pk-debconf-helper`, `launchpadlib-cache-clean`, snapd's session agent; socket, timer and the service each activates), against Munin's 27 desktop units. No `gbx86` user or group, no `/etc/cron.allow` or `/etc/cron.deny`, `at` not installed. Sudoers files are unread without root. systemd 255 `user@.service` delegates `pids memory cpu`, so no drop-in is needed.
+- Open: Saga's environment generators give a fresh user manager `QTWEBENGINE_DICTIONARIES_PATH` (from `libqt6webengine6-data`'s `/etc/environment.d` file) and no `GTK_MODULES`, `GSM_SKIP_SSH_AGENT_WORKAROUND` or `SSH_AUTH_SOCK`, read from `30-systemd-environment-d-generator` with an empty home. `x86.MANAGER_ENV` is Munin's environment, so Saga's probe is expected to hold the host on `hooks.environment` until that difference is settled. The script does not change the system environment.
+- Offline tests only (`provision/test_setup_x86_account.py`). Nothing was run as root; no account, host or service state changed.
+
 ## 2026-12-20 · General runner: reserve no longer charges a request its own RAM cache
 
 - Defect: in `modem-110-peak` (floor 690 MiB, peak 480 MiB), three retries of the fifth task each landed on a board that had already run a task of the same request. Each failed at the first step, `general_worker.py reserve`, on `available >= min_available_mib`. The request's `gb-general-<token>` RAM cache persists on a board between its tasks and is charged against MemAvailable, so a board idling near 714 MiB read about 660 and failed a floor its own cache caused. The floor already budgets the bundle.
