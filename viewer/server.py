@@ -11,6 +11,8 @@ import sys
 import threading
 import time
 
+RECENT_ROWS = 20  # The public feed carries up to 20 recent jobs (site contract at 70b4682).
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "provision"))
 import general_job
@@ -393,7 +395,7 @@ def snapshot():
         for item in reversed(jobs):
             if item is not current:
                 recent.append(describe(item)[0])
-            if len(recent) == 5:
+            if len(recent) == RECENT_ROWS:
                 break
     return dict(version=1, generated_at=int(time.time()), stale=False, fleet=fleet(),
                 queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent,

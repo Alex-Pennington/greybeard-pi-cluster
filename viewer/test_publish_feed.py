@@ -244,7 +244,7 @@ class Guards(Case):
         with Stub([(200, "{}")]) as stub:
             self.file.write_bytes(b'{"untrusted":"PRIVATE"}')
             self.assertEqual(self.go(stub.url), pub.REFUSED)
-            self.file.write_bytes(snapshot() + b" " * 5000)
+            self.file.write_bytes(snapshot() + b" " * 16385)
             self.assertEqual(self.go(stub.url), pub.REFUSED)
             self.file.unlink()
             self.assertEqual(self.go(stub.url), pub.REFUSED)

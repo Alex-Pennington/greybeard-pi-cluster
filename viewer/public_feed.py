@@ -15,10 +15,12 @@ import sys
 import tempfile
 import time
 
-MAX_BYTES = 4096  # Version 1. Version 2 has its own cap below.
-MAX_BYTES_V2 = 8192
-MAX_BYTES_V3 = 8192  # Version 3 keeps the version 2 cap.
-MAX_BYTES_V4 = 8192  # Version 4 keeps it too.
+# The site raised every version's cap to 16384 bytes when recent[] widened to 20 rows
+# (greybeard-marscomap docs/cluster-feed.md at 70b4682).
+MAX_BYTES = 16384
+MAX_BYTES_V2 = 16384
+MAX_BYTES_V3 = 16384
+MAX_BYTES_V4 = 16384
 V1_FILE = "cluster-watch.json"
 V2_FILE = "cluster-watch-v2.json"
 V3_FILE = "cluster-watch-v3.json"
@@ -140,7 +142,7 @@ V2_WAVE = ("wave", "assigned", "accepted", "failed", "seconds", "peak_c")
 V2_ROW = ("issue", "title", "kind", "status", "verified", "total", "started", "finished")
 V2_OUTCOME = ("kg7hf", "whole", "stream", "rx_dropped", "tx_dropped", "rx_errors", "tx_errors",
               "stable_workers", "peak_c", "peak_mib", "cpu_seconds")
-MAX_WAVES, MAX_RECENT = 18, 5
+MAX_WAVES, MAX_RECENT = 18, 20
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z")
 TITLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 .,()/+-]*[A-Za-z0-9.)])?")
 
@@ -423,7 +425,7 @@ def refuse_constant(name):
 
 
 def decode_v2(body, now):
-    """Validate a version 2 body: the wire format, duplicate keys and the 8192 byte cap."""
+    """Validate a version 2 body: the wire format, duplicate keys and the 16384 byte cap."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V2)
     try:
         doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
@@ -434,7 +436,7 @@ def decode_v2(body, now):
 
 
 def decode_v3(body, now):
-    """Validate a version 3 body: the wire format, duplicate keys and the 8192 byte cap."""
+    """Validate a version 3 body: the wire format, duplicate keys and the 16384 byte cap."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V3)
     try:
         doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
@@ -445,7 +447,7 @@ def decode_v3(body, now):
 
 
 def decode_v4(body, now):
-    """Validate a version 4 body: the wire format, duplicate keys and the 8192 byte cap."""
+    """Validate a version 4 body: the wire format, duplicate keys and the 16384 byte cap."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V4)
     try:
         doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)

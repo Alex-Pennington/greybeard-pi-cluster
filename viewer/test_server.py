@@ -229,8 +229,19 @@ class ViewerTests(unittest.TestCase):
         general(6, "mars-suite/modem-110-short", "running")
         data = server.snapshot()
         self.assertEqual(data["job"]["issue"], 1)  # current row
-        self.assertEqual([j["issue"] for j in data["recent"]], [1, 21, 9, None, 7])  # recent rows, newest first, five at most
+        self.assertEqual([j["issue"] for j in data["recent"]], [1, 21, 9, None, 7, 1])  # the current row, then the other five, newest first
         self.assertEqual(server.GENERAL_ISSUES["rhizomatica/mercury-rung-peak"], 7)
+
+    def test_recent_is_the_current_job_and_the_nineteen_before_it(self):
+        for n in range(1, 26):
+            key = f"{n:019d}-000000000000"
+            put(self.pool / "requests" / key / "job", dict(
+                id=key, workload="mars-suite/modem-110-peak", runner="general", attempts=1,
+                status="completed", started=n))
+            put(self.pool / "requests" / key / "result", dict(tasks=4, accepted=4, missing=0))
+        data = server.snapshot()
+        self.assertEqual(server.RECENT_ROWS, 20)
+        self.assertEqual(len(data["recent"]), 20)  # the public feed carries 20 rows at most
 
     def test_soak_repeats_resolves_the_primary_through_the_map(self):
         first, second = f"{1:019d}-000000000000", f"{2:019d}-000000000000"
