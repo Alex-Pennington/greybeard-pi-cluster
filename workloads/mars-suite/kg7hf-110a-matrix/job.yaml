@@ -1,0 +1,40 @@
+schema_version: 1
+project: mars-suite
+job_name: kg7hf-110a-matrix
+source:
+  repository: https://github.com/kg7hf/modem-workspace
+  git_commit: e4fb1e4e2d196b76a61f3d44e1096c4a17a1cc0f
+  working_directory: workloads/mars-suite/kg7hf-110a-matrix
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies: [python3, git, gcc-14, g++-14, cmake, ninja-build]
+task:
+  id: replay_id from reference.csv
+  deterministic_seed: seed column from reference.csv (already rendered)
+  inputs:
+    - name: 110a-matrix-extension.zip
+      size_bytes: 8653163
+      sha256: 28e6700e1703f8ec82040e75abbbaf1edbedbf6d4470a26dd4ae0a27086a679f
+  build_command: python3 build.py "$ROOT" --sources "$SOURCES" --root "$BUILD" --jobs 1
+  run_command: python3 packet.py run "$ROOT" "$BUILD" "$OUT" --case "$CASE"
+  verify_command: python3 packet.py verify "$ROOT" "$BUILD" "$OUT" --case "$CASE"
+  expected_result: Both receiver records match reference.csv, including expected misses
+resources:
+  cpus: 1
+  # Provisional review budgets only. Measure before admission on ARM64.
+  peak_ram_mib: 512
+  scratch_mib: 64
+  expected_seconds: null  # pending ARM64 timing
+  timeout_seconds: 1200
+  output_mib: 16
+outputs:
+  - report.json
+  - "<replay_id>/{paul,alex}.json (process identities and exits)"
+  - "<replay_id>/{paul,alex}.{out,err} (raw text)"
+  - "<replay_id>/decoded.{whole,stream}.bin (raw bytes)"
+  - "<replay_id>/{rx.wav,payload.bin} (verified copies)"
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
