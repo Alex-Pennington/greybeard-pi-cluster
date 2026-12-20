@@ -106,3 +106,9 @@ The guarded single-pass write ran from 03:40:04 to 04:00:33 UTC including sync. 
 Confirmed 45 ordinary SSH logins and 42 active synthetic workers from saved evidence. Three boards had historical power flags. The [42-worker runs](READINESS.md) passed both controls. One live administrative check failed before the stop. Both sealed files matched their hashes and explicitly disabled root SSH.
 
 An independent agent rejected the first proposal. The [revised plan](RECOVERY_PLAN.md) and [failure checks](ADVERSARIAL_REVIEW.md) retain the stop. No new card writes, SSH probes, workload runs or service changes were made during planning.
+
+## 2026-12-20 UTC · Fresh commissioning release
+
+The operator pulled the cards and authorized a complete fresh burn of 80, with ejection immediately after write and sync and no readback. The old root policy failure reproduced against the earlier images. Both new key authorizations are distinct from the worker account. Verified the effective candidate policy with native OpenSSH, both filesystems and the sealed source digest. The original pilot and previous enrollment and job evidence are preserved. The three supply holds follow board identity.
+
+The protected Ansible account now controls the red PWR indication before worker configuration. Normal power requests red off. A current or retained power warning requests flashing. The controller records the resulting trigger and boot identity separately from synthetic results. Verified account isolation, temporary credentials, installed file consistency, play syntax and 95 offline tests. Physical login and visual confirmation require the new boots. See [commissioning](COMMISSIONING.md).

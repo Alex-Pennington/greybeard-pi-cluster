@@ -157,12 +157,12 @@ def mounts(d):
     return result
 
 
-def unmount(d):
+def unmount(d, factory=True):
     for partition, paths in mounts(d).items():
         user = getpass.getuser()
         require(all(p.startswith((f"/media/{user}/", f"/run/media/{user}/")) for p in paths),
                 "Unexpected mount outside operator media directory")
-        require(device(d["port"], factory=True)[0] == d, "Media changed before release")
+        require(device(d["port"], factory=factory)[0] == d, "Media changed before release")
         command("udisksctl", "unmount", "--no-user-interaction", "--block-device", partition)
     require(not mounts(d), "Media in use")
 

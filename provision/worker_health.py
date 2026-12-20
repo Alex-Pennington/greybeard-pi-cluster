@@ -70,7 +70,7 @@ def probe():
         card=read("/sys/block/mmcblk0/device/cid"),
         controllers=read("/sys/fs/cgroup/cgroup.controllers"),
         gpio="dtoverlay=gpio-shutdown,gpio_pin=21" in read("/boot/firmware/config.txt").splitlines(),
-        ready=read(tree / "installed"), cloud=cloud(),
+        admin=read(tree / "ssh-policy"), ready=read(tree / "installed"), cloud=cloud(),
         versions={pkg: query("dpkg-query", "-W", "-f=" + "$" + "{Status}|" + "$" +
                              "{Architecture}|" + "$" + "{Version}", pkg) for pkg in packages},
         worker=query("systemctl", "--user", "show", "-p", "ActiveState",

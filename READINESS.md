@@ -1,6 +1,6 @@
 # Readiness review · updated 2026-12-20 UTC
 
-**The operator stopped deployment.** The [recovery plan](RECOVERY_PLAN.md) and [adversarial review](ADVERSARIAL_REVIEW.md) describe the missing administration path. Both images are on hold. The development Pi and the delivered workers have separate evidence. Both [infrastructure and distributed milestones](ROADMAP.md) remain open. Historical measurements include the single-node scheduler at f5ad62e and the mars-suite handoff at 60c8935.
+**New campaign in progress.** The operator subsequently authorized all 80 cards to be written with a corrected release and no destination readback. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. Earlier media, SSH and workload results below remain historical. No initial campaign worker is counted in the new registry.
 
 ## Headless fleet · 2026-12-20 UTC
 

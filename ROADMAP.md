@@ -2,7 +2,17 @@
 
 Follow the [mission](MISSION.md). Check a box only for the scope supported by evidence. Record decisions in the [log](ENGINEERING_LOG.md) and update [readiness](READINESS.md). Milestones 1 and 2 are open. Milestones 3–9 are planned.
 
-## Recovery decision · 2026-12-20
+## Fresh administration release · 2026-12-20
+
+The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONING.md). Counts below the earlier decision refer to the previous image.
+
+- [x] Preserve the earlier registry, independent workload results and three power holds.
+- [x] Seal the corrected pilot-derived image with separate operator and Ansible public authorizations and the first red LED job.
+- [ ] Complete five 16-card writes with sync and ejection. Destination readback was waived by the operator.
+- [ ] Confirm root and ordinary logins, LED state, package maintenance, reboot and renewed admission on actual hardware.
+- [ ] Reconcile 80 independent boot identities and run the distributed acceptance controls on the healthy roster.
+
+## Earlier recovery decision · 2026-12-20
 
 The [recovery plan](RECOVERY_PLAN.md) and [adversarial review](ADVERSARIAL_REVIEW.md) document a hold. No media or live work has been resumed by this review.
 

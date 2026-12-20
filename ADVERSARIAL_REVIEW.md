@@ -1,5 +1,7 @@
 # Adversarial review · 20 December 2026
 
+> Historical review of the superseded release. The operator subsequently directed a fresh burn of all 80 cards. See [current commissioning](COMMISSIONING.md).
+
 **Deployment verdict — HOLD.** A separate Codex agent reviewed the tracked code at `c47a5b3` and rejected [the initial draft](https://github.com/Alex-Pennington/greybeard-pi-cluster/blob/16da8ca25d49d756f335aeec493c5c6a66ceb42b/RECOVERY_PLAN.md). Its central objection was that changes to a live Pi came before proof that recovery would work. The [short plan](RECOVERY_PLAN.md) puts rehearsal first. The agent reviewed documents and code only.
 
 **Second review — accepted for decision-making.** The same independent agent rechecked the revised operator plan. Acceptance is conditional on the failure checks below. The missing authorized route, recovery rehearsal and successful root-managed canary still prevent deployment.

@@ -1,0 +1,22 @@
+[Unit]
+Description=Greybeard first Ansible job for headless power indication
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=greybeard-admin
+Group=greybeard-admin
+LoadCredential=maintenance:/etc/greybeard-admin/maintenance
+WorkingDirectory=/opt/greybeard-admin
+ExecStart=/usr/bin/python3 -I -B /opt/greybeard-admin/indicator_controller.py
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/greybeard-admin/private /var/lib/greybeard-admin/verified
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

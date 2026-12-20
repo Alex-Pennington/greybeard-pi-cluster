@@ -1,6 +1,6 @@
 # Headless cluster management
 
-**Scope of the installed controller.** The current Ansible role manages user services and synthetic tasks. A successful `ping` proves access to the ordinary account. Root SSH, OS package maintenance, LED control and recovery remain unqualified. The [recovery plan](RECOVERY_PLAN.md) records the operator stop and required evidence. The existing services may still accept check-ins and reconcile workers independently.
+**Current release.** Use [commissioning](COMMISSIONING.md) for dedicated administrative SSH and the protected first Ansible job. The worker role below remains unprivileged. The new campaign allows 80 image registrations and preserves the old records separately. Prior 64-slot settings describe the first enrollment campaign.
 
 The workstation runs Ansible Core in a project-local Python environment. Each Pi runs the native Python interpreter already installed on the image. Ansible connects over the operator's existing key-only SSH account. The only steady worker process added here is an unprivileged address check-in client. A Pi can boot, obtain a DHCP lease, register, receive its Ansible configuration and qualify for synthetic work without a monitor, keyboard or per-card edit.
 

@@ -1,0 +1,45 @@
+"""Run the protected Ansible play with one verified worker and approved operation."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from indicator_controller import HERE, PRIVATE, PINS, HOME, check, inventory, read, require
+
+
+def run(name, operation, packages):
+    require(re.fullmatch(r"gb-[0-9a-f]{12}", name))
+    require(operation in ("probe", "refresh", "install", "upgrade", "reboot", "restore-pv"))
+    require(bool(packages) == (operation in ("install", "upgrade")))
+    require(all(re.fullmatch(r"[a-z0-9][a-z0-9+.-]+(?:=[A-Za-z0-9:.+~_-]+)?", k) for k in packages))
+    r = read(PINS / (name+".json"))
+    check(r, name, read(HERE/"scope.json"))
+    proof = read(HOME/"verified"/(name+".json"))
+    require(proof["verified"] and proof["uid"] == 0 and proof["mode"] == "off")
+    require(all(r[k] == proof[k] for k in ("digest", "boot", "card", "serial", "address")))
+    key = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "maintenance"
+    with tempfile.TemporaryDirectory(dir=PRIVATE) as folder:
+        path = Path(folder)
+        inv = path / "inventory.yml"
+        inv.write_text(json.dumps(inventory({name:r}, PINS / (name+".known_hosts"), key)))
+        options = dict(operation=operation, packages=packages)
+        return subprocess.call([str(HERE/"venv/bin/ansible-playbook"), "-i", str(inv),
+                                str(HERE/"maintenance.yml"), "-e", json.dumps(options)], cwd=HERE,
+                               env=dict(HOME=str(PRIVATE), PATH=str(HERE/"venv/bin")+":/usr/bin:/bin",
+                                        LANG="C.UTF-8", ANSIBLE_CONFIG=str(HERE/"admin-ansible.cfg"),
+                                        ANSIBLE_HOST_KEY_CHECKING="True", ANSIBLE_NOCOLOR="1"))
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("name")
+    parser.add_argument("operation")
+    parser.add_argument("packages", nargs="*")
+    args = parser.parse_args()
+    raise SystemExit(run(args.name, args.operation, args.packages))

@@ -1,6 +1,6 @@
 # Greybeard engineering instructions
 
-**Operator stop, 2026-12-20.** Read [the recovery decision](RECOVERY_PLAN.md) and [review](ADVERSARIAL_REVIEW.md) before interpreting the procedures below. The planning request does not resume physical work, remote changes, tests on the Pis or the stopped soak. Do not treat a loaded tray, an old goal or an earlier rollout instruction as a restart. Follow later explicit operator instructions for any change of scope.
+**Current operator direction, 2026-12-20.** The operator resumed commissioning and requested all 80 cards be freshly written with proper administration. Follow [commissioning](COMMISSIONING.md). Use a single 16-output write on the designated hub, sync and eject immediately without any destination readback or samples. Never back up destinations. First Ansible job sets the red LED off for healthy workers and flashing for power warnings. Preserve the pilot and the earlier stopped soak.
 
 Read [MISSION.md](MISSION.md), [ROADMAP.md](ROADMAP.md), [READINESS.md](READINESS.md), [ENGINEERING_LOG.md](ENGINEERING_LOG.md) and [README.md](README.md) at session start. Recheck live state before operational decisions. Preserve the working single-station queue. Prefer additive changes, measured capacity and recoverable canaries. Keep the checklist, report and dated log consistent with material changes.
 

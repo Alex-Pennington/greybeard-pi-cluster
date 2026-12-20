@@ -16,6 +16,7 @@ import tempfile
 import time
 
 import spool
+import indicators
 
 from inventory import POOL, ROOT, atomic, records
 from observations import alerts, observe
@@ -82,12 +83,17 @@ def state():
         applied = read(POOL / "managed" / file)
         if not seen or now - seen["checked_in"] > 450 or seen["boot"] != facts.get("boot"):
             status = "offline"
+        elif (POOL / "power-hold" / name).exists():
+            status = "held"
         elif (POOL / "drain" / name).exists():
             status = "drained"
         elif (facts.get("flags") != "throttled=0x0" or not facts.get("temp", "").isdigit()
               or not 0 < int(facts["temp"]) < 75000 or facts.get("swap") != 0
               or facts.get("available", 0) <= 131072):
             status = "held"
+        elif ((POOL / "admin.json").exists() and
+              indicators.confirmed(rec, facts).get("mode") != "off"):
+            status = "awaiting_admin"
         elif applied.get("boot") != facts["boot"] or applied.get("policy") != desired:
             status = "pending"
         elif not applied.get("smoke") or not valid(rec, facts, now):
@@ -103,7 +109,7 @@ def export_inventory():
     members, current = state(), roster()
     fields = ("worker", "address", "mac", "state", "last_checkin_utc", "origin", "model",
               "memory_kib", "arch", "cpus", "kernel", "python", "speed_mbps", "duplex",
-              "clock_synced", "temp_c", "throttle", "boot_report", "workload_checks")
+              "clock_synced", "temp_c", "throttle", "boot_report", "workload_checks", "root_confirmed", "red_led")
     fp = io.StringIO(newline="")
     writer = csv.writer(fp)
     writer.writerow(fields)
@@ -115,11 +121,12 @@ def export_inventory():
         checks = receipt.get("smoke", {}).get("conditions", 0) if (
             receipt and row.get("boot") and receipt.get("boot") == row["boot"]
             and receipt.get("policy") == policy()) else 0
+        proof = indicators.confirmed(record, row) if status_name != "offline" else {}
         values = (name, record["address"], record["mac"], status_name, when,
                   record.get("source"), row.get("model"), row.get("kib"), row.get("arch"),
                   row.get("cpus"), row.get("kernel"), row.get("python"), row.get("speed"),
                   row.get("duplex"), row.get("synced"), int(row["temp"])/1000 if row.get("temp") else "",
-                  row.get("flags"), row.get("cloud"), checks)
+                  row.get("flags"), row.get("cloud"), checks, bool(proof), proof.get("mode"))
         writer.writerow([safe_cell(value) for value in values])
     atomic(POOL / "workers.csv", fp.getvalue())
     return dict(workers=len(members), private_file="local/controller/workers.csv")
@@ -135,7 +142,14 @@ def status():
     members = state()
     counts = collections.Counter(v[0] for v in members.values())
     cfg = read(POOL / "listener.json")
+    db = roster()
+    lamps = collections.Counter(indicators.confirmed(db[n], facts).get("mode")
+                                for n, (status_name, facts) in members.items()
+                                if status_name != "offline" and n in db)
     return dict(expected=80, enrolled=len(members), missing=80-len(members),
+                root_confirmed=sum(lamps[m] for m in ("on", "off", "flash")),
+                red_off=lamps["off"], red_flashing=lamps["flash"],
+                red_on=lamps["on"], awaiting_admin=counts["awaiting_admin"],
                 checked_in=len(members)-counts["offline"],
                 workload_verified=sum(read(POOL / "managed" / (name + ".json")).get("smoke", {})
                                       .get("conditions") == 4 and s == "ready"
@@ -294,6 +308,7 @@ def distributed_pilot(count):
 
 
 def reconcile():
+    indicators.send()
     if read(POOL / "release").get("policy") != policy():
         return {"policy_update_required": True}
     pending = [n for n, (s, _) in state().items() if s == "pending"]
@@ -354,7 +369,7 @@ def main():
     elif args.action == "reconcile":
         result = reconcile()
     elif args.action == "apply":
-        result = apply([n for n in roster() if not (POOL / "drain" / n).exists()])
+        result = apply([n for n, (s, _) in state().items() if s in ("pending", "ready")])
     elif args.action == "verify":
         names = list(roster())
         _, qualified = audit(names)

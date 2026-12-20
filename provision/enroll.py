@@ -93,6 +93,8 @@ def verify_ssh(device, boot):
     require(row["arch"] == "aarch64" and row["model"].startswith("Raspberry Pi 4 Model B")
             and row["ready"] == "verified" and row["gpio"] is True and row["code"] == code
             and row["machine"] and row["serial"] and row["card"])
+    if (POOL / "admin.json").exists():
+        require(row.get("admin") == "verified")
     return row
 
 

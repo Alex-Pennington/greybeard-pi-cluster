@@ -1,0 +1,89 @@
+---
+- name: Maintain explicitly selected, drained cluster boards
+  hosts: workers
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  become: false
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  tasks:
+    - name: Require the exact root session, board, boot and card
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-"]
+        stdin: |
+          import os
+          from pathlib import Path
+          def get(path):
+              return Path(path).read_text().strip("\x00\n ")
+          assert os.geteuid() == 0
+          assert get("/proc/sys/kernel/random/boot_id") == "{{ verified_boot }}"
+          assert get("/proc/device-tree/serial-number") == "{{ verified_serial }}"
+          assert get("/sys/block/mmcblk0/device/cid") == "{{ verified_card }}"
+          assert get("/usr/local/lib/greybeard/ssh-policy") == "verified"
+      changed_when: false
+
+    - name: Require good power at the start of maintenance
+      ansible.builtin.command: /usr/bin/vcgencmd get_throttled
+      changed_when: false
+      register: power
+      failed_when: power.rc != 0 or power.stdout != "throttled=0x0"
+
+    - name: Verify effective administrative login is valid before maintenance
+      ansible.builtin.command: /usr/sbin/sshd -t
+      changed_when: false
+
+    - name: Update signed APT indexes
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 0
+        update_cache_retries: 2
+        lock_timeout: 90
+        force_apt_get: true
+      when: operation == 'refresh'
+
+    - name: Install the approved package versions without removing other packages
+      ansible.builtin.apt:
+        name: "{{ packages }}"
+        state: "{{ 'latest' if operation == 'upgrade' else 'present' }}"
+        force_apt_get: true
+        fail_on_autoremove: true
+        allow_unauthenticated: false
+        allow_downgrade: false
+        install_recommends: false
+        only_upgrade: "{{ operation == 'upgrade' }}"
+        lock_timeout: 90
+      when: operation in ['install', 'upgrade']
+
+    - name: Restore the optional transfer utility to its original absent state
+      ansible.builtin.apt:
+        name: pv
+        state: absent
+        purge: true
+        force_apt_get: true
+        lock_timeout: 90
+      when: operation == 'restore-pv'
+
+    - name: Check package database integrity
+      ansible.builtin.command: /usr/bin/dpkg --audit
+      register: audit
+      changed_when: false
+      failed_when: audit.rc != 0 or audit.stdout != ''
+
+    - name: Reboot only the selected board and wait for the same SSH identity
+      ansible.builtin.reboot:
+        reboot_timeout: 300
+        connect_timeout: 8
+        post_reboot_delay: 8
+        test_command: /usr/bin/id -u
+      when: operation == 'reboot'
+
+    - name: Collect software status without refreshing package indexes
+      ansible.builtin.command:
+        argv: [/usr/bin/apt-get, -s, --no-remove, upgrade]
+      register: simulate
+      changed_when: false
+
+    - name: Report pending updates
+      ansible.builtin.debug:
+        msg: "{{ simulate.stdout_lines | select('match', '^Inst ') | list }}"

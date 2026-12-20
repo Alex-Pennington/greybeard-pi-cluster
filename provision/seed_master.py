@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "cluster"))
 from clone_check import Image, inspect  # noqa: E402
 
+import admin_profile  # noqa: E402
+
 BOOTSTRAP = "/usr/local/lib/greybeard/enrollment/"
 
 
@@ -25,7 +27,7 @@ def require(condition, why):
         raise ValueError(why)
 
 
-def seed(userdata, settings):
+def seed(userdata, settings, admin=None):
     operator, = userdata["users"]
     name = operator["name"]
     require(re.fullmatch("[a-z][a-z0-9_-]*", name), "Unexpected account name")
@@ -48,7 +50,20 @@ def seed(userdata, settings):
         ["/usr/bin/loginctl", "enable-linger", name],
         ["/usr/sbin/runuser", "-u", name, "--", "/usr/bin/python3", "-I", "-B",
          BOOTSTRAP + "stage.py"]]
+    if admin is not None:
+        result["disable_root"] = False
+        result["write_files"].extend(admin_profile.files(admin, operator["ssh_authorized_keys"]))
+        result["write_files"].append(dict(path=BOOTSTRAP + "boot_admin.py", owner="root:root",
+                                          permissions="0644", content=(HERE / "boot_admin.py").read_text()))
+        result["runcmd"].insert(0, ["/usr/bin/python3", "-I", "-B", BOOTSTRAP + "boot_admin.py"])
+        require(admin_profile.approved(result), "Invalid SSH administration profile")
     return result
+
+
+def configured_seed(user, settings):
+    profile = settings.with_name("admin.json")
+    return seed(user, settings.read_text(),
+                json.loads(profile.read_bytes()) if profile.exists() else None)
 
 
 def sha(path):
@@ -68,7 +83,7 @@ def build(base, out, settings):
     with source.open("rb") as stream:
         original = Image(stream)
         user = yaml.safe_load(original.boot("user-data"))
-        intended = seed(user, settings.read_text())
+        intended = configured_seed(user, settings)
         for executable in ("/usr/sbin/runuser", "/usr/bin/loginctl", "/usr/bin/systemctl"):
             require(original.root("stat", executable), "Missing first-boot helper")
         require(any(row.split(":")[0] == user["users"][0]["name"]

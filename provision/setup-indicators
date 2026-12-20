@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Restore only the protected management runner on an already prepared controller.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+test -f local/controller/admin.json
+test -f local/controller/commission/scope.json
+sudo -n test -f /etc/greybeard-admin/maintenance
+sudo -n test -f /etc/greybeard-admin/operator
+test "$(git diff HEAD -- provision/requirements.txt | wc -l)" -eq 0
+if ! getent passwd greybeard-admin >/dev/null; then
+ sudo -n useradd --system --user-group --home-dir /var/lib/greybeard-admin/private --no-create-home --shell /usr/sbin/nologin greybeard-admin
+fi
+getent passwd greybeard-admin | grep -q '/var/lib/greybeard-admin/private:/usr/sbin/nologin$'
+sudo -n install -d -o root -g root -m 0755 /opt/greybeard-admin /var/lib/greybeard-admin
+sudo -n install -d -o greybeard-admin -g greybeard-admin -m 0700 /var/lib/greybeard-admin/private
+sudo -n install -d -o "$(id -un)" -g greybeard-admin -m 2750 /var/lib/greybeard-admin/incoming
+sudo -n install -d -o greybeard-admin -g "$(id -gn)" -m 2750 /var/lib/greybeard-admin/verified
+sudo -n install -o root -g root -m 0644 provision/requirements.txt /opt/greybeard-admin/requirements.txt
+sudo -n /usr/bin/python3 -m venv /opt/greybeard-admin/venv
+sudo -n /opt/greybeard-admin/venv/bin/python -I -m pip --isolated install --only-binary=:all: --disable-pip-version-check --no-input -r /opt/greybeard-admin/requirements.txt >local/controller/commission/install.log 2>&1
+sudo -n -u greybeard-admin /opt/greybeard-admin/venv/bin/python -I -c 'import ansible.release;print(ansible.release.__version__)'
+
+for file in indicator_controller.py power_led.py power.yml admin-ansible.cfg run_maintenance.py maintenance.yml; do
+    sudo -n install -o root -g root -m 0644 "provision/$file" "/opt/greybeard-admin/$file"
+done
+sudo -n install -o root -g greybeard-admin -m 0640 local/controller/commission/scope.json /opt/greybeard-admin/scope.json
+sudo -n install -o root -g root -m 0644 provision/greybeard-indicators.service /etc/systemd/system/greybeard-indicators.service
+sudo -n systemd-analyze verify /etc/systemd/system/greybeard-indicators.service >local/controller/commission/unit.log 2>&1
+for play in power.yml maintenance.yml; do
+    (cd /opt/greybeard-admin && sudo -n -u greybeard-admin env \
+        HOME=/var/lib/greybeard-admin/private ANSIBLE_CONFIG=/opt/greybeard-admin/admin-ansible.cfg \
+        /opt/greybeard-admin/venv/bin/ansible-playbook --syntax-check -i localhost, "$play")
+done
+sudo -n systemctl daemon-reload
+sudo -n systemctl enable greybeard-indicators.service
+sudo -n systemctl restart greybeard-indicators.service
+sudo -n systemctl is-active greybeard-indicators.service

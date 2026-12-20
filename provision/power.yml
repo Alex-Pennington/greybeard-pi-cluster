@@ -1,0 +1,28 @@
+---
+- name: Report power on the red LED before any worker configuration
+  hosts: workers
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Show healthy boards with red off and power warnings with red flashing
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -B
+          - "-"
+          - "{{ verified_boot }}"
+          - "{{ verified_serial }}"
+          - "{{ verified_card }}"
+          - "{{ indicator }}"
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/power_led.py') }}"
+      register: led
+      no_log: true
+    - name: Retain the root and LED readback on the controller
+      ansible.builtin.copy:
+        content: "{{ led.stdout }}\n"
+        dest: "{{ receipt_dir }}/{{ inventory_hostname }}.json"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true
+      changed_when: false

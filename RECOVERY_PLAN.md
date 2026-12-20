@@ -1,5 +1,7 @@
 # Pi cluster recovery and rollout
 
+> Historical review of the superseded release. The operator subsequently directed a fresh burn of all 80 cards. See [current commissioning](COMMISSIONING.md).
+
 **Hold. No further card handling or live changes are authorized.** The operator wants root SSH without redoing the 48 cards. We have no proven remote path yet. The existing controller services run independently. This document changes no service.
 
 [20 December evidence](READINESS.md) · [Adversarial review and failure checks](ADVERSARIAL_REVIEW.md)

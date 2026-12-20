@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 
 from inventory import POOL, atomic
-from seed_master import HERE, Image, inspect, require, seed, sha, yaml
+from seed_master import HERE, Image, inspect, require, configured_seed, sha, yaml
 from clone_check import offsets
 import build_master
 
@@ -24,7 +24,7 @@ def readonly(image, start, size):
         subprocess.run(["sudo", "-n", "losetup", "--detach", value], check=True, capture_output=True)
 
 
-def seal(folder):
+def seal(folder, settings=POOL / "join.json"):
     image = folder / "master.img"
     base = folder.parent
     physical = base / "master.img"
@@ -43,7 +43,7 @@ def seal(folder):
             and not inspect(image, release=True), "Release checks failed")
     with physical.open("rb") as origin, image.open("rb") as release:
         first = Image(origin)
-        desired = seed(yaml.safe_load(first.boot("user-data")), (POOL / "join.json").read_text())
+        desired = configured_seed(yaml.safe_load(first.boot("user-data")), settings)
         start, linux = offsets(release.read(512), size)
         require(start == 8388608 and linux == 545259520, "Unexpected partition offsets")
         release.seek(0)
@@ -80,4 +80,6 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    seal(parser.parse_args().folder)
+    parser.add_argument("--settings", type=Path, default=POOL / "join.json")
+    args = parser.parse_args()
+    seal(args.folder, args.settings)
