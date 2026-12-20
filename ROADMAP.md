@@ -9,7 +9,9 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [x] Verify on-demand controller health summaries and private append-only reporting for the pilot.
 - [x] Record the operator-reported delivery of 80 Pi 4 boards, 1 GB per board, on 100 Mb/s switches.
 - [x] Exercise 16 simultaneous file outputs and screen the saved OS images offline. See [cloning procedure](CLONING.md).
-- [ ] Capture and sanitize the reference, verify physical card readback and demonstrate distinct headless boots from two identical copies. Test the GPIO 21 button, UPS shutdown and restored power.
+- [x] Capture the physical development pilot, sanitize the image and shrink with auto-expansion enabled.
+- [ ] Verify the entire image on all 16 physical destination cards after a single dcfldd write.
+- [ ] Demonstrate distinct headless boots from two identical copies. Verify the bundled updates, GPIO 21 button, UPS shutdown and restored power.
 - [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
 - [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).
 - [ ] Validate first-boot trust on a fresh board. Demonstrate repeatable provisioning, rollback and a second configuration pass with no unexpected changes.

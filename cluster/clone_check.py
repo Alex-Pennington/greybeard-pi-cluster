@@ -1,5 +1,8 @@
 """Read-only screening of a trusted, offline Greybeard Pi 4 master image."""
 import argparse
+import base64
+import hashlib
+import mmap
 import os
 from pathlib import Path
 import re
@@ -132,14 +135,52 @@ def check(image):
     return flags
 
 
-def inspect(path):
+def has_key_data(image, raw):
+    magic = base64.b64encode(b"openssh-key-v1\0")
+    pos = raw.find(magic)
+    if pos < 0:
+        return False
+    # The stock 2026-12-16 Lite image contains one published cloud-init
+    # example. Recognize only its exact bytes, at most once in the image.
+    sample = image.root("cat", "/usr/share/doc/cloud-init/examples/cloud-config-ansible-managed.txt")
+    expected = "d52229ed4e7fac5c7d82a1c61b616ce8ce52e8750ebc6c3ceb8af119eafd90ec"
+    if not sample or hashlib.sha256(sample).hexdigest() != expected:
+        return True
+    start = pos - sample.index(magic)
+    return (start < 0 or raw[start:start+len(sample)] != sample
+            or raw.find(magic, pos+1) >= 0)
+
+
+def released(image, stream):
+    """Check the actual release after PiShrink and free-space cleanup."""
+    flags = []
+    unit = "/etc/systemd/system/pishrink-expand.service"
+    link = image.root("stat", "/etc/systemd/system/sysinit.target.wants/pishrink-expand.service")
+    expand = "/usr/local/sbin/pishrink-expand.sh"
+    if (not link or unit.encode() not in link or
+            ("ExecStart=" + expand).encode() not in (image.root("cat", unit) or b"") or
+            not image.root("stat", expand)):
+        flags.append("PiShrink expansion service unconfirmed")
+    if image.root("stat", "/var/swap"):
+        flags.append("pilot swap file present")
+    # A directory listing cannot see deleted files retained in unused ext4 blocks.
+    with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as raw:
+        if has_key_data(image, raw):
+            flags.append("OpenSSH private key payload remains in image")
+    return flags
+
+
+def inspect(path, *, release=False):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode):
         raise ValueError("expected an offline regular file")
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         if not os.path.samestat(info, os.fstat(stream.fileno())):
             raise ValueError("changed input")
-        flags = check(Image(stream))
+        image = Image(stream)
+        flags = check(image)
+        if release:
+            flags.extend(released(image, stream))
         if info.st_ctime_ns != os.fstat(stream.fileno()).st_ctime_ns or not os.path.samestat(info, path.lstat()):
             raise ValueError("changed input")
         return flags
@@ -147,10 +188,12 @@ def inspect(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true",
+                        help="check expansion, swap and deleted OpenSSH key data after shrinking")
     parser.add_argument("image", type=Path)
     args = parser.parse_args()
     try:
-        flags = inspect(args.image)
+        flags = inspect(args.image, release=args.release)
     except (OSError, ValueError, IndexError, TypeError, subprocess.SubprocessError, yaml.YAMLError):
         print("Inconclusive. Check the offline file, partition layout, configuration and tools.")
         return 2

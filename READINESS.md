@@ -1,18 +1,24 @@
-# Readiness review · updated 2026-12-19
+# Readiness review · updated 2026-12-20 UTC
 
 **Decision. Continue single-node synthetic work. Hold distributed acceptance.** The [80-board delivery](FLEET.md) is operator-reported. One previously audited gigabit Pi 4 is documented. Its membership in the delivery has not been reconciled. No delivered switch group has qualification evidence. Both [infrastructure and distributed gates](ROADMAP.md) remain open. Historical measurements below include the single-node scheduler at f5ad62e and the mars-suite handoff at 60c8935.
 
 ## Infrastructure evidence
 
+### Physical master · 2026-12-20 UTC
+
+The actual development card matched the trusted pilot host key, partition sizes, Trixie release and 635-package inventory. The original SSH session could sync storage but could not authorize shutdown. The FAT dirty flag was the sole difference between boot sectors. The working copy passed filesystem checks after correction. The original card was read and safely ejected.
+
+Captured 31,914,983,424 bytes with a 4 KiB block size. Applied the [physical master procedure](CLONING.md). PiShrink v26.12.18 enabled systemd expansion. Cleared residual key data from six unused blocks and confirmed all 185,693 unallocated ext4 blocks contain zeroes. The 3,428,360,704-byte master passed FAT, ext4, raw key, identity, firmware and boot reference checks. The 100 Mb/s test profile is available. Four verified ARM64 updates are included for local installation on first boot. Their installation, expansion, DHCP, independent host identity, UPS behavior and GPIO 21 shutdown await physical boot evidence.
+
 ### Duplicator and image review · 2026-12-19
 
-The controller enumerated 16 USB card readers sharing a 480 Mb/s upstream path. They reported the same serial value. Match physical USB paths and logical units for each operation. A private dcfldd 1.9.1 file-only test produced 16 identical outputs, including a partial final block. Physical write speed and readback remain unmeasured. With a 3,120,562,176-byte image, a full write and readback for 16 cards would carry about 99.9 GB across that path. Its ideal lower bound is 27 minutes 44 seconds before overhead.
+The controller enumerated 16 USB card readers sharing a 480 Mb/s upstream path. They reported the same serial value. Match physical USB paths and logical units for each operation. A private dcfldd 1.9.1 file-only test produced 16 identical outputs, including a partial final block. Physical write speed and readback were unmeasured at that point. With a 3,120,562,176-byte image, a full write and readback for 16 cards would carry about 99.9 GB across that path. Its ideal lower bound is 27 minutes 44 seconds before overhead.
 
-The saved preboot pilot file has a fixed hostname. Its Linux partition is byte-identical to the stock image and contains no SSH host key. The newer single-board builder seeds one. Both saved preboot files lack the reported GPIO 21 shutdown configuration. The running card has separate state and has yet to be captured for cloning.
+The saved preboot pilot file has a fixed hostname. Its Linux partition is byte-identical to the stock image and contains no SSH host key. The newer single-board builder seeds one. Both saved preboot files lack the reported GPIO 21 shutdown configuration. The operator selected the physical development card as the source for the current rollout.
 
 Signed Trixie indexes and the stock ARM64 package database yielded four candidate upgrades, zero new installations and zero removals in both the workstation and emulated ARM64 APT simulations. Four downloaded packages matched their signed-index SHA-256 values and passed an offline installation simulation. This finding applies to the stock file on the review date. The shipped cards' package versions remain unknown. Follow [the cloning procedure](CLONING.md) before physical rollout.
 
-### Existing station
+### Existing station before card capture
 
 The verified Pi 4 Model B Rev 1.1 has four cores, 927,316 KiB visible RAM, ARM64 Trixie, kernel 6.18.65+rpt-rpi-v8 and full-duplex gigabit Ethernet. The live recheck found synchronized NTP, clean throttle flags and an enabled, active queue. Its systemd configuration requests 512 MiB and 32 tasks. The Pi did not expose the memory controller during the diagnostic trial, so the requested memory cap cannot be relied on. Four concurrent workers are an application limit. CPU isolation and enforced per-experiment budgets remain unverified.
 
@@ -87,3 +93,17 @@ The [kernel zram documentation](https://docs.kernel.org/admin-guide/blockdev/zra
 ## Fresh diagnostic trial · 2026-12-19
 
 A new four-worker run began at 14:19:50 UTC with no elapsed time carried over. Observe backing writes separately while stopping on swap use, paging, OOM kills, zram I/O errors and backing reads. Any receive drop or backing activity requires review and prevents strict acceptance.
+
+## Pilot stopped by operator · 2026-12-19
+
+The operator ended the diagnostic soak at 23:39:31 UTC. The service was inactive and the regular queue remained active with three complete jobs. The last complete checkpoint preceded the stop by 39 seconds. Its trace matched the Pi byte for byte. Only the measured interval below is credited. No 24-hour qualification was achieved.
+
+| Partial result | Observation |
+|---|---|
+| Verified duration | 33,540.762 seconds across 561 checkpoints, longest gap 61.753 seconds |
+| Work | 8,209 repetitions of the 64-task synthetic control, 52,537,600,000 repeated bits, 1.566 Mbit/s |
+| Resources | 16,418 health samples, 58.913 °C peak and 710,008 KiB minimum available |
+| Memory and storage | No observed paging, OOM kills, zram I/O failures or backing writes |
+| Ethernet | 15 additional receive drops, no recorded link change, RX or TX errors, CRC errors, missed packets or kernel backlog drops |
+
+The strict network criterion failed. The drop cause is unresolved. The run was intentionally stopped early. Repeated synthetic controls do not establish modem performance.

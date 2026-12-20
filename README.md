@@ -1,8 +1,8 @@
 # Greybeard Pi Cluster
 
-[Mission](MISSION.md) · [80-board fleet](FLEET.md) · [16-port cloning](CLONING.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
+[Mission](MISSION.md) · [Submit a workload](workloads/README.md) · [80-board fleet](FLEET.md) · [16-port cloning](CLONING.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
 
-The delivered hardware comprises 80 reported 1 GB Pi 4s on 100 Mb/s switches. One separately verified gigabit Pi runs the [single-node queue](#single-node-queue). The four-host distributed pilot is pending. See the readiness report for measured capacity and blockers.
+The delivered hardware comprises 80 reported 1 GB Pi 4s on 100 Mb/s switches. The separately verified gigabit development Pi hosts the [single-node queue](#single-node-queue) and supplies the physical source card for the [Kennesaw State duplication procedure](CLONING.md). The four-host distributed pilot is pending. See the readiness report for measured capacity and blockers.
 
 ## Audit a designated Raspberry Pi
 
@@ -88,4 +88,6 @@ After a diagnostic snapshot, run `python3 -B cluster/soak_report.py endurance-20
 
 ### Scheduled writeback observation
 
-The 11:18 UTC trial of 2026-12-19 stopped on a backing write. Use `endurance-20261219-b` for the fresh 14:19 UTC attempt in both the snapshot and report commands. Its isolated unit greybeard-endurance-20261219-b uses `--observe-rx --observe-writeback`. A zram backing write requires review but does not end this diagnostic computation. The original strict verdict remains unavailable if backing counters change. The separate paging checks stop on increases in pswpin, pswpout, oom_kill, failed reads or writes, or backing reads. Current swap use and low available memory still stop the workload. Preserve each attempt independently.
+The operator stopped the final attempt early. See [the partial results](READINESS.md). The immutable station trace ends at a running checkpoint. The report reads a separate operator stop record and verifies the trace digest before labeling it. Collectors refuse to overwrite this evidence.
+
+The 11:18 UTC trial of 2026-12-19 stopped on a backing write. The 14:19 UTC attempt used `endurance-20261219-b`. Use the local report command to review it. Reserve a new directory for any future run. Its isolated unit greybeard-endurance-20261219-b uses `--observe-rx --observe-writeback`. A zram backing write requires review but does not end this diagnostic computation. The original strict verdict remains unavailable if backing counters change. The separate paging checks stop on increases in pswpin, pswpout, oom_kill, failed reads or writes, or backing reads. Current swap use and low available memory still stop the workload. Preserve each attempt independently.

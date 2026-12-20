@@ -6,7 +6,7 @@ Use [FLEET.md](FLEET.md) for the operator-reported delivery of 80 Pi 4 boards wi
 
 ## Single-station audit and provisioning
 
-For duplicator work use [CLONING.md](CLONING.md). Capture only a cleanly shut down reference card. Give all copies the same sanitized master and verify independent first-boot identities. Keep the original recovery image private and separate from the master. Preserve the UPS and shutdown input on BCM GPIO 21. Validate its wiring on a recoverable board before expansion.
+For duplicator work use [CLONING.md](CLONING.md). Follow Kennesaw State's procedure. Capture the physical development pilot from the separate reader, sanitize the copy, use PiShrink with auto-expansion, then write all 16 verified hub outputs in one dcfldd invocation. Preserve the pilot card. Do not substitute a preboot file or emulator. Do not back up the delivered destination cards. Give all copies the same sanitized master and verify independent first-boot identities. Preserve the UPS and shutdown input on BCM GPIO 21. Validate its wiring on a single board before expansion.
 
 Complete authorized work unattended, including verification and safe ejection. Use available evidence and established settings to resolve routine decisions. Ask the operator only for physical steps such as moving a card, cabling or powering on a board. If blocked by missing access or ambiguous hardware, stop safely and report the specific blocker. Never guess a target.
 Read README.md here before acting. Start only with one operator-designated Pi 4 or Pi 5 Model B. For an SSH audit only, if the operator has not supplied its exact SSH alias or user@host, ask for it. Do not discover hosts or try other targets.

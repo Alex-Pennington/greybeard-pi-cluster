@@ -44,7 +44,7 @@ def hourly(rows):
             boundary += 3600
 
 
-def render(raw):
+def render(raw, stopped=None):
     rows = [json.loads(line) for line in raw.splitlines()]
     if rows and rows[-1].get('phase') == 'failed':
         return ('<!doctype html><html lang="en"><meta charset="utf-8">'
@@ -61,6 +61,21 @@ def render(raw):
              'passed': 'Compute and original network checks passed'}[phase]
     if stats['backing']:
         title = 'Compute complete · review required' if phase == 'review' else title
+    notice = ''
+    if stopped is not None:
+        marker, summary = stopped
+        if (phase != 'running' or sec >= rows[0]['duration']
+                or marker.get('operator_requested') is not True
+                or marker.get('soak') != 'inactive'
+                or summary.get('phase') != 'stopped_by_operator'
+                or summary.get('source_verified') is not True
+                or summary.get('sha256') != hashlib.sha256(raw).hexdigest()
+                or summary.get('stop_time') != marker['confirmed']
+                or not 0 <= marker['confirmed'] - rows[-1]['utc'] <= 125):
+            raise ValueError('stop record and partial trace disagree')
+        title = 'Stopped by operator · partial trial'
+        notice = ('<p>Only complete checkpoints before the stop are counted. '
+                  'The 24-hour requirement remains open.</p>')
     storage = ''
     if stats['paging_checked']:
         storage = (f"<p>Backing writes in 4 KiB units: {stats['writes_4KiB']}. "
@@ -89,6 +104,7 @@ td:first-child,th:first-child{{text-align:left}}.scroll{{overflow:auto}}small{{c
 <main>
 <header>GREYBEARD &nbsp; / &nbsp; SINGLE STATION &nbsp; / &nbsp; {utc:%Y-%m-%d %H:%M:%S} UTC start</header>
 <h1>{title}</h1>
+{notice}
 <p>Four workers repeating a fixed set of 64 synthetic BPSK tasks. Target duration 24 hours.</p>
 <section class="metrics">
 <div>Elapsed<b>{elapsed(sec)}</b></div><div>Verified batches<b>{stats['batches']:,}</b></div>
@@ -158,4 +174,8 @@ if __name__ == '__main__':
     trace = folder/'trace.jsonl'
     if not trace.exists():
         trace = folder/'trace.partial'
-    (folder/'report.html').write_text(render(trace.read_bytes()), encoding='utf-8')
+    marker = folder/'operator-stop.json'
+    stopped = None
+    if marker.exists():
+        stopped = (json.loads(marker.read_bytes()), json.loads((folder/'summary.json').read_bytes()))
+    (folder/'report.html').write_text(render(trace.read_bytes(), stopped), encoding='utf-8')

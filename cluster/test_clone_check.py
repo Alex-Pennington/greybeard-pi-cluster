@@ -49,6 +49,42 @@ users:
 
 
 class CloneCheck(unittest.TestCase):
+    def test_stock_example_is_exact_and_single(self):
+        image = Example()
+        path = '/usr/share/doc/cloud-init/examples/cloud-config-ansible-managed.txt'
+        payload = clone_check.base64.b64encode(b'openssh-key-v1\0dummy')
+        doc = b'example ' + payload + b' end'
+        image.files[path] = doc
+        self.assertTrue(clone_check.has_key_data(image, doc))
+        with patch("clone_check.hashlib.sha256") as sha:
+            sha.return_value.hexdigest.return_value = (
+                "d52229ed4e7fac5c7d82a1c61b616ce8ce52e8750ebc6c3ceb8af119eafd90ec")
+            self.assertFalse(clone_check.has_key_data(image, b'padding' + doc))
+            self.assertTrue(clone_check.has_key_data(image, b'padding' + doc + payload))
+            self.assertTrue(clone_check.has_key_data(image, payload + doc))
+            self.assertTrue(clone_check.has_key_data(image, doc[:-1] + b'X'))
+
+    def test_release_checks_discarded_blocks_and_growth(self):
+        image = Example()
+        unit = '/etc/systemd/system/pishrink-expand.service'
+        script = '/usr/local/sbin/pishrink-expand.sh'
+        with tempfile.TemporaryFile() as f:
+            f.write(b'X' * 8192)
+            f.flush()
+            self.assertIn('PiShrink expansion service unconfirmed', clone_check.released(image, f))
+            image.files['/etc/systemd/system/sysinit.target.wants/pishrink-expand.service'] = unit.encode()
+            image.files[unit] = ('ExecStart=' + script).encode()
+            image.files[script] = b'Type: regular'
+            self.assertEqual([], clone_check.released(image, f))
+            image.files['/var/swap'] = b'Type: regular'
+            self.assertIn('pilot swap file present', clone_check.released(image, f))
+            del image.files['/var/swap']
+            f.seek(4092)
+            f.write(clone_check.base64.b64encode(b'openssh-key-v1\0dummy'))
+            f.flush()
+            self.assertEqual(['OpenSSH private key payload remains in image'],
+                             clone_check.released(image, f))
+
     def test_partition_bounds(self):
         sector = bytearray(512)
         sector[510:] = b'\x55\xaa'

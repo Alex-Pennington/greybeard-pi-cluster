@@ -44,3 +44,15 @@ The operator reports 80 Pi 4s with 1 GB each and 100 Mb/s switches. Updated the 
 ## 2026-12-19 · Common image and duplicator
 
 The operator identified a 16-port duplicator and a shared UPS and shutdown input on BCM GPIO 21. Adopted a [common master](CLONING.md) with automatic first-boot identity and central inventory. Checked file duplication, signed package candidates and both saved preboot files. The [readiness report](READINESS.md) separates these observations from physical qualification. Added a read-only screen for trusted image files. No media write, board update or shutdown test was performed.
+
+## 2026-12-19 · Operator stop and first tray
+
+Stopped the isolated endurance service on request. Verified the private trace against the pilot and preserved the partial result separately from the stop record. The queue remained healthy. The [partial run](READINESS.md) did not satisfy the 24-hour or zero-drop gates.
+
+Recovered one missing microSD slot by reattaching the idle reader's driver. All 16 Buster cards had distinct reported fixed addresses, a common public SSH host identity and the same GPIO 21 shutdown declaration. Do not enroll that shared identity. The destination cards are to be reimaged without backups. One write from a preboot candidate was interrupted on operator instruction. The affected card requires a complete rewrite. The authorized source is the physical development pilot. Use the [Kennesaw State sequence](CLONING.md) for the whole tray.
+
+## 2026-12-20 UTC · Physical pilot capture
+
+Followed the [Kennesaw State sequence](CLONING.md) with the operator's development card. Verified its public identity and complete installed package inventory. Captured the full source, corrected the FAT shutdown flag on the copy and checked both filesystems. Prepared the common first boot, wired DHCP, shutdown input and four local ARM64 packages. Shrunk the capture with automatic expansion enabled.
+
+Found six old SSH key payloads in free blocks after shrinking. Cleared unallocated ext4 blocks and verified the remaining signature against the byte-identical cloud-init example from the original OS image. Added a release check for this failure mode. Safely ejected the source reader. Started one 16-output dcfldd process, including the previously interrupted card. No destination backups were retained.

@@ -1,36 +1,66 @@
-# One master for the 16-port duplicator
+# Clone the physical pilot onto 16 cards
 
-Use the initial test Pi as the reference. Capture its card once after the station is idle, its evidence is archived and Linux has shut down cleanly. Keep the original and a verified private recovery image. Distribute a compact, sanitized master derived from the capture. Every card in a release receives the same bytes. No per-card editing or hand-assigned IDs are needed.
+Follow [Kennesaw State’s microSD duplicator procedure](https://campus.kennesaw.edu/colleges-departments/ccse/outreach/raspberry-pi/resources/duplicate-sd.php). The source is the **actual development Pi's card** in the separate reader. The workstation stores the image. The 16 hub cards are disposable destinations. Do not back them up. Never use an emulator, alternative OS build or preboot file as the source for this rollout.
 
-## What belongs where
+## 1. Capture the pilot
 
-| Shared master | Created on first boot | Managed centrally |
-|---|---|---|
-| Verified ARM64 OS, pinned software, worker binaries, key-only login policy, approved operator public key and verified shutdown input | Fresh Linux machine ID and SSH host keys, local state and a wired DHCP lease | Physical port and board mapping, DHCP reservations and names, trusted SSH pins, job dispatch, results and health history |
+Drain the pilot, sync and shut it down. The original key-only account cannot authorize unattended poweroff. A sync alone leaves Linux running. Move the powered-off pilot's card to the separate reader. Confirm it against the pinned public host key, card and partition sizes, OS and physical USB location. Match every hub position to its saved device state. Reader serials repeat and two logical units can belong to one reader.
 
-The private inventory can give a board a stable short name through DHCP and DNS. Bind reservations to the board's wired hardware address. Confirm the existing DHCP server can supply names and has enough leases before expansion. Omit a fixed hostname from the image and cloud metadata, set `preserve_hostname: true` in cloud-init and verify the actual runtime hostname. [Trixie hostname precedence](https://manpages.debian.org/trixie/systemd/hostname.5.en.html) makes a static hostname override a DHCP name. If leases lack names, resolve naming on the controller before admitting workers.
+Use a private directory outside Git with enough room for the entire source. Unmount only the verified card's partitions. Never use wildcard disk names. The workstation has an unrelated system disk. With `source` set to the confirmed whole pilot device and `image` a new private pathname, run
 
-## Prepare the master once
+    set -e
+    umask 077
+    sudo dd bs=4096 if="$source" of="$image" conv=excl status=progress
+    sudo sync
+    sudo chmod 600 "$image"
+    test "$(sudo blockdev --getsize64 "$source")" = "$(sudo stat -c %s "$image")"
 
-1. Work on a private staging copy. Recheck signed package indexes for this release. Apply and test updates once on the isolated staging system, then shut it down cleanly. Avoid simultaneous package downloads by 80 boards. For major OS changes follow the [Raspberry Pi OS upgrade procedure](https://www.raspberrypi.com/documentation/computers/os.html). Retain the preceding release for rollback.
-2. Exclude user histories, private keys, password hashes from the source account, cached credentials, old leases, network profiles, saved random seeds, logs, spool files, queue jobs, traces and controller settings. Leave the pilot's single-host queue on the pilot. Start workers with no jobs and keep them outside scheduling until admitted. Follow [systemd image guidance](https://systemd.io/BUILDING_IMAGES/).
-3. Clear prior cloud-init instance state in the copy. Ensure `/etc/machine-id` is absent or contains `uninitialized` followed by a newline. An empty file skips systemd first-boot semantics. Remove independent D-Bus identity and old host keys. Restore the vendor's enabled first-boot key generator without the single-board override. See [machine-id(5)](https://manpages.debian.org/trixie/systemd/machine-id.5.en.html) and [cloud-init clean](https://docs.cloud-init.io/en/25.2/reference/cli.html#clean). Never clean the live pilot.
-4. Treat the reported UPS and shutdown button line as BCM GPIO 21 pending confirmation. Check the shipped configuration, pin numbering, polarity, pull, debounce and any power-cut delay before setting the overlay. The [Raspberry Pi overlay reference](https://raw.githubusercontent.com/raspberrypi/firmware/master/boot/overlays/README) calls this `gpio-shutdown` with `gpio_pin=21`. It produces a power-key event. A separate power-restoration test is needed. Avoid output drivers on that line. Keep the controller powered independently and isolate the test from other boards on the shared shutdown circuit.
-5. Rebuild onto clean filesystems from reviewed contents so discarded files, free blocks, filesystem journals and swap cannot carry pilot secrets. Preserve the verified boot layout and matching boot references. Check expansion on the smallest target card. Record the final image length, SHA-256, source revision, package manifest, update date and configuration. Keep images and per-machine records outside Git. Boot only disposable copies of the sealed master.
+Confirm the byte count equals the source size. Keep the physical pilot card unchanged. Its private SSH keys, queue and test data belong on that card alone.
 
-## Screen the offline file
+## 2. Prepare and shrink the captured image
 
-On Linux use Python 3, PyYAML, mtools and e2fsprogs. Run from the repository root on a trusted regular file.
+Use the [capture preparation tool](cluster/build_master.py) on the trusted **regular file**. This edits the file in place. Use the station's operator public key, its private known-hosts file and the four ARM64 packages verified against the signed 2026-12-19 indexes. The release hashes are in the tool. Use Linux with Python 3.9+, PyYAML, cloud-init, OpenSSH, util-linux, dosfstools, mtools, dpkg, parted, e2fsprogs and zerofree. The expected Linux partition starts at byte 545,259,520 for this release.
 
-    python3 -B cluster/clone_check.py /private/master.img
+    set -e
+    sudo python3 -B cluster/build_master.py "$image" "$operator_pub" "$pilot_pins" "$packages"
+    sudo pishrink.sh -n "$image"
+    ( set -e
+      test -f "$image"
+      test ! -L "$image"
+      start=$(sudo parted -ms "$image" unit B print | awk -F: '$1 == "2" && $5 == "ext4" { print int($2) }')
+      test "$start" = 545259520
+      root=$(sudo losetup --find --show --offset "$start" "$image")
+      trap 'sudo losetup -d "$root"' EXIT
+      sudo e2fsck -fn "$root"
+      sudo zerofree "$root"
+      sudo sync
+      sudo e2fsck -fn "$root"
+    )
+    sudo python3 -B cluster/clone_check.py --release "$image"
+    sudo sha256sum "$image"
 
-The command reads an MBR image with a FAT boot partition followed by ext4. It rejects symlinks and device paths. It checks selected identity files, cloud-init settings, network state, SSH setup, first-boot services and a literal GPIO 21 overlay declaration. It emits fixed labels only. Exit 1 means review is required and 2 means the input could not be checked. Exit 0 means no listed findings. Secret removal, effective firmware conditions, pin polarity, service startup and actual DHCP behavior still require separate verification. The [one-board builder](IMAGE.md) intentionally creates a personalized image that is ineligible for duplication.
+Keep this sequence together. Stop on any error. On the first physical capture, six unallocated blocks still contained OpenSSH key data after PiShrink. Run zerofree on the unmounted image partition before computing the final digest. The release check also scans the raw file. It allows one byte-identical cloud-init example from the stock OS and flags extra OpenSSH key data. This check covers this pilot's key format.
 
-## Copy, verify and admit
+Use [PiShrink v26.12.18](https://github.com/Drewsif/PiShrink/blob/a4b1081257ec211c3893f1980aaee01c2ec936e2/pishrink.sh). The `-n` option skips the network update check. Keep automatic first-boot expansion enabled. Verify the expansion service, boot references, both filesystems, final file size and checksum before writing.
 
-1. Compare the reader inventory before and after insertion. Match USB port path, logical unit, current capacity, partitions and mount state. Exclude the source card, system disks, any mounted or in-use storage and ambiguous readers. The observed readers share a serial value and some expose two logical units. Never select targets by sequential disk letters. Recheck before writing.
-2. [Kennesaw State's duplicator procedure](https://campus.kennesaw.edu/colleges-departments/ccse/outreach/raspberry-pi/resources/duplicate-sd.php) uses [dcfldd](https://manpages.debian.org/trixie/dcfldd/dcfldd.1.en.html) for multiple outputs. Use only the explicit verified target set. Flush and independently read back exactly the master length from each card, checking its digest before safe ejection. Record failures by port and exclude them from boot.
-3. Boot one spare headlessly. Independently verify the public host key through a trusted provisioning record or offline reading of the booted card after clean shutdown. Pin it before SSH access. A DHCP lease alone cannot authenticate a board. Check filesystem growth, ARM64, package versions, time sync, key-only access, Ethernet and idle health. Verify the button and a controlled UPS signal each allow a complete clean shutdown before power removal. Test recovery when power returns.
-4. Boot a second copy alongside the first. Verify separate leases, hostnames, machine IDs and SSH fingerprints. Check that each identity survives a reboot, that neither board replays pilot jobs and that each can be drained independently. Keep the identity comparisons private.
-5. Expand to four verified boards across switches for the [distributed pilot](ROADMAP.md). Then expand in groups of up to 16, staggering power and package traffic. Keep one working recovery path per power and switch group. Stop expansion on duplicate identity, failed recovery, throttling, storage faults or unexplained network errors. Use the [fleet admission checks](FLEET.md) and measured worker counts.
-6. For later maintenance, drain the affected group, finish or account for its jobs, update one board, verify a reboot and compare its results with the prior release before rolling forward. Keep failed nodes drained. [Slurm's node controls](https://slurm.schedmd.com/scontrol.html) apply after the scheduler is deployed.
+The preparation tool checks the captured host against the station pin, clears the known FAT dirty flag if necessary, checks ext4, then removes the pilot's keys, fixed name, machine ID, saved network state, swap, logs, jobs and endurance runs from the copy. The pilot's standalone scheduler stays disabled on clones. All destinations receive the same image. There is no per-card editing.
+
+The common image retains wired DHCP and the operator's public key. Raspberry Pi OS creates host keys on first boot. The [first-boot helper](cluster/clone_firstboot.py) accepts a DHCP name or derives one from the wired interface. It enables key-only SSH and installs the four bundled updates locally. Check cloud-init completion, the installed versions and the marker at `/usr/local/lib/greybeard/installed` on a booted Pi. A successful image check cannot prove first-boot operation.
+
+All 16 original boot partitions specified `dtoverlay=gpio-shutdown,gpio_pin=21`. The image uses that exact setting for the UPS and button. Preserve the input wiring and avoid output drivers on that line. Verify both signals and restoration of power on an isolated board before testing a shared shutdown circuit.
+
+## 3. Write the tray once and verify every output
+
+Recheck all 16 physical paths, logical units, insertion sequence numbers, capacities, partitions, mounts, swap and device holders. Exclude the source, workstation disks and every device in use. With a Bash array named `destinations` containing exactly those 16 distinct, verified whole-device paths, use a single [dcfldd](https://manpages.debian.org/trixie/dcfldd/dcfldd.1.en.html) invocation.
+
+    ( set -e
+      test "${#destinations[@]}" -eq 16
+      sudo dcfldd bs=64k if="$image" "${destinations[@]/#/of=}"
+      sudo sync
+    )
+
+Flush the block buffers and independently read exactly the image length from each unmounted card. Check every byte count and SHA-256 against the sealed image. Retain a private result per port. Keep interrupted or mismatched media out of service. Eject safely once verification completes.
+
+## 4. Boot headlessly
+
+Boot one copy over wired Ethernet. Verify root expansion, ARM64, package versions, clock, DHCP, SSH, cooling and power. Use an independently trusted public host-key pin before connecting. Confirm a second copy gets a different lease, name, machine ID and SSH identity, and both retain their identities through reboot. Confirm no old jobs return. Follow [fleet admission](FLEET.md) and the [distributed pilot checklist](ROADMAP.md). Keep raw evidence, device mappings, identities and images private.

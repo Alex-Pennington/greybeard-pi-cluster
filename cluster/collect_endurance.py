@@ -57,6 +57,8 @@ def snapshot(folder):
     os.umask(0o077)
     out = LOCAL / folder
     out.mkdir(exist_ok=True)
+    if (out/'operator-stop.json').exists():
+        raise ValueError('operator stopped this run, preserve the partial evidence')
     raw = fetch(folder, 'cat trace.jsonl')
     # A remote append can be in flight. Keep only complete JSON lines.
     raw = raw[:raw.rfind(b'\n') + 1]
@@ -100,6 +102,8 @@ def main(folder):
     os.umask(0o077)
     out = LOCAL/folder
     out.mkdir(exist_ok=True)
+    if (out/'operator-stop.json').exists():
+        raise ValueError('operator stopped this run, preserve the partial evidence')
     deadline = time.monotonic()+26*3600
     while time.monotonic() < deadline:
         try:

@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -27,6 +28,27 @@ def trace():
 
 
 class Evidence(unittest.TestCase):
+    def test_operator_stop_is_a_separate_record(self):
+        rows = trace()[:10]
+        raw = b''.join(json.dumps(row).encode()+b'\n' for row in rows)
+        marker = dict(confirmed=rows[-1]['utc']+30, operator_requested=True, soak='inactive')
+        summary = dict(phase='stopped_by_operator', source_verified=True,
+                       sha256=hashlib.sha256(raw).hexdigest(), stop_time=marker['confirmed'])
+        html = render(raw, (marker, summary))
+        self.assertIn('Stopped by operator', html)
+        self.assertNotIn('In progress', html)
+        self.assertRaises(ValueError, render, raw+b' ', (marker, summary))
+        self.assertRaises(ValueError, render, raw, (dict(marker, soak='active'), summary))
+        with tempfile.TemporaryDirectory() as folder, patch.object(collector, 'LOCAL', Path(folder)), \
+                patch.object(collector, 'fetch') as request:
+            name = 'endurance-20261219-b'
+            out = Path(folder)/name
+            out.mkdir()
+            (out/'operator-stop.json').write_text(json.dumps(marker))
+            self.assertRaises(ValueError, collector.snapshot, name)
+            self.assertRaises(ValueError, collector.main, name)
+            request.assert_not_called()
+
     def test_report(self):
         rows = trace()
         table = list(hourly(rows))
