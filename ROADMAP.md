@@ -14,6 +14,8 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [x] Demonstrate distinct headless boots, expansion and four installed updates on 14 identical copies.
 - [x] Establish [Ansible management](MANAGEMENT.md), strict SSH pins, checked-in worker health and repeat application with zero changes across 14 boards.
 - [x] Automatically validate four reference results per configured boot before admitting workers. Exercise 14 live boards with zero additional configuration changes.
+- [x] Complete the first 16-card batch with the managed seed. Confirm all 32 cards across two trays independently of the worker count.
+- [ ] Finish the remaining 48 destination cards in three full trays.
 - [ ] Verify automated managed-image enrollment after a fresh physical boot, GPIO 21 button, UPS shutdown and restored power.
 - [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
 - [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).

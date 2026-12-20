@@ -19,7 +19,15 @@ All 14 reported [cloud-init exit 2](https://docs.cloud-init.io/en/latest/explana
 
 Each worker now also exercises the installed batch runner during Ansible admission. The four results per board matched independent controller replay on all 14. The current policy requires these receipts before scheduling. Checked the normal deployment pass with zero configuration changes.
 
-The second tray's initial write stopped on operator instruction. All 16 original destinations were matched again by port, insertion sequence, partition layout and original master prefix. A full replacement write with [automatic enrollment](MANAGEMENT.md) began after a real Pi passed isolated new-member registration and verified renewal. Card credit requires independent verification and ejection.
+The second tray's initial write stopped on operator instruction. All 16 original destinations were matched again by port, insertion sequence, partition layout and original master prefix. A full replacement write with [automatic enrollment](MANAGEMENT.md) began after a real Pi passed isolated new-member registration and verified renewal. The managed derivative passed both filesystem checks. It retained the original boot record and byte-identical Linux partition.
+
+### Managed physical trays · 2026-12-20 UTC
+
+The managed image is 3,428,360,704 bytes. Each full tray transfers 54,853,771,264 bytes in each direction. All counts below require complete SHA-256 and length matches, partition verification and successful ejection. Live enrollment is tracked separately.
+
+| Tray | Matched and ejected | Write including sync | Full readback | Released total |
+|---|---:|---:|---:|---:|
+| 2 | 16/16 | 1,220.9 s at 44.93 MB/s | 1,324.7 s at 41.41 MB/s | 32/80 |
 
 ## Infrastructure evidence
 
