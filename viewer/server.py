@@ -313,6 +313,38 @@ def describe(item, detail=False):
     return job, waves
 
 
+def x86_group():
+    """The separate x86 worker group, from stored evidence only. Never raises, never touches a host.
+
+    x86.py is imported here, not at the top, so a broken x86 module or record cannot stop the Pi
+    page. It reads local/controller/x86/ and makes no network call.
+    """
+    try:
+        import x86
+        now = time.time()
+        members = x86.state(now)
+        report = x86.status()
+        hosts = []
+        for name, info in sorted(report["hosts"].items()):
+            status, rec, row, found = members[name]
+            stamp = row.get("now") if isinstance(row, dict) else None
+            known = (isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
+                     and abs(stamp) < 2**53 and status != "disabled")
+            hosts.append(dict(
+                name=name, state=info["state"], enabled=bool(info["enabled"]),
+                slots_ready=rec["slots"] if info["state"] == "ready" else 0, slots=rec["slots"],
+                arch=info["arch"] if isinstance(info["arch"], str) else None,
+                probe_age_s=max(0, int(now - stamp)) if known else None,
+                not_applicable=sorted(set(info["not_applicable"]) | set(x86.NOT_APPLICABLE))))
+        keys = ("designated", "enabled", "ready", "slots_ready", "pending", "held", "stale",
+                "offline", "disabled")
+        return dict(available=True, hw_class=report["hw_class"], hosts=hosts,
+                    **{key: report[key] for key in keys})
+    except Exception as error:  # noqa: BLE001
+        # Any failure, including a bad import or a corrupt file, leaves the Pi page whole.
+        return dict(available=False, reason=type(error).__name__ + ": evidence unreadable")
+
+
 def snapshot():
     queue = dict.fromkeys(("queued", "running", "completed", "failed"), 0)
     general = dict(queue)
@@ -341,7 +373,8 @@ def snapshot():
             if len(recent) == 5:
                 break
     return dict(version=1, generated_at=int(time.time()), stale=False, fleet=fleet(),
-                queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent)
+                queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent,
+                x86=x86_group())
 
 
 class Cache:

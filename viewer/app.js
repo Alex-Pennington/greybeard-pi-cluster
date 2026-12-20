@@ -116,6 +116,40 @@ function sampleAge(seconds) {
   return Math.floor(seconds / 3600) + " h " + Math.floor(seconds / 60 % 60) + " m";
 }
 
+const x86States = ["ready", "pending", "held", "stale", "offline", "disabled"];
+const x86Checks = {power: "Power", gpio: "GPIO", led: "LED", sd_card: "SD card"};
+
+function renderX86(group) {
+  // Absent on an older controller: show nothing. Never let this group stop the Pi page.
+  byId("x86").hidden = !group || typeof group !== "object";
+  if (byId("x86").hidden) return;
+  const unavailable = group.available !== true || !Array.isArray(group.hosts);
+  byId("x86-reason").hidden = !unavailable;
+  show("x86-reason", unavailable ? "x86 status unavailable" +
+    (typeof group.reason === "string" ? ": " + group.reason : "") : "");
+  show("x86-summary", unavailable ? "unavailable" :
+    number(group.ready) + " ready · " + number(group.slots_ready) + " slots ready");
+  const tiles = unavailable ? [] : group.hosts.map(host => {
+    const state = x86States.includes(host.state) ? host.state : "unknown";
+    const tile = element("div", null, "x86-host " + state);
+    const head = element("div", null, "x86-name");
+    head.append(element("strong", String(host.name)), element("span", label(state), "x86-state"));
+    const facts = element("dl");
+    const fact = (term, value) => {
+      const row = element("div");
+      row.append(element("dt", term), element("dd", value));
+      facts.append(row);
+    };
+    fact("Slots ready", number(host.slots_ready) + " of " + number(host.slots));
+    fact("Arch", typeof host.arch === "string" ? host.arch : "—");
+    fact("Last probe", Number.isFinite(host.probe_age_s) ? sampleAge(host.probe_age_s) : "—");
+    fact("Not applicable", (host.not_applicable || []).map(key => x86Checks[key] || key).join(", ") || "—");
+    tile.append(head, facts);
+    return tile;
+  });
+  byId("x86-hosts").replaceChildren(...tiles);
+}
+
 function renderFleet(fleet) {
   show("ready", number(fleet.ready));
   show("capacity", "of " + number(fleet.expected) + " boards ready");
@@ -277,6 +311,7 @@ async function refresh() {
     show("updated", timestamp.slice(11, 19) + " UTC");
     renderWork(data.job);
     renderFleet(data.fleet);
+    try { renderX86(data.x86); } catch { byId("x86").hidden = true; }
     renderJobs();
     if (newWaves) renderChart();
   } catch {

@@ -302,3 +302,11 @@ Fixed the issue 12 review findings on the x86 branch. `./fleet status` imports a
 ## 2026-12-20 UTC · x86 scheduled probe refresh
 
 Added `./fleet x86 refresh` and a user timer template for issue 17. The command probes enabled x86 hosts only, skips with exit 0 while another x86 job holds the lock, starts no probe after 200 s and prints names and counts without addresses or error text. A failed probe is appended to the history and leaves the last good snapshot in place, and the command exits 1 so the unit shows failed. The code is in `x86.py`, which is not a Pi pin input or part of the x86 role fingerprint, so no `./fleet x86 activate`, `manage.py` policy file or `matrix_job.fingerprint` file changes. `x86_probe.py` is untouched. Tests use a recording stand-in for SSH and prove the disabled Saga record is never contacted. The timer (5 min, 45 s jitter) and service templates are in `provision/` and are not installed.
+
+## 2026-12-20 UTC · x86 workers in Cluster watch
+
+Added the x86 worker class to the local Cluster watch viewer for issue 14. `/api/status` gains a separate `x86` key, built by `server.x86_group()` from `x86.state()` and `x86.status()` over stored evidence only, with no network call. The page shows a separate "x86 workers" panel under the Pi grid: host name, state, slots ready out of the cap, arch, last probe age and the n/a checks (power, GPIO, LED, SD card). A disabled host shows disabled, never offline. A host with no stored probe yet shows offline.
+
+`x86` is imported inside the guarded function, so a bad import, a corrupt snapshot, receipt, release or host record gives `{available: false, reason}` and the panel reads "x86 status unavailable" while the Pi grid, counts and queue are unchanged. Existing `/api/status` keys are unchanged. The public feed v1, v2 and v3 output is byte-identical with or without the key, which the new `viewer/test_server_x86.py` asserts, and the feed example files are untouched. `server.py` imports no pin input beyond what it imported before; `manage.py`, `matrix_job.py` and the other pin files are unedited.
+
+Left for the feed owner: whether x86 belongs in the public feed. Scheduled probe refresh (issue 17) keeps the probe age fresh.
