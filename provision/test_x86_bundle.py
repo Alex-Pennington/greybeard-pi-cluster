@@ -15,8 +15,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -420,6 +422,121 @@ class Launch(Home):
     def test_only_a_literal_true_drops_the_interpreter_rule(self):
         self.assertEqual(self.child_order(assignment=dict(task="t", static_only="yes")), 0)
 
+    def stage_task(self, source):
+        """Replace the staged runner's x86_task.py; the argv's code hash follows it."""
+        self.files["x86_task.py"] = source
+        (self.stage / "x86_task.py").write_bytes(source)
+        self.code = hashlib.sha256(b"".join(self.files[n] for n in slot.CODE)).hexdigest()
+
+    def live_unit(self):
+        """The unit's cgroup.procs as this process and its live descendants, kill_unit left real."""
+        stack = contextlib.ExitStack()
+        for p in (patch.object(slot, "abi", return_value=8), patch.object(slot, "refuse_unless_confined"),
+                  patch.object(slot, "open_watch", side_effect=lambda c: {"cgroup.procs": self.null()}),
+                  patch.object(slot, "watch_faults", return_value=[]), patch.object(slot, "close_watch"),
+                  patch.object(slot, "own_cgroup", return_value="/x"),
+                  patch.object(slot, "unit_pids", side_effect=lambda fds: [os.getpid(), *descendants(os.getpid())]),
+                  patch.object(slot, "landlock", return_value=8), patch.object(slot, "landlocked", return_value=[]),
+                  patch.object(slot, "POLL_SECONDS", .05), patch("sys.stderr", io.StringIO())):
+            stack.enter_context(p)
+        return stack
+
+    def test_a_run_past_its_disk_limit_is_killed_and_its_scratch_removed(self):
+        # 3 MiB written against scratch_mib 1 + output_mib 1; the task never stops on its own.
+        self.stage_task(b"import os, time\n"
+                        b"def run(spec, bundle, work, slot, procs):\n"
+                        b"    with open(os.path.join(work, 'fill'), 'wb') as fp:\n"
+                        b"        fp.write(b'x' * (3 << 20))\n"
+                        b"        fp.flush()\n"
+                        b"        os.fsync(fp.fileno())\n"
+                        b"    time.sleep(30)\n")
+        digest = self.put(self.good())
+        start = time.monotonic()
+        with self.live_unit(), self.assertRaises(SystemExit) as stop:
+            slot.bundle_slot(self.argv(digest))
+        self.assertEqual(stop.exception.code, slot.SCRATCH_EXCEEDED)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(descendants(os.getpid()), set())
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertIsNotNone(slot.lock("slot-0"))
+
+    def test_sigterm_empties_the_unit_and_removes_the_scratch(self):
+        self.stage_task(b"import os, time\n"
+                        b"def run(spec, bundle, work, slot, procs):\n"
+                        b"    if os.fork() == 0:\n"
+                        b"        os.setsid()\n"
+                        b"        time.sleep(30)\n"
+                        b"    open(os.path.join(work, 'started'), 'w').close()\n"
+                        b"    time.sleep(30)\n")
+        digest = self.put(self.good())
+        before = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+
+        def stop_when_started():
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not (self.scratch / "0" / "work" / "started").exists():
+                time.sleep(.02)
+            os.kill(os.getpid(), signal.SIGTERM)
+        timer = threading.Thread(target=stop_when_started)
+        timer.start()
+        try:
+            with self.live_unit(), self.assertRaises(SystemExit) as stop:
+                slot.bundle_slot(self.argv(digest))
+        finally:
+            timer.join()
+        self.assertEqual(stop.exception.code, 128 + signal.SIGTERM)
+        self.assertEqual(descendants(os.getpid()), set())
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertIsNotNone(slot.lock("slot-0"))
+
+    def test_survivors_are_checked_before_the_unit_is_emptied(self):
+        # A survivor at the end of a run is a refusal (71): the check must see it before the
+        # cleanup kill removes it. The kill still runs, so the scratch is removed anyway.
+        digest = self.put(self.good())
+        events = []
+        with self.quiet(), patch.object(slot, "watch_faults", side_effect=lambda *a: events.append("watch") or []), \
+                patch.object(slot, "kill_unit", side_effect=lambda w: events.append("kill") or True), \
+                patch.object(slot, "remove_scratch", side_effect=lambda d: events.append("remove")), \
+                patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            slot.bundle_slot(self.argv(digest))
+        self.assertEqual(events, ["watch", "kill", "remove"])
+        slot.remove_scratch(str(self.scratch / "0"))
+
+    def test_an_assignment_without_disk_limits_refuses_before_a_slot(self):
+        digest = self.put(self.good())
+        for assignment in (dict(task="t"), dict(task="t", limits=dict(scratch_mib=1)),
+                           dict(task="t", limits=dict(scratch_mib="x", output_mib=1))):
+            with self.subTest(assignment=assignment), self.quiet(), \
+                    patch.object(slot, "claim", side_effect=AssertionError("claimed")), \
+                    patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stop:
+                slot.bundle_slot(self.argv(digest, assignment))
+            self.assertEqual(stop.exception.code, 70)
+
+    def test_supervise_polls_and_leaves_an_over_limit_child_to_the_caller(self):
+        calls = []
+        with patch.object(slot, "POLL_SECONDS", .01):
+            handle = open(os.devnull)
+            self.addCleanup(handle.close)
+            with self.assertRaises(slot.OverLimit):
+                slot.supervise(lambda: time.sleep(30), handle, over=lambda: calls.append(1) or len(calls) > 2)
+        self.assertEqual(len(calls), 3)
+        child = next(iter(descendants(os.getpid())))
+        self.assertTrue(alive(child))
+        os.kill(child, signal.SIGKILL)
+        os.waitpid(child, 0)
+        handle2 = open(os.devnull)
+        self.addCleanup(handle2.close)
+        with patch.object(slot, "POLL_SECONDS", .01):   # A child that ends under the limit.
+            self.assertEqual(slot.supervise(lambda: None, handle2, over=lambda: False), 0)
+
+    def test_kill_unit_spares_the_launcher_and_reports_what_it_could_not_kill(self):
+        with patch.object(slot, "unit_pids", return_value=[os.getpid()]), \
+                patch.object(slot.os, "kill", side_effect=AssertionError("killed")):
+            self.assertTrue(slot.kill_unit({}))
+        with patch.object(slot, "unit_pids", return_value=[os.getpid(), 2 ** 22 + 7]), \
+                patch.object(slot, "KILL_ROUNDS", 3), patch.object(slot, "KILL_PAUSE", 0):
+            self.assertFalse(slot.kill_unit({}))
+
     @unittest.skipUnless(slot.abi() >= slot.MIN_ABI, "needs Landlock ABI 6 on this kernel")
     def test_real_landlock_refuses_the_launcher_files_and_writes_outside_work(self):
         digest = self.put(self.good())
@@ -575,6 +692,7 @@ class TaskRunner(unittest.TestCase):
         x86_task.run(self.assignment(["bin/true"]), str(self.bundle), str(self.work), 0, self.procs)
         _, row = self.receipt()
         self.assertEqual((row.get("failure"), row["exit"]), (None, 0))
+        self.assertGreaterEqual(row["polls"], 1)   # Even when it exits before the first check.
 
     def test_timeout_kills_and_fails(self):
         with self.assertRaises(SystemExit) as stop:
@@ -763,6 +881,24 @@ class Contract(unittest.TestCase):
         self.assertIn("../work/attempt/records", b["argv"])
         self.assertEqual(b["bundle"], x["bundle"]["sha256"])
 
+    def test_static_only_is_an_optional_x86_build_key(self):
+        x = x86_shaped()
+        b = job.assignment("x86-munin.0", job.load(dump(x))["tasks"][0], job.load(dump(x)), dict(boot="b"))
+        self.assertNotIn("static_only", b)                  # Unset: the argv is unchanged.
+        x["build"]["static_only"] = False
+        spec = job.load(dump(x))
+        self.assertNotIn("static_only", job.assignment("x86-munin.0", spec["tasks"][0], spec, dict(boot="b")))
+        x["build"]["static_only"] = True
+        spec = job.load(dump(x))
+        self.assertIs(job.assignment("x86-munin.0", spec["tasks"][0], spec, dict(boot="b"))["static_only"], True)
+        for bad in ("yes", 1, None):
+            x["build"]["static_only"] = bad
+            with self.subTest(bad=bad):
+                self.assertRaises(ValueError, job.load, dump(x))
+        pi = issue1_shaped()
+        pi["build"]["static_only"] = True
+        self.assertRaises(ValueError, job.load, dump(pi))
+
     def test_x86_samples(self):
         self.assertTrue(job.sample_ok(dict(temp=None, available=5 << 20), False, job.X86))
         self.assertTrue(job.sample_ok(dict(temp=50000, available=5 << 20), False, job.X86))
@@ -849,8 +985,11 @@ class ControllerManifest(X86Staged):
 class FakeRoute:
     """A Route whose slots return receipts like x86_task's. Records every call."""
 
-    def __init__(self, test, slots=("x86-munin.0", "x86-munin.1")):
-        self.test, self.slots, self.calls = test, slots, []
+    def __init__(self, test, slots=("x86-munin.0", "x86-munin.1"), staged=True):
+        self.test, self.slots, self.calls, self.staged = test, slots, [], staged
+
+    def staged_anywhere(self):
+        return self.staged
 
     def ready(self):
         return {s: dict(boot="boot-1", available=8 << 20) for s in self.slots}
@@ -900,6 +1039,16 @@ class Routing(X86Staged):
                 spool.consume("policy", pis, lambda names: self.fail("Pi audit"), None)
         self.assertEqual(spool.get(key)["status"], "running")   # Waits for x86 slots.
         self.assertFalse([c for c in route.calls if c[0] == "play"])
+
+    def test_a_bundle_staged_on_no_enabled_host_fails_the_request(self):
+        route = FakeRoute(self, staged=False)
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        with patch.object(x86_general, "Route", return_value=route), self.assertRaises(ValueError) as error:
+            spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
+        self.assertIn("staged on no enabled x86 host", str(error.exception))   # Never a silent wait.
+        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("failed", "ValueError"))
+        self.assertFalse([c for c in route.calls if c[0] in ("audit", "play")])
+        self.assertIn(("close",), route.calls)
 
     def test_release_of_an_x86_request_touches_no_pi(self):
         folder = self.root / "jobs" / "req-1" / "wave-0000"
@@ -983,6 +1132,25 @@ class Dispatch(X86Staged):
                 self.assertEqual(json.loads((folder / "slot-refused").read_text()), ["x86-munin.0", "x86-munin.1"])
                 self.assertTrue(x86.fault_path("x86-munin").exists())
 
+    def test_a_run_killed_over_its_disk_limit_costs_an_attempt(self):
+        folder = self.root / "wave"
+        folder.mkdir()
+        got = self.route(lambda rec, argv, timeout=60, token=None: (x86_general.SCRATCH_EXCEEDED, b"")).play(
+            folder, {"x86-munin.0": {}})
+        self.assertEqual(got, [])
+        self.assertEqual(json.loads((folder / "slot-outcomes").read_text()), {"x86-munin.0": "scratch"})
+        self.assertEqual(json.loads((folder / "slot-refused").read_text()), [])   # Not free, not a hold.
+        self.assertFalse(x86.fault_path("x86-munin").exists())
+        self.assertEqual(x86_general.SCRATCH_EXCEEDED, slot.SCRATCH_EXCEEDED)
+
+    def test_staged_anywhere_reads_enabled_hosts_only(self):
+        route = self.route(lambda *a, **k: (0, b""))
+        self.assertFalse(route.staged_anywhere())
+        x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(bundles=[route.digest])))
+        self.assertTrue(route.staged_anywhere())
+        with patch.object(x86_hosts, "enabled", return_value=[]):
+            self.assertFalse(route.staged_anywhere())
+
     def test_ready_needs_the_bundle_in_the_role_receipt(self):
         route = self.route(lambda *a, **k: (0, b""))
         member = ("ready", self.rec, dict(boot="boot-1", available=8 << 20), {})
@@ -1021,3 +1189,48 @@ class SoakOnCodeChange(X86Staged):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScratchMeasure(unittest.TestCase):
+    """x86_slot.scratch_used(): what the launcher parent counts against scratch_mib + output_mib."""
+
+    def setUp(self):
+        area = tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        self.work = Path(area.name)
+
+    def fill(self, path, size):
+        with open(path, "wb") as fp:
+            fp.write(b"x" * size)
+            fp.flush()
+            os.fsync(fp.fileno())
+
+    def test_counts_allocated_blocks_once_per_inode(self):
+        self.fill(self.work / "a", 1 << 20)
+        (self.work / "d").mkdir()
+        os.link(self.work / "a", self.work / "d" / "b")
+        used = slot.scratch_used(str(self.work), [])
+        self.assertGreaterEqual(used, 1 << 20)
+        self.assertLess(used, 2 << 20)
+
+    def test_a_sparse_file_counts_its_blocks_not_its_size(self):
+        with open(self.work / "s", "wb") as fp:
+            fp.truncate(64 << 20)
+        self.assertLess(slot.scratch_used(str(self.work), []), 1 << 20)
+
+    def test_counts_a_deleted_file_still_held_open(self):
+        path = self.work / "gone"
+        self.fill(path, 1 << 20)
+        fd = os.open(path, os.O_RDONLY)
+        self.addCleanup(os.close, fd)
+        path.unlink()
+        self.assertLess(slot.scratch_used(str(self.work), []), 1 << 20)
+        self.assertGreaterEqual(slot.scratch_used(str(self.work), [os.getpid()]), 1 << 20)
+
+    def test_too_many_entries_counts_as_unbounded(self):
+        for i in range(5):
+            (self.work / str(i)).touch()
+        with patch.object(slot, "SCRATCH_ENTRIES_MAX", 4):
+            self.assertEqual(slot.scratch_used(str(self.work), []), float("inf"))
+        with patch.object(slot, "SCRATCH_ENTRIES_MAX", 5):
+            self.assertLess(slot.scratch_used(str(self.work), []), float("inf"))

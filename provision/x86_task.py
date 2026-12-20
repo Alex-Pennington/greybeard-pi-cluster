@@ -291,9 +291,9 @@ def execute(work, bundle, spec, info, procs):
         info["scope"] = SCOPE
         while True:
             done, status, usage = os.wait4(pid, os.WNOHANG)
+            polls += 1           # Every check counts, so a task faster than the first check has one.
             if done:
                 break
-            polls += 1
             check(time.monotonic() - start < seconds, "Timeout")
             if polls % 30 == 0:
                 probe()
