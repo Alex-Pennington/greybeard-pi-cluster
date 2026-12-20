@@ -1,6 +1,7 @@
 ---
 # The x86 worker role. Separate from apply.yml so the Pi role fingerprint never changes.
-# It runs as the operator's existing account, needs no privilege and adds no service.
+# It runs as the host's dedicated unprivileged slot account, needs no privilege and adds no
+# service. Each slot is a transient user service under x86.CONFINEMENT.
 - name: Install the reviewed synthetic runner on designated x86 hosts
   hosts: x86
   gather_facts: false
@@ -34,27 +35,15 @@
       changed_when: false
       register: boot_id
 
-    - name: Exercise all four synthetic conditions in one capped slot
+    - name: Exercise all four synthetic conditions in one confined slot
+      # x86_unit and x86_confinement come from x86.play(), the same lists every slot runs under.
       ansible.builtin.command:
-        argv:
-          - systemd-run
-          - --user
-          - --scope
-          - --quiet
-          - --collect
-          - "--unit=greybeard-x86-slot-smoke-{{ smoke_digest[:12] }}-{{ boot_id.stdout[:8] }}-{{ '%08x' % (4294967295 | random) }}"
-          - "-pCPUQuota={{ x86_cpu_quota }}"
-          - "-pMemoryMax={{ x86_memory_max }}"
-          - -pMemorySwapMax=0
-          - --
-          - /usr/bin/python3
-          - -I
-          - -B
-          - .local/lib/greybeard-x86/x86_worker.py
-          - "{{ smoke_digest }}"
-          - "0"
-          - "4"
-          - "{{ x86_slots }}"
+        argv: >-
+          {{ x86_unit
+             + ["--unit=greybeard-x86-slot-smoke-" ~ smoke_digest[:12] ~ "-" ~ boot_id.stdout[:8] ~ "-" ~ ('%08x' % (4294967295 | random))]
+             + (x86_confinement | map('regex_replace', '^', '-p') | list)
+             + ["--", "/usr/bin/python3", "-I", "-B", ".local/lib/greybeard-x86/x86_worker.py",
+                smoke_digest, "0", "4", x86_slots | string] }}
       changed_when: false
       register: smoke
       no_log: true

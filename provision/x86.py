@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -50,6 +51,21 @@ SLICE = 8
 PLAY_SECONDS = 600
 REFRESH_SECONDS = 200       # No new probe starts after this. Each probe is capped at 40 s.
 REPLAYED = (0, 1, 2, 3, 1020, 1021, 1022, 1023)
+SLOT_TASKS_MAX = 32
+# Every slot, the role's smoke and the probe's check run as a transient user service under these
+# properties, in the dedicated account's user manager. Only properties a confined process can be
+# seen to obey are listed. On a host that restricts unprivileged user namespaces a user manager
+# starts the unit without PrivateNetwork, ProtectSystem or ProtectHome in force, and ignores
+# IPAddressDeny without root, so they are left out rather than claimed. The socket syscalls are removed entirely, so no address family,
+# AF_UNIX included, is reachable: the slot cannot reach the network or the user manager's bus.
+CONFINEMENT = (
+    "PrivateUsers=yes", "NoNewPrivileges=yes", "RestrictNamespaces=yes",
+    "RestrictAddressFamilies=AF_UNIX", "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service", "SystemCallFilter=~@network-io",
+    "SystemCallErrorNumber=EPERM", "MemoryDenyWriteExecute=yes", "RestrictSUIDSGID=yes",
+    "CPUQuota=" + SLOT_CPU_QUOTA, "MemoryMax=" + SLOT_MEMORY_MAX, "MemorySwapMax=0",
+    "TasksMax=" + str(SLOT_TASKS_MAX))
+UNIT = ("systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir")
 
 
 def require(ok, why):
@@ -79,7 +95,15 @@ def role_fingerprint():
     h = hashlib.sha256()
     for name in ROLE:
         h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
+    h.update(hashlib.sha256("\n".join(CONFINEMENT).encode()).digest())
     return h.hexdigest()
+
+
+def expected_confinement():
+    """What x86_probe.CHECK must observe inside a unit started under CONFINEMENT."""
+    return dict(network=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
+                suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
+                memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
 
 
 def code_hash():
@@ -107,7 +131,8 @@ def remote(rec, argv, stdin=b"", timeout=60):
     """Run one argv on a host over its pinned SSH route. Output is data, never a command."""
     pins = base() / "pins"
     pins.mkdir(mode=0o700, parents=True, exist_ok=True)
-    proc = subprocess.run(x86_hosts.command(rec, pins) + list(argv), input=stdin,
+    # One quoted string, so the remote shell passes each argument through unchanged.
+    proc = subprocess.run(x86_hosts.command(rec, pins) + [shlex.join(argv)], input=stdin,
                           capture_output=True, timeout=timeout)
     return proc.returncode, proc.stdout
 
@@ -120,7 +145,7 @@ def probe(rec, keep_evidence=False):
     """
     require(rec["enabled"], "A disabled x86 host is never probed")
     try:
-        rc, out = remote(rec, ["/usr/bin/python3", "-I", "-B", "-"],
+        rc, out = remote(rec, ["/usr/bin/python3", "-I", "-B", "-", *CONFINEMENT],
                          (HERE / "x86_probe.py").read_bytes(), timeout=40)
         row = json.loads(out) if rc == 0 else {}
         if not isinstance(row, dict):
@@ -189,7 +214,9 @@ def checks(rec, row, receipt, release, now):
                      test(lambda: 0 < int(row["temp"]) < TEMP_LIMIT)),
         slots=test(lambda: row["running"] == 0 and 0 < rec["slots"] <= max(1, row["cpus"] // 2)),
         manager=test(lambda: row["manager"] in ("running", "degraded")),
-        cgroup=test(lambda: {"cpu", "memory"} <= set(row["delegated"])),
+        cgroup=test(lambda: {"cpu", "memory", "pids"} <= set(row["delegated"])),
+        # Every confinement property observed in force. One missing property holds the host.
+        confined=test(lambda: row["confinement"] == expected_confinement()),
     )
     result.update({key: "n/a" for key in NOT_APPLICABLE})
     return result
@@ -270,7 +297,8 @@ def play(names, folder, digest):
     cmd = [str(pool / "venv/bin/ansible-playbook"), "-i", str(HERE / "x86_inventory.py"),
            str(HERE / "x86_role.yml"), "--limit", "@" + str(selected),
            "--forks", str(len(names)), "-e", "evidence_dir=" + str(folder),
-           "-e", "smoke_digest=" + digest]
+           "-e", "smoke_digest=" + digest,
+           "-e", json.dumps(dict(x86_unit=list(UNIT), x86_confinement=list(CONFINEMENT)))]
     with (folder / "log").open("wb") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
                                 start_new_session=True)
@@ -310,8 +338,7 @@ def check_row(row, task, mid, worker):
 
 
 def slot_argv(mid, start, count, slots, unit):
-    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit=" + unit,
-            "-pCPUQuota=" + SLOT_CPU_QUOTA, "-pMemoryMax=" + SLOT_MEMORY_MAX, "-pMemorySwapMax=0",
+    return [*UNIT, "--unit=" + unit, *("-p" + p for p in CONFINEMENT),
             "--", "/usr/bin/python3", "-I", "-B", ".local/lib/greybeard-x86/x86_worker.py",
             mid, str(start), str(count), str(slots)]
 
@@ -477,9 +504,11 @@ def main(argv=None):
     source.add_argument("--key", help="Operator-supplied 'ssh-ed25519 BASE64' host key")
     source.add_argument("--from-known-hosts", nargs="?", const="~/.ssh/known_hosts",
                         help="Pin the one ed25519 key a trusted known_hosts file already holds")
-    change = sub.add_parser("set", help="Change a record's slot cap or enabled flag")
+    change = sub.add_parser("set", help="Change a record's slot cap, enabled flag or account")
     change.add_argument("name")
     change.add_argument("--slots", type=int)
+    change.add_argument("--user", help="Account the slots run under on that host")
+    change.add_argument("--identity", help="Controller private key for that account")
     toggle = change.add_mutually_exclusive_group()
     toggle.add_argument("--enable", dest="enable", action="store_true", default=None)
     toggle.add_argument("--disable", dest="enable", action="store_false")
@@ -496,7 +525,8 @@ def main(argv=None):
         result = x86_hosts.add(args.name, args.host, args.user, args.identity, args.slots,
                                args.enable, key=args.key, known_hosts=known)
     elif args.action == "set":
-        result = x86_hosts.update(args.name, slots=args.slots, enable=args.enable)
+        result = x86_hosts.update(args.name, slots=args.slots, enable=args.enable,
+                                  user=args.user, identity=args.identity)
     elif args.action == "list":
         result = {"hosts": [dict(rec, ssh="<pinned>") for rec in records()]}
     elif args.action == "probe":

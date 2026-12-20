@@ -58,7 +58,7 @@ def good_row(**changes):
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
-               code=x86.code_hash(), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
+               code=x86.code_hash(), confinement=x86.expected_confinement(), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)
     return row
 
@@ -614,7 +614,7 @@ class Campaign(Pool):
 
         def run(rec, argv, timeout):
             mid, start, count, slots = argv[-4], int(argv[-3]), int(argv[-2]), int(argv[-1])
-            self.assertEqual(argv[:5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"])
+            self.assertEqual(argv[:len(x86.UNIT)], list(x86.UNIT))
             self.assertIn("-pCPUQuota=100%", argv)
             self.assertIn("-pMemoryMax=512M", argv)
             with lock:

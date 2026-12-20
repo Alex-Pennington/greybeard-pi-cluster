@@ -137,8 +137,8 @@ def add(name, host, user, identity, slots, enable, key=None, known_hosts=None, p
     return dict(rec, ssh="<pinned>")
 
 
-def update(name, slots=None, enable=None, pool=None):
-    """Change the slot cap or enabled flag only. The host and pin stay as recorded."""
+def update(name, slots=None, enable=None, pool=None, user=None, identity=None):
+    """Change the slot cap, enabled flag, account or key only. The host and pin stay as recorded."""
     current = {rec["name"]: rec for rec in records(pool)}
     if name not in current:
         raise ValueError("No such x86 record")
@@ -147,6 +147,10 @@ def update(name, slots=None, enable=None, pool=None):
         rec["slots"] = slots
     if enable is not None:
         rec["enabled"] = enable
+    if user is not None:
+        rec["user"] = user
+    if identity is not None:
+        rec["identity"] = str(Path(identity).expanduser())
     save(rec, pool)
     return dict(rec, ssh="<pinned>")
 

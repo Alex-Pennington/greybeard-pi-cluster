@@ -1,7 +1,9 @@
 """One x86 slot of the versioned 1,024-task synthetic control.
 
-The controller starts it under ``systemd-run --user --scope`` with CPUQuota and MemoryMax.
-It also holds one of the host's slot locks, so the host never runs more slots than its record allows.
+The controller starts it as a transient user service of the host's dedicated slot account, under
+x86.CONFINEMENT: no sockets, no namespaces, no new privileges, a syscall filter, CPUQuota,
+MemoryMax, no swap and a task cap. It also holds one of the host's slot locks, so the host never
+runs more slots than its record allows.
 """
 import fcntl
 import hashlib
