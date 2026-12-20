@@ -31,12 +31,6 @@ target:
   - NumPy 2.1.3 is bundled under pylib/ (hash-pinned wheel); no python3-numpy or python3-scipy package
     is needed
 tasks:
-- id: selfcheck/selfcheck/d1c1
-  group: selfcheck
-  seed: 1
-  params:
-    row: selfcheck
-    chan_seed: 1
 - id: short/110A-2400L-1fixed/d1c1
   group: short
   seed: 1
@@ -63,6 +57,12 @@ tasks:
   params:
     row: 110B-2400L-2f-5ms-1hz
     chan_seed: 1
+- id: selfcheck/selfcheck/d1c1
+  group: selfcheck
+  seed: 1
+  params:
+    row: selfcheck
+    chan_seed: 1
 commands:
   selfcheck:
     argv:
@@ -85,7 +85,7 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '640'
+    - '512'
     - --data-seed
     - '{seed}'
     - --chan-seed
@@ -111,7 +111,7 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '640'
+    - '512'
     - --data-seed
     - '{seed}'
     - --chan-seed
@@ -146,18 +146,18 @@ verifier:
   - --attempt-dir
   - '{attempt_dir}'
   - --max-rss-mb
-  - '640'
+  - '512'
   accept_exit:
   - 0
   timeout_seconds: 60
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 640
+  peak_ram_mib: 512
   scratch_mib: 64
   timeout_seconds: 3600
   output_mib: 1
-  min_available_mib: 700
+  min_available_mib: 710
   expected_seconds: 600
 outputs:
 - records/<row>__<record class>__d1c1.json  (exactly one JSON record per attempt, a few kB; record class

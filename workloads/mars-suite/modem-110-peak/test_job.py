@@ -25,10 +25,11 @@ class Peak(unittest.TestCase):
 
     def test_five_tasks_and_a_smoke_that_is_one_of_them(self):
         ids = [t["id"] for t in self.spec["tasks"]]
-        self.assertEqual(ids, ["selfcheck/selfcheck/d1c1", "short/110A-2400L-1fixed/d1c1", "short/110A-2400L-2f-2ms-1hz/d1c1",
-                               "knownbad/110A-2400L-2f-2ms-5hz/d1c1", "knownbad/110B-2400L-2f-5ms-1hz/d1c1"])
+        self.assertEqual(ids, ["short/110A-2400L-1fixed/d1c1", "short/110A-2400L-2f-2ms-1hz/d1c1",
+                               "knownbad/110A-2400L-2f-2ms-5hz/d1c1", "knownbad/110B-2400L-2f-5ms-1hz/d1c1",
+                               "selfcheck/selfcheck/d1c1"])      # selfcheck last: a FAIL must not stop the measurements
         self.assertEqual(self.spec["smoke"]["task"], "short/110A-2400L-2f-2ms-1hz/d1c1")
-        for t in self.spec["tasks"][1:]:
+        for t in self.spec["tasks"][:-1]:
             self.assertIn(t["params"]["row"], self.rows)
             self.assertEqual((t["seed"], t["params"]["chan_seed"]), (1, 1))
             if t["group"] == "short":
@@ -44,7 +45,7 @@ class Peak(unittest.TestCase):
             a = self.spec["commands"][g]["argv"]
             b = self.short["commands"][g]["argv"]
             self.assertEqual(a[:a.index("--max-rss-mb")], b[:b.index("--max-rss-mb")])
-            self.assertEqual(a[a.index("--max-rss-mb") + 1], "640")
+            self.assertEqual(a[a.index("--max-rss-mb") + 1], "512")
             self.assertEqual(a[a.index("--max-rss-mb") + 2:], b[b.index("--max-rss-mb") + 2:])
             self.assertIn("--no-git-metadata", a)
             self.assertEqual(a[a.index("--modem-commit") + 1], V.PINNED_COMMIT)
@@ -53,12 +54,15 @@ class Peak(unittest.TestCase):
         c = self.spec["commands"]["selfcheck"]
         self.assertEqual(c["argv"], ["/usr/bin/python3", "-I", "conformance/selfcheck.py"])
         self.assertEqual(c["exit_codes"], [0, 1])      # exit 1 returns the log; the verifier rejects it
-        self.assertNotEqual(self.spec["smoke"]["task"], self.spec["tasks"][0]["id"])   # smoke stays the heavy row
+        self.assertNotEqual(self.spec["smoke"]["task"], self.spec["tasks"][-1]["id"])   # smoke stays the heavy row
 
-    def test_one_memory_figure_640(self):
+    def test_one_memory_figure_512_and_floor_from_the_budget(self):
         r, v = self.spec["resources"], self.spec["verifier"]["argv"]
-        self.assertEqual(r["peak_ram_mib"], 640)
-        self.assertEqual(v[v.index("--max-rss-mb") + 1], "640")
+        self.assertEqual(r["peak_ram_mib"], 512)
+        # bundle ZIP 12.4 + unpacked 40.8 + scratch 8 (60 s rows) + task limit + the worker's 128 MiB stop
+        self.assertGreaterEqual(r["min_available_mib"], 13 + 41 + 8 + r["peak_ram_mib"] + 128)
+        self.assertLessEqual(r["min_available_mib"], 734)      # the lowest surveyed board
+        self.assertEqual(v[v.index("--max-rss-mb") + 1], "512")
         self.assertEqual(v[:v.index("--max-rss-mb")], self.short["verifier"]["argv"][:self.short["verifier"]["argv"].index("--max-rss-mb")])
         self.assertNotIn("--no-git-metadata", v)
 

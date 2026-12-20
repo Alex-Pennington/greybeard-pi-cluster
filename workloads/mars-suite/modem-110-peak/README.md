@@ -10,19 +10,19 @@ It reuses `../modem-110-short/` and copies nothing from it: the same source pin,
 
 | Task | What |
 |---|---|
-| `selfcheck/selfcheck/d1c1` | the runner's stored-vector numerics check, `/usr/bin/python3 -I conformance/selfcheck.py` (no arguments, no record). Exit 0 is accepted. Exit 1 is declared so the log with the FAIL line comes back, and the verifier rejects it |
 | `short/110A-2400L-1fixed/d1c1` | 60 s short run |
 | `short/110A-2400L-2f-2ms-1hz/d1c1` | 60 s short run: the smoke task |
 | `knownbad/110A-2400L-2f-2ms-5hz/d1c1` | known-bad pre-check, 30 s steps |
 | `knownbad/110B-2400L-2f-5ms-1hz/d1c1` | known-bad pre-check, 30 s steps |
+| `selfcheck/selfcheck/d1c1` | the runner's stored-vector numerics check, `/usr/bin/python3 -I conformance/selfcheck.py` (no arguments, no record). Exit 0 is accepted. Exit 1 is declared so the log with the FAIL line comes back, and the verifier rejects it |
 
-Seeds 1 and 1. **Smoke:** `short/110A-2400L-2f-2ms-1hz/d1c1`, one board, expected exit 0. It is the heaviest 110A short row that is a known pass (exit 0 on x86_64 with 0 errors, so it is a known answer, and its x86_64 peak is within 3% of the other 60 s row). The selfcheck is the first task in the list; the smoke still runs first and alone on the board, before any task.
+Seeds 1 and 1. **Smoke:** `short/110A-2400L-2f-2ms-1hz/d1c1`, one board, expected exit 0. It is the heaviest 110A short row that is a known pass (exit 0 on x86_64 with 0 errors, so it is a known answer, and its x86_64 peak is within 3% of the other 60 s row). The smoke runs first and alone on the board, before any task. The selfcheck is the last task: if a physical Pi's serial-IQ digest differs from the one derived under QEMU, its attempts fail verification (three per task), and that must not stop the job before the four measurement tasks have run.
 
 ## Limits
 
-`peak_ram_mib` 640 (the runner's maximum, so a task that is heavier than expected is measured rather than killed), `--max-rss-mb 640` in the commands, `--max-rss-mb 640` in the verifier. Scratch 64 MiB, `timeout_seconds` 3600, `expected_seconds` 600, `min_available_mib` 700.
+`peak_ram_mib` 512, `--max-rss-mb 512` in the commands and in the verifier. Scratch 64 MiB, `timeout_seconds` 3600, `expected_seconds` 600, `min_available_mib` 710.
 
-The memory budget of `../modem-110-short/` (bundle ZIP 12.4 MiB, unpacked 40.8 MiB, scratch up to 17 MiB, the worker's 128 MiB stop) leaves about 536 MiB for a task on the lowest surveyed board (734 MiB), not 640. A task whose resident size rises above that ends with a worker health stop instead of a result, and its receipt still shows the peak it reached. The floor is 700 because the surveyed boards offer 734.30-745.89 MiB; a floor at the full 640 MiB budget (about 840 MiB) would admit none.
+Basis, the same arithmetic as `../modem-110-short/README.md`: the attempt holds the bundle ZIP (12.4 MiB), the unpacked bundle (40.8 MiB) and the scratch in `/dev/shm`, and the worker stops a task when `MemAvailable` falls to 128 MiB. The lowest surveyed board offers 734.30 MiB, which leaves 536 MiB for a task after the 17 MiB of scratch of the 300 s rows; this job runs only 60 s and 30 s rows, whose scratch measured 7.3 MiB at most, so it budgets 8 MiB. The task limit of 640 MiB, the runner's maximum, did not fit, so 512 MiB is the limit, and a task that reaches it is stopped as a memory error with its peak in the receipt. The floor is the total, 12.4 + 40.8 + 8 + 512 + 128 = 701.2 MiB, plus a margin of 9 MiB, so 710 MiB; the lowest surveyed board clears it by 24 MiB.
 
 ## Use
 
