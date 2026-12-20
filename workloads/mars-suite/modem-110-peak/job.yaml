@@ -85,7 +85,7 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '512'
+    - '480'
     - --data-seed
     - '{seed}'
     - --chan-seed
@@ -111,7 +111,7 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '512'
+    - '480'
     - --data-seed
     - '{seed}'
     - --chan-seed
@@ -146,18 +146,18 @@ verifier:
   - --attempt-dir
   - '{attempt_dir}'
   - --max-rss-mb
-  - '512'
+  - '480'
   accept_exit:
   - 0
   timeout_seconds: 60
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 512
+  peak_ram_mib: 480
   scratch_mib: 64
   timeout_seconds: 3600
   output_mib: 1
-  min_available_mib: 710
+  min_available_mib: 690
   expected_seconds: 600
 outputs:
 - records/<row>__<record class>__d1c1.json  (exactly one JSON record per attempt, a few kB; record class

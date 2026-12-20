@@ -1906,7 +1906,7 @@ resources:
   scratch_mib: 64
   timeout_seconds: 3600
   output_mib: 1
-  min_available_mib: 660
+  min_available_mib: 675
   expected_seconds: 900
 outputs:
 - records/<row>__<record class>__d1c1.json  (exactly one JSON record per attempt, a few kB; record class
