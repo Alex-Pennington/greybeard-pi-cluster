@@ -23,9 +23,12 @@ SYNTHETIC = "synthetic-BPSK-AWGN-1024-v1"
 
 
 def build(policy):
+    """The synthetic request pin. The synthetic campaign also runs on x86 slots, so the x86
+    dispatch, route and worker join it here. No other pin reads an x86 file."""
     h = hashlib.sha256(policy.encode())
     for name in ("campaign.py", "transport.py", "remote.py", "batch.py",
-                 "../reference/pilot.py", "../reference/audit.py"):
+                 "../reference/pilot.py", "../reference/audit.py",
+                 "x86_synthetic.py", "x86.py", "x86_hosts.py", "x86_worker.py"):
         h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
     return h.hexdigest()
 
@@ -71,6 +74,7 @@ def report(identifier):
     if job["status"] == "completed":
         summary = json.loads((path(identifier) / "result").read_bytes())
         summary.pop("manifest", None)
+        summary.pop("x86_manifest", None)
         public["result"] = summary
     return public
 

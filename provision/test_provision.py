@@ -162,7 +162,8 @@ class Workload(unittest.TestCase):
         sample = dict(flags="throttled=0x0", temp=39000, available=700000, utc=time.time())
         name = device()["name"]
         rows = [dict(manifest=spec["digest"], task=task, host=name, boot=BOOT, cpu=1,
-                     errors=errors, seconds=0.5, rss_KiB=20000, before=sample, after=sample)
+                     errors=errors, seconds=0.5, rss_KiB=20000, before=sample, after=sample,
+                     hw_class="pi4", arch="aarch64")
                 for task, errors in zip(spec["tasks"], spec["errors"])]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"results"
@@ -184,9 +185,11 @@ class Workload(unittest.TestCase):
         sample = dict(flags="throttled=0x0", temp=40000, available=700000, utc=time.time())
         name = device()["name"]
         row = dict(manifest=digest, task=tasks[0], host=name, boot=BOOT, cpu=1,
-                   errors=0, seconds=0.3, rss_KiB=20123, before=sample, after=sample)
+                   errors=0, seconds=0.3, rss_KiB=20123, before=sample, after=sample,
+                   hw_class="pi4", arch="aarch64")
         campaign.check_row(row, tasks[0], digest, name, dict(boot=BOOT))
         for changes in (dict(boot="different"), dict(task=tasks[1]), dict(errors=1),
+                        dict(hw_class="x86"), dict(arch="x86_64"), dict(hw_class=None),
                         dict(cpu=4), dict(seconds=float("nan")), dict(errors=False),
                         dict(after=dict(sample, temp=75000))):
             self.assertRaises(ValueError, campaign.check_row, dict(row, **changes),

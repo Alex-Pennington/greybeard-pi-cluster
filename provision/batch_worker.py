@@ -17,9 +17,12 @@ import pilot  # noqa: E402
 import rehearse  # noqa: E402
 from pilot_worker import health  # noqa: E402
 
+HW_CLASS = "pi4"   # Every task record names its hardware class, as x86 records do.
+ARCH = "aarch64"
+
 
 def run(mid, start, count, interrupt=False, tolerate=False):
-    if (platform.machine() != "aarch64" or not 0 <= start < 1024
+    if (platform.machine() != ARCH or not 0 <= start < 1024
             or not 1 <= count <= 16 or start + count > 1024):
         raise ValueError("Invalid ARM batch")
     resource.setrlimit(resource.RLIMIT_AS, (192 << 20, 192 << 20))
@@ -41,7 +44,7 @@ def run(mid, start, count, interrupt=False, tolerate=False):
         elapsed = time.monotonic() - begin
         after = health(tolerate)
         row = dict(manifest=mid, task=task, errors=errors, host=platform.node(),
-                   boot=boot, seconds=elapsed, before=before, after=after,
+                   boot=boot, hw_class=HW_CLASS, arch=ARCH, seconds=elapsed, before=before, after=after,
                    rss_KiB=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
                    cpu=next(iter(os.sched_getaffinity(0))))
         print(json.dumps(row, separators=(",", ":"), allow_nan=False), flush=True)
