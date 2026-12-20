@@ -18,10 +18,12 @@ import time
 MAX_BYTES = 4096  # Version 1. Version 2 has its own cap below.
 MAX_BYTES_V2 = 8192
 MAX_BYTES_V3 = 8192  # Version 3 keeps the version 2 cap.
+MAX_BYTES_V4 = 8192  # Version 4 keeps it too.
 V1_FILE = "cluster-watch.json"
 V2_FILE = "cluster-watch-v2.json"
 V3_FILE = "cluster-watch-v3.json"
-FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE}
+V4_FILE = "cluster-watch-v4.json"
+FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE, 4: V4_FILE}
 MANAGER = "greybeard-manage.service"
 DISPATCH = ("active", "paused", "idle")
 MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
@@ -364,6 +366,47 @@ def validate_v3(doc, now):
     recent_within_counts(doc, q)
 
 
+X86_STATES = ("ready", "pending", "held", "offline", "stale", "disabled")
+X86_KEYS = ("hosts", "slots_ready", "slots_cap", "oldest_probe_s")
+V4_TOP = (*V2_TOP, "x86")
+MAX_PROBE_S = 604800
+SLOTS_PER_HOST = 16
+
+
+def check_x86(x):
+    """The version 4 x86 block: totals only, with the contract's agreement rules."""
+    if x is None:
+        return
+    exact(x, X86_KEYS)
+    hosts = x["hosts"]
+    exact(hosts, X86_STATES)
+    for state in X86_STATES:
+        integer(hosts[state], 64)
+    require(sum(hosts.values()) <= 64)
+    integer(x["slots_ready"], 1024)
+    integer(x["slots_cap"], 1024)
+    enabled = sum(hosts.values()) - hosts["disabled"]
+    probed = enabled - hosts["offline"]
+    cap, ready = x["slots_cap"], x["slots_ready"]
+    require((cap == 0) == (enabled == 0))
+    require(enabled <= cap <= SLOTS_PER_HOST * enabled)
+    require((ready == 0) == (hosts["ready"] == 0))
+    require(hosts["ready"] <= ready <= SLOTS_PER_HOST * hosts["ready"])
+    require(ready <= cap and ready <= cap - (enabled - hosts["ready"]))
+    if x["oldest_probe_s"] is None:
+        return
+    require(probed > 0)
+    integer(x["oldest_probe_s"], MAX_PROBE_S)
+
+
+def validate_v4(doc, now):
+    """Version 3 plus the required x86 key. Every version 3 rule holds on the rest."""
+    exact(doc, V4_TOP)
+    integer(doc["version"], 4, 4)
+    check_x86(doc["x86"])
+    validate_v3({**{k: v for k, v in doc.items() if k != "x86"}, "version": 3}, now)
+
+
 def decode(body, now):
     """Validate the wire format, including duplicate keys and the byte limit."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES)
@@ -401,6 +444,17 @@ def decode_v3(body, now):
         raise ValueError("Invalid Cluster watch snapshot") from None
 
 
+def decode_v4(body, now):
+    """Validate a version 4 body: the wire format, duplicate keys and the 8192 byte cap."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V4)
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
+        validate_v4(doc, now)
+        return doc
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Cluster watch snapshot") from None
+
+
 def version_of(body):
     """The schema version a body claims, or None. Only a hint: a validator still checks it."""
     try:
@@ -411,9 +465,11 @@ def version_of(body):
 
 
 def decode_any(body, now):
-    """Validate a v1, v2 or v3 body, by the version it claims."""
-    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V3)
+    """Validate a v1, v2, v3 or v4 body, by the version it claims."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V4)
     version = version_of(body)
+    if version == 4:
+        return decode_v4(body, now)
     if version == 3:
         return decode_v3(body, now)
     return decode_v2(body, now) if version == 2 else decode(body, now)
@@ -742,6 +798,51 @@ def project_v3(data, now, running=manager_running):
     return doc
 
 
+def x86_totals(group):
+    """Totals for the public x86 block from the viewer's x86 group, or None.
+
+    None when the group is absent, unavailable, malformed, empty of designated hosts or breaks the
+    contract's agreement rules. Host names, architectures and per-host rows never leave this function.
+    """
+    try:
+        if type(group) is not dict or group.get("available") is not True or not group["hosts"]:
+            return None
+        counts = dict.fromkeys(X86_STATES, 0)
+        cap = ready = 0
+        ages = []
+        for host in group["hosts"]:
+            state = host["state"]
+            require(state in counts and type(host["enabled"]) is bool)
+            require((state == "disabled") != host["enabled"])
+            counts[state] += 1
+            if host["enabled"]:
+                integer(host["slots"], SLOTS_PER_HOST, 1)
+                cap += host["slots"]
+                if state == "ready":
+                    ready += host["slots"]
+                age = host["probe_age_s"] if state != "offline" else None
+                if age is not None:
+                    integer(age, 2**53)
+                    ages.append(min(age, MAX_PROBE_S))  # a week or older reads as a week
+        enabled = sum(counts.values()) - counts["disabled"]
+        probed = enabled - counts["offline"]
+        oldest = max(ages) if ages and probed else None
+        out = dict(hosts=counts, slots_ready=ready, slots_cap=cap, oldest_probe_s=oldest)
+        check_x86(out)
+        return out
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return None
+
+
+def project_v4(data, now, running=manager_running):
+    """Version 4 body: the version 3 body plus x86 totals. x86 trouble never fails the export."""
+    doc = project_v3(data, now, running)
+    doc["version"] = 4
+    doc["x86"] = x86_totals(data.get("x86"))
+    validate_v4(doc, now)
+    return doc
+
+
 def export(now=None, version=1, running=manager_running):
     """Read only loopback. Never resolve a remote host, follow redirects or consult proxies."""
     client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=5)
@@ -755,7 +856,9 @@ def export(now=None, version=1, running=manager_running):
         client.close()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     now = int(time.time()) if now is None else now
-    if version == 3:
+    if version == 4:
+        public = project_v4(data, now, running)
+    elif version == 3:
         public = project_v3(data, now, running)
     elif version == 2:
         public = project_v2(data, now, running)
@@ -781,7 +884,7 @@ def save(body, folder, name=V1_FILE):
         if target.exists():
             require(target.is_file())
             with target.open("rb") as stream:
-                old = decode_any(stream.read(MAX_BYTES_V3 + 1), now)
+                old = decode_any(stream.read(MAX_BYTES_V4 + 1), now)
             if old == doc:
                 return
             require(old["seq"] < doc["seq"] and old["utc"] < doc["utc"])
@@ -800,19 +903,19 @@ def save(body, folder, name=V1_FILE):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", type=int, choices=(1, 2, 3), default=1,
+    parser.add_argument("--version", type=int, choices=(1, 2, 3, 4), default=1,
                         help="schema version to write (default 1)")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--outbox", type=Path, metavar="DIR",
                          help="atomically replace DIR/cluster-watch.json (DIR/cluster-watch-v2.json "
-                              "for --version 2, DIR/cluster-watch-v3.json for --version 3) on a "
+                              "for --version 2, DIR/cluster-watch-v3.json for --version 3, DIR/cluster-watch-v4.json for --version 4) on a "
                               "successful export")
     actions.add_argument("--check", action="store_true",
                          help="check a snapshot on standard input without contacting the viewer")
     args = parser.parse_args()
     try:
         if args.check:
-            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V3 + 1), int(time.time()))
+            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V4 + 1), int(time.time()))
             print("Valid Cluster watch v%d snapshot." % doc["version"])
             return
         body = export(version=args.version)

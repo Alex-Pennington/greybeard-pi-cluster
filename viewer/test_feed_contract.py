@@ -22,6 +22,7 @@ import public_feed as feed
 import test_public_feed as helpers
 import test_public_feed_v2 as v2
 import test_public_feed_v3 as v3
+import test_public_feed_v4 as v4
 
 SITE = Path.home() / "greybeard-marscomap"
 REFS = ("origin/feat/cluster-watch", "feat/cluster-watch")
@@ -77,6 +78,10 @@ REFS_V3 = ("origin/feat/cluster-watch-v3", "feat/cluster-watch-v3")
 SITE_V3, WHY_V3 = load_receiver(REFS_V3, "site_cluster_v3.py", "soak")
 if SITE_V3 is None and not WHY_V3.startswith(("the site repository", "the receiver")):
     WHY_V3 = "the site's cluster.py on %s has no version 3 yet" % " or ".join(REFS_V3)
+REFS_V4 = ("origin/feat/cluster-watch-v4", "feat/cluster-watch-v4")
+SITE_V4, WHY_V4 = load_receiver(REFS_V4, "site_cluster_v4.py", "x86")
+if SITE_V4 is None and not WHY_V4.startswith(("the site repository", "the receiver")):
+    WHY_V4 = "the site's cluster.py on %s has no version 4 yet" % " or ".join(REFS_V4)
 
 
 @unittest.skipIf(SITE_MODULE is None, WHY)
@@ -217,6 +222,58 @@ class ContractV3Test(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     feed.decode_v3(body, v3.NOW)
                 self.rejects(body, v3.NOW)
+
+
+@unittest.skipIf(SITE_V4 is None, WHY_V4)
+class ContractV4Test(unittest.TestCase):
+    """Version 4 bodies through the site's own validator, once its branch carries version 4."""
+
+    def accepts(self, body, now):
+        site = SITE_V4
+        site.validate(site.parse(body), now)
+        db = sqlite3.connect(":memory:")
+        site.ensure(db)
+        self.assertEqual(site.ingest(db, body, now), (True, json.loads(body)["seq"]))
+
+    def rejects(self, body, now):
+        with self.assertRaises(Exception):
+            SITE_V4.validate(SITE_V4.parse(body), now)
+
+    def test_fixture(self):
+        self.accepts(v4.FIXTURE.read_bytes(), v4.NOW)
+
+    def test_producer_states(self):
+        host, group = v4.host, v4.group
+        cases = [v4.MUNIN_READY, group(), group(host("a", "disabled"), host("b", "disabled")),
+                 group(host("a", "offline"), host("b", "offline")), group(host("a", "stale", 4, 5000)),
+                 group(host("a", "ready", 3, 9), host("b", "held", 2, 7), host("c", "pending", 1, 1)),
+                 group(available=False), None]
+        for case in cases:
+            with self.subTest(case=str(case)[:50]):
+                self.accepts(v4.body_of(v4.make(v4.viewer(case))), v4.NOW)
+
+    def test_worst_case_is_accepted(self):
+        self.accepts(v4.body_of(v4.Sizes().worst()), v4.NOW)
+
+    def test_the_sites_rules_refuse_what_ours_refuses(self):
+        def mutate(change):
+            doc = v4.sample()
+            change(doc)
+            return json.dumps(doc).encode()
+
+        changes = [lambda d: d.pop("x86"), lambda d: d["x86"].update(slots_cap=0),
+                   lambda d: d["x86"].update(slots_cap=17), lambda d: d["x86"].update(slots_ready=0),
+                   lambda d: d["x86"]["hosts"].update(disabled=64),
+                   lambda d: d["x86"]["hosts"].update(ready=65), lambda d: d["x86"].update(oldest_probe_s=604801),
+                   lambda d: d["x86"].update(extra=1), lambda d: d["x86"]["hosts"].pop("stale"),
+                   lambda d: d["x86"].update(hosts=dict(v4.hosts(ready=0, offline=1, disabled=0)),
+                                             slots_ready=0, slots_cap=1)]
+        for index, change in enumerate(changes):
+            with self.subTest(change=index):
+                body = mutate(change)
+                with self.assertRaises(ValueError):
+                    feed.decode_v4(body, v4.NOW)
+                self.rejects(body, v4.NOW)
 
 
 if __name__ == "__main__":
