@@ -116,3 +116,9 @@ The protected Ansible account now controls the red PWR indication before worker 
 ## 2026-12-20 UTC · New tray 1 released
 
 The fresh burn reached 16 of 80 cards. Tray 1 completed writing and sync at 10:06:22 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+## 2026-12-20 UTC · Headless maintenance reboot fixed
+
+The administrative SSH key forbids terminals. Ansible requested one for the reboot action, so the first attempt stopped before rebooting. Disabled forced terminal allocation for administrative plays on the controller. Worker credentials and media remain unchanged. The regression test reproduced the failure and passed after the fix. All 96 offline tests and all five play syntax checks passed.
+
+A single drained Pi rebooted and checked in 46.9 seconds after the retry started. The controller verified a different boot with the original hardware, card, machine ID and pinned host key. Ansible confirmed LED off on the new boot. After clock synchronization the operator logged in as root, the ordinary account still lacked root access, and four fresh matching admission results returned this worker to the pool of 16.

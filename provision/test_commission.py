@@ -1,5 +1,6 @@
 """No live board, lamp, card, account or credential required."""
 import base64
+import configparser
 from contextlib import redirect_stdout
 import io
 import json
@@ -47,6 +48,12 @@ class AdminTests(unittest.TestCase):
         self.assertNotIn(example_key(1), row["content"])
         self.assertIn(example_key(2), row["content"])
         self.assertIn(example_key(3), row["content"])
+
+    def test_reboot_uses_noninteractive_maintenance_ssh(self):
+        config = configparser.ConfigParser()
+        config.read(Path(__file__).with_name("admin-ansible.cfg"))
+        self.assertFalse(config.getboolean("ssh_connection", "usetty", fallback=True))
+        self.assertTrue(config.getboolean("defaults", "host_key_checking"))
 
     def test_prohibit_drift_in_root_policy(self):
         for field, value in (("permissions", "0666"), ("owner", "operator"), ("content", "PermitRootLogin yes")):
