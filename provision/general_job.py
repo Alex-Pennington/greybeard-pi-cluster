@@ -63,6 +63,8 @@ MACHINE = {ARM64: "aarch64", X86: "x86_64"}
 X86_PEAK_RAM_MIB = 448
 X86_TIMEOUT_SECONDS = 200
 X86_HOST_RESERVE_KIB = 4 << 20   # The x86 host keeps 4 GiB for its own services.
+PI_TEMP_LIMIT = 75000           # The Pi class limit, millidegrees.
+X86_TEMP_LIMIT = 90000          # x86_task.TEMP_LIMIT, the x86 class source; a test keeps them equal.
 X86_MIN_LANDLOCK = 6             # x86_slot.MIN_ABI: the ABI that carries the signal scope.
 X86_SCOPE = "signal"             # x86_task.SCOPE, recorded once the task's scope is in force.
 # This controller process. A wave plan records it, so a wave left unchecked by an earlier
@@ -331,9 +333,9 @@ def release(folder_name):
 def sample_ok(point, tolerate, target=ARM64):
     if target == X86:   # x86_task.healthy(): no swap, carrier or power policy on the x86 class.
         temp = point.get("temp")
-        return ((temp is None or (type(temp) is int and 0 < temp < 75000))
+        return ((temp is None or (type(temp) is int and 0 < temp < X86_TEMP_LIMIT))
                 and point.get("available", 0) > X86_HOST_RESERVE_KIB)
-    return (point.get("swap") == 0 and 0 < point.get("temp", 0) < 75000
+    return (point.get("swap") == 0 and 0 < point.get("temp", 0) < PI_TEMP_LIMIT
             and point.get("available", 0) > 131072 and point.get("carrier") == 1
             and (power_ok(point) or (bool(tolerate) and power_tolerable(point))))
 

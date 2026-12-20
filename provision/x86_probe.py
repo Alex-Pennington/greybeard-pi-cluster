@@ -24,7 +24,7 @@ root-owned ~/.config/systemd/user that are not masks, the user manager's environ
 account's crontab, active units of the user manager besides dbus and running slot services,
 any slot-prefixed unit that is not a service, and processes of the account outside its user
 manager and this probe's own session. No listing exempts the slot prefix. Admission requires
-x86.expected_hooks(). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
+x86.expected_hooks(name). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
 it too. These are tripwires for an earlier escape or a tampered host, not a boundary.
 """
 import fcntl

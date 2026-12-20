@@ -1130,9 +1130,25 @@ class Contract(unittest.TestCase):
     def test_x86_samples(self):
         self.assertTrue(job.sample_ok(dict(temp=None, available=5 << 20), False, job.X86))
         self.assertTrue(job.sample_ok(dict(temp=50000, available=5 << 20), False, job.X86))
-        self.assertFalse(job.sample_ok(dict(temp=80000, available=5 << 20), False, job.X86))
+        self.assertFalse(job.sample_ok(dict(temp=90000, available=5 << 20), False, job.X86))
         self.assertFalse(job.sample_ok(dict(temp=None, available=1 << 20), False, job.X86))
         self.assertFalse(job.sample_ok(dict(temp=None, available=5 << 20), False))   # A Pi sample is not one.
+
+    def test_temperature_limit_is_per_hardware_class(self):
+        # One x86 source: x86_task.TEMP_LIMIT. general_job may not import it (PinsExcludeX86), so
+        # its mirror is pinned here. Saga's package sensor reads about 86 °C under its own load.
+        self.assertEqual((x86_task.TEMP_LIMIT, x86.TEMP_LIMIT, job.X86_TEMP_LIMIT), (90000,) * 3)
+        self.assertEqual(job.PI_TEMP_LIMIT, 75000)
+        for temp, ok in ((86000, True), (89999, True), (90000, False), (91000, False), (0, False)):
+            with self.subTest(temp=temp):
+                self.assertIs(job.sample_ok(dict(temp=temp, available=5 << 20), False, job.X86), ok)
+                self.assertIs(x86_task.healthy(dict(temp=temp, available=5 << 20)), ok)
+        pi = dict(flags="throttled=0x0", power=dict(uptime=1000.0), utc=0.0, temp=74000,
+                  available=600000, swap=0, carrier=1)
+        with patch.object(job, "power_ok", return_value=True):
+            self.assertTrue(job.sample_ok(pi, False))
+            self.assertFalse(job.sample_ok(dict(pi, temp=75000), False))
+            self.assertFalse(job.sample_ok(dict(pi, temp=76000), False))   # The Pi class keeps 75 °C.
 
 
 def bundle_zip(path, extra=()):

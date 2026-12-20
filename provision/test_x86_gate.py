@@ -47,7 +47,7 @@ def clean_facts(argv=None):
     return dict(unit=UNIT + ".service", uid=UID, python="/usr/bin/python3.12", show=show,
                 exec=dict(ExecStart=[[command[0], command, False]], ExecCondition=[], ExecStartPre=[],
                           ExecStartPost=[], ExecReload=[], ExecStop=[], ExecStopPost=[]),
-                groups=GROUPS, manager_env=dict(x86.MANAGER_ENV), procs=["4242"],
+                groups=GROUPS, manager_env=x86.manager_env("x86-munin"), procs=["4242"],
                 main=dict(exe="/usr/bin/python3.12", seccomp="2", no_new_privs="1", threads="1",
                           maps=["/usr/bin/python3.12", "/usr/lib/x86_64-linux-gnu/libc.so.6", "[heap]", "[vdso]"],
                           environ=["HOME", "INVOCATION_ID", "PATH"]),
@@ -58,10 +58,10 @@ class Compare(unittest.TestCase):
     def faults(self, change):
         found = copy.deepcopy(clean_facts())
         change(found)
-        return x86.gate_faults(found, argv())
+        return x86.gate_faults(found, argv(), "x86-munin")
 
     def test_an_untouched_unit_matches(self):
-        self.assertEqual(x86.gate_faults(clean_facts(), argv()), [])
+        self.assertEqual(x86.gate_faults(clean_facts(), argv(), "x86-munin"), [])
 
     def test_the_rendering_measured_on_munin(self):
         expected = x86.gate_expected()
@@ -136,8 +136,8 @@ class Compare(unittest.TestCase):
                 self.assertIn(key, self.faults(change))
 
     def test_missing_or_garbled_facts_never_pass(self):
-        self.assertEqual(x86.gate_faults({}, argv()), ["facts"])
-        self.assertEqual(x86.gate_faults(dict(clean_facts(), show=None), argv()), ["facts"])
+        self.assertEqual(x86.gate_faults({}, argv(), "x86-munin"), ["facts"])
+        self.assertEqual(x86.gate_faults(dict(clean_facts(), show=None), argv(), "x86-munin"), ["facts"])
         self.assertIn("cgroup.procs", self.faults(lambda f: f.update(procs=None)))
         self.assertIn("maps", self.faults(lambda f: f["main"].update(maps=[])))
 
@@ -189,7 +189,7 @@ class Gated(unittest.TestCase):
             path.write_text("" if facts is None else json.dumps(facts) + "\n")
             with patch.object(x86.x86_hosts, "command", return_value=[sys.executable, "-c", FAKE_SSH]), \
                     patch.dict(os.environ, dict(GATE_FACTS=str(path), GATE_SEEN=str(seen), **env)):
-                result = x86.gated({}, argv(), "t" * 32, timeout, Path(folder))
+                result = x86.gated(dict(name="x86-munin"), argv(), "t" * 32, timeout, Path(folder))
             return result, (seen.read_text() if seen.exists() else None)
 
     def test_a_matching_unit_gets_the_token_and_its_output_is_returned(self):

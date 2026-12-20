@@ -54,7 +54,11 @@ MIB = 1 << 20
 ARCH = "x86_64"
 PYTHON = "/usr/bin/python3"
 KEYS = ("peak_ram_mib", "scratch_mib", "timeout_seconds", "output_mib", "min_available_mib")
-TEMP_LIMIT = 75000
+# The x86 class temperature limit, in millidegrees, for a package sensor (x86_pkg_temp). The one
+# source: x86.TEMP_LIMIT (admission, probe, synthetic rows) imports it, and general_job, which may
+# not import an x86 module, mirrors it as X86_TEMP_LIMIT for receipt samples under a test that
+# keeps the two equal. Intel desktop parts throttle near 100 °C; the Pi class keeps 75 °C.
+TEMP_LIMIT = 90000
 HOST_RESERVE_KIB = 4 << 20   # x86.HOST_RESERVE_KIB: the host keeps 4 GiB for its own services.
 POLL = .15
 # Linux UAPI: prctl(2) and the Landlock calls (include/uapi/linux/landlock.h), x86_64 numbers.
@@ -170,7 +174,7 @@ def health():
 
 
 def healthy(point):
-    """The x86 operating limits: temperature below 75 °C when a sensor exists, and the host's
+    """The x86 operating limits: temperature below TEMP_LIMIT (90 °C) when a sensor exists, and the host's
     reserve left free. There is no swap, carrier or power policy for the x86 class."""
     return ((point["temp"] is None or 0 < point["temp"] < TEMP_LIMIT)
             and point["available"] > HOST_RESERVE_KIB)

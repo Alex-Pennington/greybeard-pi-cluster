@@ -331,7 +331,7 @@ class Hooks(unittest.TestCase):
             return x86_probe.hooks()
 
     def test_a_clean_account_matches_the_expectation(self):
-        self.assertEqual(self.hooks(), x86.expected_hooks())
+        self.assertEqual(self.hooks(), x86.expected_hooks("x86-munin"))
         helper = next(c for c in self.calls if c[0] == "/usr/bin/systemd-run")
         unit = next(a for a in helper if a.startswith("--unit="))[len("--unit="):]
         self.assertTrue(unit.startswith("greybeard-x86-slot-check-"))
@@ -368,7 +368,7 @@ class Hooks(unittest.TestCase):
         self.assertEqual(found["units"], ["pipewire.service"])
         self.assertEqual(found["cron"], "empty")
         for key in set(found) - {"processes"}:    # processes: its own test below.
-            self.assertNotEqual(found[key], x86.expected_hooks()[key], key)
+            self.assertNotEqual(found[key], x86.expected_hooks("x86-munin")[key], key)
 
     def test_the_slot_prefix_exempts_nothing_in_the_transient_directory(self):
         # B3: a slot-named timer, a drop-in directory and a stale unit file were all invisible.
@@ -504,7 +504,7 @@ class Admission(Pool):
         self.assertEqual(x86.state()["x86-munin"][0], "pending")
 
     def test_any_hook_holds_the_host(self):
-        expected = x86.expected_hooks()
+        expected = x86.expected_hooks("x86-munin")
         broken = dict(dropins=["x.conf"], runtime=["x"], control=["x"], transient=["x"], user_config=["x"],
                       environment=dict(expected["environment"], LD_PRELOAD="/x.so"), cron="empty",
                       units=["pipewire.service"], processes=["session-9.scope"])
