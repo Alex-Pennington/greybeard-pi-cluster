@@ -15,23 +15,34 @@ target:
     - python3-numpy
     - python3-scipy
     - cmake, g++ and make (build only; or cross-compile and copy the seven binaries, see README)
+  admission_checks:  # all must pass on the node before it takes any task; see README "Admit a node"
+    - "uname -m is aarch64"
+    - "python3 -c 'import sys; assert sys.version_info >= (3, 11)'"
+    - "python3 -I -c 'import numpy, scipy' succeeds (python3-numpy, python3-scipy installed)"
+    - "the seven pinned binaries exist and run from the build directory"
+    - "scratch directory on the node's own disk with at least 1024 MiB free (task need 250 MiB; four times margin)"
+    - "MemAvailable in /proc/meminfo at least 768 MiB with the node idle (limit 512 plus 256 for the system)"
+    - "swap off or unused: SwapTotal 0, or SwapFree equal to SwapTotal, at admission and after each task"
+    - "no other task running on the node: one process group, one CPU"
 task:
   id: "<group>/<row-id>/d<data-seed>c<chan-seed>  (groups: smoke, zero, knownbad, short; rows in rows.txt)"
   deterministic_seed: "data seed and channel seed are given per task (default 1 and 1); no seed comes from the worker, retry or clock"
   inputs: []  # none: every task generates its own known data from the seeds
   build_command: "JOBS=1 sh build.sh build"
-  run_command: "see README 'Run one task': python3 -I conformance/run_line.py ROW --build build --out OUT --work WORK --max-rss-mb 600 [--precheck zero|known-bad] [--seconds S] --data-seed D --chan-seed C"
-  verify_command: "python3 -I verify_task.py GROUP OUT/*.json EXIT_CODE  (this directory)"
-  expected_result: "smoke: 96000 bits, 0 errors, exit 0. zero: exit 0 (0 errors) on all 91 rows. knownbad: exit 0 (row failed as required) on all 91 rows. short: exit 0 or 1 with a valid record; never 2"
+  run_command: "see README 'Run one task': python3 -I conformance/run_line.py ROW --build build --out ATTEMPT/records --work ATTEMPT/work --max-rss-mb 512 [--precheck zero|known-bad] [--seconds S] --data-seed D --chan-seed C"
+  verify_command: "python3 -I verify_task.py --group G --row ROW --data-seed D --chan-seed C --attempt-dir ATTEMPT  (this directory; ATTEMPT/records holds exactly one record, ATTEMPT/exit the exit status; add --expect-received-sha256 on a retry)"
+  expected_result: "smoke: 96000 bits, 0 errors, exit 0. zero: exit 0 (0 errors) on all 91 rows. knownbad: exit 0 with result fail (the modem failed as required; a pass is a rejected task) on all 91 rows. short: exit 0 (result pass) or 1 (result fail) with a valid record; exit 2 or 3 is rejected. Each accepted record names the pinned commit, the row, the record class, the seed pair and the received digest; a missing or extra record is rejected"
 resources:
-  cpus: 1
-  peak_ram_mib: 450
+  cpus: 1  # one process group on one CPU per worker for initial qualification
+  peak_ram_mib: 512  # the one memory figure: also run_line.py --max-rss-mb and verify_task.py MAX_RSS_MB; measured peaks 101-385 MiB
   scratch_mib: 250
   expected_seconds: 900
   timeout_seconds: 3600
   output_mib: 1
 outputs:
-  - "<row>__<kind>__d<D>c<C>.json  (one JSON record per task, a few kB)"
+  - "ATTEMPT/records/<row>__<record class>__d<D>c<C>.json  (exactly one JSON record per attempt, a few kB; record class is precheck-zero, precheck-known-bad or short-run)"
+  - "ATTEMPT/exit  (the process exit status, written by the worker outside records/)"
+  - "ATTEMPT = OUTROOT/<group>/<row>/d<D>c<C>/a<N>: a new directory for every attempt, never reused"
 constraints:
   offline: true
   physical_rf: false

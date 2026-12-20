@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Negative controls and positive cases for verify_task.py.
+Usage: [MODEM_SRC=DIR] python3 -I test_verify_task.py
+Set TMPDIR to the node's scratch disk. With MODEM_SRC (README "Check the row list") the 182 real
+pinned reference records are also checked."""
+import copy, json, os, subprocess, sys, tempfile, unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import verify_task as V
+
+SRC = os.environ.get("MODEM_SRC")
+SMOKE = V.SMOKE_ROW
+SHA_A, SHA_B = "a" * 64, "b" * 64
+D, C = 1, 1
+
+
+def good(group, row=None):
+    """A valid synthetic record for the group, shaped like the runner's output at the pinned commit."""
+    row = row or (SMOKE if group == "smoke" else "110A-2400L-1fixed" if group != "short" else "110B-C-3200VL-awgn")
+    rate = 3200 if "3200" in row else 2400
+    secs = V.expected_seconds(group, row)
+    bits = (int(rate * secs) // 8) * 8
+    zero = group in ("smoke", "zero")
+    bad = group == "knownbad"
+    r = {
+        "schema": V.SCHEMA, "record_class": V.RECORD_CLASS[group], "conformance": False,
+        "row_id": row, "kind": "ber", "rate_bps": rate,
+        "channel": {"model": "none"} if zero else {"model": "watterson"},
+        "simulator": None if zero else {"name": "m110d_chan"},
+        "modem": {"repository": V.REPO, "commit": V.PINNED_COMMIT, "tree_dirty": False},
+        "seeds": {"data": D, "channel": None if zero else C},
+        "data": {"pattern": "jitc-2047", "sha256": SHA_A, "bits": bits},
+        "duration": {"signal_s": secs + 5.0, "full_bits": bits * 100, "override": f"--seconds {secs}.0", "full_length": False},
+        "bits_sent": bits, "bit_errors": 0,
+        "alignment": {"method": "x", "delivered_bits": bits, "missing_bits": 0, "extra_bits": 0, "slip_hint": None},
+        "receiver": {"acquired": True},
+        "received_sha256": SHA_B,
+        "pass_line": {"max_ber": 0 if zero else 0.001, "max_errors": 0 if zero else 10, "basis": "x"},
+        "result": "fail" if bad else "pass", "run_status": "complete",
+        "run_time": {"memory": {"peak_mb": 101.5, "limit_mb": V.MAX_RSS_MB}},
+    }
+    if bad:
+        r["bit_errors"] = bits // 3
+        r["pass_line"]["max_errors"] = 10
+        r["precheck"] = {"kind": "known-bad", "expected": "fail", "satisfied": True, "snr_row_db": 17, "snr_used_db": 7}
+    elif zero:
+        r["precheck"] = {"kind": "zero", "expected": "pass", "satisfied": True, "snr_row_db": 9, "snr_used_db": 9}
+    return r
+
+
+class Attempt:
+    """One attempt directory: records/<name>, exit."""
+    def __init__(self, tmp, group, rec, code=0, row=None, name=None, extra=(), write_exit=True, write_records=True):
+        row = row or rec.get("row_id") or SMOKE
+        self.dir = Path(tempfile.mkdtemp(dir=tmp))
+        (self.dir / "records").mkdir()
+        if write_exit:
+            (self.dir / "exit").write_text(f"{code}\n")
+        if write_records:
+            nm = name or f"{row}__{V.RECORD_CLASS[group]}__d{D}c{C}.json"
+            text = rec if isinstance(rec, str) else json.dumps(rec)
+            (self.dir / "records" / nm).write_text(text)
+        for e in extra:
+            (self.dir / "records" / e).write_text("{}")
+        self.row, self.group = row, group
+
+
+class Cases(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._td = tempfile.TemporaryDirectory()
+        cls.tmp = cls._td.name
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._td.cleanup()
+
+    def run_v(self, a, **kw):
+        return V.verify(a.group, kw.pop("row", a.row), D, C, a.dir, **kw)
+
+    def reject(self, a, frag=None, **kw):
+        with self.assertRaises(V.Reject) as cm:
+            self.run_v(a, **kw)
+        if frag:
+            self.assertIn(frag, str(cm.exception))
+        print(f"  rejected: {self._testMethodName}: {cm.exception}")
+
+    # ---- positive
+    def test_good_all_groups(self):
+        for g, code in (("smoke", 0), ("zero", 0), ("knownbad", 0), ("short", 0)):
+            self.assertTrue(self.run_v(Attempt(self.tmp, g, good(g), code)).startswith("accept"))
+        f = good("short"); f["result"] = "fail"; f["bit_errors"] = 500
+        self.assertTrue(self.run_v(Attempt(self.tmp, "short", f, 1)).startswith("accept"))
+
+    # ---- the five fixtures of the intake review
+    def test_review_smoke_without_identity(self):
+        r = {"bits_sent": 96000, "bit_errors": 0, "result": "pass"}
+        self.reject(Attempt(self.tmp, "smoke", r), "schema")
+
+    def test_review_zero_zero_bits_failed_verdict_exit0(self):
+        r = good("zero"); r["bits_sent"] = 0; r["result"] = "fail"
+        self.reject(Attempt(self.tmp, "zero", r, 0), "bits_sent")
+
+    def test_review_knownbad_unrelated_short_run_failed(self):
+        r = good("short"); r["result"] = "fail"; r["bit_errors"] = 500
+        a = Attempt(self.tmp, "knownbad", r, 0, name=f"110B-C-3200VL-awgn__precheck-known-bad__d{D}c{C}.json")
+        self.reject(a, "record_class")
+
+    def test_review_short_negative_errors_failed_exit0(self):
+        r = good("short"); r["result"] = "fail"; r["bit_errors"] = -1
+        self.reject(Attempt(self.tmp, "short", r, 0), "bit_errors")
+
+    def test_review_short_missing_receive_digest(self):
+        r = good("short"); del r["received_sha256"]
+        self.reject(Attempt(self.tmp, "short", r, 0), "received_sha256")
+
+    # ---- identity
+    def test_wrong_commit(self):
+        r = good("zero"); r["modem"]["commit"] = "0" * 40
+        self.reject(Attempt(self.tmp, "zero", r), "pinned")
+
+    def test_dirty_tree(self):
+        r = good("zero"); r["modem"]["tree_dirty"] = True
+        self.reject(Attempt(self.tmp, "zero", r), "tree_dirty")
+
+    def test_wrong_row_inside_record(self):
+        r = good("zero"); r["row_id"] = "110A-4800Z-1fixed"
+        self.reject(Attempt(self.tmp, "zero", r, row="110A-2400L-1fixed"), "row_id")
+
+    def test_row_not_in_rows_txt(self):
+        r = good("zero", "110A-9999X-bogus")
+        self.reject(Attempt(self.tmp, "zero", r), "rows.txt")
+
+    def test_smoke_wrong_row(self):
+        r = good("zero")
+        self.reject(Attempt(self.tmp, "smoke", r, row="110A-2400L-1fixed"), "smoke runs")
+
+    def test_wrong_record_class(self):
+        r = good("zero"); r["record_class"] = "short-run"
+        self.reject(Attempt(self.tmp, "zero", r), "record_class")
+
+    def test_conformance_true(self):
+        r = good("short"); r["conformance"] = True
+        self.reject(Attempt(self.tmp, "short", r), "conformance")
+
+    def test_wrong_data_seed(self):
+        r = good("short"); r["seeds"]["data"] = 2
+        self.reject(Attempt(self.tmp, "short", r), "seeds.data")
+
+    def test_wrong_channel_seed(self):
+        r = good("short"); r["seeds"]["channel"] = 2
+        self.reject(Attempt(self.tmp, "short", r), "seeds.channel")
+
+    def test_zero_with_channel_seed_not_null(self):
+        r = good("zero"); r["seeds"]["channel"] = 1
+        self.reject(Attempt(self.tmp, "zero", r), "seeds.channel")
+
+    def test_known_bad_with_null_channel_seed(self):
+        r = good("knownbad"); r["seeds"]["channel"] = None
+        self.reject(Attempt(self.tmp, "knownbad", r), "seeds.channel")
+
+    def test_run_status_incomplete(self):
+        r = good("short"); r["run_status"] = "partial"
+        self.reject(Attempt(self.tmp, "short", r), "run_status")
+
+    # ---- duration, counts, finite
+    def test_wrong_duration_short_for_long_row(self):
+        r = good("short"); r["bits_sent"] = r["data"]["bits"] = (3200 * 60 // 8) * 8
+        self.reject(Attempt(self.tmp, "short", r), "bits_sent")
+
+    def test_wrong_override(self):
+        r = good("zero"); r["duration"]["override"] = "--seconds 60.0"
+        self.reject(Attempt(self.tmp, "zero", r), "duration.override")
+
+    def test_full_length(self):
+        r = good("short"); r["duration"]["full_length"] = True
+        self.reject(Attempt(self.tmp, "short", r), "full_length")
+
+    def test_zero_bits(self):
+        r = good("short"); r["bits_sent"] = r["data"]["bits"] = 0
+        self.reject(Attempt(self.tmp, "short", r), "bits_sent")
+
+    def test_error_count_above_bits(self):
+        r = good("short"); r["bit_errors"] = r["bits_sent"] + 8
+        self.reject(Attempt(self.tmp, "short", r), "bit_errors")
+
+    def test_error_count_float_or_bool(self):
+        for v in (1.5, True, "0"):
+            r = good("short"); r["bit_errors"] = v
+            self.reject(Attempt(self.tmp, "short", r), "bit_errors")
+
+    def test_nan_literal(self):
+        r = json.dumps(good("short")).replace('"signal_s": 305.0', '"signal_s": NaN')
+        self.reject(Attempt(self.tmp, "short", r, row=SMOKE), "NaN")
+
+    def test_infinite_number(self):
+        r = json.dumps(good("short")).replace('"peak_mb": 101.5', '"peak_mb": 1e999')
+        self.reject(Attempt(self.tmp, "short", r, row=SMOKE), "finite")
+
+    def test_negative_alignment(self):
+        r = good("short"); r["alignment"]["missing_bits"] = -4
+        self.reject(Attempt(self.tmp, "short", r), "alignment")
+
+    def test_bad_digest_format(self):
+        r = good("short"); r["received_sha256"] = "xyz"
+        self.reject(Attempt(self.tmp, "short", r), "received_sha256")
+
+    def test_digest_differs_from_earlier_attempt(self):
+        a = Attempt(self.tmp, "short", good("short"))
+        self.reject(a, "earlier attempt", expect_received_sha256=SHA_A)
+        self.assertTrue(self.run_v(a, expect_received_sha256=SHA_B).startswith("accept"))
+
+    # ---- exit-to-verdict
+    def test_exit_2_and_3(self):
+        for code in (2, 3):
+            self.reject(Attempt(self.tmp, "short", good("short"), code), "no valid result")
+
+    def test_short_pass_with_exit_1(self):
+        self.reject(Attempt(self.tmp, "short", good("short"), 1), "does not match result")
+
+    def test_short_fail_with_exit_0(self):
+        r = good("short"); r["result"] = "fail"; r["bit_errors"] = 500
+        self.reject(Attempt(self.tmp, "short", r, 0), "does not match result")
+
+    def test_short_pass_above_max_errors(self):
+        r = good("short"); r["bit_errors"] = 11
+        self.reject(Attempt(self.tmp, "short", r, 0), "max_errors")
+
+    def test_zero_failed_exit_1(self):
+        r = good("zero"); r["result"] = "fail"; r["precheck"]["satisfied"] = False; r["bit_errors"] = 4
+        self.reject(Attempt(self.tmp, "zero", r, 1), "not satisfied")
+
+    def test_zero_pass_with_exit_1(self):
+        self.reject(Attempt(self.tmp, "zero", good("zero"), 1), "exit 0 required")
+
+    def test_zero_with_errors(self):
+        r = good("zero"); r["bit_errors"] = 1
+        self.reject(Attempt(self.tmp, "zero", r), "bit errors")
+
+    def test_zero_not_acquired(self):
+        r = good("zero"); r["receiver"]["acquired"] = False
+        self.reject(Attempt(self.tmp, "zero", r), "acquire")
+
+    def test_knownbad_pass_means_modem_did_not_fail(self):
+        r = good("knownbad"); r["result"] = "pass"; r["bit_errors"] = 0
+        r["precheck"]["satisfied"] = False
+        self.reject(Attempt(self.tmp, "knownbad", r, 1), "not satisfied")
+
+    def test_knownbad_result_pass_claims_satisfied(self):
+        r = good("knownbad"); r["result"] = "pass"; r["bit_errors"] = 0
+        self.reject(Attempt(self.tmp, "knownbad", r, 0), "disagrees")
+
+    def test_knownbad_fail_with_exit_1(self):
+        self.reject(Attempt(self.tmp, "knownbad", good("knownbad"), 1), "exit 0 required")
+
+    def test_knownbad_wrong_snr(self):
+        r = good("knownbad"); r["precheck"]["snr_used_db"] = 17
+        self.reject(Attempt(self.tmp, "knownbad", r), "known-bad SNR")
+
+    def test_precheck_kind_swapped(self):
+        r = good("knownbad"); r["precheck"]["kind"] = "zero"
+        self.reject(Attempt(self.tmp, "knownbad", r), "precheck.kind")
+
+    def test_precheck_block_missing(self):
+        r = good("zero"); del r["precheck"]
+        self.reject(Attempt(self.tmp, "zero", r), "precheck")
+
+    def test_precheck_satisfied_missing(self):
+        r = good("zero"); del r["precheck"]["satisfied"]
+        self.reject(Attempt(self.tmp, "zero", r), "satisfied")
+
+    def test_short_with_precheck_block(self):
+        r = good("short"); r["precheck"] = {"kind": "zero"}
+        self.reject(Attempt(self.tmp, "short", r), "precheck block")
+
+    def test_smoke_wrong_answer(self):
+        r = good("smoke"); r["bit_errors"] = 8
+        self.reject(Attempt(self.tmp, "smoke", r), "bit errors")
+
+    # ---- memory
+    def test_memory_over_limit(self):
+        r = good("short"); r["run_time"]["memory"]["peak_mb"] = 600.0
+        self.reject(Attempt(self.tmp, "short", r), "peak memory")
+
+    def test_memory_missing(self):
+        r = good("short"); del r["run_time"]["memory"]
+        self.reject(Attempt(self.tmp, "short", r), "memory")
+
+    def test_memory_guard_not_set_to_the_figure(self):
+        r = good("short"); r["run_time"]["memory"]["limit_mb"] = 600
+        self.reject(Attempt(self.tmp, "short", r), "limit_mb")
+
+    # ---- attempt directory
+    def test_missing_record(self):
+        self.reject(Attempt(self.tmp, "short", good("short"), write_records=False), "absent")
+
+    def test_extra_record(self):
+        a = Attempt(self.tmp, "short", good("short"), extra=("stray.json",))
+        self.reject(a, "extra files")
+
+    def test_extra_record_of_other_seed(self):
+        a = Attempt(self.tmp, "short", good("short"), extra=("110B-C-3200VL-awgn__short-run__d2c1.json",))
+        self.reject(a, "extra files")
+
+    def test_wrong_filename_only(self):
+        a = Attempt(self.tmp, "short", good("short"), name="other.json")
+        self.reject(a, "absent")
+
+    def test_missing_exit_file(self):
+        self.reject(Attempt(self.tmp, "short", good("short"), write_exit=False), "no exit file")
+
+    def test_garbage_exit_file(self):
+        a = Attempt(self.tmp, "short", good("short"))
+        (a.dir / "exit").write_text("ok\n")
+        self.reject(a, "not an exit status")
+
+    def test_smoke_and_zero_attempts_do_not_collide(self):
+        s = Attempt(self.tmp, "smoke", good("smoke"), 0)
+        z = Attempt(self.tmp, "zero", good("zero", SMOKE), 0)
+        self.assertNotEqual(s.dir, z.dir)
+        self.assertTrue(self.run_v(s).startswith("accept"))
+        self.assertTrue(self.run_v(z).startswith("accept"))
+
+    def test_cli_exit_codes(self):
+        ok = Attempt(self.tmp, "short", good("short"), 0)
+        bad = Attempt(self.tmp, "short", good("short"), 2)
+        base = [sys.executable, "-I", str(HERE / "verify_task.py"), "--group", "short", "--row", ok.row,
+                "--data-seed", "1", "--chan-seed", "1", "--attempt-dir"]
+        self.assertEqual(subprocess.run(base + [str(ok.dir)], capture_output=True).returncode, 0)
+        p = subprocess.run(base + [str(bad.dir)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("reject", p.stderr)
+
+
+@unittest.skipUnless(SRC, "set MODEM_SRC to check the real pinned reference records")
+class Reference(unittest.TestCase):
+    """The 91 + 91 real records committed at the pin, run through the same attempt-directory path."""
+    LEGACY_COMMIT = None
+
+    def test_real_records_accepted(self):
+        rows = (HERE / "rows.txt").read_text().split()
+        base = Path(SRC) / "conformance" / "records"
+        n = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            for group, sub, cls in (("zero", "precheck-zero", "precheck-zero"),
+                                    ("knownbad", "precheck-known-bad", "precheck-known-bad")):
+                for row in rows:
+                    f = base / sub / f"{row}__{cls}__d1c1.json"
+                    rec = json.loads(f.read_text())
+                    a = Attempt(tmp, group, f.read_text(), 0, row=row)
+                    msg = V.verify(group, row, 1, 1, a.dir, commit=rec["modem"]["commit"], legacy_reference=True)
+                    self.assertTrue(msg.startswith("accept"))
+                    n += 1
+            f = base / "precheck-zero" / f"{SMOKE}__precheck-zero__d1c1.json"
+            a = Attempt(tmp, "smoke", f.read_text(), 0, row=SMOKE)
+            V.verify("smoke", SMOKE, 1, 1, a.dir, commit=json.loads(f.read_text())["modem"]["commit"], legacy_reference=True)
+            n += 1
+            # the strict path (pinned commit, memory required) must refuse the older reference records
+            with self.assertRaises(V.Reject):
+                V.verify("smoke", SMOKE, 1, 1, a.dir)
+        print(f"  accepted {n} real reference records")
+        self.assertEqual(n, 183)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -22,14 +22,30 @@ Source: `https://github.com/Alex-Pennington/mARScom-modem` at `a7594169f354b167c
     sudo apt install -y git python3-numpy python3-scipy cmake g++ make   # if the image lacks them
     JOBS=1 sh build.sh build      # about 1 GB while compiling m110a_rx: build once with swap, or cross-compile
 
+### Admit a node
+
+A node takes no task until every check passes. The same list is `target.admission_checks` in `job.yaml`.
+
+| Check | How |
+|---|---|
+| ARM64 | `uname -m` prints `aarch64` |
+| Python | `python3 -c 'import sys; assert sys.version_info >= (3, 11)'` |
+| NumPy and SciPy | `python3 -I -c 'import numpy, scipy'` (apt: `python3-numpy`, `python3-scipy`; the first tested Pi lacked both) |
+| Binaries | the seven pinned binaries exist in the build directory and start |
+| Scratch | the scratch directory is on the node's own disk with at least 1024 MiB free (a task needs about 250 MiB) |
+| Memory | `MemAvailable` at least 768 MiB with the node idle (limit 512, plus 256 for the system) |
+| Swap | `SwapTotal` is 0, or `SwapFree` equals `SwapTotal`, before and after every task. The runner samples resident memory every 50 ms and cannot guarantee that a task never swapped, so the worker checks swap itself |
+| Concurrency | one process group on one CPU per worker; no second task on the node |
+
 Cross-compiling on an x86_64 host and copying the binaries to each node also works: `conformance/cluster.md` at the commit has the exact commands. The binaries are `build/bM/bin/{modem_tx_wav,m110a_rx,m110d_tx,m110d_rx}`, `build/dsp/{appc_tx,appc_rx}` and `build/conformance/m110d_chan`. Note that aarch64 TX audio differs from x86 by 1 LSB in about 0.05% of samples, so run the whole job on one architecture.
 
-Run one task. Set `TMPDIR` and `CONF_SCRATCH` to the node's own disk, and use one `WORK` directory per task:
+Run one task. Set `TMPDIR` and `CONF_SCRATCH` to the node's own disk. Every attempt gets a new directory, `ATTEMPT = OUTROOT/<group>/<row>/d<D>c<C>/a<N>`, that is never reused. The runner names its record `<row>__<record class>__d<D>c<C>.json`, so the smoke and zero tasks (same row, seeds and class) would overwrite each other in a shared directory.
 
     export TMPDIR=$SCRATCH CONF_SCRATCH=$SCRATCH
-    python3 -I conformance/run_line.py ROW --build build --out OUT --work WORK --max-rss-mb 600 \
-        --data-seed 1 --chan-seed 1 GROUP_FLAGS
-    echo $? > OUT/exit
+    mkdir -p "$(dirname ATTEMPT)" && mkdir ATTEMPT ATTEMPT/records   # mkdir fails if the attempt exists
+    python3 -I conformance/run_line.py ROW --build build --out ATTEMPT/records --work ATTEMPT/work \
+        --max-rss-mb 512 --data-seed 1 --chan-seed 1 GROUP_FLAGS
+    echo $? > ATTEMPT/exit                   # outside records/
 
 | Group | GROUP_FLAGS | Task ID |
 |---|---|---|
@@ -38,24 +54,38 @@ Run one task. Set `TMPDIR` and `CONF_SCRATCH` to the node's own disk, and use on
 | knownbad | `--precheck known-bad --seconds 30` | `knownbad/<row>/d1c1` |
 | short | `--seconds 60` (rows `110A-*`, `110B-<rate>*`, `110D-<rate>*`) or `--seconds 300` (rows `*-C-*`, `*-D-*`) | `short/<row>/d1c1` |
 
-ROW comes from `rows.txt`, 91 lines. There are 1 + 91 + 91 + 91 = 274 tasks. Seeds are fixed by the task ID, never by the worker or the retry.
+ROW comes from `rows.txt`, 91 lines. The runner never sees the group name, so the attempt directory is what ties a record to its task. There are 1 + 91 + 91 + 91 = 274 tasks. Seeds are fixed by the task ID, never by the worker or the retry.
 
-Exit codes: 0 pass (for a pre-check, the pre-check is satisfied), 1 BER fail, 2 run error (tool failure, simulator clipping, or the memory guard tripped above 600 MB, with no valid result), 3 gap.
+Exit codes: 0 pass, 1 BER fail, 2 run error (tool failure, simulator clipping, or the memory guard tripped above 512 MiB, with no valid result), 3 gap. With a pre-check, 0 means the pre-check is satisfied: for `zero`, no errors; for `known-bad`, the modem failed. A known-bad record whose result is `pass` exits 1 and is rejected.
+
+### Check the row list
+
+`rows.txt` is written by `gen_rows.py` from the `id` fields of the pinned tables, keeping the rows the pinned runner can plan (91 of 116; the other 25 are gaps). Never edit it by hand or copy it from a terminal listing. Extract the pinned tree and run the test:
+
+    git -C mARScom-modem archive a7594169f354b167c62ca47d1b573ba5b1f1f08b conformance | tar -x -C PINNED_DIR
+    MODEM_SRC=PINNED_DIR python3 -I test_rows.py       # exact table membership, uniqueness, no control characters, 91 = 33 + 58
+    python3 -I gen_rows.py PINNED_DIR                  # rewrites rows.txt
 
 ## Verify the result
 
-    python3 -I verify_task.py GROUP OUT/<row>__*.json "$(cat OUT/exit)"
+    python3 -I verify_task.py --group GROUP --row ROW --data-seed D --chan-seed C --attempt-dir ATTEMPT
 
-`verify_task.py` (this directory, standard library only) accepts a task only when:
-- the record has its required fields;
-- the recorded peak memory is 600 MB or less;
-- the outcome matches the group:
-  - **smoke**: 96,000 bits, 0 errors, exit 0;
-  - **zero**: exit 0 and 0 errors;
-  - **knownbad**: exit 0 with result `fail`;
-  - **short**: exit 0 or 1 and `"conformance": false`.
+`verify_task.py` (this directory, standard library only) is told which task and attempt was dispatched, and accepts it only when the record says the same:
+- `ATTEMPT/exit` is a number, and `ATTEMPT/records/` holds exactly the one expected record file (a missing or extra file is a rejection); exit 2 and 3 are rejected;
+- the modem repository and pinned commit match, the tree is clean, `row_id` and `record_class` (`precheck-zero`, `precheck-known-bad` or `short-run`) match, `conformance` is false and `run_status` is `complete`;
+- the seed pair matches: the channel seed is null for the zero-impairment groups (smoke, zero) and the dispatched value otherwise;
+- the duration matches: 30 s for smoke, zero and knownbad, 60 s for serial short rows and 300 s for Appendix C or D short rows; `bits_sent` is the exact bit count for that duration, positive, and `bit_errors` is an integer from 0 to `bits_sent`; every number is finite;
+- `received_sha256` and `data.sha256` are present and well formed;
+- `run_time.memory.peak_mb` is above 0 and at most 512, and the recorded guard limit is 512;
+- the exit status maps to the verdict:
+  - **smoke**: pre-check `zero` satisfied, 96,000 bits, 0 errors, exit 0;
+  - **zero**: pre-check `zero` satisfied, 0 errors, row acquired, exit 0;
+  - **knownbad**: pre-check `known-bad` satisfied, which means the modem failed as expected (`result` `fail`, SNR 10 dB under the row's, or -10 dB for sync and 40 dB+ rows), process exit 0. A `pass` is a rejection;
+  - **short**: exit 0 with result `pass`, or exit 1 with result `fail`; no pre-check block.
 
-It rejects anything else, including every exit 2.
+On a retry, add `--expect-received-sha256 <digest of the first accepted attempt>`: a retry on the same architecture must reproduce it.
+
+Tests: `python3 -I test_verify_task.py` (set `TMPDIR` to scratch). It builds one rejected fixture for each case in the intake review plus the other cases above. With `MODEM_SRC` set it also runs the 183 real pinned reference records (91 zero, 91 known-bad, the smoke row) through the same attempt-directory path. Those records were committed before the memory guard existed and carry an older revision, so that test passes their revision as `--commit` with `--legacy-reference`; the strict default rejects them.
 
 - **Reference case:** the smoke task, checked 2026-12-20 at this commit on x86_64.
 - **Negative control:** the knownbad group, which proves the counter detects errors.
@@ -65,8 +95,8 @@ It rejects anything else, including every exit 2.
 ## Scale and recover
 
 - **Tasks:** 274, each independent, one CPU, one at a time per node.
-- **Resources:** peak memory measured on x86_64 is 80–390 MB per task, with a 600 MB guard. Scratch is up to about 250 MB, freed when the task ends; the output is one record of a few kB.
+- **Resources:** peak memory measured on x86_64 is 101–385 MB per task. The one limit is 512 MiB, set in `job.yaml` (`peak_ram_mib`), in the command (`--max-rss-mb 512`) and in the verifier (`MAX_RSS_MB`). One process group on one CPU per worker. Scratch is up to about 250 MB, freed when the task ends; the output is one record of a few kB.
 - **Duration:** on x86 a task took about 30 s to 4 min of compute. Allow 4× on a Pi 4. The longest are the 300 s Appendix C Poor short runs.
-- **Duplicates:** a retry reruns the same task ID with the same seeds and must reproduce `bit_errors` and `received_sha256`. Two accepted records for one ID that disagree mean a fault: report both. A task with no record, or no `exit` file, is incomplete.
+- **Duplicates:** a retry reruns the same task ID with the same seeds and must reproduce `bit_errors` and `received_sha256`. Two accepted records for one ID that disagree mean a fault: report both. A task with no record, or no `exit` file, is incomplete. Each attempt has its own directory, so a retry never overwrites the first.
 - **Returning results:** return the records (not audio) to the requester; they go into mARScom-modem under `conformance/records/` with the node architecture noted.
 - **Needs beyond the offline profile:** none for running. A one-time build or copy of binaries is needed. Building on the node needs `cmake`, `g++` and about 1 GB with swap.

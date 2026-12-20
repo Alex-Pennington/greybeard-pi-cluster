@@ -1,26 +1,231 @@
 #!/usr/bin/env python3
-"""Accept or reject one finished modem-110-short task. Usage: verify_task.py GROUP RECORD.json EXIT_CODE.
-Exits 0 when the task's outcome is the expected one for its group, nonzero otherwise."""
-import json, sys
+"""Accept or reject one finished modem-110-short attempt. Standard library only.
 
-group, path, code = sys.argv[1], sys.argv[2], int(sys.argv[3])
-r = json.load(open(path))
-need = ("bits_sent", "bit_errors", "result", "seeds", "modem", "run_time")
-missing = [k for k in need if k not in r]
-if missing:
-    sys.exit(f"reject: record lacks {missing}")
-mem = (r["run_time"].get("memory") or {}).get("peak_mb")
-if mem is None or mem > 600:
-    sys.exit(f"reject: peak memory {mem} MB missing or over 600")
-if group == "smoke":
-    ok = code == 0 and r["bits_sent"] == 96000 and r["bit_errors"] == 0
-elif group == "zero":
-    ok = code == 0 and r["bit_errors"] == 0
-elif group == "knownbad":
-    ok = code == 0 and r["result"] == "fail"
-elif group == "short":
-    ok = code in (0, 1) and r.get("conformance") is False
-else:
-    sys.exit(f"reject: unknown group {group}")
-print(f"{'accept' if ok else 'reject'}: {group} {r.get('row_id')} bits={r['bits_sent']} errors={r['bit_errors']} exit={code} peak_mb={mem}")
-sys.exit(0 if ok else 1)
+  verify_task.py --group GROUP --row ROW --data-seed D --chan-seed C --attempt-dir DIR
+                 [--commit SHA] [--max-rss-mb MB] [--expect-received-sha256 HEX] [--legacy-reference]
+
+The caller states the task it dispatched; the record has to say the same. DIR is one attempt's own
+directory: DIR/records/ holds the runner's --out output and DIR/exit holds the process exit status.
+Exit 0 = accepted. Exit 1 = rejected (the reason is on stderr). Never prints a verdict for a task
+it was not asked about.
+
+Groups: smoke, zero, knownbad, short (see README "Run one task").
+--legacy-reference accepts the records committed in mARScom-modem conformance/records, which were
+written before the memory guard existed: it makes run_time.memory optional (checked when present).
+Pass the revision those records carry with --commit.
+"""
+import argparse, json, math, re, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PINNED_COMMIT = "a7594169f354b167c62ca47d1b573ba5b1f1f08b"
+MAX_RSS_MB = 512          # the one memory figure: job.yaml peak_ram_mib, run_line.py --max-rss-mb
+SCHEMA = "mARScom-conformance-record/1"
+REPO = "Alex-Pennington/mARScom-modem"
+SMOKE_ROW = "110B-C-3200VL-awgn"
+ZERO_SECONDS = 30
+BAD_OFFSET_DB, BAD_FLOOR_DB = 10, -10
+HEX64 = re.compile(r"^[0-9a-f]{64}$")
+ROWRE = re.compile(r"^[0-9A-Za-z_-]+$")
+RECORD_CLASS = {"smoke": "precheck-zero", "zero": "precheck-zero",
+                "knownbad": "precheck-known-bad", "short": "short-run"}
+PRECHECK_KIND = {"smoke": "zero", "zero": "zero", "knownbad": "known-bad"}
+
+
+class Reject(Exception):
+    pass
+
+
+def need(cond, msg):
+    if not cond:
+        raise Reject(msg)
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def walk_finite(v, path="record"):
+    if isinstance(v, float):
+        need(math.isfinite(v), f"{path} is not finite")
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            walk_finite(x, f"{path}.{k}")
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            walk_finite(x, f"{path}[{i}]")
+
+
+def no_const(name):
+    raise Reject(f"record holds the non-JSON constant {name}")
+
+
+def short_seconds(row):
+    return 300 if row.split("-")[1] in ("C", "D") else 60
+
+
+def expected_seconds(group, row):
+    return short_seconds(row) if group == "short" else ZERO_SECONDS
+
+
+def read_attempt(attempt_dir, group, row, data_seed, chan_seed):
+    """Return (record_path, exit_code) after checking the attempt directory layout."""
+    d = Path(attempt_dir)
+    need(d.is_dir(), f"attempt directory {d} is missing")
+    ex = d / "exit"
+    need(ex.is_file(), "no exit file: the task is incomplete")
+    txt = ex.read_text().strip()
+    need(re.fullmatch(r"[0-9]+", txt) is not None, f"exit file holds {txt!r}, not an exit status")
+    code = int(txt)
+    rd = d / "records"
+    need(rd.is_dir(), "no records directory: the task is incomplete")
+    name = f"{row}__{RECORD_CLASS[group]}__d{data_seed}c{chan_seed}.json"
+    found = sorted(p.name for p in rd.iterdir())
+    need(name in found, f"expected record {name} is absent (found {found})")
+    need(found == [name], f"extra files beside {name}: {[f for f in found if f != name]}")
+    need((rd / name).is_file(), f"{name} is not a regular file")
+    return rd / name, code
+
+
+def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, max_rss_mb=MAX_RSS_MB,
+           expect_received_sha256=None, legacy_reference=False):
+    """Return a one-line summary, or raise Reject."""
+    need(group in RECORD_CLASS, f"unknown group {group!r}")
+    need(ROWRE.match(row) is not None, f"row {row!r} is not a plain row name")
+    rows = (HERE / "rows.txt").read_text().split("\n")
+    need(row in rows, f"row {row!r} is not in rows.txt")
+    if group == "smoke":
+        need(row == SMOKE_ROW, f"smoke runs {SMOKE_ROW} only")
+    need(is_int(data_seed) and is_int(chan_seed), "seeds must be integers")
+    path, code = read_attempt(attempt_dir, group, row, data_seed, chan_seed)
+    # exit status first: 2 (run error) and 3 (gap) never carry a result
+    need(code in (0, 1), f"exit status {code}: run error or gap, no valid result")
+    r = json.loads(path.read_text(), parse_constant=no_const)
+    need(isinstance(r, dict), "record is not an object")
+    walk_finite(r)
+    need(r.get("schema") == SCHEMA, f"schema {r.get('schema')!r}")
+    m = r.get("modem")
+    need(isinstance(m, dict), "record lacks modem")
+    need(m.get("repository") == REPO, f"modem.repository {m.get('repository')!r}")
+    need(m.get("commit") == commit, f"modem.commit {m.get('commit')!r} is not the pinned {commit}")
+    need(m.get("tree_dirty") is False, "modem.tree_dirty is not false")
+    need(r.get("row_id") == row, f"row_id {r.get('row_id')!r} is not {row}")
+    need(r.get("record_class") == RECORD_CLASS[group],
+         f"record_class {r.get('record_class')!r} is not {RECORD_CLASS[group]}")
+    need(r.get("conformance") is False, "conformance is not false: a short or pre-check run is not a conformance record")
+    need(r.get("run_status") == "complete", f"run_status {r.get('run_status')!r}")
+    need(r.get("result") in ("pass", "fail"), f"result {r.get('result')!r}")
+    # seeds: channel seed is null for zero impairment
+    s = r.get("seeds")
+    need(isinstance(s, dict), "record lacks seeds")
+    need(s.get("data") == data_seed and is_int(s.get("data")), f"seeds.data {s.get('data')!r} is not {data_seed}")
+    want_chan = None if PRECHECK_KIND.get(group) == "zero" else chan_seed
+    need(s.get("channel") == want_chan and (want_chan is None or is_int(s.get("channel"))),
+         f"seeds.channel {s.get('channel')!r} is not {want_chan!r}")
+    # duration and bit counts
+    rate = r.get("rate_bps")
+    need(is_int(rate) and rate > 0, f"rate_bps {rate!r}")
+    secs = expected_seconds(group, row)
+    want_bits = (int(rate * secs) // 8) * 8
+    bits, errs = r.get("bits_sent"), r.get("bit_errors")
+    need(is_int(bits) and bits > 0, f"bits_sent {bits!r} is not a positive integer")
+    need(bits == want_bits, f"bits_sent {bits} is not {want_bits} ({secs} s at {rate} bps)")
+    need(is_int(errs) and 0 <= errs <= bits, f"bit_errors {errs!r} is not an integer in 0..{bits}")
+    dur, data = r.get("duration"), r.get("data")
+    need(isinstance(dur, dict) and isinstance(data, dict), "record lacks duration or data")
+    allowed = {f"--seconds {secs}.0", f"--seconds {secs}"}
+    if legacy_reference:
+        allowed.add(f"pre-check default {secs} s")
+    need(dur.get("override") in allowed, f"duration.override {dur.get('override')!r} is not for {secs} s")
+    need(dur.get("full_length") is False, "duration.full_length is not false")
+    need(is_num(dur.get("signal_s")) and dur["signal_s"] >= secs, f"duration.signal_s {dur.get('signal_s')!r}")
+    need(data.get("bits") == bits, "data.bits differs from bits_sent")
+    need(isinstance(data.get("sha256"), str) and HEX64.match(data["sha256"]), "data.sha256 missing or malformed")
+    rsha = r.get("received_sha256")
+    need(isinstance(rsha, str) and HEX64.match(rsha), "received_sha256 (receive digest) missing or malformed")
+    if expect_received_sha256 is not None:
+        need(rsha == expect_received_sha256, "received_sha256 differs from the earlier attempt's")
+    al, rx, pl = r.get("alignment"), r.get("receiver"), r.get("pass_line")
+    need(isinstance(al, dict) and isinstance(rx, dict) and isinstance(pl, dict), "record lacks alignment, receiver or pass_line")
+    for k in ("delivered_bits", "missing_bits", "extra_bits"):
+        need(is_int(al.get(k)) and al[k] >= 0, f"alignment.{k} {al.get(k)!r}")
+    need(isinstance(rx.get("acquired"), bool), "receiver.acquired missing")
+    # memory guard
+    mem = (r.get("run_time") or {}).get("memory")
+    if mem is None and legacy_reference:
+        peak = None
+    else:
+        need(isinstance(mem, dict), "run_time.memory missing")
+        peak = mem.get("peak_mb")
+        need(is_num(peak) and 0 < peak <= max_rss_mb, f"peak memory {peak!r} MB missing or over {max_rss_mb}")
+        need(mem.get("limit_mb") == max_rss_mb, f"memory guard limit_mb {mem.get('limit_mb')!r} is not {max_rss_mb}")
+    # simulator and channel
+    if PRECHECK_KIND.get(group) == "zero":
+        need(r.get("simulator") is None, "zero-impairment record names a simulator")
+        need((r.get("channel") or {}).get("model") == "none", "zero-impairment record has a channel")
+    else:
+        need((r.get("simulator") or {}).get("name") == "m110d_chan", "simulator is not m110d_chan")
+    # pre-check block and exit-to-verdict mapping
+    pc = r.get("precheck")
+    if group == "short":
+        need(pc is None, "short record carries a precheck block")
+        need(code == (0 if r["result"] == "pass" else 1), f"exit {code} does not match result {r['result']}")
+        if r["result"] == "pass" and pl.get("max_errors") is not None:
+            need(errs <= pl["max_errors"], "result pass but bit_errors exceeds pass_line.max_errors")
+    else:
+        kind = PRECHECK_KIND[group]
+        need(isinstance(pc, dict), "record lacks the precheck block")
+        need(pc.get("kind") == kind, f"precheck.kind {pc.get('kind')!r} is not {kind}")
+        exp = "pass" if kind == "zero" else "fail"
+        need(pc.get("expected") == exp, f"precheck.expected {pc.get('expected')!r} is not {exp}")
+        need(isinstance(pc.get("satisfied"), bool), "precheck.satisfied missing")
+        need(pc["satisfied"] == (r["result"] == exp), "precheck.satisfied disagrees with result")
+        need(pc["satisfied"] is True, f"precheck not satisfied (result {r['result']})")
+        need(code == 0, f"exit {code} but the pre-check is satisfied: exit 0 required")
+        snr_row, snr_used = pc.get("snr_row_db"), pc.get("snr_used_db")
+        need(is_num(snr_row) and is_num(snr_used), "precheck SNR values missing or not finite")
+        if kind == "zero":
+            need(snr_used == snr_row, "zero pre-check changed the SNR")
+            need(errs == 0, f"zero pre-check has {errs} bit errors")
+            need(al["missing_bits"] == 0 and rx["acquired"] is True, "zero pre-check did not acquire the full message")
+            need(pl.get("max_errors") == 0, "pass_line.max_errors is not 0 for a zero pre-check")
+        else:
+            floor = r.get("kind") == "sync" or snr_row >= 40
+            want = BAD_FLOOR_DB if floor else snr_row - BAD_OFFSET_DB
+            need(snr_used == want, f"known-bad SNR {snr_used} is not {want}")
+        if group == "smoke":
+            need(bits == 96000 and errs == 0, f"smoke answer is 96000 bits and 0 errors, got {bits} and {errs}")
+    return (f"accept: {group} {row} d{data_seed}c{chan_seed} bits={bits} errors={errs} exit={code} "
+            f"peak_mb={peak} received_sha256={rsha[:12]}")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--group", required=True, choices=sorted(RECORD_CLASS))
+    p.add_argument("--row", required=True)
+    p.add_argument("--data-seed", required=True, type=int)
+    p.add_argument("--chan-seed", required=True, type=int)
+    p.add_argument("--attempt-dir", required=True)
+    p.add_argument("--commit", default=PINNED_COMMIT)
+    p.add_argument("--max-rss-mb", type=float, default=MAX_RSS_MB)
+    p.add_argument("--expect-received-sha256")
+    p.add_argument("--legacy-reference", action="store_true")
+    a = p.parse_args(argv)
+    try:
+        print(verify(a.group, a.row, a.data_seed, a.chan_seed, a.attempt_dir, a.commit, a.max_rss_mb,
+                     a.expect_received_sha256, a.legacy_reference))
+    except Reject as e:
+        print(f"reject: {a.group} {a.row}: {e}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"reject: {a.group} {a.row}: unreadable or malformed record ({type(e).__name__}: {e})", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
