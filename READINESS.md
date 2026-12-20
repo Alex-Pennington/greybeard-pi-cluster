@@ -45,6 +45,7 @@ The managed image is 3,428,360,704 bytes. Each full tray transfers 54,853,771,26
 | Tray | Matched and ejected | Write including sync | Full readback | Released total |
 |---|---:|---:|---:|---:|
 | 2 | 16/16 | 1,220.9 s at 44.93 MB/s | 1,324.7 s at 41.41 MB/s | 32/80 |
+| 3 | 16/16 | 1,229.1 s at 44.63 MB/s | 1,507.1 s at 36.40 MB/s | 48/80 |
 
 ## Infrastructure evidence
 

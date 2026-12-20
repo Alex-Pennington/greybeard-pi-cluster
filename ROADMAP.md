@@ -15,7 +15,8 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [x] Establish [Ansible management](MANAGEMENT.md), strict SSH pins, checked-in worker health and repeat application with zero changes across 14 boards.
 - [x] Automatically validate four reference results per configured boot before admitting workers. Exercise 14 live boards with zero additional configuration changes.
 - [x] Complete the first 16-card batch with the managed seed. Confirm all 32 cards across two trays independently of the worker count.
-- [ ] Finish the remaining 48 destination cards in three full trays.
+- [x] Verify tray 3 using guarded write, sync, full readback, partition checks and ejection. Total 48 of 80.
+- [ ] Finish the remaining 32 destination cards.
 - [x] Verify automatic first boot, SSH registration and Ansible management on a 16-card tray. Confirm 30 boards enrolled and 29 workload-tested.
 - [ ] Inspect the one recorded undervoltage event and readmit only after a clean boot and new workload checks.
 - [ ] Verify the GPIO 21 button, UPS shutdown and restored power on isolated hardware.

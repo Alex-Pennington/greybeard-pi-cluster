@@ -96,3 +96,7 @@ Stored the verified per-board health observations in private controller history.
 ## 2026-12-20 UTC · Live controller race and pilot confirmation
 
 Verified 30 successful SSH logins with the Ansible ping module, including the held board. An initial 29-worker preflight stopped safely because a fresh background health check overtook one Ansible observation by 3.1 seconds. Kept each newer receipt, required both observations to pass and compared boot, hardware, kernel and runtime identities. Replayed the overlapping observations successfully. The negative cases still refused changed boots and power flags. All 84 offline tests passed. Repeated the live pilot on 29 Pis. The original ARM64 checker confirmed 64 tasks, 128 streams and the same four error totals.
+
+## 2026-12-20 UTC · Tray 3 verified
+
+The guarded single-pass write ran from 03:40:04 to 04:00:33 UTC including sync. Full independent readback ran from 04:00:44 to 04:25:51. All 16 lengths, hashes and partition bounds matched and all ejections succeeded. The private ledger reconciled 48 distinct delivery cards. Live worker admission remains a separate check.
