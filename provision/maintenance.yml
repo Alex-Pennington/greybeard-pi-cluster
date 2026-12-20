@@ -24,10 +24,15 @@
       changed_when: false
 
     - name: Require good power at the start of maintenance
-      ansible.builtin.command: /usr/bin/vcgencmd get_throttled
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-"]
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}
+          flags = subprocess.check_output(["/usr/bin/vcgencmd", "get_throttled"],
+                                          text=True, timeout=5).strip()
+          if not power_ok(dict(flags=flags, power=power_sample(flags))):
+              raise SystemExit("Power check failed. Maintenance drain retained.")
       changed_when: false
-      register: power
-      failed_when: power.rc != 0 or power.stdout != "throttled=0x0"
 
     - name: Verify effective administrative login is valid before maintenance
       ansible.builtin.command: /usr/sbin/sshd -t

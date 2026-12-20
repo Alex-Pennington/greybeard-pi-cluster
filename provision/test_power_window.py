@@ -50,3 +50,17 @@ class PowerWindow(unittest.TestCase):
             data = window.power_sample("throttled=0x50000")
             journal.assert_called_once()
             self.assertFalse(power_ok(dict(flags="throttled=0x50000", power=data)))
+
+    def test_maintenance_checks_the_same_power_window(self):
+        from pathlib import Path
+        from seed_master import yaml
+        play, = yaml.safe_load(Path(__file__).with_name("maintenance.yml").read_text())
+        task, = [t for t in play["tasks"] if "good power" in t["name"]]
+        self.assertNotIn('power.stdout != "throttled=0x0"', task.get("failed_when", ""))
+        check = task["ansible.builtin.command"]["stdin"]
+        self.assertIn("/power_window.py", check)
+        self.assertIn("get_throttled", check)
+        self.assertIn("if not power_ok(", check)
+        self.assertTrue(power_ok(self.sample()))
+        self.assertFalse(power_ok(self.sample(324.999)))
+        self.assertFalse(power_ok(self.sample(600, "throttled=0x50005")))
