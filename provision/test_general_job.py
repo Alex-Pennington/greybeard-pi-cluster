@@ -811,7 +811,7 @@ if __name__ == "__main__":
 class RegistryFiles(unittest.TestCase):
     def test_every_registered_workload_has_its_reviewed_job_file(self):
         # A pin with no job file breaks enqueue and staging for that workload.
-        for name, pin in general_job.REGISTRY.items():
+        for name, pin in job.REGISTRY.items():
             with self.subTest(name=name):
-                raw = (general_job.WORKLOADS / name / "job.yaml").read_bytes()
+                raw = (job.WORKLOADS / name / "job.yaml").read_bytes()
                 self.assertEqual(hashlib.sha256(raw).hexdigest(), pin)
