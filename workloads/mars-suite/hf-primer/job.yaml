@@ -3,10 +3,10 @@ project: mars-suite
 job_name: hf-primer
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: fb969a592cc7356f8a230531a66c4708e5ac0143
+  git_commit: b7ee8f1395f51eb49a1b6f949dfc7ebe077d779d
   working_directory: experiments/hf-primer
 bundle:
-  sha256: 434631ca61e2c250164eef8655d23f925f47a98bc1febc9a791c7c15bd5d0a24
+  sha256: b254d87168af29cb00217a7df2b427f50d87d631c83be8f580d0ac50929895ab
 build:
   architecture: arm64
   command: /usr/bin/python3 -I build.py
@@ -16,7 +16,7 @@ target:
   os: Raspberry Pi OS Lite 64-bit Trixie
   dependencies:
   - CPython 3.13.5
-  - NumPy 2.2.4
+  - NumPy 2.2.4 (cp313 aarch64 wheel, PyPI sha256 6f527d8fdb0286fd2fd97a2a96c6be17ba4232da346931d967a0630050dfd298) bundled under pylib/
 tasks:
 - id: bpsk/10db/20261218
   group: paired
@@ -532,7 +532,7 @@ resources:
   scratch_mib: 8
   timeout_seconds: 120
   output_mib: 1
-  min_available_mib: 320
+  min_available_mib: 384
   expected_seconds: 3
 outputs:
 - result.json (UTF-8 JSON, counts and task parameters)
