@@ -31,6 +31,7 @@ STORE = POOL / "workloads" / "general"
 # An entry is added only by a reviewed change to this file.
 REGISTRY = {
     "mars-suite/modem-110-short": "3d12e63afcbbe3d3cd8d2905189937e0bba7d2060c0620f5f71cbb52ba8c1411",
+    "mars-suite/hf-primer": "5882480905bd9053380f806414bd590c27fa716af539bbf263728bc19c31775b",
     "mars-suite/modem-110-peak": "30c46388b075482839072b26d92b8519872161311e6dc233db84b069cc7a6e81",
     "rhizomatica/mercury-rung-peak": "8bcdbff2d18c20605d6f513b479d311d4bc5c6b4fd4b1370277b9680f75e2f04",
     "rhizomatica/mercury-rung-sweep": "b7be9c1b1bdd66d0deb1e869737073c109ff9bf80dab492a3b302c8f833526cc",
