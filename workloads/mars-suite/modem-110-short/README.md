@@ -15,10 +15,10 @@ Excluded: full-length conformance runs (a separate host), the codec2 cross-check
 
 ## Reproduce one task
 
-Source: `https://github.com/Alex-Pennington/mARScom-modem` at `3ca1b7b979a458985d5968662d92d6949d2e74d4` (branch `integration/pi-110-short-51`: the low-memory runner plus the stepped known-bad pre-check of mARScom-modem PR #27).
+Source: `https://github.com/Alex-Pennington/mARScom-modem` at `0b815b7f7cd5ca82fa38e40ed5570984657f7009` (branch `integration/full-110-52`: the low-memory runner, the stepped known-bad pre-check of mARScom-modem PR #27 and the m110a_rx MMSE quality gate and speed fix; `conformance/` is the same as at `3ca1b7b`).
 
     git clone https://github.com/Alex-Pennington/mARScom-modem && cd mARScom-modem
-    git checkout 3ca1b7b979a458985d5968662d92d6949d2e74d4
+    git checkout 0b815b7f7cd5ca82fa38e40ed5570984657f7009
     sudo apt install -y git python3-numpy python3-scipy cmake g++ make   # if the image lacks them
     JOBS=1 sh build.sh build      # about 1 GB while compiling m110a_rx: build once with swap, or cross-compile
 
@@ -64,7 +64,7 @@ Exit codes: 0 pass, 1 BER fail, 2 run error (tool failure, simulator clipping, o
 
 `rows.txt` is written by `gen_rows.py` from the `id` fields of the pinned tables, keeping the rows the pinned runner can plan (91 of 116; the other 25 are gaps). Never edit it by hand or copy it from a terminal listing. Extract the pinned tree and run the test:
 
-    git -C mARScom-modem archive 3ca1b7b979a458985d5968662d92d6949d2e74d4 conformance | tar -x -C PINNED_DIR
+    git -C mARScom-modem archive 0b815b7f7cd5ca82fa38e40ed5570984657f7009 conformance | tar -x -C PINNED_DIR
     MODEM_SRC=PINNED_DIR python3 -I test_rows.py       # exact table membership, uniqueness, no control characters, 91 = 33 + 58
     python3 -I gen_rows.py PINNED_DIR                  # rewrites rows.txt and row_table.tsv (id, rate, kind, max_ber, snr_db)
 

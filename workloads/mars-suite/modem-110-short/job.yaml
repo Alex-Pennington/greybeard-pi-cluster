@@ -4,7 +4,7 @@ project: mars-suite
 job_name: modem-110-short
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: 3ca1b7b979a458985d5968662d92d6949d2e74d4
+  git_commit: 0b815b7f7cd5ca82fa38e40ed5570984657f7009
   working_directory: .
 target:
   architecture: arm64
