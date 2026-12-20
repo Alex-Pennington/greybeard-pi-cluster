@@ -12,6 +12,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import struct
 import subprocess
 import sys
@@ -299,6 +300,33 @@ class Watch(unittest.TestCase):
             Path(folder, "memory.max").write_text("max\n")   # Rewritten in place, as set-property does.
             Path(folder, "cgroup.procs").write_text("10\n11\n12\n")
             self.assertEqual(slot.watch_faults(fds, [10, 11]), ["memory.max", "cgroup.procs"])
+
+    def test_a_running_unit_may_hold_only_this_process_and_its_descendants(self):
+        # pids None: the over-limit check before the kill (R2).
+        me = os.getpid()
+        child = subprocess.Popen([sys.executable, "-I", "-c",
+                                  "import subprocess, sys; p = subprocess.Popen(['/usr/bin/sleep', '30']);"
+                                  "print(p.pid, flush=True); p.wait()"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        grandchild = int(child.stdout.readline())
+        self.addCleanup(os.kill, grandchild, signal.SIGKILL)
+        with tempfile.TemporaryDirectory() as folder:
+            for name, value in slot.LIMITS.items():
+                Path(folder, name).write_text(value + "\n")
+            Path(folder, "cgroup.procs").write_text("%d\n" % me)
+            fds = slot.open_watch(folder)
+            self.addCleanup(slot.close_watch, fds)
+            for listed, want in (([me], []), ([me, child.pid, grandchild], []),
+                                 ([me, 2 ** 22 + 7], []),                 # Exited: nothing to report.
+                                 ([me, os.getppid()], ["cgroup.procs"]),  # Not a descendant.
+                                 ([me, 1], ["cgroup.procs"])):
+                with self.subTest(listed=listed):
+                    Path(folder, "cgroup.procs").write_text("".join("%d\n" % p for p in listed))
+                    self.assertEqual(slot.watch_faults(fds, None), want)
+            Path(folder, "cpu.max").write_text("max 100000\n")
+            Path(folder, "cgroup.procs").write_text("%d\n" % me)
+            self.assertEqual(slot.watch_faults(fds, None), ["cpu.max"])
 
 
 class Supervisor(Area):

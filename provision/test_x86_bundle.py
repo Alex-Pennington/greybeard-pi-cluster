@@ -504,18 +504,64 @@ class Launch(Home):
         self.assertEqual(events, ["watch", "kill", "remove"])
         slot.remove_scratch(str(self.scratch / "0"))
 
-    def test_an_over_limit_run_is_killed_before_the_unit_is_checked(self):
-        # Killed first, so the run's own processes are not taken for an escape (71).
+    def test_an_over_limit_run_is_checked_before_it_is_killed(self):
+        # R2: checked first, so a process put in the unit from outside is still there to report;
+        # the check passes the run's own processes (pids None: descendants of the launcher).
         digest = self.put(self.good())
         events = []
         with self.quiet(), patch.object(slot, "supervise", side_effect=slot.OverLimit()), \
-                patch.object(slot, "watch_faults", side_effect=lambda *a: events.append("watch") or []), \
+                patch.object(slot, "watch_faults", side_effect=lambda w, pids: events.append(("watch", pids)) or []), \
                 patch.object(slot, "kill_unit", side_effect=lambda w: events.append("kill") or True), \
                 patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stop:
             slot.bundle_slot(self.argv(digest))
         self.assertEqual(stop.exception.code, slot.SCRATCH_EXCEEDED)
-        self.assertEqual(events, ["kill", "watch", "kill"])
+        self.assertEqual(events, [("watch", None), "kill", ("watch", [os.getpid()]), "kill"])
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    @staticmethod
+    def real_watch():
+        """Undo quiet()'s stubs of the watch descriptors and their check."""
+        stack = contextlib.ExitStack()
+        for name in ("open_watch", "watch_faults", "close_watch"):
+            stack.enter_context(patch.object(slot, name, REAL_WATCH[name]))
+        return stack
+
+    def test_a_foreign_process_in_an_over_limit_unit_refuses(self):
+        # The real watch_faults on a unit listing this launcher, a live descendant and a process
+        # that is not its descendant (its parent): refused (71), not just scratch (73), and the
+        # fault is the pre-kill one: by the post-kill check the unit holds the launcher only.
+        digest = self.put(self.good())
+        area = tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        folder = Path(area.name)
+        for name, value in slot.LIMITS.items():
+            (folder / name).write_text(value + "\n")
+        child = subprocess.Popen(["/usr/bin/sleep", "30"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        (folder / "cgroup.procs").write_text("%d\n%d\n%d\n" % (os.getpid(), child.pid, os.getppid()))
+        killed = []
+
+        def kill(fds):
+            killed.append(1)
+            (folder / "cgroup.procs").write_text("%d\n" % os.getpid())
+            return True
+        with self.quiet(), self.real_watch(), patch.object(slot, "supervise", side_effect=slot.OverLimit()), \
+                patch.object(slot, "own_cgroup", return_value=str(folder)), \
+                patch.object(slot, "kill_unit", side_effect=kill), \
+                patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+            slot.bundle_slot(self.argv(digest))
+        self.assertEqual(stop.exception.code, slot.REFUSED)
+        self.assertIn("cgroup.procs", err.getvalue())
+        self.assertTrue(killed)
+        (folder / "cgroup.procs").write_text("%d\n%d\n" % (os.getpid(), child.pid))   # Descendants only.
+        killed.clear()
+        with self.quiet(), self.real_watch(), patch.object(slot, "supervise", side_effect=slot.OverLimit()), \
+                patch.object(slot, "own_cgroup", return_value=str(folder)), \
+                patch.object(slot, "kill_unit", side_effect=kill), \
+                patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stop:
+            slot.bundle_slot(self.argv(digest))
+        self.assertEqual(stop.exception.code, slot.SCRATCH_EXCEEDED)
 
     def test_an_assignment_without_disk_limits_refuses_before_a_slot(self):
         digest = self.put(self.good())
@@ -551,6 +597,52 @@ class Launch(Home):
         with patch.object(slot, "unit_pids", return_value=[os.getpid(), 2 ** 22 + 7]), \
                 patch.object(slot, "KILL_ROUNDS", 3), patch.object(slot, "KILL_PAUSE", 0):
             self.assertFalse(slot.kill_unit({}))
+
+    def sleeper(self):
+        child = subprocess.Popen(["/usr/bin/sleep", "30"])
+        self.addCleanup(child.wait)
+        self.addCleanup(lambda: alive(child.pid) and child.kill())
+        return child
+
+    def test_kill_unit_kills_through_a_pidfd_rechecked_after_the_open(self):
+        # R3: open, re-read cgroup.procs, then signal the pidfd; never kill(2) by pid.
+        child, me, events = self.sleeper(), os.getpid(), []
+        real_open, real_send = os.pidfd_open, signal.pidfd_send_signal
+
+        def pids(fds):
+            events.append("read")
+            return [me] + [p for p in descendants(me) if alive(p)]
+        before = len(os.listdir("/proc/self/fd"))
+        with patch.object(slot, "unit_pids", side_effect=pids), \
+                patch.object(slot.os, "kill", side_effect=AssertionError("kill by pid")), \
+                patch.object(slot.os, "pidfd_open", side_effect=lambda pid: events.append("open") or real_open(pid)), \
+                patch.object(slot.signal, "pidfd_send_signal",
+                             side_effect=lambda fd, sig: events.append("send") or real_send(fd, sig)):
+            self.assertTrue(slot.kill_unit({}))
+        self.assertEqual(events[:4], ["read", "open", "read", "send"])
+        self.assertFalse(alive(child.pid))   # Killed, and reaped by kill_unit itself.
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)   # Every pidfd closed.
+
+    def test_kill_unit_spares_a_pid_that_left_the_unit_before_the_recheck(self):
+        child, me = self.sleeper(), os.getpid()
+        reads = iter([[me, child.pid], [me]])   # Listed, then gone by the re-read after the open.
+        with patch.object(slot, "unit_pids", side_effect=lambda fds: next(reads, [me])):
+            self.assertTrue(slot.kill_unit({}))
+        self.assertTrue(alive(child.pid))
+
+    def test_a_reused_pid_is_not_signalled(self):
+        # The pidfd names the process that held the pid when it was opened. Stand in for reuse
+        # with a pidfd on a process that has since exited, returned for a live process's pid that
+        # stays listed: the signal fails with ESRCH and the live process is untouched.
+        victim, me = self.sleeper(), os.getpid()
+        gone = subprocess.Popen(["/usr/bin/true"])
+        stale = os.pidfd_open(gone.pid)
+        self.addCleanup(os.close, stale)
+        gone.wait()
+        with patch.object(slot, "unit_pids", return_value=[me, victim.pid]), \
+                patch.object(slot.os, "pidfd_open", side_effect=lambda pid: os.dup(stale)):
+            slot.kill_members({}, [victim.pid])
+        self.assertTrue(alive(victim.pid))
 
     @unittest.skipUnless(slot.abi() >= slot.MIN_ABI, "needs Landlock ABI 6 on this kernel")
     def test_real_landlock_refuses_the_launcher_files_and_writes_outside_work(self):
@@ -613,6 +705,7 @@ def alive(pid):
 
 
 REAL_SCOPE = x86_task.scope_signals   # Before any test patches it.
+REAL_WATCH = dict(open_watch=slot.open_watch, watch_faults=slot.watch_faults, close_watch=slot.close_watch)
 
 
 def user_scope():
@@ -720,11 +813,10 @@ class TaskRunner(unittest.TestCase):
         self.assertGreaterEqual(row["polls"], 1)   # Even when it exits before the first check.
 
     def test_a_child_that_exits_before_the_leader_counts_toward_peak_rss(self):
-        # The leader never waits for its child, so the child's RSS is not in the leader's wait4
-        # usage; the runner reaps it as subreaper and must count it (review finding 7).
+        # Finding 7. The leader never waits for its child, so the child's RSS is not in the
+        # leader's wait4 usage; the runner reaps it as subreaper and must count it. Run in a fresh
+        # interpreter: this test process's address space and earlier children would mask it.
         mib = 160
-        if resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >= mib * 1024:
-            self.skipTest("an earlier child of this process already peaked above the probe size")
         (self.bundle / "big_child.py").write_text(
             "import os, time\n"
             "if os.fork() == 0:\n"
@@ -733,18 +825,48 @@ class TaskRunner(unittest.TestCase):
             "        block[i] = 1\n"
             "    os._exit(0)\n"
             "time.sleep(0.5)\n" % mib)
-        argv = ["/usr/bin/python3", "-I", "big_child.py"]
-        x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0, self.procs)
-        _, row = self.receipt()
-        self.assertNotIn("failure", row)
-        self.assertGreaterEqual(row["rss_kib"], mib * 1024)
-        self.out.clear()
-        shutil.rmtree(self.work)
-        self.work.mkdir()
-        with self.assertRaises(SystemExit):   # And the peak_ram_mib check sees it.
-            x86_task.run(self.assignment(argv, peak_ram_mib=mib - 32), str(self.bundle), str(self.work), 0,
-                         self.procs)
-        self.assertEqual(self.receipt()[1]["reason"], "Resident memory")
+        program = (
+            "import io, json, os, sys, time, zipfile\n"
+            "from pathlib import Path\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import x86_task\n"
+            "def descendants(pid):\n"
+            "    found, todo = set(), [pid]\n"
+            "    while todo:\n"
+            "        for f in Path('/proc/%%d/task' %% todo.pop()).glob('*/children'):\n"
+            "            try:\n"
+            "                kids = {int(k) for k in f.read_text().split()} - found\n"
+            "            except OSError:\n"
+            "                continue\n"
+            "            todo += sorted(kids)\n"
+            "            found |= kids\n"
+            "    return found\n"
+            "out = []\n"
+            "x86_task.health = lambda: dict(utc=time.time(), temp=None, available=8 << 20, load=0.0)\n"
+            "x86_task.emit = out.append\n"
+            "x86_task.members = lambda procs: descendants(os.getpid())\n"
+            "x86_task.scope_signals = lambda: None\n"
+            "rows = []\n"
+            "for peak in (448, %d):\n"
+            "    spec = json.loads(sys.argv[4])\n"
+            "    spec['limits']['peak_ram_mib'] = peak\n"
+            "    work = os.path.join(sys.argv[3], str(peak))\n"
+            "    os.mkdir(work)\n"
+            "    try:\n"
+            "        x86_task.run(spec, sys.argv[2], work, 0, os.open(os.devnull, os.O_RDONLY))\n"
+            "    except SystemExit:\n"
+            "        pass\n"
+            "    row = json.loads(zipfile.ZipFile(io.BytesIO(out[-1])).read('metrics.json'))\n"
+            "    rows.append(dict(rss_kib=row.get('rss_kib'), reason=row.get('reason')))\n"
+            "print(json.dumps(rows))\n" % (mib - 32))
+        spec = self.assignment(["/usr/bin/python3", "-I", "big_child.py"])
+        proc = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(HERE), str(self.bundle),
+                               str(self.work), json.dumps(spec)],
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        under, over = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertIsNone(under["reason"])
+        self.assertGreaterEqual(under["rss_kib"], mib * 1024)
+        self.assertEqual(over["reason"], "Resident memory")   # And the peak_ram_mib check sees it.
 
     def test_timeout_kills_and_fails(self):
         with self.assertRaises(SystemExit) as stop:

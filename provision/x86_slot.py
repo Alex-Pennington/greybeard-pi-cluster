@@ -37,8 +37,10 @@ bundle UNIT GATE CODE BUNDLE SLOTS ASSIGNMENT
 
     The parent stays outside the Landlock domain. It polls the child once a second and measures
     work/ (allocated blocks, plus deleted files still held open by the unit's processes); past
-    scratch_mib + output_mib it kills every process in the unit and exits SCRATCH_EXCEEDED, an
-    attempt failure. On SIGTERM (RuntimeMaxSec, a stop) it kills the unit the same way. On every
+    scratch_mib + output_mib it first re-reads the unit's limits and cgroup.procs (anything there
+    but itself and its descendants is a refusal), then kills every process in the unit and exits
+    SCRATCH_EXCEEDED, an attempt failure. Every kill goes through a pidfd whose pid is re-checked
+    against cgroup.procs after the open. On SIGTERM (RuntimeMaxSec, a stop) it kills the unit the same way. On every
     path it empties the unit before it removes the scratch directory, so nothing still running
     can write there during the removal.
 
@@ -87,6 +89,7 @@ REFUSED = 71                 # The unit's confinement is not what the controller
 SCRATCH_EXCEEDED = 73        # A bundle run's work/ outgrew scratch_mib + output_mib; it was killed.
 POLL_SECONDS = 1             # The parent's poll of a bundle run.
 KILL_ROUNDS, KILL_PAUSE = 200, .01   # At most about 2 s to empty the unit.
+ANCESTRY_MAX = 64            # Parent links followed by descends() before it gives up.
 SCRATCH_ENTRIES_MAX = 100000  # More entries in work/ than this counts as over the limit.
 MIB = 1 << 20
 CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py", "x86_task.py")
@@ -310,11 +313,38 @@ def open_watch(cgroup):
 
 def watch_faults(fds, pids):
     """Limits differing from LIMITS (raised by `systemctl --user set-property` since the gate),
-    or cgroup.procs listing anything but pids."""
+    or cgroup.procs listing anything but pids. With pids None, for a run still going, cgroup.procs
+    may list this process and its descendants only: anything else was put in the unit from outside.
+    One read of cgroup.procs, so a process forked during the check is never taken for an escape."""
     faults = [name for name, want in LIMITS.items() if os.pread(fds[name], 64, 0).decode().strip() != want]
-    if sorted(os.pread(fds["cgroup.procs"], 4096, 0).split()) != sorted(str(pid).encode() for pid in pids):
+    listed = os.pread(fds["cgroup.procs"], 4096, 0).split()
+    if pids is None:
+        me = os.getpid()
+        if not all(descends(int(pid), me) for pid in listed):
+            faults.append("cgroup.procs")
+    elif sorted(listed) != sorted(str(pid).encode() for pid in pids):
         faults.append("cgroup.procs")
     return faults
+
+
+def descends(pid, ancestor):
+    """True when pid is ancestor or below it, following the parent field of /proc/PID/stat (which
+    this process, outside the Landlock domain, may read for any process of the account). A process
+    that exits during the walk counts as a descendant: nothing is left of it to report. A parent
+    chain that reaches pid 1, or that cannot be read for any other reason, does not."""
+    for _ in range(ANCESTRY_MAX):
+        if pid == ancestor:
+            return True
+        if pid <= 1:
+            return False
+        try:
+            with open("/proc/%d/stat" % pid, "rb") as fp:
+                pid = int(fp.read().rsplit(b")", 1)[1].split()[1])
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        except (OSError, IndexError, ValueError):
+            return False
+    return False
 
 
 def close_watch(fds):
@@ -643,21 +673,44 @@ def unit_pids(fds):
 def kill_unit(fds):
     """From the launcher parent, outside the Landlock domain: SIGKILL every other process in the
     unit and reap this process's own children, until this process is the only one listed.
-    Bounded; False when processes remain (the caller's watch_faults then refuses)."""
+    Bounded; False when processes remain (the caller's watch_faults then refuses). Signals go
+    through pidfds only (kill_members), so a reused pid outside the unit is never hit."""
     me = os.getpid()
     for _ in range(KILL_ROUNDS):
         reap_children()
         others = [pid for pid in unit_pids(fds) if pid != me]
         if not others:
             return True
-        for pid in others:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        kill_members(fds, others)
         time.sleep(KILL_PAUSE)
     reap_children()
     return not [pid for pid in unit_pids(fds) if pid != me]
+
+
+def kill_members(fds, pids):
+    """SIGKILL each of pids through a pidfd, and only when cgroup.procs, re-read after every pidfd
+    is open, still lists it. A pidfd names one process for that process's life. So if the pid is
+    listed after the open, either the pidfd's process holds it and is in the unit, or that process
+    has exited and pidfd_send_signal fails with ESRCH; a pid that exited and was reused by a
+    process outside the unit is never signalled. A pid that cannot be opened or signalled is left
+    listed, so kill_unit returns False and watch_faults reports it."""
+    opened = {}
+    try:
+        for pid in pids:
+            try:
+                opened[pid] = os.pidfd_open(pid)
+            except OSError:
+                pass
+        listed = set(unit_pids(fds))
+        for pid, fd in opened.items():
+            if pid in listed:
+                try:
+                    signal.pidfd_send_signal(fd, signal.SIGKILL)
+                except OSError:
+                    pass
+    finally:
+        for fd in opened.values():
+            os.close(fd)
 
 
 def reap_children():
@@ -1036,7 +1089,7 @@ def bundle_slot(argv):
     files = staged_bundle(digest)
     index, handle = claim(slots)
     signal.signal(signal.SIGTERM, terminated)   # A stop still empties the unit and removes scratch.
-    scratch, watch, over = fresh(str(index), handle), None, False
+    scratch, watch, over, faults = fresh(str(index), handle), None, False, []
     try:
         for name, blob in code.items():
             path = os.path.join(scratch, "code", name)
@@ -1051,9 +1104,14 @@ def bundle_slot(argv):
                 lambda: run_bundle(scratch, assignment, index), handle,
                 over=lambda: scratch_used(work, [p for p in unit_pids(watch) if p != me]) > limit)
         except OverLimit:
+            # Before the kill, which would remove a process put in the unit from outside: the run's
+            # own processes are this process's descendants and pass. Reads only, so the kill
+            # follows within the same poll and the overshoot bound is unchanged.
+            faults = watch_faults(watch, None)
             kill_unit(watch)
             over = True
-        faults = watch_faults(watch, [os.getpid()])   # Survivors here are not the runner's to reap.
+        # Survivors here are not the runner's to reap.
+        faults += [f for f in watch_faults(watch, [os.getpid()]) if f not in faults]
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)   # Cleanup runs once; systemd's SIGKILL bounds it.
         if watch is not None:
