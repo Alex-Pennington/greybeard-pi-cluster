@@ -13,52 +13,31 @@ This workload asks the cluster for the parts that fit a 1 GB node (Alex, 2026-12
 
 Excluded: full-length conformance runs (a separate host), the codec2 cross-check, and any RF. Application code stays in mARScom-modem.
 
-## Reproduce one task
+## Run on the cluster (general runner, schema_version 2)
+
+`job.yaml` follows the greybeard-pi-cluster general runner contract (`provision/general_job.py`, `workloads/_template/job.yaml`). Check it with `python3 -B provision/general_job.py check workloads/mars-suite/modem-110-short/job.yaml` (274 tasks); `test_job.py` runs the same validator and ties the file to `rows.txt`, `row_table.tsv` and the verifier.
 
 Source: `https://github.com/Alex-Pennington/mARScom-modem` at `0b815b7f7cd5ca82fa38e40ed5570984657f7009` (branch `integration/full-110-52`: the low-memory runner, the stepped known-bad pre-check of mARScom-modem PR #27 and the m110a_rx MMSE quality gate and speed fix; `conformance/` is the same as at `3ca1b7b`).
 
-    git clone https://github.com/Alex-Pennington/mARScom-modem && cd mARScom-modem
-    git checkout 0b815b7f7cd5ca82fa38e40ed5570984657f7009
-    sudo apt install -y git python3-numpy python3-scipy cmake g++ make   # if the image lacks them
-    JOBS=1 sh build.sh build      # about 1 GB while compiling m110a_rx: build once with swap, or cross-compile
+- **Tasks:** 1 smoke, then 91 zero, 91 known-bad and 91 short rows from `rows.txt`, all at data seed 1 (`seed`) and channel seed 1 (`params.chan_seed`). Task ID `<group>/<row>/d1c1`; a retry reuses the ID and both seeds.
+- **Commands:** argv lists, no shell, run from the bundle root: `/usr/bin/python3 -I conformance/run_line.py ROW --build build --out {attempt_dir}/records --work {work_dir}/work --max-rss-mb 512 --data-seed {seed} --chan-seed {param.chan_seed}` plus `--precheck zero --seconds 30` (smoke, zero), `--precheck known-bad --seconds 30` (known-bad) or `--seconds 60|300` (short: 60 s for serial rows, 300 s for Appendix C and D rows). Declared exits: 0 for smoke and zero, 0 or 1 for known-bad and short. Exit 2 (run error, memory guard) and 3 (gap) fail the attempt.
+- **Smoke:** `smoke/110B-C-3200VL-awgn/d1c1` (96,000 bits, 0 errors, exit 0) runs first on two distinct boards.
+- **Verifier:** `/usr/bin/python3 -I verify_task.py --group {group} --row {param.row} --data-seed {seed} --chan-seed {param.chan_seed} --attempt-dir {attempt_dir} --no-git-metadata`; only the exit status counts. It only reads (see "Verify the result").
+- **Limits:** one CPU, `peak_ram_mib` 512, scratch 250 MiB, timeout 3600 s, output 1 MiB, board admission floor `min_available_mib` 675 (see "Memory budget and admission threshold").
 
-### Admit a node
+### Build the bundle
 
-A node takes no task until every check passes. The same list is `target.admission_checks` in `job.yaml`.
+The bundle is a ZIP the operator stages with `python3 -B provision/general_job.py stage mars-suite/modem-110-short BUNDLE.zip`. It is not in Git (it holds binaries). `make_bundle.py` builds it and prints the pins that `gen_job.py` writes into `job.yaml`:
 
-| Check | How |
-|---|---|
-| ARM64 | `uname -m` prints `aarch64` |
-| Python | `python3 -c 'import sys; assert sys.version_info >= (3, 11)'` |
-| NumPy and SciPy | `python3 -I -c 'import numpy, scipy'` with NumPy 1.26 or later and SciPy 1.11 or later. Install prerequisite on the cluster side, not part of this workload: `sudo apt install -y python3-numpy python3-scipy` (Debian and Raspberry Pi OS package names). None of the 30 surveyed Pis has either package |
-| Binaries | the seven pinned binaries exist in the build directory and start |
-| Scratch | the scratch directory is on the node's own disk with at least 1024 MiB free (a task needs about 250 MiB) |
-| Memory | `MemAvailable` at least 675 MiB with the node idle (see "Memory budget and admission threshold") |
-| Swap | `SwapTotal` is 0, or `SwapFree` equals `SwapTotal`, before and after every task. The runner samples resident memory every 50 ms and cannot guarantee that a task never swapped, so the worker checks swap itself |
-| Concurrency | one process group on one CPU per worker; no second task on the node |
+    git clone https://github.com/Alex-Pennington/mARScom-modem MODEM && git -C MODEM checkout 0b815b7f7cd5ca82fa38e40ed5570984657f7009
+    # cross-compile the seven ARM64 tools into MODEM/out (commands: conformance/cluster.md, "Cross-compile")
+    python3 -I make_bundle.py MODEM MODEM/out BUNDLE.zip > pins.json
+    python3 -I gen_job.py pins.json                  # rewrites job.yaml
 
-Version floor for NumPy and SciPy: the pinned runner states no hard minimum. 1.26 and 1.11 are the versions its own `conformance/cluster.md` measured and the ones used for the figures below; its CI installs NumPy 2.3.5 and SciPy 1.17.0. The runner imports `scipy.io.wavfile`, `scipy.signal` (`resample_poly`, `firwin2`, `hilbert`), `scipy.stats` and `scipy.fft`. The cluster's single-node qualification run records the installed versions and the Python version (the pinned doc names Python 3.12).
-
-Cross-compiling on an x86_64 host and copying the binaries to each node also works: `conformance/cluster.md` at the commit has the exact commands. The binaries are `build/bM/bin/{modem_tx_wav,m110a_rx,m110d_tx,m110d_rx}`, `build/dsp/{appc_tx,appc_rx}` and `build/conformance/m110d_chan`. Note that aarch64 TX audio differs from x86 by 1 LSB in about 0.05% of samples, so run the whole job on one architecture.
-
-Run one task. Set `TMPDIR` and `CONF_SCRATCH` to the node's own disk. Every attempt gets a new directory, `ATTEMPT = OUTROOT/<group>/<row>/d<D>c<C>/a<N>`, that is never reused. The runner names its record `<row>__<record class>__d<D>c<C>.json`, so the smoke and zero tasks (same row, seeds and class) would overwrite each other in a shared directory.
-
-    export TMPDIR=$SCRATCH CONF_SCRATCH=$SCRATCH
-    mkdir -p "$(dirname ATTEMPT)" && mkdir ATTEMPT ATTEMPT/records   # mkdir fails if the attempt exists
-    python3 -I conformance/run_line.py ROW --build build --out ATTEMPT/records --work ATTEMPT/work \
-        --max-rss-mb 512 --data-seed 1 --chan-seed 1 GROUP_FLAGS
-    echo $? > ATTEMPT/exit                   # outside records/
-
-| Group | GROUP_FLAGS | Task ID |
-|---|---|---|
-| smoke | `--precheck zero --seconds 30` with ROW = `110B-C-3200VL-awgn` | `smoke/110B-C-3200VL-awgn/d1c1` |
-| zero | `--precheck zero --seconds 30` | `zero/<row>/d1c1` |
-| knownbad | `--precheck known-bad --seconds 30` | `knownbad/<row>/d1c1` |
-| short | `--seconds 60` (rows `110A-*`, `110B-<rate>*`, `110D-<rate>*`) or `--seconds 300` (rows `*-C-*`, `*-D-*`) | `short/<row>/d1c1` |
-
-ROW comes from `rows.txt`, 91 lines. The runner never sees the group name, so the attempt directory is what ties a record to its task. There are 1 + 91 + 91 + 91 = 274 tasks. Seeds are fixed by the task ID, never by the worker or the retry.
-
-Exit codes: 0 pass, 1 BER fail, 2 run error (tool failure, simulator clipping, or the memory guard tripped above 512 MiB, with no valid result), 3 gap. With a pre-check, 0 means the pre-check is satisfied: for `zero`, no errors; for `known-bad`, the modem failed. A known-bad record whose result is `pass` exits 1 and is rejected.
+- `bundle.sha256` is the SHA-256 of the ZIP file. The ZIP holds the tracked files of `conformance/` (not `records/` or `findings/`), the two sources the runner hashes for its simulator version, the seven binaries under `build/`, and `verify_task.py`, `rows.txt` and `row_table.tsv` at the root. Entries are sorted with a fixed timestamp and modes, so the same inputs give the same ZIP.
+- `build.binaries` maps each of the seven paths (`build/bM/bin/{modem_tx_wav,m110a_rx,m110d_tx,m110d_rx}`, `build/dsp/{appc_tx,appc_rx}`, `build/conformance/m110d_chan`) to the SHA-256 of that file's bytes. `make_bundle.py` refuses a file that is not an ARM64 ELF. A different compiler gives different hashes, so rebuilding needs a new pin.
+- The bundle has no `.git`, so the runner records an empty `modem.commit`. The verifier accepts the pinned commit or an empty one (`--no-git-metadata`) and never another commit; the pin is held by the bundle and binary hashes.
+- The node installs `python3-numpy` and `python3-scipy` (cluster-side prerequisite, listed in `target.dependencies`); the worker starts the runner with one BLAS thread.
 
 ### Check the row list
 
@@ -97,6 +76,8 @@ On a retry, add `--expect-received-sha256 <digest of the first accepted attempt>
 
 Tests: `python3 -I test_verify_task.py` (set `TMPDIR` to scratch). It builds one rejected fixture for each case in the first intake review and the five named `test_second_review_*` mutations of the second, plus the other cases above. With `MODEM_SRC` set it also runs the 183 real pinned reference records (91 zero, 91 known-bad, the smoke row) through the same attempt-directory path. Those records were committed before the memory guard existed and carry an older revision, so that test passes their revision as `--commit` with `--legacy-reference`; the strict default rejects them.
 
+The verifier runs sandboxed on the controller (`/usr/bin/python3 -I verify_task.py`, no network, read-only bundle and attempt, throwaway user). It imports only the standard library, opens no file for writing, makes no temp file and opens no socket; its exit status is the verdict (0 accept, 1 reject). The attempt directory holds `exit`, `records/` and the worker's `runner.log`; only `records/` is listed, so `runner.log` is not an extra record. `test_job.py` (job.yaml against `provision/general_job.py`) runs beside `test_verify_task.py` and `test_rows.py`.
+
 - **Reference case:** the smoke task, checked 2026-12-20 at this commit on x86_64.
 - **Negative control:** the knownbad group, which proves the counter detects errors.
 - **Reference values:** the 91 zero and knownbad answers are in mARScom-modem `conformance/records/precheck-*` at the commit.
@@ -117,7 +98,7 @@ The task budget is 512 MiB (the runner's guard, `--max-rss-mb 512`). Peak reside
 
 The table is the earlier runner's measurement. At `b3d937d` (the runner before the stepped known-bad pre-check) the largest x86_64 peak measured was 449.4 MiB. These are x86_64 figures, not every row, and they do not apply to ARM64. ARM64 peaks must come from the cluster's own single-node qualification run of the runner on a Pi, which also decides the final threshold.
 
-**Admission threshold: `MemAvailable` of at least 675 MiB.** That is 1.5 times the largest x86_64 peak measured at `b3d937d` (449.4 x 1.5 = 674.1, rounded up), as the suite owner asked. The 50% margin covers the unmeasured ARM64 difference and the page cache and kernel use that `MemAvailable` already nets out. It sits above the 512 MiB guard, so a task that runs up to the guard still fits. The survey of 30 eligible Pis found 734.30-745.89 MiB available (median 738.62), so every one of them clears 675 MiB with at least 59 MiB to spare. When the qualification run gives an ARM64 peak, the threshold becomes 1.5 times that peak, and never less than 512 MiB.
+**Admission threshold: `MemAvailable` of at least 675 MiB.** That is 1.5 times the largest x86_64 peak measured at `b3d937d` (449.4 x 1.5 = 674.1, rounded up), as the suite owner asked. The 50% margin covers the unmeasured ARM64 difference and the page cache and kernel use that `MemAvailable` already nets out. The worker sets `RLIMIT_AS` to `peak_ram_mib` + 256 = 768 MiB and stops a task at a resident size of 512 MiB. On x86_64 the exact argv of the smoke row, the known-bad `110A-2400L-2f-2ms-5hz` row and the 60 s short `110A-2400L-1fixed` row ran to an accepted record under `prlimit --as=805306368` with the worker's environment (one BLAS thread); the short row also ran at 640 and 560 MiB. It sits above the 512 MiB guard, so a task that runs up to the guard still fits. The survey of 30 eligible Pis found 734.30-745.89 MiB available (median 738.62), so every one of them clears 675 MiB with at least 59 MiB to spare. When the qualification run gives an ARM64 peak, the threshold becomes 1.5 times that peak, and never less than 512 MiB.
 
 ## Scale and recover
 

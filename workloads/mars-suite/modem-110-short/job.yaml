@@ -1,48 +1,1904 @@
-# Review manifest, never a shell script. One task = one table row, one group, one seed pair.
-schema_version: 1
+# Review manifest, never a shell script (schema_version 2, provision/general_job.py in greybeard-pi-cluster).
+# Written by gen_job.py from rows.txt and the pins make_bundle.py prints; do not edit by hand.
+# One task = one table row, one group, data seed 1 and channel seed 1 (param chan_seed).
+schema_version: 2
 project: mars-suite
 job_name: modem-110-short
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
   git_commit: 0b815b7f7cd5ca82fa38e40ed5570984657f7009
   working_directory: .
+bundle:
+  sha256: 33e59bef9cf04dbcc89ca4cc5b1312bfa06db84b6eab67448d804a1e261eaef2
+build:
+  architecture: arm64
+  command: cross-compiled on x86-64 from git_commit with g++-aarch64-linux-gnu 13, Release, per conformance/cluster.md;
+    see README 'Build the bundle'
+  binaries:
+    build/bM/bin/modem_tx_wav: 4d50212f73d3c2c80decb4717f30505fc808d0e7977836241987a9241fc90d2f
+    build/bM/bin/m110a_rx: 80f681eafb7b89c2ef2e13f947b48d98b49bb9ed364ad213945c238ffa20e7e2
+    build/bM/bin/m110d_tx: f81e538811a6b03478ae2dead4fb6e204f09d666190e9b790f445d394bc7d6f3
+    build/bM/bin/m110d_rx: d4b3b824067ca9337cbed5a953cb9a44875f03fe4af702643e30d6d6d371230d
+    build/dsp/appc_tx: d245ca24904467bf4b72fd28ceb9024edd4ec3adea6550a7bbebf59def070ba3
+    build/dsp/appc_rx: fe17a25dd49e6f4a14f2d55e97f961cfedb1986a7c2f77c2ee398afb6ff7c655
+    build/conformance/m110d_chan: 29b1bed8c2ab9c1afc4ebf238ce7a1a19f6ca8f02cbaf418a86e7c820d5e368e
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
   dependencies:
-    - git
-    - python3 (3.11 or later)
-    - python3-numpy (1.26 or later; install prerequisite on the cluster side: apt install python3-numpy)
-    - python3-scipy (1.11 or later; install prerequisite on the cluster side: apt install python3-scipy)
-    - cmake, g++ and make (build only; or cross-compile and copy the seven binaries, see README)
-  admission_checks:  # all must pass on the node before it takes any task; see README "Admit a node"
-    - "uname -m is aarch64"
-    - "python3 -c 'import sys; assert sys.version_info >= (3, 11)'"
-    - "python3 -I -c 'import numpy, scipy' succeeds, NumPy 1.26 or later and SciPy 1.11 or later (Debian and Raspberry Pi OS packages python3-numpy and python3-scipy, installed by the cluster side before admission)"
-    - "the seven pinned binaries exist and run from the build directory"
-    - "scratch directory on the node's own disk with at least 1024 MiB free (task need 250 MiB; four times margin)"
-    - "MemAvailable in /proc/meminfo at least 675 MiB with the node idle: 1.5 x the largest x86_64 peak measured at b3d937d (449.4 MiB), above the 512 MiB task limit; replace with 1.5 x the ARM64 peak from the cluster's single-node qualification run"
-    - "swap off or unused: SwapTotal 0, or SwapFree equal to SwapTotal, at admission and after each task"
-    - "no other task running on the node: one process group, one CPU"
-task:
-  id: "<group>/<row-id>/d<data-seed>c<chan-seed>  (groups: smoke, zero, knownbad, short; rows in rows.txt)"
-  deterministic_seed: "data seed and channel seed are given per task (default 1 and 1); no seed comes from the worker, retry or clock"
-  inputs: []  # none: every task generates its own known data from the seeds
-  build_command: "JOBS=1 sh build.sh build"
-  run_command: "see README 'Run one task': python3 -I conformance/run_line.py ROW --build build --out ATTEMPT/records --work ATTEMPT/work --max-rss-mb 512 [--precheck zero|known-bad] [--seconds S] --data-seed D --chan-seed C"
-  verify_command: "python3 -I verify_task.py --group G --row ROW --data-seed D --chan-seed C --attempt-dir ATTEMPT  (this directory; ATTEMPT/records holds exactly one record, ATTEMPT/exit the exit status; add --expect-received-sha256 on a retry)"
-  expected_result: "smoke: 96000 bits, 0 errors, exit 0. zero: exit 0 (0 errors) on all 91 rows. knownbad: exit 0 with result fail (the modem failed as required; a pass is a rejected task) on all 91 rows. short: exit 0 (result pass) or 1 (result fail) with a valid record; exit 2 or 3 is rejected. Each accepted record names the pinned commit, the row, the record class, the seed pair and the received digest; a missing or extra record is rejected"
+  - python3 (3.11 or later)
+  - 'python3-numpy (1.26 or later; install prerequisite on the cluster side: apt install python3-numpy)'
+  - 'python3-scipy (1.11 or later; install prerequisite on the cluster side: apt install python3-scipy)'
+tasks:
+- id: smoke/110B-C-3200VL-awgn/d1c1
+  group: smoke
+  seed: 1
+  params:
+    row: 110B-C-3200VL-awgn
+    chan_seed: 1
+- id: zero/110A-4800Z-1fixed/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-4800Z-1fixed
+    chan_seed: 1
+- id: zero/110A-4800Z-2f-2ms-0p5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+- id: zero/110A-2400L-1fixed/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-2400L-1fixed
+    chan_seed: 1
+- id: zero/110A-2400L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-2400L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110A-2400L-2f-2ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-2400L-2f-2ms-5hz
+    chan_seed: 1
+- id: zero/110A-2400L-2f-5ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-2400L-2f-5ms-1hz
+    chan_seed: 1
+- id: zero/110A-1200L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-1200L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110A-600L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-600L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110A-300L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-300L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110A-150L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-150L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110A-75L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110A-75L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110B-4800Z-1fixed/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-4800Z-1fixed
+    chan_seed: 1
+- id: zero/110B-4800Z-2f-2ms-0p5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+- id: zero/110B-2400L-1fixed/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-2400L-1fixed
+    chan_seed: 1
+- id: zero/110B-2400L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110B-2400L-2f-2ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-5hz
+    chan_seed: 1
+- id: zero/110B-2400L-2f-5ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-2400L-2f-5ms-1hz
+    chan_seed: 1
+- id: zero/110B-1200L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-1200L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110B-600L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-600L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110B-300L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-300L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110B-150L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-150L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110B-75L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-75L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110B-C-9600VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-9600VL-awgn
+    chan_seed: 1
+- id: zero/110B-C-9600VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-9600VL-poor
+    chan_seed: 1
+- id: zero/110B-C-8000VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-8000VL-awgn
+    chan_seed: 1
+- id: zero/110B-C-8000VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-8000VL-poor
+    chan_seed: 1
+- id: zero/110B-C-6400VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-6400VL-awgn
+    chan_seed: 1
+- id: zero/110B-C-6400VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-6400VL-poor
+    chan_seed: 1
+- id: zero/110B-C-4800VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-4800VL-awgn
+    chan_seed: 1
+- id: zero/110B-C-4800VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-4800VL-poor
+    chan_seed: 1
+- id: zero/110B-C-3200VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-3200VL-awgn
+    chan_seed: 1
+- id: zero/110B-C-3200VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-3200VL-poor
+    chan_seed: 1
+- id: zero/110B-C-9600VL-doppler-shift-p75/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-p75
+    chan_seed: 1
+- id: zero/110B-C-9600VL-doppler-shift-m75/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-m75
+    chan_seed: 1
+- id: zero/110B-C-9600VL-doppler-sweep/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-sweep
+    chan_seed: 1
+- id: zero/110D-4800Z-1fixed/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-4800Z-1fixed
+    chan_seed: 1
+- id: zero/110D-4800Z-2f-2ms-0p5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+- id: zero/110D-2400L-1fixed/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-2400L-1fixed
+    chan_seed: 1
+- id: zero/110D-2400L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110D-2400L-2f-2ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-5hz
+    chan_seed: 1
+- id: zero/110D-2400L-2f-5ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-2400L-2f-5ms-1hz
+    chan_seed: 1
+- id: zero/110D-1200L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-1200L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110D-600L-2f-2ms-1hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-600L-2f-2ms-1hz
+    chan_seed: 1
+- id: zero/110D-300L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110D-150L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-150L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110D-75L-2f-5ms-5hz/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-75L-2f-5ms-5hz
+    chan_seed: 1
+- id: zero/110D-C-9600VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-9600VL-awgn
+    chan_seed: 1
+- id: zero/110D-C-9600VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    chan_seed: 1
+- id: zero/110D-C-8000VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-8000VL-awgn
+    chan_seed: 1
+- id: zero/110D-C-8000VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-8000VL-poor
+    chan_seed: 1
+- id: zero/110D-C-6400VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-6400VL-awgn
+    chan_seed: 1
+- id: zero/110D-C-6400VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    chan_seed: 1
+- id: zero/110D-C-4800VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-4800VL-awgn
+    chan_seed: 1
+- id: zero/110D-C-4800VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-4800VL-poor
+    chan_seed: 1
+- id: zero/110D-C-3200VL-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-3200VL-awgn
+    chan_seed: 1
+- id: zero/110D-C-3200VL-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    chan_seed: 1
+- id: zero/110D-C-9600VL-doppler-shift-p75/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-p75
+    chan_seed: 1
+- id: zero/110D-C-9600VL-doppler-shift-m75/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-m75
+    chan_seed: 1
+- id: zero/110D-C-9600VL-doppler-sweep/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-sweep
+    chan_seed: 1
+- id: zero/110D-D-wid0L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid0L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid0L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid0L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid1L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid1L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid1L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid1L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid2L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid2L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid2L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid2L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid3L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid3L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid3L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid3L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid4L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid4L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid4L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid4L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid5L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid5L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid5L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid5L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid6L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid6L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid6L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid6L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid7L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid7L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid7L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid8L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid8L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid8L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid8L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid9L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid9L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid9L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid9L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid10L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid10L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid10L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    chan_seed: 1
+- id: zero/110D-D-wid11L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid11L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid12L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid12L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid13L-awgn/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid13L-awgn
+    chan_seed: 1
+- id: zero/110D-D-wid13L-poor/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    chan_seed: 1
+- id: zero/110D-D-static-3k-wid2L/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid2L
+    chan_seed: 1
+- id: zero/110D-D-static-3k-wid10L/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid10L
+    chan_seed: 1
+- id: zero/110D-D-static-3k-wid12L/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid12L
+    chan_seed: 1
+- id: zero/110D-D-wid10L-doppler-shift-p75/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-p75
+    chan_seed: 1
+- id: zero/110D-D-wid10L-doppler-shift-m75/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-m75
+    chan_seed: 1
+- id: zero/110D-D-wid10L-doppler-sweep/d1c1
+  group: zero
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-sweep
+    chan_seed: 1
+- id: knownbad/110A-4800Z-1fixed/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-4800Z-1fixed
+    chan_seed: 1
+- id: knownbad/110A-4800Z-2f-2ms-0p5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+- id: knownbad/110A-2400L-1fixed/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-2400L-1fixed
+    chan_seed: 1
+- id: knownbad/110A-2400L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-2400L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110A-2400L-2f-2ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-2400L-2f-2ms-5hz
+    chan_seed: 1
+- id: knownbad/110A-2400L-2f-5ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-2400L-2f-5ms-1hz
+    chan_seed: 1
+- id: knownbad/110A-1200L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-1200L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110A-600L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-600L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110A-300L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-300L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110A-150L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-150L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110A-75L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110A-75L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110B-4800Z-1fixed/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-4800Z-1fixed
+    chan_seed: 1
+- id: knownbad/110B-4800Z-2f-2ms-0p5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+- id: knownbad/110B-2400L-1fixed/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-2400L-1fixed
+    chan_seed: 1
+- id: knownbad/110B-2400L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110B-2400L-2f-2ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-5hz
+    chan_seed: 1
+- id: knownbad/110B-2400L-2f-5ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-2400L-2f-5ms-1hz
+    chan_seed: 1
+- id: knownbad/110B-1200L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-1200L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110B-600L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-600L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110B-300L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-300L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110B-150L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-150L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110B-75L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-75L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110B-C-9600VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-9600VL-awgn
+    chan_seed: 1
+- id: knownbad/110B-C-9600VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-9600VL-poor
+    chan_seed: 1
+- id: knownbad/110B-C-8000VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-8000VL-awgn
+    chan_seed: 1
+- id: knownbad/110B-C-8000VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-8000VL-poor
+    chan_seed: 1
+- id: knownbad/110B-C-6400VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-6400VL-awgn
+    chan_seed: 1
+- id: knownbad/110B-C-6400VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-6400VL-poor
+    chan_seed: 1
+- id: knownbad/110B-C-4800VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-4800VL-awgn
+    chan_seed: 1
+- id: knownbad/110B-C-4800VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-4800VL-poor
+    chan_seed: 1
+- id: knownbad/110B-C-3200VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-3200VL-awgn
+    chan_seed: 1
+- id: knownbad/110B-C-3200VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-3200VL-poor
+    chan_seed: 1
+- id: knownbad/110B-C-9600VL-doppler-shift-p75/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-p75
+    chan_seed: 1
+- id: knownbad/110B-C-9600VL-doppler-shift-m75/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-m75
+    chan_seed: 1
+- id: knownbad/110B-C-9600VL-doppler-sweep/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-sweep
+    chan_seed: 1
+- id: knownbad/110D-4800Z-1fixed/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-4800Z-1fixed
+    chan_seed: 1
+- id: knownbad/110D-4800Z-2f-2ms-0p5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+- id: knownbad/110D-2400L-1fixed/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-2400L-1fixed
+    chan_seed: 1
+- id: knownbad/110D-2400L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110D-2400L-2f-2ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-5hz
+    chan_seed: 1
+- id: knownbad/110D-2400L-2f-5ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-2400L-2f-5ms-1hz
+    chan_seed: 1
+- id: knownbad/110D-1200L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-1200L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110D-600L-2f-2ms-1hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-600L-2f-2ms-1hz
+    chan_seed: 1
+- id: knownbad/110D-300L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110D-150L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-150L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110D-75L-2f-5ms-5hz/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-75L-2f-5ms-5hz
+    chan_seed: 1
+- id: knownbad/110D-C-9600VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-9600VL-awgn
+    chan_seed: 1
+- id: knownbad/110D-C-9600VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    chan_seed: 1
+- id: knownbad/110D-C-8000VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-8000VL-awgn
+    chan_seed: 1
+- id: knownbad/110D-C-8000VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-8000VL-poor
+    chan_seed: 1
+- id: knownbad/110D-C-6400VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-6400VL-awgn
+    chan_seed: 1
+- id: knownbad/110D-C-6400VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    chan_seed: 1
+- id: knownbad/110D-C-4800VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-4800VL-awgn
+    chan_seed: 1
+- id: knownbad/110D-C-4800VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-4800VL-poor
+    chan_seed: 1
+- id: knownbad/110D-C-3200VL-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-3200VL-awgn
+    chan_seed: 1
+- id: knownbad/110D-C-3200VL-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    chan_seed: 1
+- id: knownbad/110D-C-9600VL-doppler-shift-p75/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-p75
+    chan_seed: 1
+- id: knownbad/110D-C-9600VL-doppler-shift-m75/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-m75
+    chan_seed: 1
+- id: knownbad/110D-C-9600VL-doppler-sweep/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-sweep
+    chan_seed: 1
+- id: knownbad/110D-D-wid0L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid0L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid0L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid0L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid1L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid1L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid1L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid1L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid2L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid2L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid2L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid2L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid3L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid3L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid3L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid3L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid4L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid4L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid4L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid4L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid5L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid5L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid5L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid5L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid6L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid6L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid6L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid6L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid7L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid7L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid7L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid8L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid8L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid8L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid8L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid9L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid9L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid9L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid9L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid10L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid10L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid10L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-wid11L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid11L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid12L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid12L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid13L-awgn/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid13L-awgn
+    chan_seed: 1
+- id: knownbad/110D-D-wid13L-poor/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    chan_seed: 1
+- id: knownbad/110D-D-static-3k-wid2L/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid2L
+    chan_seed: 1
+- id: knownbad/110D-D-static-3k-wid10L/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid10L
+    chan_seed: 1
+- id: knownbad/110D-D-static-3k-wid12L/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid12L
+    chan_seed: 1
+- id: knownbad/110D-D-wid10L-doppler-shift-p75/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-p75
+    chan_seed: 1
+- id: knownbad/110D-D-wid10L-doppler-shift-m75/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-m75
+    chan_seed: 1
+- id: knownbad/110D-D-wid10L-doppler-sweep/d1c1
+  group: knownbad
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-sweep
+    chan_seed: 1
+- id: short/110A-4800Z-1fixed/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-4800Z-1fixed
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-4800Z-2f-2ms-0p5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-2400L-1fixed/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-2400L-1fixed
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-2400L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-2400L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-2400L-2f-2ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-2400L-2f-2ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-2400L-2f-5ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-2400L-2f-5ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-1200L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-1200L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-600L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-600L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-300L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-300L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-150L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-150L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110A-75L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110A-75L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-4800Z-1fixed/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-4800Z-1fixed
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-4800Z-2f-2ms-0p5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-2400L-1fixed/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-2400L-1fixed
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-2400L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-2400L-2f-2ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-2400L-2f-5ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-2400L-2f-5ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-1200L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-1200L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-600L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-600L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-300L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-300L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-150L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-150L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-75L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-75L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110B-C-9600VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-9600VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-9600VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-9600VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-8000VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-8000VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-8000VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-8000VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-6400VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-6400VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-6400VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-6400VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-4800VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-4800VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-4800VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-4800VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-3200VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-3200VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-3200VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-3200VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-9600VL-doppler-shift-p75/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-p75
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-9600VL-doppler-shift-m75/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-m75
+    chan_seed: 1
+    seconds: 300
+- id: short/110B-C-9600VL-doppler-sweep/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-sweep
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-4800Z-1fixed/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-4800Z-1fixed
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-4800Z-2f-2ms-0p5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-2400L-1fixed/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-2400L-1fixed
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-2400L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-2400L-2f-2ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-2400L-2f-5ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-2400L-2f-5ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-1200L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-1200L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-600L-2f-2ms-1hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-600L-2f-2ms-1hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-300L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-150L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-150L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-75L-2f-5ms-5hz/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-75L-2f-5ms-5hz
+    chan_seed: 1
+    seconds: 60
+- id: short/110D-C-9600VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-9600VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-9600VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-8000VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-8000VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-8000VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-8000VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-6400VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-6400VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-6400VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-4800VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-4800VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-4800VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-4800VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-3200VL-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-3200VL-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-3200VL-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-9600VL-doppler-shift-p75/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-p75
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-9600VL-doppler-shift-m75/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-m75
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-C-9600VL-doppler-sweep/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-sweep
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid0L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid0L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid0L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid0L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid1L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid1L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid1L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid1L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid2L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid2L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid2L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid2L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid3L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid3L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid3L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid3L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid4L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid4L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid4L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid4L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid5L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid5L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid5L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid5L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid6L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid6L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid6L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid6L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid7L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid7L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid7L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid8L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid8L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid8L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid8L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid9L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid9L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid9L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid9L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid10L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid10L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid10L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid11L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid11L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid12L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid12L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid13L-awgn/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid13L-awgn
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid13L-poor/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-static-3k-wid2L/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid2L
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-static-3k-wid10L/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid10L
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-static-3k-wid12L/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid12L
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid10L-doppler-shift-p75/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-p75
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid10L-doppler-shift-m75/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-m75
+    chan_seed: 1
+    seconds: 300
+- id: short/110D-D-wid10L-doppler-sweep/d1c1
+  group: short
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-sweep
+    chan_seed: 1
+    seconds: 300
+commands:
+  smoke:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - conformance/run_line.py
+    - '{param.row}'
+    - --build
+    - build
+    - --out
+    - '{attempt_dir}/records'
+    - --work
+    - '{work_dir}/work'
+    - --max-rss-mb
+    - '512'
+    - --data-seed
+    - '{seed}'
+    - --chan-seed
+    - '{param.chan_seed}'
+    - --precheck
+    - zero
+    - --seconds
+    - '30'
+    exit_codes:
+    - 0
+  zero:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - conformance/run_line.py
+    - '{param.row}'
+    - --build
+    - build
+    - --out
+    - '{attempt_dir}/records'
+    - --work
+    - '{work_dir}/work'
+    - --max-rss-mb
+    - '512'
+    - --data-seed
+    - '{seed}'
+    - --chan-seed
+    - '{param.chan_seed}'
+    - --precheck
+    - zero
+    - --seconds
+    - '30'
+    exit_codes:
+    - 0
+  knownbad:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - conformance/run_line.py
+    - '{param.row}'
+    - --build
+    - build
+    - --out
+    - '{attempt_dir}/records'
+    - --work
+    - '{work_dir}/work'
+    - --max-rss-mb
+    - '512'
+    - --data-seed
+    - '{seed}'
+    - --chan-seed
+    - '{param.chan_seed}'
+    - --precheck
+    - known-bad
+    - --seconds
+    - '30'
+    exit_codes:
+    - 0
+    - 1
+  short:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - conformance/run_line.py
+    - '{param.row}'
+    - --build
+    - build
+    - --out
+    - '{attempt_dir}/records'
+    - --work
+    - '{work_dir}/work'
+    - --max-rss-mb
+    - '512'
+    - --data-seed
+    - '{seed}'
+    - --chan-seed
+    - '{param.chan_seed}'
+    - --seconds
+    - '{param.seconds}'
+    exit_codes:
+    - 0
+    - 1
+smoke:
+  task: smoke/110B-C-3200VL-awgn/d1c1
+  boards: 2
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify_task.py
+  - --group
+  - '{group}'
+  - --row
+  - '{param.row}'
+  - --data-seed
+  - '{seed}'
+  - --chan-seed
+  - '{param.chan_seed}'
+  - --attempt-dir
+  - '{attempt_dir}'
+  - --no-git-metadata
+  accept_exit:
+  - 0
+  timeout_seconds: 60
+  memory_mib: 256
 resources:
-  cpus: 1  # one process group on one CPU per worker for initial qualification
-  peak_ram_mib: 512  # the one memory figure: also run_line.py --max-rss-mb and verify_task.py MAX_RSS_MB; measured peaks 101-449 MiB
+  cpus: 1
+  peak_ram_mib: 512
   scratch_mib: 250
-  expected_seconds: 900
   timeout_seconds: 3600
   output_mib: 1
+  min_available_mib: 675
+  expected_seconds: 900
 outputs:
-  - "ATTEMPT/records/<row>__<record class>__d<D>c<C>.json  (exactly one JSON record per attempt, a few kB; record class is precheck-zero, precheck-known-bad or short-run)"
-  - "ATTEMPT/exit  (the process exit status, written by the worker outside records/)"
-  - "ATTEMPT = OUTROOT/<group>/<row>/d<D>c<C>/a<N>: a new directory for every attempt, never reused"
+- records/<row>__<record class>__d1c1.json  (exactly one JSON record per attempt, a few kB; record class
+  is precheck-zero, precheck-known-bad or short-run)
+- exit  (the process exit status, written by the worker)
+- runner.log  (the runner's console output)
 constraints:
   offline: true
   physical_rf: false

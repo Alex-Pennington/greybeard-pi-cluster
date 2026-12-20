@@ -2,12 +2,15 @@
 """Accept or reject one finished modem-110-short attempt. Standard library only.
 
   verify_task.py --group GROUP --row ROW --data-seed D --chan-seed C --attempt-dir DIR
-                 [--commit SHA] [--max-rss-mb MB] [--expect-received-sha256 HEX] [--expect-bit-errors N] [--legacy-reference]
+                 [--commit SHA] [--max-rss-mb MB] [--expect-received-sha256 HEX] [--expect-bit-errors N] [--legacy-reference] [--no-git-metadata]
 
 The caller states the task it dispatched; the record has to say the same. DIR is one attempt's own
 directory: DIR/records/ holds the runner's --out output and DIR/exit holds the process exit status.
 Exit 0 = accepted. Exit 1 = rejected (the reason is on stderr). Never prints a verdict for a task
 it was not asked about.
+
+The verifier only reads: it opens no file for writing, makes no temp file and uses no network, so it runs
+as `/usr/bin/python3 -I verify_task.py ...` in the controller's read-only sandbox. Only its exit status counts.
 
 Groups: smoke, zero, knownbad, short (see README "Run one task").
 --legacy-reference accepts the records committed in mARScom-modem conformance/records, which were
@@ -156,7 +159,7 @@ def read_attempt(attempt_dir, group, row, data_seed, chan_seed):
 
 
 def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, max_rss_mb=MAX_RSS_MB,
-           expect_received_sha256=None, legacy_reference=False, expect_bit_errors=None):
+           expect_received_sha256=None, legacy_reference=False, expect_bit_errors=None, no_git_metadata=False):
     """Return a one-line summary, or raise Reject."""
     need(group in RECORD_CLASS, f"unknown group {group!r}")
     need(ROWRE.match(row) is not None, f"row {row!r} is not a plain row name")
@@ -178,7 +181,10 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
     m = r.get("modem")
     need(isinstance(m, dict), "record lacks modem")
     need(m.get("repository") == REPO, f"modem.repository {m.get('repository')!r}")
-    need(m.get("commit") == commit, f"modem.commit {m.get('commit')!r} is not the pinned {commit}")
+    # A worker bundle carries no .git, so the runner records an empty commit there: the pin is then held by
+    # the bundle and binary hashes in job.yaml. A record that names a different commit is always rejected.
+    ok_commits = (commit, "") if no_git_metadata else (commit,)
+    need(m.get("commit") in ok_commits, f"modem.commit {m.get('commit')!r} is not the pinned {commit}")
     need(m.get("tree_dirty") is False, "modem.tree_dirty is not false")
     need(r.get("row_id") == row, f"row_id {r.get('row_id')!r} is not {row}")
     need(r.get("record_class") == RECORD_CLASS[group],
@@ -304,10 +310,12 @@ def main(argv=None):
     p.add_argument("--expect-received-sha256")
     p.add_argument("--expect-bit-errors", type=int)
     p.add_argument("--legacy-reference", action="store_true")
+    p.add_argument("--no-git-metadata", action="store_true",
+                   help="the run came from a bundle without .git: modem.commit may be empty (never another commit)")
     a = p.parse_args(argv)
     try:
         print(verify(a.group, a.row, a.data_seed, a.chan_seed, a.attempt_dir, a.commit, a.max_rss_mb,
-                     a.expect_received_sha256, a.legacy_reference, a.expect_bit_errors))
+                     a.expect_received_sha256, a.legacy_reference, a.expect_bit_errors, a.no_git_metadata))
     except Reject as e:
         print(f"reject: {a.group} {a.row}: {e}", file=sys.stderr)
         return 1

@@ -182,6 +182,14 @@ class Cases(unittest.TestCase):
         self.reject(a, "earlier attempt", expect_bit_errors=3)
 
     # ---- identity
+    def test_bundle_run_records_an_empty_commit(self):
+        r = good("short"); r["modem"]["commit"] = ""
+        a = Attempt(self.tmp, "short", r)
+        self.reject(a, "modem.commit")                                   # strict default: the pin is required
+        self.assertTrue(self.run_v(a, no_git_metadata=True).startswith("accept"))
+        r["modem"]["commit"] = "0" * 40                                  # another commit is never accepted
+        self.reject(Attempt(self.tmp, "short", r), "modem.commit", no_git_metadata=True)
+
     def test_wrong_commit(self):
         r = good("zero"); r["modem"]["commit"] = "0" * 40
         self.reject(Attempt(self.tmp, "zero", r), "pinned")
