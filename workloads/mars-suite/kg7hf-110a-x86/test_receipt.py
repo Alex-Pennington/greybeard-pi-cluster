@@ -1,4 +1,4 @@
-"""Negative controls using a private local smoke receipt and extracted bundle."""
+"""Negative controls using a local smoke receipt and extracted bundle under CPython 3.12."""
 import json
 from pathlib import Path
 import shutil
@@ -30,11 +30,25 @@ with tempfile.TemporaryDirectory() as tmp:
         path.write_text("".join(json.dumps(row) + "\n" for row in bad))
         check(out, False)
     for key, value in (("payload_sha256", "0" * 64), ("seed", 1), ("alex_whole_exact", 1),
-                       ("paul_bytes", 2), ("render_status", "error"), ("render_sha256", "bad")):
+                       ("paul_bytes", 2), ("render_status", "error"), ("render_sha256", "bad"),
+                       ("numpy_version", "2.2.4"), ("numpy_wheel_sha256", "0" * 64),
+                       ("cpu_model", ""), ("cpu_model", "inconsistent"), ("python_version", "3.13.0")):
         bad = [dict(rows[0], **{key: value}), *rows[1:]]
         path.write_text("".join(json.dumps(row) + "\n" for row in bad))
         check(out, False)
     path.write_bytes(raw)
     (out / (rows[0]["replay_id"] + ".log")).write_bytes(b"")
     check(out, False)
-    print("Smoke accepted and 11 negative controls rejected")
+    print("Smoke accepted and 16 negative controls rejected")
+
+    # A broken wheel must stop execution even when the host already has NumPy.
+    code = Path(tmp) / "code"
+    code.mkdir()
+    for name in ("replay.py", "packet.py", "cases.csv", "numpy.json"):
+        shutil.copyfile(bundle / name, code / name)
+    (code / "numpy.whl").write_bytes(b"truncated")
+    result = subprocess.run([sys.executable, "-I", "replay.py", "run", base, "70000", out, tmp],
+                            cwd=code, capture_output=True)
+    if result.returncode == 0 or b"NumPy wheel hash" not in result.stderr:
+        raise RuntimeError("wheel integrity check failed", result.stderr)
+    print("Corrupt NumPy wheel rejected before import")
