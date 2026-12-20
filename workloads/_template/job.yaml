@@ -1,0 +1,32 @@
+# Replace nulls and empty lists. This is a review manifest, never a shell script.
+schema_version: 1
+project: null
+job_name: null
+source:
+  repository: null
+  git_commit: null
+  working_directory: null
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies: []
+task:
+  id: null
+  deterministic_seed: null
+  inputs: []  # Each input needs a logical name, size and SHA-256.
+  build_command: null
+  run_command: null
+  verify_command: null
+  expected_result: null
+resources:
+  cpus: 1
+  peak_ram_mib: null
+  scratch_mib: null
+  expected_seconds: null
+  timeout_seconds: null
+  output_mib: null
+outputs: []  # Relative filenames and formats in the task output directory.
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
