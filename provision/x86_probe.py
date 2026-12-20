@@ -31,6 +31,16 @@ def query(*args):
         return ""
 
 
+def manager():
+    """User manager state. is-system-running exits non-zero for "degraded", so keep its output."""
+    try:
+        proc = subprocess.run(["systemctl", "--user", "is-system-running"],
+                              capture_output=True, text=True, timeout=6)
+    except (subprocess.TimeoutExpired, OSError):
+        return "unknown"
+    return proc.stdout.strip() or "unknown"
+
+
 def default_route():
     """The interface carrying the IPv4 default route, from the kernel table."""
     best = None
@@ -81,7 +91,7 @@ def probe():
         nic=nic, speed=read(net / "speed") if net else "", duplex=read(net / "duplex") if net else "",
         carrier=read(net / "carrier") if net else "", operstate=read(net / "operstate") if net else "",
         temp=temperature(),
-        manager=query("systemctl", "--user", "is-system-running") or "unknown",
+        manager=manager(),
         linger=query("loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
         delegated=delegated.split(),
         running=len([line for line in scopes.splitlines() if line.strip()]),

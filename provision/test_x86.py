@@ -59,7 +59,7 @@ class Pool(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.pool = Path(scratch.name)
-        for module in (x86_hosts, manage, spool, matrix_job):
+        for module in (x86_hosts, manage, spool, matrix_job, kg7hf):
             override = patch.object(module, "POOL", self.pool)
             override.start()
             self.addCleanup(override.stop)
