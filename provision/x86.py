@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,7 @@ SLOT_KIB = 512 << 10        # Matches SLOT_MEMORY_MAX.
 NOT_APPLICABLE = ("power", "gpio", "led", "sd_card")
 ROLE_CHECKS = ("boot", "role", "code", "smoke")
 SLICE = 8
+PLAY_SECONDS = 600
 REPLAYED = (0, 1, 2, 3, 1020, 1021, 1022, 1023)
 
 
@@ -141,7 +143,9 @@ def checks(rec, row, receipt, release, now):
         arch=test(lambda: row["arch"] == ARCH),
         fresh=test(lambda: -30 <= now - row["now"] < FRESH_SECONDS),
         boot=test(lambda: row["boot"] and receipt.get("boot") == row["boot"]),
-        role=test(lambda: receipt.get("role") == role == release.get("role")),
+        # The receipt also records the slot cap installed on the host, so `set --slots` re-applies.
+        role=test(lambda: receipt.get("role") == role == release.get("role")
+                  and receipt.get("slots") == rec["slots"]),
         code=test(lambda: row["code"] == code_hash()),
         smoke=test(lambda: receipt["smoke"]["conditions"] == 4),
         clock=test(lambda: row["synced"] == "yes"),
@@ -150,7 +154,7 @@ def checks(rec, row, receipt, release, now):
         memory=test(lambda: row["available"] > HOST_RESERVE_KIB + rec["slots"] * SLOT_KIB),
         temperature=("n/a" if row.get("temp") == "" else
                      test(lambda: 0 < int(row["temp"]) < TEMP_LIMIT)),
-        slots=test(lambda: 0 <= row["running"] <= rec["slots"] <= max(1, row["cpus"] // 2)),
+        slots=test(lambda: row["running"] == 0 and 0 < rec["slots"] <= max(1, row["cpus"] // 2)),
         manager=test(lambda: row["manager"] in ("running", "degraded")),
         cgroup=test(lambda: {"cpu", "memory"} <= set(row["delegated"])),
     )
@@ -227,14 +231,24 @@ def play(names, folder, digest):
     env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"),
                ANSIBLE_HOME=str(pool / "ansible-home"),
                ANSIBLE_LOCAL_TEMP=str(pool / "ansible-home/tmp"),
-               ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")
+               ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0",
+               ANSIBLE_HOST_KEY_CHECKING="True")  # Overrides whatever the caller exported.
     env["PATH"] = str(pool / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(pool / "venv/bin/ansible-playbook"), "-i", str(HERE / "x86_inventory.py"),
            str(HERE / "x86_role.yml"), "--limit", "@" + str(selected),
            "--forks", str(len(names)), "-e", "evidence_dir=" + str(folder),
            "-e", "smoke_digest=" + digest]
     with (folder / "log").open("wb") as log:
-        subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log, timeout=600)
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
+                                start_new_session=True)
+        try:
+            proc.wait(timeout=PLAY_SECONDS)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            raise ValueError(f"The x86 role run exceeded {PLAY_SECONDS} s and was killed. "
+                             f"See {folder / 'log'}; no receipt was written") from None
     clean = []
     for line in (folder / "log").read_text(errors="replace").splitlines():
         m = re.match(r"^(x86-[a-z0-9-]+)\s+:\s+ok=", line)
@@ -303,7 +317,8 @@ def apply():
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
                 atomic(base() / "managed" / (name + ".json"), json.dumps(dict(
-                    boot=before["boot"], role=release["role"], utc=time.time(), evidence=str(folder),
+                    boot=before["boot"], role=release["role"], slots=rec["slots"],
+                    utc=time.time(), evidence=str(folder),
                     smoke=dict(conditions=4, bits=400000, source=mid))))
                 confirmed.append(name)
         return dict(configured=len(confirmed), failed=len(names) - len(confirmed))

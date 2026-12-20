@@ -18,6 +18,9 @@ sys.path.insert(0, str(HERE))
 import pilot  # noqa: E402
 import rehearse  # noqa: E402
 
+RUNTIME = Path("/run/user") / str(os.getuid())
+# The cap the role installed on this host. claim() never exceeds it, whatever the caller passes.
+CAP_FILE = HERE / "slots"
 HW_CLASS = "x86"
 ARCH = "x86_64"
 ADDRESS_LIMIT = 512 << 20
@@ -53,11 +56,25 @@ def health():
                 load=float(Path("/proc/loadavg").read_text().split()[0]))
 
 
+def installed_cap():
+    """The slot cap the role wrote on this host. A missing or invalid file refuses every claim."""
+    try:
+        cap = int(CAP_FILE.read_text().strip())
+    except (OSError, ValueError):
+        raise SystemExit("No installed slot cap on this host; apply the x86 role") from None
+    if not 1 <= cap <= 16:
+        raise SystemExit("Invalid installed slot cap")
+    return cap
+
+
 def claim(slots):
-    """Hold the first free slot lock, or refuse. The lock lives in the user's runtime directory."""
-    runtime = Path("/run/user") / str(os.getuid())
-    for index in range(slots):
-        handle = (runtime / f"greybeard-x86-slot-{index}.lock").open("a")
+    """Hold the first free slot lock, or refuse. The cap is min(installed cap, slots).
+
+    The lock lives in the user's runtime directory. The kernel drops it when the process exits.
+    """
+    cap = min(installed_cap(), slots)
+    for index in range(cap):
+        handle = (RUNTIME / f"greybeard-x86-slot-{index}.lock").open("a")
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

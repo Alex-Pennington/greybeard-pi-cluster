@@ -7,12 +7,16 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import zipfile
 
 import fleet_status
@@ -26,6 +30,7 @@ import tolerance
 import x86
 import x86_hosts
 import x86_probe
+import x86_worker
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -81,7 +86,8 @@ class Pool(unittest.TestCase):
         row = good_row(**changes)
         x86.atomic(x86.base() / "snapshots" / (name + ".json"), json.dumps(row))
         x86.atomic(x86.base() / "managed" / (name + ".json"), json.dumps(dict(
-            boot=row["boot"], role=x86.role_fingerprint(), smoke=dict(conditions=4))))
+            boot=row["boot"], role=x86.role_fingerprint(), slots={r["name"]: r for r in x86_hosts.records()}[name]["slots"],
+            smoke=dict(conditions=4))))
         return row
 
 
@@ -264,16 +270,23 @@ class Admission(Pool):
         self.assertEqual((status, found["temperature"]), ("ready", "n/a"))
 
     def test_each_requirement_holds_the_host(self):
-        cases = dict(arch=dict(arch="aarch64"), clock=dict(synced="no"),
+        cases = dict(arch=dict(arch="aarch64"), clock=dict(synced="no"), busy=dict(running=1),
                      link=dict(speed="10"), carrier=dict(carrier="0"), operstate=dict(operstate="down"),
                      memory=dict(available=(4 << 20) + 100), temperature=dict(temp="80000"),
                      slots=dict(running=5), cores=dict(cpus=6), manager=dict(manager="offline"),
-                     cgroup=dict(delegated=["pids"]), code=dict(code="0" * 64),
-                     garbage=dict(speed="fast"))
+                     cgroup=dict(delegated=["pids"]), garbage=dict(speed="fast"))
         for label, change in cases.items():
             with self.subTest(label):
                 self.admit(**change)
-                self.assertIn(x86.state()["x86-munin"][0], ("held", "pending"))
+                self.assertEqual(x86.state()["x86-munin"][0], "held")
+        # A stale installed role is a pending host, not a held one.
+        self.admit(code="0" * 64)
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
+
+    def test_receipt_for_another_slot_cap_is_pending(self):
+        self.admit()
+        x86_hosts.update("x86-munin", slots=2)
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")
 
     def test_role_boot_and_freshness(self):
         self.admit()
@@ -337,10 +350,26 @@ class PiOnlyIssues(Pool):
             manage.play("general", ["x86-munin"], self.pool)
 
     def test_issue_5_never_selects_x86(self):
-        pis = {f"gb-{i:012x}": ("ready", {}) for i in range(7)}
-        with patch.object(kg7hf, "packet"), patch.object(kg7hf, "artifact", return_value=("s", None)), \
-                self.assertRaisesRegex(ValueError, "full ready inventory"):
-            kg7hf.submit({**manage.state(), **pis}, None, "t5")
+        pis = {f"gb-{i:012x}": ("ready", {}) for i in range(8)}
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        bundle = self.pool / "bundle.zip"
+        bundle.write_bytes(b"x")
+        picked = []
+
+        def phase(root, label, assignments, *rest):
+            picked.extend(assignments)
+            raise RuntimeError("stop after selection")
+        with patch.object(manage, "state", return_value=pis), \
+                patch.object(kg7hf, "packet"), \
+                patch.object(kg7hf, "artifact", return_value=("s", bundle)), \
+                patch.object(kg7hf, "digest", return_value=kg7hf.BUNDLE_SHA), \
+                patch.object(kg7hf.zipfile, "ZipFile"), \
+                patch.object(kg7hf, "phase", phase), \
+                patch("subprocess.check_output", return_value="rev"), \
+                self.assertRaisesRegex(RuntimeError, "stop after selection"):
+            kg7hf.submit(manage.state(), None, "t5")
+        self.assertEqual(picked, ["gb-000000000000"])
+        self.assertFalse(any(name.startswith("x86") for name in picked))
 
 
 class MainRoutesNeverSelectX86(Pool):
@@ -659,6 +688,144 @@ class Status(Pool):
                     self.assertEqual(result["expected"], 80)
                     self.assertIn("x86", result)
                     self.admit()
+
+
+class SlotCap(unittest.TestCase):
+    """x86_worker.claim() enforces the cap the role installed on the host."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.dir = Path(scratch.name)
+        self.cap = self.dir / "slots"
+        for module_override in (patch.object(x86_worker, "RUNTIME", self.dir),
+                                patch.object(x86_worker, "CAP_FILE", self.cap)):
+            module_override.start()
+            self.addCleanup(module_override.stop)
+        self.handles = []
+        self.addCleanup(lambda: [h.close() for h in self.handles])
+
+    def claim(self, argument):
+        index, handle = x86_worker.claim(argument)
+        self.handles.append(handle)
+        return index
+
+    def test_cap_is_respected(self):
+        self.cap.write_text("2\n")
+        self.assertEqual([self.claim(2), self.claim(2)], [0, 1])
+        with self.assertRaisesRegex(SystemExit, "busy"):
+            self.claim(2)
+
+    def test_larger_argument_is_refused_beyond_the_installed_cap(self):
+        self.cap.write_text("2\n")
+        self.assertEqual([self.claim(16), self.claim(16)], [0, 1])
+        with self.assertRaisesRegex(SystemExit, "busy"):
+            self.claim(16)
+        self.assertFalse((self.dir / "greybeard-x86-slot-2.lock").exists())
+
+    def test_smaller_argument_wins(self):
+        self.cap.write_text("4\n")
+        self.claim(1)
+        with self.assertRaisesRegex(SystemExit, "busy"):
+            self.claim(1)
+
+    def test_missing_or_invalid_cap_file_refuses(self):
+        with self.assertRaisesRegex(SystemExit, "No installed slot cap"):
+            self.claim(4)
+        for text in ("", "many", "0", "17"):
+            with self.subTest(text):
+                self.cap.write_text(text)
+                with self.assertRaises(SystemExit):
+                    self.claim(4)
+
+    def test_lock_is_released_when_the_process_exits(self):
+        self.cap.write_text("1\n")
+        code = ("import sys; from pathlib import Path\n"
+                f"sys.path[:0] = {[str(HERE), str(HERE.parent / 'cluster'), str(HERE.parent / 'reference')]!r}\n"
+                "import x86_worker as w\n"
+                f"w.RUNTIME = Path({str(self.dir)!r}); w.CAP_FILE = Path({str(self.cap)!r})\n"
+                "held = w.claim(1); print('held', flush=True); sys.stdin.readline()\n")
+        child = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdout.close)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "held")
+            with self.assertRaisesRegex(SystemExit, "busy"):
+                self.claim(1)
+        finally:
+            child.communicate("\n", timeout=20)
+        self.assertEqual(self.claim(1), 0)
+
+
+class RoleAndControl(Pool):
+    def test_role_installs_the_slot_cap_before_the_smoke(self):
+        text = (HERE / "x86_role.yml").read_text()
+        self.assertIn("dest: .local/lib/greybeard-x86/slots", text)
+        self.assertIn('content: "{{ x86_slots }}', text)
+        self.assertLess(text.index("lib/greybeard-x86/slots"), text.index("Exercise all four"))
+
+    def test_smoke_unit_name_is_unique_per_run(self):
+        text = (HERE / "x86_role.yml").read_text()
+        unit = next(line for line in text.splitlines() if "--unit=" in line)
+        self.assertIn("boot_id.stdout", unit)
+        self.assertIn("random", unit)
+        self.assertLess(text.index("register: boot_id"), text.index("--unit="))
+
+    def test_duplicate_host_or_key_is_refused_before_writing(self):
+        before = sorted(p.name for p in (self.pool / "x86" / "hosts").iterdir())
+        with self.assertRaisesRegex(ValueError, "Repeated x86 host"):
+            x86_hosts.add("x86-other", "munin.internal", "op", "/k", 2, True, key=key())
+        shared = json.loads((self.pool / "x86" / "hosts" / "x86-munin.json").read_text())["ssh"]
+        with self.assertRaisesRegex(ValueError, "Repeated x86 digest"):
+            x86_hosts.add("x86-other", "other.internal", "op", "/k", 2, True, key=shared)
+        self.assertEqual(sorted(p.name for p in (self.pool / "x86" / "hosts").iterdir()), before)
+        self.assertEqual(len(x86_hosts.records()), 2)
+
+    def test_ansible_gets_the_strict_pin_in_ssh_args(self):
+        hostvars = x86_hosts.inventory()["_meta"]["hostvars"]["x86-munin"]
+        self.assertNotIn("ansible_ssh_common_args", hostvars)
+        args = shlex.split(hostvars["ansible_ssh_args"])
+        pins = str(self.pool / "x86" / "known_hosts")
+        for option in ("-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no",
+                       "-oUserKnownHostsFile=" + pins, "-oHostKeyAlias=x86-munin"):
+            self.assertIn(option, args)
+        self.assertNotIn("ansible_ssh_args", x86_hosts.inventory()["x86"]["vars"])
+
+    def run_play(self, outcome=None):
+        folder = self.pool / "job"
+        folder.mkdir()
+        seen = {}
+
+        class Proc:
+            pid = 4242
+
+            def __init__(self, cmd, **kw):
+                seen.update(kw)
+                self.waits = 0
+
+            def wait(self, timeout=None):
+                self.waits += 1
+                if outcome == "timeout" and self.waits == 1:
+                    raise subprocess.TimeoutExpired("ansible-playbook", timeout)
+                return 0
+        with patch.object(subprocess, "Popen", Proc), patch.object(x86.os, "killpg") as kill:
+            try:
+                x86.play(["x86-munin"], folder, "digest")
+            finally:
+                self.killed = kill.call_args_list
+        return seen
+
+    def test_play_forces_host_key_checking_over_the_callers_environment(self):
+        with patch.dict(os.environ, {"ANSIBLE_HOST_KEY_CHECKING": "False"}):
+            seen = self.run_play()
+        self.assertEqual(seen["env"]["ANSIBLE_HOST_KEY_CHECKING"], "True")
+        self.assertTrue(seen["start_new_session"])
+
+    def test_play_timeout_kills_the_process_group_and_errors_clearly(self):
+        with patch.object(x86, "PLAY_SECONDS", 1), \
+                self.assertRaisesRegex(ValueError, "exceeded 1 s and was killed.*no receipt"):
+            self.run_play("timeout")
+        self.assertEqual(self.killed, [call(4242, signal.SIGKILL)])
 
 
 if __name__ == "__main__":

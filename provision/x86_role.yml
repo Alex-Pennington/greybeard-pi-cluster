@@ -23,6 +23,17 @@
         - ../reference/pilot.py
         - ../reference/audit.py
 
+    - name: Install this host's slot cap, which the runner enforces
+      ansible.builtin.copy:
+        content: "{{ x86_slots }}\n"
+        dest: .local/lib/greybeard-x86/slots
+        mode: '0600'
+
+    - name: Read the boot identity for a per-run unit name
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      changed_when: false
+      register: boot_id
+
     - name: Exercise all four synthetic conditions in one capped slot
       ansible.builtin.command:
         argv:
@@ -31,7 +42,7 @@
           - --scope
           - --quiet
           - --collect
-          - "--unit=greybeard-x86-slot-smoke-{{ smoke_digest[:12] }}"
+          - "--unit=greybeard-x86-slot-smoke-{{ smoke_digest[:12] }}-{{ boot_id.stdout[:8] }}-{{ '%08x' % (4294967295 | random) }}"
           - "-pCPUQuota={{ x86_cpu_quota }}"
           - "-pMemoryMax={{ x86_memory_max }}"
           - -pMemorySwapMax=0

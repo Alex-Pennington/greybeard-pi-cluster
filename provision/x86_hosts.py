@@ -124,8 +124,14 @@ def add(name, host, user, identity, slots, enable, key=None, known_hosts=None, p
     if (key is None) == (known_hosts is None):
         raise ValueError("Give exactly one of --key or --from-known-hosts")
     key = " ".join((key if key is not None else known_key(host, known_hosts)).split()[:2])
+    digest = fingerprint(key)
+    for other in records(pool):
+        if other["host"] == host:
+            raise ValueError("Repeated x86 host")
+        if other["digest"] == digest:
+            raise ValueError("Repeated x86 digest")
     rec = dict(name=name, hw_class=HW_CLASS, host=host, user=user,
-               identity=str(Path(identity).expanduser()), ssh=key, digest=fingerprint(key),
+               identity=str(Path(identity).expanduser()), ssh=key, digest=digest,
                slots=slots, enabled=enable)
     save(rec, pool)
     return dict(rec, ssh="<pinned>")
@@ -182,15 +188,16 @@ def inventory(pool=None):
     hostvars = {}
     for rec in hosts:
         options = ssh_options(rec, pins)
+        # The strict pinned options live in ansible_ssh_args, which replaces Ansible's default
+        # ssh arguments. The play also forces ANSIBLE_HOST_KEY_CHECKING=True (x86.play).
         hostvars[rec["name"]] = {
             "ansible_host": rec["host"], "ansible_user": rec["user"],
             "ansible_ssh_private_key_file": rec["identity"],
-            "ansible_ssh_common_args": shlex.join(options[4:]),
+            "ansible_ssh_args": shlex.join(["-F", "/dev/null", *options[4:]]),
             "x86_slots": rec["slots"], "x86_cpu_quota": SLOT_CPU_QUOTA,
             "x86_memory_max": SLOT_MEMORY_MAX,
         }
     return {"_meta": {"hostvars": hostvars},
             "x86": {"hosts": list(hostvars), "vars": {
                 "ansible_python_interpreter": "/usr/bin/python3",
-                "ansible_ssh_args": "-F /dev/null -oConnectTimeout=6",
                 "ansible_pipelining": True}}}
