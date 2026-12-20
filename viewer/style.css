@@ -254,3 +254,14 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) {
   #refresh:disabled .icon { animation: none; }
 }
+
+.x86-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 14px 0; }
+.x86-host { border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 6px; padding: 10px 12px; }
+.x86-host.ready { border-left-color: var(--mint); }
+.x86-host.pending, .x86-host.stale { border-left-color: var(--blue); }
+.x86-host.held, .x86-host.offline { border-left-color: var(--amber); }
+.x86-host.disabled { opacity: .72; border-style: dashed; border-left-color: var(--muted); }
+.x86-name { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.x86-state { color: var(--muted); font-size: 14px; }
+.x86-host dl > div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
+.x86-host dd { font-size: 14px; text-align: right; }
