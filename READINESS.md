@@ -1,6 +1,6 @@
 # Readiness review · updated 2026-12-20 UTC
 
-**New campaign in progress.** The operator subsequently authorized all 80 cards to be written with a corrected release and no destination readback. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. Earlier media, SSH and workload results below remain historical. Each returning worker needs fresh enrollment and its own current-boot evidence.
+**79 worker cards released for 80 boards.** Four full trays and one tray of 15 have been written, synced and ejected. The original pilot was preserved. All 32 stock cards and 47 of the previous 48 copies were available. The one missing copy had registered previously. Its original board has already checked in with another card. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
 
 ## New physical release · 2026-12-20 UTC
 
@@ -12,6 +12,7 @@ All counts in this table require a successful write, sync and safe ejection of e
 | 2 | 16 | 10:21:44 | 10:42:12 | 1,227.4 s | 44.69 MB/s | 32/80 |
 | 3 | 16 | 10:45:21 | 11:05:50 | 1,229.1 s | 44.63 MB/s | 48/80 |
 | 4 | 16 | 11:08:21 | 11:28:50 | 1,229.0 s | 44.63 MB/s | 64/80 |
+| 5 | 15 | 11:37:48 | 11:56:59 | 1,151.3 s | 44.67 MB/s | 79/80 |
 
 ### Managed fleet expansion
 

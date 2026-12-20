@@ -170,3 +170,9 @@ At 11:37:52 UTC the queue had returned all 1,024 accepted results and 2,048 repr
 Destination checks stopped the first attempt before any write. The smaller card matched the original pilot's public SSH identity. Ejected it without writing. The operator reported that these were all available cards, leaving 15 authorized outputs after four full trays. The final intake accounts for 32 original delivery cards and 47 previous copies in total. One earlier clone remains unaccounted for. Its former board has already registered with a different card.
 
 Added an explicit final-tray option that requires one excluded, empty socket in the same 16-reader bank and all four prior successful write and ejection histories. The ordinary mode continues to require a complete bank. The final write uses one dcfldd invocation, sync and immediate ejection. All 104 offline tests passed. Count this tray only after its final receipts.
+
+## 2026-12-20 UTC · New tray 5 released
+
+The fresh burn reached 79 of 80 cards. Tray 5 completed writing and sync at 11:56:59 UTC. All 15 ejected successfully. The original development card was identified by its stored public host identity and safely ejected before this batch. It received no writes. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+The installed package comparison used pinned, unprivileged Ansible sessions on all 64 registered boards, including all seven power holds. All 635 installed packages and versions matched the maintenance canary on every board. All four pinned updates were present. No failed system units, package audit findings or pending reboot requests were observed. The published revision passed 104 offline tests and the syntax checks for all five plays. The live worker policy matched the release.

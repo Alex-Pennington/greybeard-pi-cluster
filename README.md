@@ -1,6 +1,6 @@
 # Greybeard Pi Cluster
 
-**Fresh 80-card rollout in progress.** Read the [current commissioning guide](COMMISSIONING.md) for root SSH, Ansible, red LED states and the current write-and-eject process. The [earlier recovery review](ADVERSARIAL_REVIEW.md) concerns the superseded images. Workload and administrative counts are tracked separately.
+**79 worker cards written, synced and ejected.** The original development card is separate. One delivery card is unaccounted for. Read the [current commissioning guide](COMMISSIONING.md) for root SSH, Ansible, red LED states and the current write-and-eject process. The [earlier recovery review](ADVERSARIAL_REVIEW.md) concerns the superseded images. Workload and administrative counts are tracked separately.
 
 [Mission](MISSION.md) · [Submit a workload](workloads/README.md) · [80-board fleet](FLEET.md) · [16-port cloning](CLONING.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
 

@@ -9,7 +9,8 @@ The operator authorized a new 80-card campaign. See [commissioning](COMMISSIONIN
 - [x] Preserve the earlier registry, independent workload results and three power holds.
 - [x] Seal the corrected pilot-derived image with separate operator and Ansible public authorizations and the first red LED job.
 - [x] Complete four 16-card trays with sync and ejection. Destination readback was waived by the operator.
-- [ ] Complete the final 15 worker cards and preserve the original pilot. A separate delivery card is missing from the earlier 48 copies.
+- [x] Complete the final 15 worker cards and preserve the original pilot. All 79 delivery cards supplied to the reader were synced and safely ejected.
+- [ ] Account for one missing delivery card from the earlier 48 copies or provision a replacement for the last board.
 - [x] Verify 64 distinct registrations, operator root logins and ordinary Ansible pings. Run both controls on all 57 eligible workers and verify seven flashing power exclusions.
 - [x] Confirm root and ordinary logins and the healthy LED state on the first 16 boards. Verify installation, removal, a headless reboot and renewed admission on one board.
 - [x] Complete the 64-task pilot, 1,024-task queued campaign and interrupted 1,024-task campaign on the first 16 boards.
@@ -43,7 +44,7 @@ The [recovery plan](RECOVERY_PLAN.md) and [adversarial review](ADVERSARIAL_REVIE
 - [x] Automatically validate four reference results per configured boot before admitting workers. Exercise 14 live boards with zero additional configuration changes.
 - [x] Complete the first 16-card batch with the managed seed. Confirm all 32 cards across two trays independently of the worker count.
 - [x] Verify tray 3 using guarded write, sync, full readback, partition checks and ejection. Total 48 of 80.
-- [ ] Finish the remaining 32 destination cards.
+- [x] Include the remaining 32 stock cards in the fresh administration release.
 - [x] Verify automatic first boot, SSH registration and user-level Ansible configuration on a 16-card tray. Confirm 30 boards enrolled and 29 workload-tested.
 - [x] Confirm 45 distinct ordinary SSH logins and four admission conditions on 42 workers.
 - [ ] Reconcile the three written-card gaps through trusted inventory evidence.
