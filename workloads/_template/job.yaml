@@ -21,6 +21,8 @@ build:
   architecture: arm64    # or x86_64
   command: null          # how the bundle was built from git_commit (review text)
   binaries: {}           # relative path inside the bundle -> SHA-256, one entry per executable
+  # static_only: true    # optional, x86_64 only: every binary is static, so the slot drops
+  #                      # EXECUTE on the ELF interpreter (which would let it run any readable file)
 target:
   architecture: arm64    # the same as build.architecture
   os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
