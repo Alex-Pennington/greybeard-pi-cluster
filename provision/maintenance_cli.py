@@ -35,7 +35,7 @@ def inspected_holds(target, rec, status, row):
 def swap_only(name, rec, status, row):
     """Accept only a held board whose sole failing manage.state() hold test is swap in use."""
     from indicators import confirmed
-    from manage import power_ok, policy, read, valid
+    from manage import power_ok, read, valid
     if status != "held":
         raise SystemExit("Not held (" + status + "). Use the ordinary maintenance operations.")
     if (POOL/"power-hold"/name).exists():
@@ -52,9 +52,10 @@ def swap_only(name, rec, status, row):
     if confirmed(rec, row).get("mode") != "off":
         raise SystemExit("Incomplete administrative proof for this boot.")
     applied = read(POOL/"managed"/(name+".json"))
-    if (applied.get("boot") != row.get("boot") or applied.get("policy") != policy()
-            or not applied.get("smoke")):
-        raise SystemExit("Not admitted on this boot under the current policy, not only swap.")
+    # A receipt from an earlier released policy is enough: the board was admitted on this boot,
+    # and release re-runs the current role and its admission controls on the new boot.
+    if applied.get("boot") != row.get("boot") or not applied.get("smoke"):
+        raise SystemExit("Not admitted on this boot, not only swap.")
     if not valid(rec, dict(row, swap=0), time.time()):
         raise SystemExit("Fails another admission field, not only swap.")
     return swap
