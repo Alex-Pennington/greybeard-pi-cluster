@@ -335,24 +335,26 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Read-only cluster viewer.")
-    parser.add_argument("--bind", default="127.0.0.1", type=ipaddress.ip_address,
-                        help="address to listen on (default loopback); one LAN address at most")
+    parser.add_argument("--bind", action="append", default=[], type=ipaddress.ip_address,
+                        help="extra private IPv4 address to listen on, repeatable; loopback always listens")
     parser.add_argument("--port", default=8787, type=int)
     parser.add_argument("--name", action="append", default=[], metavar="HOST",
                         help="extra host name accepted in the Host header, e.g. the server's LAN name")
     args = parser.parse_args(argv)
-    if args.bind.is_unspecified or args.bind.version != 4:
-        parser.error("--bind takes one IPv4 address, never 0.0.0.0")
-    if not args.bind.is_private:
-        parser.error("--bind takes a loopback or private LAN address only")
+    for address in args.bind:
+        if address.version != 4 or address.is_unspecified or not address.is_private:
+            parser.error("--bind takes private IPv4 addresses only, never 0.0.0.0")
+    extra = [str(a) for a in dict.fromkeys(args.bind) if not a.is_loopback]
+    # The loopback listener always runs: the snapshot producer reads it.
     with Viewer(args.port, names=args.name) as local:
-        if args.bind.is_loopback:
+        servers = [Viewer(args.port, address, args.name) for address in extra]
+        try:
+            for server in servers:
+                threading.Thread(target=server.serve_forever, daemon=True).start()
             local.serve_forever()
-            return
-        # The loopback listener stays: the snapshot producer reads it.
-        with Viewer(args.port, str(args.bind), args.name) as lan:
-            threading.Thread(target=lan.serve_forever, daemon=True).start()
-            local.serve_forever()
+        finally:
+            for server in servers:
+                server.server_close()
 
 
 if __name__ == "__main__":
