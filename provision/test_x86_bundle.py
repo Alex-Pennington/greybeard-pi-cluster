@@ -288,7 +288,7 @@ class Launch(Home):
     def setUp(self):
         super().setUp()
         self.files = {"x86_worker.py": b"", "rehearse.py": b"", "pilot.py": b"", "audit.py": b"",
-                      "x86_task.py": b"import sys\ndef run(spec, bundle, work, slot):\n"
+                      "x86_task.py": b"import sys\ndef run(spec, bundle, work, slot, procs):\n"
                                      b"    raise SystemExit(5 if 'x86_task' not in sys.modules else 6)\n"}
         for name, blob in self.files.items():
             (self.stage / name).write_bytes(blob)
@@ -299,14 +299,28 @@ class Launch(Home):
     def quiet(self):
         stack = contextlib.ExitStack()
         for p in (patch.object(slot, "abi", return_value=8), patch.object(slot, "refuse_unless_confined"),
-                  patch.object(slot, "open_watch", return_value={}), patch.object(slot, "watch_faults", return_value=[]),
+                  patch.object(slot, "open_watch", side_effect=lambda c: {"cgroup.procs": self.null()}),
+                  patch.object(slot, "watch_faults", return_value=[]),
                   patch.object(slot, "close_watch"), patch.object(slot, "own_cgroup", return_value="/x"),
+                  patch.object(slot, "unit_pids", return_value=[]), patch.object(slot, "kill_unit", return_value=True),
                   patch.object(slot, "landlock", return_value=8), patch.object(slot, "landlocked", return_value=[])):
             stack.enter_context(p)
         return stack
 
+    def null(self):
+        fd = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(self.close_quietly, fd)
+        return fd
+
+    @staticmethod
+    def close_quietly(fd):
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
     def argv(self, digest, assignment=None):
-        return [UNIT, self.code, digest, "2", json.dumps(assignment or dict(task="t"))]
+        return [UNIT, self.code, digest, "2", json.dumps(assignment or LIMITED)]
 
     def test_a_bad_bundle_refuses_before_taking_a_slot(self):
         digest = self.put(self.good())
@@ -346,45 +360,52 @@ class Launch(Home):
                 slot.bundle_slot(argv)
             self.assertEqual(stop.exception.code, 70)
 
-    def child_order(self, faults=()):
+    def child_order(self, faults=(), assignment=None):
         """Run run_bundle in a forked child (as supervise does) and return its exit status."""
+        assignment = assignment or dict(task="t")
         digest = self.put(self.good())
         scratch = slot.fresh("0", slot.lock("slot-0"))
         slot.copy_bundle(digest, slot.staged_bundle(digest), os.path.join(scratch, "bundle"))
         os.makedirs(os.path.join(scratch, "code"), exist_ok=True)
         leaked = os.open(os.devnull, os.O_RDONLY)     # A launcher descriptor the task must not get.
+        procs_fd = os.open(os.devnull, os.O_RDONLY)  # Stands for the unit's cgroup.procs.
         events = []
+        interpreter_wanted = assignment.get("static_only") is not True
 
         class Task:
             @staticmethod
-            def run(spec, bundle, work, index):
-                try:
-                    os.fstat(leaked)
-                    open_fd = True
-                except OSError:
-                    open_fd = False
-                ok = (events == ["landlock", "landlocked", "watch", "closed"] and not open_fd
-                      and bundle.endswith("/bundle") and work.endswith("/work") and spec == dict(task="t"))
+            def run(spec, bundle, work, index, procs):
+                def is_open(fd):
+                    try:
+                        os.fstat(fd)
+                        return True
+                    except OSError:
+                        return False
+                ok = (events == ["landlock", "landlocked", "watch", "closed"] and not is_open(leaked)
+                      and procs == procs_fd and is_open(procs)
+                      and bundle.endswith("/bundle") and work.endswith("/work") and spec == assignment)
                 raise SystemExit(0 if ok else 3)
         real_close = slot.close_inherited
 
-        def close():
-            events.append("closed")
-            real_close()
-        with patch.object(slot, "open_watch", return_value={}), \
+        def close(keep):
+            events.append("closed" if keep == procs_fd else "closed-wrong")
+            real_close(keep)
+        with patch.object(slot, "open_watch", return_value={"cgroup.procs": procs_fd}), \
                 patch.object(slot, "own_cgroup", return_value="/x"), \
-                patch.object(slot, "landlock", side_effect=lambda w, c, b=None: events.append(
-                    "landlock" if (w, c, b) == tuple(os.path.join(scratch, n) for n in ("work", "code", "bundle"))
-                    else "landlock-wrong") or 8), \
+                patch.object(slot, "landlock", side_effect=lambda w, c, b=None, interpreter=True: events.append(
+                    "landlock" if (w, c, b, interpreter) == (*(os.path.join(scratch, n) for n in ("work", "code", "bundle")),
+                                                             interpreter_wanted) else "landlock-wrong") or 8), \
                 patch.object(slot, "landlocked", side_effect=lambda b: events.append("landlocked") or list(faults)), \
                 patch.object(slot, "watch_faults", side_effect=lambda *a: events.append("watch") or []), \
                 patch.object(slot, "close_watch"), patch.object(slot, "close_inherited", close), \
                 patch("sys.stderr", io.StringIO()):
             handle = open(os.devnull)
             try:
-                return slot.supervise(lambda: slot.run_bundle(scratch, dict(task="t"), 0, Task), handle)
+                return slot.supervise(lambda: slot.run_bundle(scratch, assignment, 0, Task), handle)
             finally:
+                handle.close()
                 os.close(leaked)
+                os.close(procs_fd)
                 slot.remove_scratch(scratch)
 
     def test_the_child_confines_itself_and_closes_descriptors_before_the_task(self):
@@ -392,6 +413,12 @@ class Launch(Home):
 
     def test_a_landlock_fault_refuses_before_the_task(self):
         self.assertEqual(self.child_order(faults=["landlock-bundle"]), slot.REFUSED)
+
+    def test_static_only_drops_the_interpreter_rule(self):
+        self.assertEqual(self.child_order(assignment=dict(task="t", static_only=True)), 0)
+
+    def test_only_a_literal_true_drops_the_interpreter_rule(self):
+        self.assertEqual(self.child_order(assignment=dict(task="t", static_only="yes")), 0)
 
     @unittest.skipUnless(slot.abi() >= slot.MIN_ABI, "needs Landlock ABI 6 on this kernel")
     def test_real_landlock_refuses_the_launcher_files_and_writes_outside_work(self):
@@ -402,7 +429,7 @@ class Launch(Home):
 
         class Task:
             @staticmethod
-            def run(spec, bundle, work, index):
+            def run(spec, bundle, work, index, procs):
                 denied = []
                 for action in (lambda: open(os.path.join(slot.STAGE, "x86_task.py"), "rb"),
                                lambda: open(os.path.join(slot.STAGE, "planted"), "wb"),
@@ -416,7 +443,8 @@ class Launch(Home):
                 os.makedirs(os.path.join(work, "attempt"))
                 open(os.path.join(work, "attempt", "ok"), "w").close()
                 raise SystemExit(0 if len(denied) == 5 else 3)
-        with patch.object(slot, "open_watch", return_value={}), patch.object(slot, "watch_faults", return_value=[]), \
+        with patch.object(slot, "open_watch", return_value={"cgroup.procs": os.open(os.devnull, os.O_RDONLY)}), \
+                patch.object(slot, "watch_faults", return_value=[]), \
                 patch.object(slot, "close_watch"), patch.object(slot, "own_cgroup", return_value="/x"):
             handle = open(os.devnull)
             try:
@@ -426,6 +454,54 @@ class Launch(Home):
 
 
 UNIT = "greybeard-x86-slot-gtest-munin-0-abc"
+LIMITED = dict(task="t", limits=dict(scratch_mib=1, output_mib=1))
+
+
+def descendants(pid):
+    """Every live descendant of pid, from /proc/PID/task/TID/children."""
+    found, todo = set(), [pid]
+    while todo:
+        parent = todo.pop()
+        for tasks in Path("/proc/%d/task" % parent).glob("*/children"):
+            try:
+                kids = {int(k) for k in tasks.read_text().split()}
+            except OSError:
+                continue
+            todo += sorted(kids - found)
+            found |= kids
+    return found
+
+
+def alive(pid):
+    """True while pid exists and is not a zombie."""
+    try:
+        return Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+REAL_SCOPE = x86_task.scope_signals   # Before any test patches it.
+
+
+def not_a_subreaper():
+    x86_task.syscall(x86_task.SYS_PRCTL, x86_task.ctypes.c_int(x86_task.PR_SET_CHILD_SUBREAPER),
+                     x86_task.ctypes.c_ulong(0), x86_task.ctypes.c_ulong(0), x86_task.ctypes.c_ulong(0),
+                     x86_task.ctypes.c_ulong(0))
+
+
+ORPHAN = ("import os, sys, time\n"
+          "if os.fork() == 0:\n"
+          "    os.setsid()\n"
+          "    if os.fork() == 0:\n"
+          "        open(os.environ['HOME'] + '/../pid', 'w').write(str(os.getpid()))\n"
+          "        while True:\n"
+          "            with open(os.environ['HOME'] + '/../attempt/grow', 'a') as fp:\n"
+          "                fp.write('x')\n"
+          "            time.sleep(0.01)\n"
+          "    os._exit(0)\n"
+          "while not os.path.exists(os.environ['HOME'] + '/../pid'):\n"
+          "    time.sleep(0.01)\n"
+          "time.sleep(float(sys.argv[1]) if len(sys.argv) > 1 else 0)\n")
 
 
 class TaskRunner(unittest.TestCase):
@@ -451,14 +527,25 @@ class TaskRunner(unittest.TestCase):
             "print('ran')\n"
             "raise SystemExit(int(sys.argv[-1]))\n")
         (self.bundle / "slow.py").write_text("import time\ntime.sleep(30)\n")
+        (self.bundle / "orphan.py").write_text(ORPHAN)
+        (self.bundle / "marker.py").write_text("open('../work/attempt/ran', 'w').close()\n")
         self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
         affinity = os.sched_getaffinity(0)
         self.addCleanup(os.sched_setaffinity, 0, affinity)
         self.out = []
+        # The unit's cgroup.procs stands as the runner's live descendants (this test process is
+        # the runner); the task process closes the descriptor, so any open one serves.
+        self.procs = os.open(os.devnull, os.O_RDONLY)
+        self.addCleanup(os.close, self.procs)
+        self.scoped = []
         for p in (patch.object(x86_task, "health", side_effect=lambda: dict(SAMPLE, utc=time.time())),
-                  patch.object(x86_task, "emit", self.out.append)):
+                  patch.object(x86_task, "emit", self.out.append),
+                  patch.object(x86_task, "members", side_effect=lambda procs: descendants(os.getpid())),
+                  # Landlock scope needs ABI 6; the real call is tested where the kernel has it.
+                  patch.object(x86_task, "scope_signals", side_effect=lambda: self.scoped.append(os.getpid()))):
             p.start()
             self.addCleanup(p.stop)
+        self.addCleanup(not_a_subreaper)
 
     def assignment(self, argv, **limits):
         base = dict(peak_ram_mib=448, scratch_mib=64, timeout_seconds=20, output_mib=1, min_available_mib=128)
@@ -471,7 +558,7 @@ class TaskRunner(unittest.TestCase):
 
     def test_a_python_task_runs_in_process_at_the_bundle_root(self):
         argv = ["/usr/bin/python3", "-I", "task.py", "--out", "../work/attempt/records", "0"]
-        x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0)
+        x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0, self.procs)
         z, row = self.receipt()
         self.assertNotIn("failure", row)
         self.assertEqual((row["exit"], row["arch"], row["name"], row["bundle"]), (0, "x86_64", "x86-munin.0", "b" * 64))
@@ -485,14 +572,14 @@ class TaskRunner(unittest.TestCase):
         self.assertGreaterEqual(len(row["samples"]), 2)
 
     def test_a_pinned_binary_runs_by_path(self):
-        x86_task.run(self.assignment(["bin/true"]), str(self.bundle), str(self.work), 0)
+        x86_task.run(self.assignment(["bin/true"]), str(self.bundle), str(self.work), 0, self.procs)
         _, row = self.receipt()
         self.assertEqual((row.get("failure"), row["exit"]), (None, 0))
 
     def test_timeout_kills_and_fails(self):
         with self.assertRaises(SystemExit) as stop:
             x86_task.run(self.assignment(["/usr/bin/python3", "-I", "slow.py"], timeout_seconds=1),
-                         str(self.bundle), str(self.work), 0)
+                         str(self.bundle), str(self.work), 0, self.procs)
         self.assertEqual(stop.exception.code, 2)
         _, row = self.receipt()
         self.assertEqual(row["failure"], "ValueError")
@@ -501,7 +588,7 @@ class TaskRunner(unittest.TestCase):
     def test_undeclared_exit_fails(self):
         argv = ["/usr/bin/python3", "-I", "task.py", "--out", "../work/attempt/r", "3"]
         with self.assertRaises(SystemExit):
-            x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0)
+            x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0, self.procs)
         _, row = self.receipt()
         self.assertEqual((row["exit"], row["reason"]), (3, "Exit status outside the declared codes"))
 
@@ -513,20 +600,120 @@ class TaskRunner(unittest.TestCase):
                 shutil.rmtree(self.work)
                 self.work.mkdir()
                 with self.assertRaises(SystemExit):
-                    x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0)
+                    x86_task.run(self.assignment(argv), str(self.bundle), str(self.work), 0, self.procs)
                 self.assertIn(self.receipt()[1]["reason"], ("Binary", "Script"))
 
     def test_changed_boot_fails(self):
         spec = self.assignment(["bin/true"])
         spec["boot"] = "other"
         with self.assertRaises(SystemExit):
-            x86_task.run(spec, str(self.bundle), str(self.work), 0)
+            x86_task.run(spec, str(self.bundle), str(self.work), 0, self.procs)
         self.assertEqual(self.receipt()[1]["reason"], "Boot changed")
+
+    def orphan_pid(self):
+        return int((self.work / "pid").read_text())
+
+    def test_a_forked_setsid_orphan_is_killed_and_fails_the_attempt(self):
+        # The review's PoC shape: the leader exits 0, its grandchild has left the session.
+        with self.assertRaises(SystemExit) as stop:
+            x86_task.run(self.assignment(["/usr/bin/python3", "-I", "orphan.py"]), str(self.bundle),
+                         str(self.work), 0, self.procs)
+        self.assertEqual(stop.exception.code, 2)            # An attempt failure, never REFUSED.
+        _, row = self.receipt()
+        self.assertEqual((row["exit"], row["reason"]), (0, "Task left processes running"))
+        self.assertFalse(alive(self.orphan_pid()))
+        self.assertEqual(descendants(os.getpid()), set())   # Reaped: not even a zombie is left.
+
+    def test_a_timeout_kills_the_leader_and_every_orphan(self):
+        with self.assertRaises(SystemExit):
+            x86_task.run(self.assignment(["/usr/bin/python3", "-I", "orphan.py", "30"], timeout_seconds=1),
+                         str(self.bundle), str(self.work), 0, self.procs)
+        self.assertEqual(self.receipt()[1]["reason"], "Timeout")
+        self.assertFalse(alive(self.orphan_pid()))
+        self.assertEqual(descendants(os.getpid()), set())
+
+    def test_nothing_writes_to_work_once_the_receipt_is_packed(self):
+        # 5/6: the orphan appends to attempt/grow every 10 ms. Packing and the launcher's cleanup
+        # come after the sweep, so the file is fixed from the moment run() returns.
+        with self.assertRaises(SystemExit):
+            x86_task.run(self.assignment(["/usr/bin/python3", "-I", "orphan.py", "0.2"]), str(self.bundle),
+                         str(self.work), 0, self.procs)
+        z, _ = self.receipt()
+        size = (self.work / "attempt" / "grow").stat().st_size
+        time.sleep(0.2)
+        self.assertEqual((self.work / "attempt" / "grow").stat().st_size, size)
+        self.assertEqual(len(z.read("attempt/grow")), size)
+
+    def test_sweep_spares_the_launcher_and_the_runner(self):
+        keep = {os.getppid(), os.getpid()}
+        with patch.object(x86_task, "members", side_effect=lambda procs: keep | descendants(os.getpid())), \
+                patch.object(x86_task.os, "kill", side_effect=AssertionError("killed")):
+            self.assertEqual(x86_task.sweep(self.procs, keep), 0)
+
+    def test_a_sweep_that_cannot_empty_the_unit_raises(self):
+        with patch.object(x86_task, "members", return_value={2 ** 22 + 7}), \
+                patch.object(x86_task, "SWEEP_ROUNDS", 3), patch.object(x86_task, "SWEEP_PAUSE", 0):
+            self.assertRaises(RuntimeError, x86_task.sweep, self.procs, set())
+
+    def test_the_task_scopes_its_signals_before_any_bundle_code(self):
+        x86_task.run(self.assignment(["/usr/bin/python3", "-I", "marker.py"]), str(self.bundle),
+                     str(self.work), 0, self.procs)
+        _, row = self.receipt()
+        self.assertNotIn("failure", row)
+        self.assertEqual(row["scope"], "signal")
+        self.assertEqual(row["landlock_abi"], x86_task.landlock_abi())
+        self.assertEqual(len(self.scoped), 0)   # Called in the task process, never in the runner.
+
+    def test_without_the_scope_no_bundle_code_runs(self):
+        def refuse():
+            raise OSError(22, "landlock_restrict_self (scope)")
+        with patch.object(x86_task, "scope_signals", side_effect=refuse), self.assertRaises(SystemExit):
+            x86_task.run(self.assignment(["/usr/bin/python3", "-I", "marker.py"]), str(self.bundle),
+                         str(self.work), 0, self.procs)
+        _, row = self.receipt()
+        self.assertEqual(row["reason"], "Signal scope")
+        self.assertNotIn("scope", row)
+        self.assertIn(b"landlock_restrict_self (scope)", self.receipt()[0].read("attempt/runner.log"))
+        self.assertFalse((self.work / "attempt" / "ran").exists())
+
+    def test_the_task_does_not_hold_the_process_list(self):
+        (self.bundle / "fds.py").write_text(
+            "import os, sys\nfd = int(sys.argv[1])\n"
+            "try:\n    os.fstat(fd)\nexcept OSError:\n    raise SystemExit(0)\nraise SystemExit(9)\n")
+        x86_task.run(self.assignment(["/usr/bin/python3", "-I", "fds.py", str(self.procs)]), str(self.bundle),
+                     str(self.work), 0, self.procs)
+        self.assertEqual(self.receipt()[1]["exit"], 0)
+
+    @unittest.skipUnless(x86_task.landlock_abi() >= 6, "needs Landlock ABI 6 on this kernel")
+    def test_real_scope_stops_the_task_signalling_its_runner(self):
+        # A forked "runner" whose child scopes itself for real and then signals it: EPERM.
+        pid = os.fork()
+        if pid == 0:
+            code = 1
+            try:
+                child = os.fork()
+                if child == 0:
+                    result = 4
+                    try:
+                        x86_task.syscall(x86_task.SYS_PRCTL, x86_task.ctypes.c_int(38), x86_task.ctypes.c_ulong(1),
+                                         x86_task.ctypes.c_ulong(0), x86_task.ctypes.c_ulong(0),
+                                         x86_task.ctypes.c_ulong(0))   # PR_SET_NO_NEW_PRIVS
+                        REAL_SCOPE()
+                        os.kill(os.getppid(), 0)
+                        result = 3
+                    except PermissionError:
+                        result = 0
+                    finally:
+                        os._exit(result)
+                code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+            finally:
+                os._exit(code)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
 
     def test_the_receipt_passes_the_controller_check(self):
         argv = ["/usr/bin/python3", "-I", "task.py", "--out", "../work/attempt/records", "0"]
         spec_row = self.assignment(argv)
-        x86_task.run(spec_row, str(self.bundle), str(self.work), 0)
+        x86_task.run(spec_row, str(self.bundle), str(self.work), 0, self.procs)
         _, row = self.receipt()
         spec = job.load(dump(x86_shaped()))
         spec["bundle"]["sha256"] = "b" * 64

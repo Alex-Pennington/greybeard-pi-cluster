@@ -369,6 +369,7 @@ def probe(launcher="", properties=()):
         manager=manager(),
         linger=query("/usr/bin/loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
         delegated=delegated.split(),
+        yama=read("/proc/sys/kernel/yama/ptrace_scope"),
         running=len([line for line in units.splitlines() if line.strip()]),
         confinement=confinement(launcher, properties),
         home=layout(),

@@ -37,6 +37,7 @@ EXECUTABLE, DATA = 0o500, 0o400
 FILE_MAX, TOTAL_MAX, FILES_MAX = 128 << 20, 512 << 20, 20000   # x86_slot's bundle bounds.
 LOCK_WAIT = 300              # Seconds a wave waits for the x86 lock before it yields.
 SLOT = re.compile(r"(x86-[a-z0-9-]+)\.(\d+)")
+SCRATCH_EXCEEDED = 73        # x86_slot.SCRATCH_EXCEEDED: the launcher killed a run over its disk limit.
 
 
 def canonical(data):
@@ -175,6 +176,11 @@ class Route:
         receipt = x86.read(x86.base() / "managed" / (name + ".json"))
         return self.digest in receipt.get("bundles", ())
 
+    def staged_anywhere(self):
+        """True when some enabled host's role receipt lists this bundle. Without one no slot can
+        ever become ready for it, and the request would wait forever."""
+        return any(self.staged_on(rec["name"]) for rec in x86_hosts.enabled())
+
     def ready(self):
         """{slot: facts} for every slot of a ready host whose role receipt lists this bundle."""
         out = {}
@@ -231,6 +237,8 @@ class Route:
             if rc in (x86.REFUSED, x86.GATED):
                 x86.hold(rec, unit, root, rc, out if rc == x86.GATED else b"")
                 return worker, "refused"
+            if rc == SCRATCH_EXCEEDED and not out:
+                return worker, "scratch"     # No receipt: reconcile counts it as a failed attempt.
             if not out:
                 return worker, "refused" if rc == 70 else "lost"
             if len(out) > limit:

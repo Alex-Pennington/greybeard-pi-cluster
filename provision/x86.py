@@ -78,6 +78,9 @@ SLOT_TASKS_MAX = 32
 # gate_faults) compares the user manager's view of the exact slot unit with these properties
 # before the launcher may start, and the launcher verifies them from inside (x86_slot.selfcheck)
 # and refuses with x86_slot.REFUSED.
+# process_vm_readv and process_vm_writev come in through @system-service's @ipc; they are denied
+# outright, so cross-process memory access never rests on Yama alone (checks() still requires
+# ptrace_scope >= 1 for ptrace itself).
 # RuntimeMaxSec ends a slot the controller has lost (an SSH drop leaves a --wait unit running);
 # dispatch also stops the unit when its call fails or times out.
 SLOT_RUNTIME_MAX = 240
@@ -91,7 +94,8 @@ CONFINEMENT = (
     "SystemCallFilter=~io_uring_setup", "SystemCallFilter=~io_uring_enter",
     "SystemCallFilter=~io_uring_register", "SystemCallFilter=~shmget",
     "SystemCallFilter=~msgget", "SystemCallFilter=~semget", "SystemCallFilter=~mq_open",
-    "SystemCallFilter=~userfaultfd", "SystemCallErrorNumber=EPERM",
+    "SystemCallFilter=~userfaultfd", "SystemCallFilter=~process_vm_readv",
+    "SystemCallFilter=~process_vm_writev", "SystemCallErrorNumber=EPERM",
     "MemoryDenyWriteExecute=yes", "RestrictSUIDSGID=yes", "KeyringMode=private",
     "LockPersonality=yes", "UnsetEnvironment=LD_PRELOAD", "UnsetEnvironment=LD_LIBRARY_PATH",
     "UnsetEnvironment=LD_AUDIT", "UnsetEnvironment=GLIBC_TUNABLES",
@@ -177,7 +181,7 @@ def expected_confinement():
     return dict(landlock=True, selfcheck=[], scratch_write=True, code_readonly=True,
                 outside_write=True, devnull=True, proc_self=True, signal=True, landlock_tcp=True,
                 socket=True, network=True, io_uring=True, ipc=True, personality=True, x32=True,
-                keyring=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
+                keyring=True, process_vm=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
                 suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
                 memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
 
@@ -492,6 +496,8 @@ def checks(rec, row, receipt, release, now):
         slots=test(lambda: row["running"] == 0 and 0 < rec["slots"] <= max(1, row["cpus"] // 2)),
         manager=test(lambda: row["manager"] in ("running", "degraded")),
         cgroup=test(lambda: {"cpu", "memory", "pids"} <= set(row["delegated"])),
+        # Yama ptrace_scope 1 or more: a slot process may ptrace only its own descendants.
+        yama=test(lambda: int(row["yama"]) >= 1),
         # Every confinement property observed in force. One missing property holds the host.
         confined=test(lambda: row["confinement"] == expected_confinement()),
         # The slot account's home is root-owned where a write could persist or reach a login.

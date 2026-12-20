@@ -112,7 +112,7 @@ class Confinement(unittest.TestCase):
         self.assertEqual(x86.expected_confinement(), dict(
             landlock=True, selfcheck=[], scratch_write=True, code_readonly=True, outside_write=True,
             devnull=True, proc_self=True, signal=True, landlock_tcp=True, socket=True, network=True,
-            io_uring=True, ipc=True, personality=True, x32=True, keyring=True,
+            io_uring=True, ipc=True, personality=True, x32=True, keyring=True, process_vm=True,
             namespaces=True, no_new_privs=True, seccomp=True, wx=True, suid=True,
             users=True, cpu="100000 100000", memory=str(512 << 20), swap="0", tasks="32"))
         # The launcher checks the same limits from inside the unit.

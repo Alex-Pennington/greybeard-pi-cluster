@@ -75,6 +75,7 @@ def good_row(**changes):
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
+               yama="1",
                code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT),
                hooks=x86.expected_hooks(),
                power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
@@ -480,7 +481,8 @@ class Admission(Pool):
                      link=dict(speed="10"), carrier=dict(carrier="0"), operstate=dict(operstate="down"),
                      memory=dict(available=(4 << 20) + 100), temperature=dict(temp="80000"),
                      slots=dict(running=5), cores=dict(cpus=6), manager=dict(manager="offline"),
-                     cgroup=dict(delegated=["pids"]), garbage=dict(speed="fast"))
+                     cgroup=dict(delegated=["pids"]), garbage=dict(speed="fast"),
+                     yama_off=dict(yama="0"), yama_missing=dict(yama=""))
         for label, change in cases.items():
             with self.subTest(label):
                 self.admit(**change)

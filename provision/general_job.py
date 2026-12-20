@@ -132,6 +132,11 @@ def load(raw):
     target = spec["target"]
     require(isinstance(target, dict) and target.get("architecture") == build["architecture"],
             "Target architecture must equal the build architecture")
+    # Optional: an x86 bundle whose binaries are all static may drop the slot's EXECUTE right on
+    # the ELF interpreter (x86_slot.rules_for). Travels in the assignment, which the gate compares.
+    require(type(build.get("static_only", False)) is bool
+            and (build["architecture"] == X86 or not build.get("static_only", False)),
+            "build.static_only is a boolean, for x86_64 only")
     tasks = spec["tasks"]
     require(type(tasks) is list and 1 <= len(tasks) <= 100000, "Task list")
     seen, groups = set(), set()
@@ -278,6 +283,8 @@ def assignment(name, task, spec, facts, tolerate=False):
                limits={k: spec["resources"][k] for k in LIMITS}, tolerate_power=bool(tolerate))
     if arch(spec) == X86:   # The slot has no transport digest of its own; it reports this one.
         out.update(bundle=spec["bundle"]["sha256"], tolerate_power=False)
+        if spec["build"].get("static_only") is True:
+            out["static_only"] = True   # Only when set, so every other x86 argv is unchanged.
     return out
 
 
@@ -619,6 +626,8 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     if target == X86:
         route = route or x86_class().Route(name, spec)
         try:
+            require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
+                    "(./fleet x86 apply) after registering the workload, then resubmit")
             facts = route.ready()
             return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
                         route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target)

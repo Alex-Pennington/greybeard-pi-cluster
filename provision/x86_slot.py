@@ -28,11 +28,19 @@ bundle UNIT GATE CODE BUNDLE SLOTS ASSIGNMENT
     and refused unless it hashes to its manifest entry; the verified bytes go to
     scratch/SLOT/bundle with the manifest's mode (0500 or 0400) and the directories become 0500.
     A child drops the lock, applies Landlock with BUNDLE_ACCESS on scratch/SLOT/bundle and
-    EXECUTE on the ELF interpreter file only, verifies it, closes every inherited descriptor
-    beyond stdin, stdout and stderr, and only then imports x86_task from the verified code and
-    runs ASSIGNMENT (JSON the controller wrote; the gate compared it as part of the argv). The
-    task's receipt ZIP is the slot's stdout. The parent removes the scratch directory after the
-    child exits.
+    EXECUTE on the ELF interpreter file (left out when ASSIGNMENT sets static_only), verifies
+    it, closes every inherited descriptor beyond stdin, stdout, stderr and its cgroup.procs
+    descriptor, and only then imports x86_task from the verified code and runs ASSIGNMENT (JSON
+    the controller wrote; the gate compared it as part of the argv). The task's receipt ZIP is
+    the slot's stdout. The runner kills and reaps whatever the task left in the unit before it
+    packs the receipt (x86_task.sweep).
+
+    The parent stays outside the Landlock domain. It polls the child once a second and measures
+    work/ (allocated blocks, plus deleted files still held open by the unit's processes); past
+    scratch_mib + output_mib it kills every process in the unit and exits SCRATCH_EXCEEDED, an
+    attempt failure. On SIGTERM (RuntimeMaxSec, a stop) it kills the unit the same way. On every
+    path it empties the unit before it removes the scratch directory, so nothing still running
+    can write there during the removal.
 
 check UNIT
     Apply the same self-check and Landlock ruleset to a probe scratch directory and print what the
@@ -53,6 +61,10 @@ below MIN_ABI refuses to run the slot. The handled filesystem rights follow the 
 What this does not stop: Landlock's EXECUTE right governs execve only. A slot can still map a
 file it wrote in work/ with PROT_EXEC, or load it with ctypes or dlopen, so "no execve" does not
 mean "no native code". MemoryDenyWriteExecute stops W+X anonymous memory, not file mappings.
+In a bundle run, EXECUTE on the ELF interpreter lets the slot run any file it can read as
+`ld.so FILE`, work/ included: Landlock checks the execve of ld.so, not ld.so's mmap of FILE.
+That code still runs inside the slot's Landlock domain, seccomp filter, NoNewPrivs and cgroup,
+and can do no more than ctypes already allows. A manifest with build.static_only drops the rule.
 """
 import ctypes
 import errno
@@ -64,12 +76,19 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import struct
 import sys
+import time
 import traceback
 
 MIN_ABI = 6
 REFUSED = 71                 # The unit's confinement is not what the controller asked for.
+SCRATCH_EXCEEDED = 73        # A bundle run's work/ outgrew scratch_mib + output_mib; it was killed.
+POLL_SECONDS = 1             # The parent's poll of a bundle run.
+KILL_ROUNDS, KILL_PAUSE = 200, .01   # At most about 2 s to empty the unit.
+SCRATCH_ENTRIES_MAX = 100000  # More entries in work/ than this counts as over the limit.
+MIB = 1 << 20
 CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py", "x86_task.py")
 HOME = pwd.getpwuid(os.getuid()).pw_dir
 STAGE = os.path.join(HOME, ".local/lib/greybeard-x86")
@@ -103,7 +122,9 @@ FORBIDDEN_ENV = re.compile(r"LD_.*|GLIBC_TUNABLES")
 # Landlock grants BUNDLE_ACCESS on that directory only: read and EXECUTE, never a write right,
 # so the task cannot change or add an executable. work/ keeps no EXECUTE. The one other EXECUTE
 # rule is the ELF interpreter file (INTERPRETER, resolved), which the kernel opens as an exec
-# for a dynamically linked bundle binary. A bundle run may also read BUNDLE_READ_FILES.
+# for a dynamically linked bundle binary: it lets the slot run any readable file as `ld.so FILE`,
+# still inside every layer of the slot. A manifest's build.static_only leaves it out. A bundle run
+# may also read BUNDLE_READ_FILES.
 BUNDLE = "bundle"
 FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1, 2, 4, 8
 BUNDLE_ACCESS = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
@@ -130,6 +151,7 @@ SYS_SOCKET, SYS_SOCKETPAIR, SYS_KEYCTL, SYS_IO_URING_SETUP = 41, 53, 250, 425
 SYS_SHMGET, SYS_SEMGET, SYS_MSGGET, SYS_MQ_OPEN, SYS_PERSONALITY = 29, 64, 68, 240, 135
 SYS_UNSHARE, SYS_PTRACE, SYS_MOUNT, SYS_BPF, SYS_USERFAULTFD = 272, 101, 165, 321, 323
 SYS_ADD_KEY, SYS_REQUEST_KEY, X32_GETPID = 248, 249, 0x40000000 | 39
+SYS_PROCESS_VM_READV, SYS_PROCESS_VM_WRITEV = 310, 311
 CLONE_NEWNS, CLONE_NEWUSER, CLONE_NEWNET, CLONE_PTRACE = 0x20000, 0x10000000, 0x40000000, 0x2000
 PTRACE_ATTACH, NO_PID = 16, 0x3fffffff
 UFFD_USER_MODE_ONLY, UFFD_INVALID = 1, 2
@@ -181,15 +203,15 @@ def fail(why, code=70):
     raise SystemExit(code)
 
 
-def rules_for(work, code=None, bundle=None):
+def rules_for(work, code=None, bundle=None, interpreter=True):
     """The Landlock rules as (path, access) before masking by the kernel's handled rights.
-    work: every right but EXECUTE. code: read. bundle (a bundle run only): BUNDLE_ACCESS, plus
-    EXECUTE on the ELF interpreter file and a read of BUNDLE_READ_FILES. Nothing else is
-    executable: no other rule carries FS_EXECUTE."""
+    work: every right but EXECUTE. code: read. bundle (a bundle run only): BUNDLE_ACCESS, a read
+    of BUNDLE_READ_FILES and, unless interpreter is False (static_only), EXECUTE on the ELF
+    interpreter file. Nothing else is executable: no other rule carries FS_EXECUTE."""
     rules = [(work, ~FS_EXECUTE)]
     rules += [(code, FS_READ_FILE | FS_READ_DIR)] if code else []
     if bundle:
-        rules += [(bundle, BUNDLE_ACCESS), (INTERPRETER, FS_EXECUTE)]
+        rules += [(bundle, BUNDLE_ACCESS)] + ([(INTERPRETER, FS_EXECUTE)] if interpreter else [])
         rules += [(path, FS_READ_FILE) for path in BUNDLE_READ_FILES]
     rules += [(path, FS_READ_FILE | FS_READ_DIR) for path in READ_DIRS]
     rules += [(path, FS_READ_FILE) for path in READ_FILES]
@@ -197,7 +219,7 @@ def rules_for(work, code=None, bundle=None):
     return rules
 
 
-def landlock(work, code=None, bundle=None):
+def landlock(work, code=None, bundle=None, interpreter=True):
     """Restrict this process, irrevocably: write only beneath work, read code, and for a bundle
     run read and execute the verified bundle. Refuse rather than run unconfined. Returns the ABI
     version the ruleset was built for."""
@@ -212,7 +234,7 @@ def landlock(work, code=None, bundle=None):
     if ruleset < 0:
         fail("landlock_create_ruleset errno %d" % err)
     required = [p for p in (work, code, bundle) if p]
-    rules = rules_for(work, code, bundle)
+    rules = rules_for(work, code, bundle, interpreter)
     try:
         for path, access in rules:
             try:
@@ -349,6 +371,24 @@ def suid_refused():
         os.close(fd)
 
 
+class IOVec(ctypes.Structure):
+    _fields_ = (("base", ctypes.c_void_p), ("len", ctypes.c_size_t))
+
+
+def vm_denied():
+    """process_vm_readv and process_vm_writev that the filter did not deny with EPERM. Each call
+    names NO_PID with one valid local and one remote byte, so an allowed call fails with ESRCH
+    (no such process) and touches nothing; EPERM can only come from the filter. Yama, which
+    would also answer EPERM, is never reached without a target process."""
+    local = ctypes.create_string_buffer(1)
+    iov = IOVec(ctypes.cast(local, ctypes.c_void_p), 1)
+    remote = IOVec(ctypes.c_void_p(4096), 1)
+    return [name for name, number in (("process_vm_readv", SYS_PROCESS_VM_READV),
+                                      ("process_vm_writev", SYS_PROCESS_VM_WRITEV))
+            if denied_errno(number, ctypes.c_long(NO_PID), ctypes.byref(iov), ctypes.c_ulong(1),
+                            ctypes.byref(remote), ctypes.c_ulong(1), ctypes.c_ulong(0)) != errno.EPERM]
+
+
 def x32_refused():
     """getpid through the x32 ABI, in a child: SystemCallArchitectures=native kills it (SIGSYS)
     or the filter returns EPERM. Anything else, and a getpid that works, is a fault. The child
@@ -428,6 +468,8 @@ def selfcheck(unit):
             ("request_key", SYS_REQUEST_KEY, (bad, ctypes.c_void_p(None), ctypes.c_void_p(None), ctypes.c_int(0)))):
         if denied_errno(number, *args, close=name in ("io_uring", "mq_open", "userfaultfd")) != errno.EPERM:
             faults.append(name)
+    for name in vm_denied():
+        faults.append(name)
     current, _ = syscall(SYS_PERSONALITY, ctypes.c_ulong(0xFFFFFFFF))
     result, err = syscall(SYS_PERSONALITY, ctypes.c_ulong(PER_LINUX32))
     if result >= 0:
@@ -553,15 +595,22 @@ def gate(digest):
         fail("gate not released")
 
 
-def supervise(child, handle):
+class OverLimit(Exception):
+    """supervise()'s over() reported the run past its limit; the child is still running."""
+
+
+def supervise(child, handle, over=None):
     """Run child() in a forked process that holds no descriptor of the slot lock, so nothing it
-    runs can release the lock. This process keeps the lock until the child exits."""
+    runs can release the lock. This process keeps the lock until the child exits. With over, it
+    polls the child every POLL_SECONDS instead of blocking and raises OverLimit, leaving the
+    child to the caller, as soon as over() is true."""
     sys.stdout.flush()
     sys.stderr.flush()
     pid = os.fork()
     if pid == 0:
         code = 1
         try:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)   # The launcher's cleanup handler is not the child's.
             handle.close()
             child()
             code = 0
@@ -575,8 +624,85 @@ def supervise(child, handle):
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(code)
+    while over is not None:
+        done, wait = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return os.waitstatus_to_exitcode(wait)
+        if over():
+            raise OverLimit()
+        time.sleep(POLL_SECONDS)
     _, wait = os.waitpid(pid, 0)
     return os.waitstatus_to_exitcode(wait)
+
+
+def unit_pids(fds):
+    """The pids in the unit's cgroup, through the cgroup.procs descriptor in fds."""
+    return [int(pid) for pid in os.pread(fds["cgroup.procs"], 4096, 0).split()]
+
+
+def kill_unit(fds):
+    """From the launcher parent, outside the Landlock domain: SIGKILL every other process in the
+    unit and reap this process's own children, until this process is the only one listed.
+    Bounded; False when processes remain (the caller's watch_faults then refuses)."""
+    me = os.getpid()
+    for _ in range(KILL_ROUNDS):
+        reap_children()
+        others = [pid for pid in unit_pids(fds) if pid != me]
+        if not others:
+            return True
+        for pid in others:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        time.sleep(KILL_PAUSE)
+    reap_children()
+    return not [pid for pid in unit_pids(fds) if pid != me]
+
+
+def reap_children():
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if not pid:
+            return
+
+
+def scratch_used(work, pids):
+    """Disk a bundle run holds: allocated blocks of everything beneath work, plus regular files
+    the unit's processes hold open after unlinking them (seen through /proc/PID/fd, which this
+    process, outside the Landlock domain, may read). Each inode counts once. A tree with more
+    than SCRATCH_ENTRIES_MAX entries counts as unbounded."""
+    total, seen, entries = 0, set(), 0
+    for root, dirs, files in os.walk(work):
+        for name in dirs + files:
+            entries += 1
+            if entries > SCRATCH_ENTRIES_MAX:
+                return float("inf")
+            try:
+                info = os.lstat(os.path.join(root, name))
+            except OSError:
+                continue
+            if (info.st_dev, info.st_ino) not in seen:
+                seen.add((info.st_dev, info.st_ino))
+                total += info.st_blocks * 512
+    for pid in pids:
+        base = "/proc/%d/fd" % pid
+        try:
+            fds = os.listdir(base)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                info = os.stat(os.path.join(base, fd))
+            except OSError:
+                continue
+            if stat_isreg(info.st_mode) and info.st_nlink == 0 and (info.st_dev, info.st_ino) not in seen:
+                seen.add((info.st_dev, info.st_ino))
+                total += info.st_blocks * 512
+    return total
 
 
 def run_worker(scratch, mid, start, count, index):
@@ -832,24 +958,28 @@ def remove_scratch(scratch):
     shutil.rmtree(scratch, ignore_errors=True)
 
 
-def close_inherited():
-    """Close every descriptor but stdin, stdout and stderr, before any bundle byte runs."""
-    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+def close_inherited(keep):
+    """Close every descriptor but stdin, stdout, stderr and keep (the unit's cgroup.procs, which
+    the runner needs to empty the unit), before any bundle byte runs."""
+    os.closerange(3, keep)
+    os.closerange(keep + 1, os.sysconf("SC_OPEN_MAX"))
 
 
 def run_bundle(scratch, assignment, index, task_module=None):
     """In the child: Landlock with the bundle rules, its observed effects and the unit's limits,
-    then close every inherited descriptor, and only then load x86_task from the verified code
-    and hand it the assignment. The bundle is not touched before this point."""
+    then close every inherited descriptor but cgroup.procs, and only then load x86_task from the
+    verified code and hand it the assignment and that descriptor. The bundle is not touched
+    before this point. static_only (true only) leaves EXECUTE on the ELF interpreter out."""
     code, work, bundle = (os.path.join(scratch, name) for name in ("code", "work", BUNDLE))
     os.chdir(work)
     watch = open_watch(own_cgroup())
-    landlock(work, code, bundle)
+    landlock(work, code, bundle, interpreter=assignment.get("static_only") is not True)
     faults = landlocked(bundle) + watch_faults(watch, [os.getppid(), os.getpid()])
+    procs = watch.pop("cgroup.procs")
     close_watch(watch)
     if faults:
         fail("confinement differs: " + ", ".join(faults), REFUSED)
-    close_inherited()
+    close_inherited(procs)
     if task_module is None:
         for name in CODE:
             sys.modules.pop(name[:-3], None)
@@ -860,7 +990,7 @@ def run_bundle(scratch, assignment, index, task_module=None):
             sys.path.remove(code)
             sys.modules.pop("x86_task", None)   # The bundle gets no handle on the runner module.
     os.umask(0o077)
-    return task_module.run(assignment, bundle, work, index)
+    return task_module.run(assignment, bundle, work, index, procs)
 
 
 def bundle_slot(argv):
@@ -877,6 +1007,11 @@ def bundle_slot(argv):
         fail("invalid assignment")
     if not 1 <= slots <= MAX_SLOTS:
         fail("invalid slot cap")
+    try:
+        limits = assignment["limits"]
+        limit = (int(limits["scratch_mib"]) + int(limits["output_mib"])) * MIB
+    except (KeyError, TypeError, ValueError):
+        fail("invalid assignment")
     version = abi()
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
@@ -884,7 +1019,8 @@ def bundle_slot(argv):
     code = verified(expected)
     files = staged_bundle(digest)
     index, handle = claim(slots)
-    scratch = fresh(str(index), handle)
+    signal.signal(signal.SIGTERM, terminated)   # A stop still empties the unit and removes scratch.
+    scratch, watch, over = fresh(str(index), handle), None, False
     try:
         for name, blob in code.items():
             path = os.path.join(scratch, "code", name)
@@ -893,16 +1029,33 @@ def bundle_slot(argv):
             os.chmod(path, 0o400)
         copy_bundle(digest, files, os.path.join(scratch, BUNDLE))
         watch = open_watch(own_cgroup())
-        status_code = supervise(lambda: run_bundle(scratch, assignment, index), handle)
-        faults = watch_faults(watch, [os.getpid()])
-        close_watch(watch)
+        work, me = os.path.join(scratch, "work"), os.getpid()
+        try:
+            status_code = supervise(
+                lambda: run_bundle(scratch, assignment, index), handle,
+                over=lambda: scratch_used(work, [p for p in unit_pids(watch) if p != me]) > limit)
+        except OverLimit:
+            kill_unit(watch)
+            over = True
+        faults = watch_faults(watch, [os.getpid()])   # Survivors here are not the runner's to reap.
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)   # Cleanup runs once; systemd's SIGKILL bounds it.
+        if watch is not None:
+            kill_unit(watch)       # Nothing still running writes while the scratch is removed.
+            close_watch(watch)
         remove_scratch(scratch)
         handle.close()
     if faults:
         fail("confinement differs after the run: " + ", ".join(faults), REFUSED)
+    if over:
+        fail("work/ exceeded scratch_mib + output_mib; the run was killed", SCRATCH_EXCEEDED)
     if status_code:
         raise SystemExit(status_code if status_code > 0 else 128 - status_code)
+
+
+def terminated(number, frame):
+    """SIGTERM in the launcher parent: unwind through bundle_slot's cleanup."""
+    raise SystemExit(128 + signal.SIGTERM)
 
 
 CHECK_NAME = "greybeard-x86-landlock-check"
@@ -1015,6 +1168,7 @@ def check(unit):
         personality="personality" not in faults,
         x32=x32_refused(),
         keyring=errno_of(SYS_KEYCTL, ctypes.c_int(0), ctypes.c_int(-3), ctypes.c_int(0)) == errno.EPERM,
+        process_vm=not vm_denied(),
         namespaces=denied(lambda: os.unshare(os.CLONE_NEWUSER)) and denied(lambda: os.unshare(os.CLONE_NEWNET)),
         no_new_privs=info.get("NoNewPrivs", "").strip() == "1",
         seccomp=info.get("Seccomp", "").strip() == "2",
