@@ -30,8 +30,8 @@ STORE = POOL / "workloads" / "general"
 # Approved workloads: "project/job-name" -> SHA-256 of workloads/project/job-name/job.yaml.
 # An entry is added only by a reviewed change to this file.
 REGISTRY = {
-    "mars-suite/modem-110-short": "4c86890af77b524d216aa9978e86df1dd4a60a584b31794dfa00adf9d587b909",
-    "mars-suite/modem-110-peak": "02d16e127120f8b10befb39271da136789f5860b11686c66635b488e91aef133",
+    "mars-suite/modem-110-short": "3d12e63afcbbe3d3cd8d2905189937e0bba7d2060c0620f5f71cbb52ba8c1411",
+    "mars-suite/modem-110-peak": "30c46388b075482839072b26d92b8519872161311e6dc233db84b069cc7a6e81",
 }
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
@@ -296,16 +296,57 @@ def metrics(row, spec_row, spec):
         require(sample_ok(s, spec_row.get("tolerate_power")), "Operating limits")
 
 
+class VerifierUnreachable(RuntimeError):
+    """The verifier sandbox cannot be reached. An infrastructure fault, never invalid evidence.
+
+    Deliberately not a ValueError, so reconcile_wave does not turn it into a failed attempt.
+    """
+
+
+WRAPPER_USAGE = 64  # The wrapper's own refusal status; with no arguments it always answers this.
+
+
+def wrapper_installed():
+    if not (WRAPPER.is_file() and digest(WRAPPER) == digest(HERE / "verify_sandbox.py")):
+        raise VerifierUnreachable("Verifier sandbox missing or differs from the reviewed wrapper")
+
+
+def preflight():
+    """Prove the controller can reach the root-owned wrapper through sudo, before any evidence is judged.
+
+    With no arguments the wrapper must refuse with its usage status 64. sudo's own failures
+    (status 1: a password is required, or the service may not gain privileges) and a missing or
+    broken wrapper answer anything else, and stop the request without charging a board or a task.
+    """
+    wrapper_installed()
+    try:
+        code = subprocess.run(["/usr/bin/sudo", "-n", str(WRAPPER)], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30).returncode
+    except (OSError, subprocess.SubprocessError):
+        raise VerifierUnreachable("Verifier sandbox unreachable (sudo did not run)") from None
+    if code != WRAPPER_USAGE:
+        raise VerifierUnreachable("Verifier sandbox unreachable (preflight status %d)" % code)
+
+
 def sandbox(stage_dir, spec):
-    """Run the project verifier through the root-owned wrapper. It never runs as this user."""
-    require(WRAPPER.is_file() and digest(WRAPPER) == digest(HERE / "verify_sandbox.py"),
-            "Verifier sandbox missing or differs from the reviewed wrapper")
+    """Run the project verifier through the root-owned wrapper. It never runs as this user.
+
+    Only the exit status decides, and only when the wrapper is provably reachable: the
+    wrapper's own refusal (64) is a controller fault, and any status the spec does not accept
+    is rechecked with the preflight so a sudo failure is not mistaken for a verifier rejection.
+    """
+    wrapper_installed()
     ver = spec["verifier"]
     cmd = ["/usr/bin/sudo", "-n", str(WRAPPER), stage_dir["bundle"].name, stage_dir["attempt"].name,
            str(ver["timeout_seconds"]), str(ver["memory_mib"])]
     # Only the exit status decides. The verifier's output is never buffered by the controller.
-    return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    code = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           timeout=ver["timeout_seconds"] + 60).returncode
+    if code == WRAPPER_USAGE:
+        raise VerifierUnreachable("Verifier sandbox refused the controller's request (status 64)")
+    if code not in ver["accept_exit"]:
+        preflight()
+    return code
 
 
 @functools.lru_cache(maxsize=4)
@@ -446,6 +487,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     spec, pin = approved(name)
     bundle = bundle_path(name, spec)
     require(digest(bundle) == spec["bundle"]["sha256"], "Staged bundle changed")
+    preflight()  # Before any board or receipt is touched: an unreachable verifier is not evidence.
     root = POOL / "jobs" / folder_name
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     (root / "accepted").mkdir(exist_ok=True)

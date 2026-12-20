@@ -216,7 +216,7 @@ class ViewerTests(unittest.TestCase):
     def test_general_total_falls_back_to_the_job_file(self):
         key = f"{1:019d}-000000000000"
         put(self.pool / "requests" / key / "job", dict(
-            id=key, workload="mars-suite/modem-110-short", runner="general", attempts=0, status="queued"))
+            id=key, workload="example/unregistered-job", runner="general", attempts=0, status="queued"))
         spec = dict(tasks=[{}, {}, {}], unit="fixed_cases")
         with patch.object(server.general_job, "approved", return_value=(spec, "pin")):
             job = server.snapshot()["job"]

@@ -23,7 +23,7 @@ HEADER = """# Review manifest, never a shell script (schema_version 2, provision
 """
 # Resource limits, from the measurements in README "Memory budget and admission threshold".
 RESOURCES = dict(cpus=1, peak_ram_mib=PEAK_RAM_MIB, scratch_mib=64, timeout_seconds=3600, output_mib=1,
-                 min_available_mib=660, expected_seconds=900)
+                 min_available_mib=675, expected_seconds=900)
 BUILD_COMMAND = ("cross-compiled on x86-64 from git_commit with g++-aarch64-linux-gnu 13, Release, per "
                  "conformance/cluster.md; the bundle also carries the pinned NumPy 2.1.3 cp313 aarch64 wheel "
                  "under pylib/; see README 'Build the bundle'")

@@ -20,6 +20,7 @@ import spool
 import verify_sandbox
 
 HERE = Path(__file__).resolve().parent
+REAL_PREFLIGHT = job.preflight
 NAME = "mars-suite/modem-110-short"
 BINARY = b"\x7fELF fake aarch64 tool"
 
@@ -198,7 +199,7 @@ class Sandbox(unittest.TestCase):
                                                    "a987654321", "60", "256"])
             wrapper.write_text("#!/bin/sh\nexec \"$@\"\n")
             with patch.object(job, "WRAPPER", wrapper):
-                self.assertRaises(ValueError, job.sandbox, dirs, spec)
+                self.assertRaises(job.VerifierUnreachable, job.sandbox, dirs, spec)
 
 
 class Waves(Staged):
@@ -239,7 +240,8 @@ class Waves(Staged):
         import manage
         key = spool.enqueue("policy", workload=NAME)["id"]
         with patch.object(manage, "play", self.fake_play), patch.object(job, "STAGE", stage), \
-                patch.object(job, "sandbox", return_value=0), patch("subprocess.check_output", return_value="rev"):
+                patch.object(job, "sandbox", return_value=0), patch.object(job, "preflight"), \
+                patch("subprocess.check_output", return_value="rev"):
             for _ in range(12):
                 spool.consume("policy", state, audit, None)
                 if spool.report(key)["status"] == "completed":
@@ -330,6 +332,61 @@ class WrapperExecutes(unittest.TestCase):
                         leftover.unlink(missing_ok=True)
 
 
+def completed(code):
+    return subprocess.CompletedProcess([], code)
+
+
+class VerifierReachability(unittest.TestCase):
+    """sudo or wrapper failure is an infrastructure fault, never a verifier rejection."""
+
+    def wrapper(self, tmp):
+        wrapper = Path(tmp) / "greybeard-verify"
+        wrapper.write_bytes((HERE / "verify_sandbox.py").read_bytes())
+        return wrapper
+
+    def test_preflight_passes_on_usage_status_and_refuses_otherwise(self):
+        real = REAL_PREFLIGHT
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = self.wrapper(tmp)
+            with patch.object(job, "WRAPPER", wrapper), patch("subprocess.run") as run:
+                run.return_value = completed(64)
+                real()
+                self.assertEqual(run.call_args[0][0], ["/usr/bin/sudo", "-n", str(wrapper)])
+                for bad in (0, 1, 2, 126, 127):
+                    run.return_value = completed(bad)
+                    with self.subTest(bad):
+                        self.assertRaises(job.VerifierUnreachable, real)
+                run.side_effect = subprocess.TimeoutExpired("sudo", 30)
+                self.assertRaises(job.VerifierUnreachable, real)
+                run.side_effect = FileNotFoundError()
+                self.assertRaises(job.VerifierUnreachable, real)
+
+    def test_sandbox_sudo_failure_is_unreachable_not_a_rejection(self):
+        spec = job.load(dump(issue1_shaped()))
+        dirs = dict(bundle=Path("/stage/b123456789"), attempt=Path("/stage/a987654321"))
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = self.wrapper(tmp)
+            with patch.object(job, "WRAPPER", wrapper), patch.object(job, "preflight", REAL_PREFLIGHT), \
+                    patch("subprocess.run") as run:
+                # sudo fails before the wrapper runs: verify call exits 1, preflight exits 1.
+                run.return_value = completed(1)
+                self.assertRaises(job.VerifierUnreachable, job.sandbox, dirs, spec)
+                # The wrapper refuses the request itself.
+                run.return_value = completed(64)
+                self.assertRaises(job.VerifierUnreachable, job.sandbox, dirs, spec)
+                # Reachable wrapper, verifier says no: a genuine rejection, status returned.
+                run.side_effect = [completed(1), completed(64)]
+                self.assertEqual(job.sandbox(dirs, spec), 1)
+
+class ManageUnit(unittest.TestCase):
+    def test_service_template_can_elevate_through_sudo(self):
+        text = (HERE / "greybeard-manage.service.in").read_text()
+        directives = [l.split("=")[0].strip() for l in text.splitlines()
+                      if l.strip() and not l.lstrip().startswith(("#", "["))]
+        self.assertNotIn("NoNewPrivileges", directives)
+        self.assertIn("ExecStart", directives)
+
+
 class VerifierOutput(unittest.TestCase):
     def test_verifier_output_is_never_buffered(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,7 +424,8 @@ class Lifecycle(Staged):
         self.audit = lambda names: (self.root, sorted(names))
         import manage
         for p in (patch.object(manage, "play", self.play), patch.object(job, "STAGE", self.stage_dir),
-                  patch.object(job, "sandbox", return_value=0), patch("subprocess.check_output", return_value="rev")):
+                  patch.object(job, "sandbox", return_value=0), patch.object(job, "preflight"),
+                  patch("subprocess.check_output", return_value="rev")):
             p.start()
             self.addCleanup(p.stop)
         self.key = spool.enqueue("policy", workload=NAME)["id"]
@@ -473,6 +531,27 @@ class Lifecycle(Staged):
         self.consume()
         self.assertRaises(ValueError, self.consume)  # three failed smoke attempts
         self.assertEqual(spool.get(self.key)["status"], "failed")
+
+    def test_unreachable_verifier_consumes_no_attempt_and_marks_nothing_invalid(self):
+        self.smoke_done()                       # smoke accepted while the verifier works
+        job_dir = self.root / "jobs" / (self.key + "-1")
+        waves_before = sorted(p.name for p in job_dir.glob("wave-*"))
+        plays_before = list(self.plays)
+        with patch.object(job, "preflight", side_effect=job.VerifierUnreachable("down")):
+            self.assertRaises(job.VerifierUnreachable, self.consume)
+        # Stopped before dispatch: no wave planned, no board played, request failed with a clear name.
+        self.assertEqual(sorted(p.name for p in job_dir.glob("wave-*")), waves_before)
+        self.assertEqual(self.plays, plays_before)
+        self.assertEqual(spool.get(self.key)["failure"], "VerifierUnreachable")
+
+    def test_fault_during_verification_leaves_the_wave_unchecked(self):
+        with patch.object(job, "sandbox", side_effect=job.VerifierUnreachable("down")):
+            self.assertRaises(job.VerifierUnreachable, self.consume)
+        job_dir = self.root / "jobs" / (self.key + "-1")
+        wave = next(job_dir.glob("wave-*"))
+        self.assertFalse((wave / "checked").exists())        # no failed[] entry, no attempt
+        self.assertEqual(list((job_dir / "accepted").iterdir()), [])
+        self.assertEqual(spool.get(self.key)["failure"], "VerifierUnreachable")
 
     def test_smoke_exit_must_match_expect_exit(self):
         spec = copy.deepcopy(self.spec)

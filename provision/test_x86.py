@@ -586,6 +586,7 @@ class MainRoutesNeverSelectX86(Pool):
                          patch.object(general_job, "REGISTRY", {staged_job.NAME: self.pin}),
                          patch.object(general_job, "STAGE", stage),
                          patch.object(general_job, "sandbox", return_value=0),
+                patch.object(general_job, "preflight"),
                          patch.object(tolerance, "POOL", self.pool),
                          patch.object(manage, "play", self.fake_play),
                          patch("subprocess.check_output", return_value="rev")):
@@ -643,7 +644,7 @@ class MainRoutesNeverSelectX86(Pool):
         def audit(names):
             chosen.extend(names)
             raise RuntimeError("stop after selection")
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(RuntimeError), patch.object(general_job, "preflight"):
             general_job.submit({**manage.state(), **self.pis}, audit, "direct", name=staged_job.NAME)
         self.assertTrue(chosen)
         self.assertLessEqual(set(chosen), set(self.pis))
