@@ -1,0 +1,542 @@
+schema_version: 2
+project: mars-suite
+job_name: hf-primer
+source:
+  repository: https://github.com/Alex-Pennington/mARScom-modem
+  git_commit: b7ee8f1395f51eb49a1b6f949dfc7ebe077d779d
+  working_directory: experiments/hf-primer
+bundle:
+  sha256: b254d87168af29cb00217a7df2b427f50d87d631c83be8f580d0ac50929895ab
+build:
+  architecture: arm64
+  command: /usr/bin/python3 -I build.py
+  binaries: {}
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+  - CPython 3.13.5
+  - NumPy 2.2.4 (cp313 aarch64 wheel, PyPI sha256 6f527d8fdb0286fd2fd97a2a96c6be17ba4232da346931d967a0630050dfd298) bundled under pylib/
+tasks:
+- id: bpsk/10db/20261218
+  group: paired
+  seed: 20261218
+  params:
+    db: 10
+- id: bpsk/10db/20261219
+  group: paired
+  seed: 20261219
+  params:
+    db: 10
+- id: bpsk/10db/20261220
+  group: paired
+  seed: 20261220
+  params:
+    db: 10
+- id: bpsk/10db/20261221
+  group: paired
+  seed: 20261221
+  params:
+    db: 10
+- id: bpsk/10db/20261222
+  group: paired
+  seed: 20261222
+  params:
+    db: 10
+- id: bpsk/10db/20261223
+  group: paired
+  seed: 20261223
+  params:
+    db: 10
+- id: bpsk/10db/20261224
+  group: paired
+  seed: 20261224
+  params:
+    db: 10
+- id: bpsk/10db/20261225
+  group: paired
+  seed: 20261225
+  params:
+    db: 10
+- id: bpsk/10db/20261226
+  group: paired
+  seed: 20261226
+  params:
+    db: 10
+- id: bpsk/10db/20261227
+  group: paired
+  seed: 20261227
+  params:
+    db: 10
+- id: bpsk/10db/20261228
+  group: paired
+  seed: 20261228
+  params:
+    db: 10
+- id: bpsk/10db/20261229
+  group: paired
+  seed: 20261229
+  params:
+    db: 10
+- id: bpsk/10db/20261230
+  group: paired
+  seed: 20261230
+  params:
+    db: 10
+- id: bpsk/10db/20261231
+  group: paired
+  seed: 20261231
+  params:
+    db: 10
+- id: bpsk/10db/20261232
+  group: paired
+  seed: 20261232
+  params:
+    db: 10
+- id: bpsk/10db/20261233
+  group: paired
+  seed: 20261233
+  params:
+    db: 10
+- id: bpsk/10db/20261234
+  group: paired
+  seed: 20261234
+  params:
+    db: 10
+- id: bpsk/10db/20261235
+  group: paired
+  seed: 20261235
+  params:
+    db: 10
+- id: bpsk/10db/20261236
+  group: paired
+  seed: 20261236
+  params:
+    db: 10
+- id: bpsk/10db/20261237
+  group: paired
+  seed: 20261237
+  params:
+    db: 10
+- id: bpsk/10db/20261238
+  group: paired
+  seed: 20261238
+  params:
+    db: 10
+- id: bpsk/10db/20261239
+  group: paired
+  seed: 20261239
+  params:
+    db: 10
+- id: bpsk/10db/20261240
+  group: paired
+  seed: 20261240
+  params:
+    db: 10
+- id: bpsk/10db/20261241
+  group: paired
+  seed: 20261241
+  params:
+    db: 10
+- id: bpsk/10db/20261242
+  group: paired
+  seed: 20261242
+  params:
+    db: 10
+- id: bpsk/10db/20261243
+  group: paired
+  seed: 20261243
+  params:
+    db: 10
+- id: bpsk/10db/20261244
+  group: paired
+  seed: 20261244
+  params:
+    db: 10
+- id: bpsk/10db/20261245
+  group: paired
+  seed: 20261245
+  params:
+    db: 10
+- id: bpsk/10db/20261246
+  group: paired
+  seed: 20261246
+  params:
+    db: 10
+- id: bpsk/10db/20261247
+  group: paired
+  seed: 20261247
+  params:
+    db: 10
+- id: bpsk/10db/20261248
+  group: paired
+  seed: 20261248
+  params:
+    db: 10
+- id: bpsk/10db/20261249
+  group: paired
+  seed: 20261249
+  params:
+    db: 10
+- id: bpsk/16db/20262218
+  group: paired
+  seed: 20262218
+  params:
+    db: 16
+- id: bpsk/16db/20262219
+  group: paired
+  seed: 20262219
+  params:
+    db: 16
+- id: bpsk/16db/20262220
+  group: paired
+  seed: 20262220
+  params:
+    db: 16
+- id: bpsk/16db/20262221
+  group: paired
+  seed: 20262221
+  params:
+    db: 16
+- id: bpsk/16db/20262222
+  group: paired
+  seed: 20262222
+  params:
+    db: 16
+- id: bpsk/16db/20262223
+  group: paired
+  seed: 20262223
+  params:
+    db: 16
+- id: bpsk/16db/20262224
+  group: paired
+  seed: 20262224
+  params:
+    db: 16
+- id: bpsk/16db/20262225
+  group: paired
+  seed: 20262225
+  params:
+    db: 16
+- id: bpsk/16db/20262226
+  group: paired
+  seed: 20262226
+  params:
+    db: 16
+- id: bpsk/16db/20262227
+  group: paired
+  seed: 20262227
+  params:
+    db: 16
+- id: bpsk/16db/20262228
+  group: paired
+  seed: 20262228
+  params:
+    db: 16
+- id: bpsk/16db/20262229
+  group: paired
+  seed: 20262229
+  params:
+    db: 16
+- id: bpsk/16db/20262230
+  group: paired
+  seed: 20262230
+  params:
+    db: 16
+- id: bpsk/16db/20262231
+  group: paired
+  seed: 20262231
+  params:
+    db: 16
+- id: bpsk/16db/20262232
+  group: paired
+  seed: 20262232
+  params:
+    db: 16
+- id: bpsk/16db/20262233
+  group: paired
+  seed: 20262233
+  params:
+    db: 16
+- id: bpsk/16db/20262234
+  group: paired
+  seed: 20262234
+  params:
+    db: 16
+- id: bpsk/16db/20262235
+  group: paired
+  seed: 20262235
+  params:
+    db: 16
+- id: bpsk/16db/20262236
+  group: paired
+  seed: 20262236
+  params:
+    db: 16
+- id: bpsk/16db/20262237
+  group: paired
+  seed: 20262237
+  params:
+    db: 16
+- id: bpsk/16db/20262238
+  group: paired
+  seed: 20262238
+  params:
+    db: 16
+- id: bpsk/16db/20262239
+  group: paired
+  seed: 20262239
+  params:
+    db: 16
+- id: bpsk/16db/20262240
+  group: paired
+  seed: 20262240
+  params:
+    db: 16
+- id: bpsk/16db/20262241
+  group: paired
+  seed: 20262241
+  params:
+    db: 16
+- id: bpsk/16db/20262242
+  group: paired
+  seed: 20262242
+  params:
+    db: 16
+- id: bpsk/16db/20262243
+  group: paired
+  seed: 20262243
+  params:
+    db: 16
+- id: bpsk/16db/20262244
+  group: paired
+  seed: 20262244
+  params:
+    db: 16
+- id: bpsk/16db/20262245
+  group: paired
+  seed: 20262245
+  params:
+    db: 16
+- id: bpsk/16db/20262246
+  group: paired
+  seed: 20262246
+  params:
+    db: 16
+- id: bpsk/16db/20262247
+  group: paired
+  seed: 20262247
+  params:
+    db: 16
+- id: bpsk/16db/20262248
+  group: paired
+  seed: 20262248
+  params:
+    db: 16
+- id: bpsk/16db/20262249
+  group: paired
+  seed: 20262249
+  params:
+    db: 16
+- id: bpsk/20db/20263218
+  group: paired
+  seed: 20263218
+  params:
+    db: 20
+- id: bpsk/20db/20263219
+  group: paired
+  seed: 20263219
+  params:
+    db: 20
+- id: bpsk/20db/20263220
+  group: paired
+  seed: 20263220
+  params:
+    db: 20
+- id: bpsk/20db/20263221
+  group: paired
+  seed: 20263221
+  params:
+    db: 20
+- id: bpsk/20db/20263222
+  group: paired
+  seed: 20263222
+  params:
+    db: 20
+- id: bpsk/20db/20263223
+  group: paired
+  seed: 20263223
+  params:
+    db: 20
+- id: bpsk/20db/20263224
+  group: paired
+  seed: 20263224
+  params:
+    db: 20
+- id: bpsk/20db/20263225
+  group: paired
+  seed: 20263225
+  params:
+    db: 20
+- id: bpsk/20db/20263226
+  group: paired
+  seed: 20263226
+  params:
+    db: 20
+- id: bpsk/20db/20263227
+  group: paired
+  seed: 20263227
+  params:
+    db: 20
+- id: bpsk/20db/20263228
+  group: paired
+  seed: 20263228
+  params:
+    db: 20
+- id: bpsk/20db/20263229
+  group: paired
+  seed: 20263229
+  params:
+    db: 20
+- id: bpsk/20db/20263230
+  group: paired
+  seed: 20263230
+  params:
+    db: 20
+- id: bpsk/20db/20263231
+  group: paired
+  seed: 20263231
+  params:
+    db: 20
+- id: bpsk/20db/20263232
+  group: paired
+  seed: 20263232
+  params:
+    db: 20
+- id: bpsk/20db/20263233
+  group: paired
+  seed: 20263233
+  params:
+    db: 20
+- id: bpsk/20db/20263234
+  group: paired
+  seed: 20263234
+  params:
+    db: 20
+- id: bpsk/20db/20263235
+  group: paired
+  seed: 20263235
+  params:
+    db: 20
+- id: bpsk/20db/20263236
+  group: paired
+  seed: 20263236
+  params:
+    db: 20
+- id: bpsk/20db/20263237
+  group: paired
+  seed: 20263237
+  params:
+    db: 20
+- id: bpsk/20db/20263238
+  group: paired
+  seed: 20263238
+  params:
+    db: 20
+- id: bpsk/20db/20263239
+  group: paired
+  seed: 20263239
+  params:
+    db: 20
+- id: bpsk/20db/20263240
+  group: paired
+  seed: 20263240
+  params:
+    db: 20
+- id: bpsk/20db/20263241
+  group: paired
+  seed: 20263241
+  params:
+    db: 20
+- id: bpsk/20db/20263242
+  group: paired
+  seed: 20263242
+  params:
+    db: 20
+- id: bpsk/20db/20263243
+  group: paired
+  seed: 20263243
+  params:
+    db: 20
+- id: bpsk/20db/20263244
+  group: paired
+  seed: 20263244
+  params:
+    db: 20
+- id: bpsk/20db/20263245
+  group: paired
+  seed: 20263245
+  params:
+    db: 20
+- id: bpsk/20db/20263246
+  group: paired
+  seed: 20263246
+  params:
+    db: 20
+- id: bpsk/20db/20263247
+  group: paired
+  seed: 20263247
+  params:
+    db: 20
+- id: bpsk/20db/20263248
+  group: paired
+  seed: 20263248
+  params:
+    db: 20
+- id: bpsk/20db/20263249
+  group: paired
+  seed: 20263249
+  params:
+    db: 20
+commands:
+  paired:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - trial.py
+    - '{param.db}'
+    - '{seed}'
+    - '{attempt_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: bpsk/10db/20261218
+  boards: 2
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify.py
+  - '{param.db}'
+  - '{seed}'
+  - '{attempt_dir}'
+  - '{exit}'
+  accept_exit:
+  - 0
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 160
+  scratch_mib: 8
+  timeout_seconds: 120
+  output_mib: 1
+  min_available_mib: 384
+  expected_seconds: 3
+outputs:
+- result.json (UTF-8 JSON, counts and task parameters)
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
