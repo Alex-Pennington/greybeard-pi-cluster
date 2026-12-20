@@ -4,12 +4,16 @@ The receiver (alphaapp/cluster.py on the site's cluster-watch branch) is read wi
 ignored local/contract directory at test time. It is never committed here. Without that repo or
 file the tests skip with a reason.
 """
+import importlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import sys
+import tarfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -24,22 +28,36 @@ CACHE = HERE.parent / "local" / "contract"
 
 
 def load_receiver(refs=REFS, name="site_cluster.py"):
+    """Import alphaapp.cluster from a git archive of the site's alphaapp package at ref."""
     if not (SITE / ".git").exists():
         return None, "the site repository is not present"
     for ref in refs:
-        done = subprocess.run(["git", "-C", str(SITE), "show", ref + ":alphaapp/cluster.py"],
-                              capture_output=True, timeout=30)
-        if done.returncode == 0:
-            CACHE.mkdir(parents=True, exist_ok=True)
-            target = CACHE / name
-            target.write_bytes(done.stdout)
-            spec = importlib.util.spec_from_file_location(name[:-3], target)
-            module = importlib.util.module_from_spec(spec)
+        done = subprocess.run(["git", "-C", str(SITE), "archive", ref, "alphaapp"],
+                              capture_output=True, timeout=60)
+        if done.returncode != 0:
+            continue
+        root = CACHE / name[:-3]
+        if root.exists():
+            shutil.rmtree(root)
+        root.mkdir(parents=True)
+        with tarfile.open(fileobj=io.BytesIO(done.stdout)) as archive:
             try:
-                spec.loader.exec_module(module)
-            except Exception as error:  # needs app context or other imports
-                return None, "the receiver does not import on its own (%s)" % type(error).__name__
-            return module, ""
+                archive.extractall(root, filter="data")
+            except TypeError:  # Python before 3.12 has no filter argument
+                archive.extractall(root)
+        (CACHE / name).write_bytes((root / "alphaapp" / "cluster.py").read_bytes())
+        for key in [k for k in sys.modules if k == "alphaapp" or k.startswith("alphaapp.")]:
+            del sys.modules[key]
+        sys.path.insert(0, str(root))
+        try:
+            module = importlib.import_module("alphaapp.cluster")
+        except Exception as error:  # needs app context or other imports
+            return None, "the receiver does not import (%s)" % type(error).__name__
+        finally:
+            sys.path.remove(str(root))
+            for key in [k for k in sys.modules if k == "alphaapp" or k.startswith("alphaapp.")]:
+                del sys.modules[key]
+        return module, ""
     return None, "alphaapp/cluster.py is on none of %s" % ", ".join(refs)
 
 
