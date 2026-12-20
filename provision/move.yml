@@ -1,0 +1,32 @@
+---
+# Controller move only (move_controller.py --push). The normal role in apply.yml installs the
+# same file. This play reaches workers that cannot check in to the stopped old controller.
+- name: Point enrolled workers at the moved controller over pinned SSH
+  hosts: workers
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Install the moved controller endpoints for the check-in client
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../local/controller/known.json"
+        dest: .config/greybeard/join.json
+        mode: '0600'
+      register: endpoints
+      no_log: true
+
+    - name: Restart the check-in client on the new endpoints
+      ansible.builtin.systemd_service:
+        name: greybeard-checkin.service
+        scope: user
+        state: restarted
+      when: endpoints.changed
+
+    - name: Verify a complete check-in with the moved controller
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, .config/greybeard/checkin.py, --once]
+      register: checkin
+      retries: 3
+      delay: 5
+      until: checkin.rc == 0
+      changed_when: false
+      no_log: true

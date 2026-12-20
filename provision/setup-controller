@@ -13,6 +13,19 @@ mkdir -p "$state"/{enrolled,seen,snapshots,managed,drain,ansible-home/tmp,packag
 test -O "$state"
 test ! -L "$state"
 test "$(stat -c %a "$state")" = 700
+# A controller move that is not finished must not meet a running manager: its watch loop would
+# fail the active request on the half-changed policy. See MANAGEMENT.md, "Moving the controller".
+journal="$state/controller-move.json"
+if [[ -e "$journal" ]]; then
+    move_state=$(python3 -I -B -c 'import json, sys; print(json.load(open(sys.argv[1])).get("state", ""))' "$journal")
+    case "$move_state" in
+        done|rolled-back) ;;
+        *)
+            echo "Controller move journal is '$move_state'. Finish it with ./fleet move-controller first." >&2
+            exit 1
+            ;;
+    esac
+fi
 if [[ ! -x "$state/venv/bin/ansible-playbook" ]]; then
     python3 -m venv "$state/venv"
     "$state/venv/bin/python" -m pip install --disable-pip-version-check --no-input \
