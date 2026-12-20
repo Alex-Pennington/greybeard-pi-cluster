@@ -1,0 +1,36 @@
+# Review manifest, never a shell script.
+schema_version: 1
+project: rhizomatica
+job_name: mercury-rung-sweep
+source:
+  repository: https://github.com/Rhizomatica/mercury
+  git_commit: 227497082532743d5bc92a8451bf09cd171b6b4a   # mercuryv2, 2026-12-20
+  working_directory: utils
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+    - build-essential
+    - make
+    # Further build dependencies: TO CONFIRM on a clean ARM64 build.
+task:
+  id: "<mode>.<channel>.s<seed>"           # e.g. datac3.ccir-poor.s07
+  deterministic_seed: "seed = 1..10, passed as rung_sweep's [seed] argument"
+  inputs: []                               # generated in-task; no input files
+  build_command: "make -C modem/freedv && make -C utils rung_sweep"   # TO CONFIRM
+  run_command: "utils/rung_sweep <mode> <trials> <lo> <hi> <step> <channel> <seed> > out/<task_id>.txt"
+  verify_command: "python3 verify.py out/<task_id>.txt --task <task_id>"
+  expected_result: "one row per SNR point from <lo> to <hi>; delivered <= acquired <= trials on every row"
+resources:
+  cpus: 1
+  peak_ram_mib: null        # TO MEASURE on one Pi 4
+  scratch_mib: null         # TO MEASURE
+  expected_seconds: null    # TO MEASURE
+  timeout_seconds: null     # set from the measurement
+  output_mib: null          # text rows only; expected well under 1 MiB per task
+outputs:
+  - <task_id>.txt           # rung_sweep's stdout, one row per SNR point
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
