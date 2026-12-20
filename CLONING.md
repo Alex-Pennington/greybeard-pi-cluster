@@ -49,6 +49,16 @@ The common image retains wired DHCP and the operator's public key. Raspberry Pi 
 
 All 16 original boot partitions specified `dtoverlay=gpio-shutdown,gpio_pin=21`. The image uses that exact setting for the UPS and button. Preserve the input wiring and avoid output drivers on that line. Verify both signals and restoration of power on an isolated board before testing a shared shutdown circuit.
 
+## Managed release for remaining trays
+
+Use the [controller setup](MANAGEMENT.md). Start from the sealed physical capture above, with its private capture and release receipts. With `base` pointing to its private directory and `out` an unused directory, run
+
+    python3 -B provision/seed_master.py "$base" "$out"
+
+This attaches cloud-init files for controller check-in to a new derivative of the same pilot. The program checks capture provenance and SHA-256, validates the cloud-init schema, reads back the seed, compares the boot record and full Linux partition to the physical master and runs the release screen again. Verify both filesystems and seal the new image against its own SHA-256 before duplication. Keep the original master and the derivative private. The release has a shared time-limited enrollment invitation and controller certificate. No individual addresses or private SSH keys are injected. Preserve the original account, firmware, GPIO 21, package updates and automatic expansion.
+
+Never release a partially written tray. After an interruption, preserve the failed run receipt, recheck every original device identity and the partial header, then perform a full new write and readback in a fresh receipt directory.
+
 ## 3. Write the tray once and verify every output
 
 Recheck all 16 physical paths, logical units, insertion sequence numbers, capacities, partitions, mounts, swap and device holders. Exclude the source, workstation disks and every device in use. With a Bash array named `destinations` containing exactly those 16 distinct, verified whole-device paths, use a single [dcfldd](https://manpages.debian.org/trixie/dcfldd/dcfldd.1.en.html) invocation.
@@ -63,4 +73,4 @@ Flush the block buffers and independently read exactly the image length from eac
 
 ## 4. Boot headlessly
 
-Boot one copy over wired Ethernet. Verify root expansion, ARM64, package versions, clock, DHCP, SSH, cooling and power. Use an independently trusted public host-key pin before connecting. Confirm a second copy gets a different lease, name, machine ID and SSH identity, and both retain their identities through reboot. Confirm no old jobs return. Follow [fleet admission](FLEET.md) and the [distributed pilot checklist](ROADMAP.md). Keep raw evidence, device mappings, identities and images private.
+All boards and recovery steps are headless. For the managed release, boot copies over wired Ethernet, then follow [enrollment and verification](MANAGEMENT.md). The original tray predates automatic registration. The operator public key is in both the installed account and the firmware seed. Record each new public host key separately before the first SSH connection. Historical Buster addresses describe the incoming cards and do not establish the current DHCP assignments. Verify root expansion, ARM64, package versions, clock, DHCP, SSH, cooling and power. Retain the trust provenance for each pin. For a physical recovery, verify the public host key in the separate reader before replacing any trusted record. Confirm a second copy gets a different lease, name, machine ID and SSH identity, and both retain their identities through reboot. Confirm no old jobs return. Follow [fleet admission](FLEET.md) and the [distributed pilot checklist](ROADMAP.md). Keep raw evidence, device mappings, identities and images private.

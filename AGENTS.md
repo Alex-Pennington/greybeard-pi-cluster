@@ -4,6 +4,14 @@ Read [MISSION.md](MISSION.md), [ROADMAP.md](ROADMAP.md), [READINESS.md](READINES
 
 Use [FLEET.md](FLEET.md) for the operator-reported delivery of 80 Pi 4 boards with 1 GB each on 100 Mb/s switches. Membership of the original gigabit pilot is unresolved. Keep reported counts, audited identities and qualified slots separate. Use only explicitly designated targets and pinned trust. Do not discover hosts. For authorized distributed work use the private inventory and [rollout gates](reference/Plan.md). Keep working images, keys, identifiers, raw measurements and logs out of Git. Publish reviewed aggregate findings and reproducible tooling only. Keep simulations offline. Require separate authorization for physical RF. Reserve formal performance claims for qualified methods and authoritative issued procedures.
 
+## Managed operation
+
+Read [MANAGEMENT.md](MANAGEMENT.md) and run `./fleet status` before fleet work. Provisioning, verification and synthetic execution use the private Ansible inventory. Maintain the enrollment and management user services. Do not edit individual DHCP addresses, disable host-key checking, deploy the development queue across the fleet or place secrets in a tracked file. Keep incoming code review separate from activation. Treat automatically enrolled image receipts and the existing designated pins as the worker roster. Preserve all receipts on interrupted runs. The single-station SSH audit below is a separate operation.
+
+## Headless operation
+
+Every Pi is headless throughout its service life, including the development pilot. Never ask the operator to attach a display or keyboard. Use wired Ethernet and pinned SSH from the controller. For first enrollment or recovery, use trusted provisioning records or the separate reader to verify the booted card's public host key. A DHCP address alone cannot establish identity. Use normal remote shutdown when authorized or the verified GPIO 21 control on an isolated board. Treat a completed sync as a storage operation only.
+
 ## Single-station audit and provisioning
 
 For duplicator work use [CLONING.md](CLONING.md). Follow Kennesaw State's procedure. Capture the physical development pilot from the separate reader, sanitize the copy, use PiShrink with auto-expansion, then write all 16 verified hub outputs in one dcfldd invocation. Preserve the pilot card. Do not substitute a preboot file or emulator. Do not back up the delivered destination cards. Give all copies the same sanitized master and verify independent first-boot identities. Preserve the UPS and shutdown input on BCM GPIO 21. Validate its wiring on a single board before expansion.

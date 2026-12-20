@@ -2,7 +2,18 @@
 
 [Mission](MISSION.md) · [Submit a workload](workloads/README.md) · [80-board fleet](FLEET.md) · [16-port cloning](CLONING.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
 
-The delivered hardware comprises 80 reported 1 GB Pi 4s on 100 Mb/s switches. The separately verified gigabit development Pi hosts the [single-node queue](#single-node-queue) and supplies the physical source card for the [Kennesaw State duplication procedure](CLONING.md). The four-host distributed pilot is pending. See the readiness report for measured capacity and blockers.
+The fleet comprises 80 reported Raspberry Pi 4s with 1 GB each on 100 Mb/s switches. Read [headless management](MANAGEMENT.md) for the live control path and [readiness](READINESS.md) for measured evidence. The separate gigabit development Pi provides the physical source card and retains its [single-node queue](#single-node-queue).
+
+## Operate the Ansible fleet
+
+From the trusted controller checkout, run
+
+    ./fleet status
+    ./fleet verify
+    ./fleet pilot
+    ./fleet submit
+
+The managed image checks in automatically over wired Ethernet. Ansible maintains the workers. GNU Parallel submits 1,024 independent synthetic tasks through the pinned SSH inventory. `./fleet recovery` exercises a controlled process interruption and duplicate handling. Hardware acceptance and formal modem performance remain separate milestones.
 
 ## Audit a designated Raspberry Pi
 

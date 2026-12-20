@@ -8,6 +8,10 @@ The operator reports **80 Raspberry Pi 4 boards, each with 1 GB, connected throu
 
 The previous 30-board mixed-model scenario is historical. The original [gigabit pilot](READINESS.md) supplies one hardware data point. Verify whether it belongs to the delivered set before counting it. Switch count, topology, uplink speeds, board revisions, storage and OS state remain unverified. No host names or addresses follow from the board count.
 
+## Managed fleet
+
+Use the [Ansible controller](MANAGEMENT.md) for the current rollout. Newly imaged workers announce their identity and address. The management service applies the released role on first enrollment and each new boot. The first delivery group uses an operator-lease bootstrap. Dynamic inventory and SSH pins remain private. One provisional synthetic slot per healthy Pi is the measured distributed test profile. The control path uses GNU Parallel for independent slices. Slurm and cgroup qualification remain planned.
+
 ## Work placement
 
 Use the workstation for scheduling, authoritative manifests, acceptance and durable result storage. Keep the tested one-node service intact. Its private station file selects one endpoint. Do not install it 80 times as a distributed scheduler.

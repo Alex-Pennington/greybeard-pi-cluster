@@ -1,0 +1,30 @@
+---
+- name: Distribute the synthetic BER pilot by task ID
+  hosts: workers
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+  tasks:
+    - name: Run the assigned pilot tasks in memory
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -B
+          - "-"
+          - "{{ inventory_hostname }}"
+          - "{{ code_sha }}"
+          - "{{ (ansible_play_hosts_all | sort).index(inventory_hostname) | string }}"
+          - "{{ ansible_play_hosts_all | length | string }}"
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/pilot_worker.py') }}"
+      changed_when: false
+      register: result
+      no_log: true
+
+    - name: Collect the raw bundle on the controller
+      ansible.builtin.copy:
+        content: "{{ result.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.json"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true

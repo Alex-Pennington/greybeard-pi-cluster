@@ -11,7 +11,9 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 - [x] Exercise 16 simultaneous file outputs and screen the saved OS images offline. See [cloning procedure](CLONING.md).
 - [x] Capture the physical development pilot, sanitize the image and shrink with auto-expansion enabled.
 - [x] Verify the entire image on all 16 physical destination cards after a single dcfldd write.
-- [ ] Demonstrate distinct headless boots from two identical copies. Verify the bundled updates, GPIO 21 button, UPS shutdown and restored power.
+- [x] Demonstrate distinct headless boots, expansion and four installed updates on 14 identical copies.
+- [x] Establish [Ansible management](MANAGEMENT.md), strict SSH pins, checked-in worker health and repeat application with zero changes across 14 boards.
+- [ ] Verify automated managed-image enrollment after a fresh physical boot, GPIO 21 button, UPS shutdown and restored power.
 - [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
 - [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).
 - [ ] Validate first-boot trust on a fresh board. Demonstrate repeatable provisioning, rollback and a second configuration pass with no unexpected changes.
@@ -28,9 +30,10 @@ Exit when the fleet reliably sustains the measured load. Use the [rollout gates]
 - [x] Validate 64 synthetic tasks, 128 distinct streams per run, theoretical error controls and duplicate replay on one board. Test conflicting publication locally.
 - [x] Rehearse 1,024 distinct IDs, 2,048 streams and four concurrent retries on the workstation.
 - [ ] Establish controller capacity, matched identities, protected scheduler credentials, clock agreement, shared atomic publication and matching Python patch versions.
-- [ ] Run the [four-host pilot](reference/README.md) on an isolated partition. Verify the expected four identities, common manifest, all 64 IDs, 128 streams, health and theoretical controls.
-- [ ] Interrupt, requeue and migrate work. Reject conflicting duplicates and reconcile scheduler accounting with accepted results and unresolved failures.
-- [ ] Scale the distributed scheduler to at least 1,000 distinct tasks with unique streams, stable retries and a complete acceptance ledger.
+- [x] Run the original 64-task synthetic control across four and fourteen physical Pis with matching manifests, identities, health, all 128 streams and native validation.
+- [x] Interrupt a disposable process, migrate the slice, retain the accepted retry winner, reject a conflict and reconcile every scheduled attempt.
+- [x] Execute 1,024 distinct experiments through the distributed scheduler on 14 workers with 2,048 streams and zero missing results.
+- [ ] Exercise the [Slurm reference](reference/README.md) in an isolated partition and demonstrate whole-worker and controller failure recovery.
 
 Exit when every experiment has exactly one accepted result and all missing, failed and repeated attempts are accounted for.
 

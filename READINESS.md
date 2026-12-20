@@ -1,6 +1,23 @@
 # Readiness review · updated 2026-12-20 UTC
 
-**Decision. Continue single-node synthetic work. Hold distributed acceptance.** The [80-board delivery](FLEET.md) is operator-reported. One previously audited gigabit Pi 4 is documented. Its membership in the delivery has not been reconciled. No delivered switch group has qualification evidence. Both [infrastructure and distributed gates](ROADMAP.md) remain open. Historical measurements below include the single-node scheduler at f5ad62e and the mars-suite handoff at 60c8935.
+**Decision. Short distributed synthetic jobs can run on the healthy enrolled subset.** The [80-board rollout](FLEET.md) remains in progress. The development Pi and the delivered workers have separate evidence. Both [infrastructure and distributed milestones](ROADMAP.md) remain open. Historical measurements include the single-node scheduler at f5ad62e and the mars-suite handoff at 60c8935.
+
+## Headless fleet · 2026-12-20 UTC
+
+The first 16 destination cards passed full readback. Fourteen were matched to live, distinct Raspberry Pi 4 Model B Rev 1.1 workers. Two cards still lack a confirmed endpoint. The first 14 used the operator's DHCP assignments, local Ethernet verification, forward and reverse name resolution and stable public key observations. One supplied MAC was partial. This was constrained first-use trust. No independent physical pin was obtained for these boots. All subsequent logins use the stored pins. No subnet search or legacy password is needed.
+
+| Live evidence | First 14 workers |
+|---|---|
+| Identity | 14 distinct board serials, cards, machine IDs, boot IDs, MACs, SSH keys and names |
+| Compute | Four ARM64 cores per board, 56 observed cores, 927,316 KiB visible RAM each, one provisional synthetic slot per board |
+| Runtime | Trixie, kernel 6.18.65+rpt-rpi-v8, Python 3.13.5, matching pilot source |
+| Boot | Root filesystem expanded to 30,916,050,944 bytes, four verified package versions installed on all 14, GPIO 21 overlay present |
+| Initial health | Synchronized clocks, 100 Mb/s full duplex, 30.180–36.024 °C, zero throttle flags or swap in use |
+| Ansible Core 2.20.12 | 14 pongs, active user services, automatic address check-in, 14 configuration receipts, repeat pass with zero changes, unreachable nodes or failures |
+
+All 14 reported [cloud-init exit 2](https://docs.cloud-init.io/en/latest/explanation/return_codes.html) with no fatal errors. The only recoverable warning was the unshipped cc_netplan_nm_patch module. The release's cloud.cfg matched its package record and the cloud-init file list omitted that module. The [health check](provision/worker_health.py) recognizes only that exact warning alongside successful networking, update and identity checks. Keep it visible for the next OS release. The GPIO declaration cannot establish physical shutdown or UPS behavior.
+
+The second tray's initial write stopped on operator instruction. All 16 original destinations were matched again by port, insertion sequence, partition layout and original master prefix. A full replacement write with [automatic enrollment](MANAGEMENT.md) began after a real Pi passed isolated new-member registration and verified renewal. Card credit requires independent verification and ejection.
 
 ## Infrastructure evidence
 
@@ -8,7 +25,7 @@
 
 The actual development card matched the trusted pilot host key, partition sizes, Trixie release and 635-package inventory. The original SSH session could sync storage but could not authorize shutdown. The FAT dirty flag was the sole difference between boot sectors. The working copy passed filesystem checks after correction. The original card was read and safely ejected.
 
-Captured 31,914,983,424 bytes with a 4 KiB block size. Applied the [physical master procedure](CLONING.md). PiShrink v26.12.18 enabled systemd expansion. Cleared residual key data from six unused blocks and confirmed all 185,693 unallocated ext4 blocks contain zeroes. The 3,428,360,704-byte master passed FAT, ext4, raw key, identity, firmware and boot reference checks. The 100 Mb/s test profile is available. Four verified ARM64 updates are included for local installation on first boot. Their installation, expansion, DHCP, independent host identity, UPS behavior and GPIO 21 shutdown await physical boot evidence.
+Captured 31,914,983,424 bytes with a 4 KiB block size. Applied the [physical master procedure](CLONING.md). PiShrink v26.12.18 enabled systemd expansion. Cleared residual key data from six unused blocks and confirmed all 185,693 unallocated ext4 blocks contain zeroes. The 3,428,360,704-byte master passed FAT, ext4, raw key, identity, firmware and boot reference checks. The 100 Mb/s test profile is available. Four verified ARM64 updates are included for local installation on first boot. The headless fleet table records subsequent boot checks. UPS and GPIO 21 operation remain untested.
 
 ### First physical tray · 2026-12-20 UTC
 
@@ -19,7 +36,7 @@ Captured 31,914,983,424 bytes with a 4 KiB block size. Applied the [physical mas
 | Write and sync 16 cards | 54,853,771,264 bytes | 20 min 25 s | 44.79 MB/s |
 | Flush buffers and read back four at a time | 54,853,771,264 bytes | 25 min 06 s | 36.42 MB/s |
 
-The tray took 45 min 47 s from write start through verification, excluding capture, preparation, physical handling and ejection. These measurements apply to this hub and card set. The next hardware evidence is a headless boot with the wired DHCP profile, full filesystem expansion, verified package installation and GPIO 21 shutdown. A card readback does not establish a worker count.
+The tray took 45 min 47 s from write start through verification, excluding capture, preparation, physical handling and ejection. These measurements apply to this hub and card set. Worker counts require separate boot evidence.
 
 ### Duplicator and image review · 2026-12-19
 
@@ -68,14 +85,18 @@ The workstation rechecked three completed queue jobs against the source digest a
 
 All noisy totals passed the pilot's six-standard-deviation check against 0.5 erfc(√(Eb/N0)) with linear energy ratio. This checks synthetic plumbing only. Production record fields, channel qualification and formal test procedures remain outstanding.
 
-## Distributed decision and next actions
+## Distributed execution · 2026-12-20 UTC
 
-The [submission script](reference/submit.sh) requires four distinct hosts. All inspected records identify one. No sbatch was found on either checked system, no slurmd on the Pi, no Ansible executable on the workstation and no NFS/SMB mount on the worker. The current queue stores local results and fetches private copies over SSH. No shared publication path was demonstrated. No distributed job was launched.
+The [Ansible role](provision/apply.yml) maintains the private worker pool. The workstation hosts authoritative manifests, independent receipts and atomic acceptance. The original [Slurm reference](reference/submit.sh) was not used. The controller and ARM Python patch versions differ. Validation reran the original checker on the Pi runtime, including strict four-host mode. The four- and fourteen-host pilots used identical tasks and produced exactly the error counts in the control table above.
 
-1. Preserve the gigabit pilot. Select four explicitly designated Pi 4s on the delivered switches for the first distributed rehearsal, spanning switch groups where possible. Count the pilot only if its membership and performance on the new network are verified. Confirm each identity, headless provisioning, inventory and supervised capacity first.
-2. Establish controller headroom, configuration management, centralized monitoring, accounting, backup and an isolated scheduler partition. Test shared hard links, resource enforcement and compatible builds before submission.
-3. Follow the [pilot manual](reference/README.md). Check expected host membership separately because the checker counts distinct hosts. Exercise requeue, migration and conflict handling. Adapt the expanded workstation manifest to the distributed scheduler before the 1,000-task acceptance run.
-4. Complete controlled recovery and 24-hour tests. Do not use short clean runs as acceptance evidence for those gates.
+| Workers | Distinct tasks per run | Streams | Bits | Observed worker window | Dispatch through collection | Peak °C |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 64 | 128 | 6,400,000 | 4.168 s | 7.703 s | 36.998 |
+| 14 | 64 | 128 | 6,400,000 | 1.602 s | 5.631 s | 36.511 |
+
+GNU Parallel then dispatched the [expanded synthetic manifest](cluster/rehearse.py) in eight-task slices. An isolated process was deliberately terminated after returning one valid record. The controller reissued the same slice on a different Pi, preserved the original result, accepted the other seven, and rejected an injected conflicting retry. Revalidation confirmed 129 slice attempts including the planned failure, 1,024 accepted task IDs, 2,048 distinct streams, 102,400,000 bits and zero missing tasks. Every worker contributed 72–80 accepted tasks. The four error totals matched the workstation rehearsal below. The campaign took 33.826 s including recovery and ledger verification, excluding preflight and final health collection. Peak temperature was 38.459 °C and maximum reported process RSS was 21,288 KiB. No observed increase in RX/TX drops, RX/TX errors or collisions occurred between endpoint checks. Accepted task records occupied 680,342 bytes.
+
+Remaining work includes physical worker and switch mapping, cold boot and UPS verification, controller backup and recovery, enforced aggregate memory limits, failure of an entire node, sustained-load acceptance and the planned Slurm partition. These results characterize synthetic tasks only.
 
 ## Reproduction
 
@@ -85,7 +106,7 @@ Use the commands in [README](README.md). Compare each functional/soak pair with 
 
 Four local processes exercised 1,024 unique experiments with 2,048 streams distinct from the earlier pilot. The ledger reconciled 1,024 scheduled IDs with exactly one publication each. Four concurrent replays preserved the original accepted record. An independent check of saved results passed the synthetic bounds. The clean, 0, 3 and 6 dB groups returned 0, 2,013,622, 585,448 and 60,891 errors respectively over 25,600,000 bits each.
 
-This is workstation evidence only. Distributed retry accounting, shared storage and physical worker diversity remain open. The new on-demand controller check saw three complete jobs with no alerts. Continuous alert delivery and a 24-hour endurance run remain outstanding.
+The independent distributed trial above reused this manifest definition. Its controller-owned storage is distinct from a shared filesystem. The new on-demand controller check saw three complete jobs with no alerts. Continuous alert delivery and a 24-hour endurance run remain outstanding.
 
 ## Endurance gate failed · reviewed 2026-12-19
 

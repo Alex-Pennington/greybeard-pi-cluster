@@ -1,0 +1,14 @@
+[Unit]
+Description=Greybeard worker address check-in
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I -B %h/.config/greybeard/checkin.py
+Restart=on-failure
+RestartSec=15
+NoNewPrivileges=true
+UMask=0077
+LimitAS=100663296
+
+[Install]
+WantedBy=default.target

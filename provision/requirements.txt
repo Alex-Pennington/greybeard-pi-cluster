@@ -1,0 +1,9 @@
+ansible-core==2.20.12
+cffi==2.1.1
+cryptography==51.0.1
+Jinja2==3.1.6
+MarkupSafe==3.0.4
+packaging==26.4
+pycparser==3.12
+PyYAML==6.0.5
+resolvelib==1.2.1

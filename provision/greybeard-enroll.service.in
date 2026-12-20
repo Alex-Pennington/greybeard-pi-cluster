@@ -1,0 +1,18 @@
+[Unit]
+Description=Greybeard fleet enrollment
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+ExecStart=/usr/bin/python3 -B @ROOT@/provision/enroll.py
+Restart=always
+RestartSec=12
+NoNewPrivileges=true
+UMask=0077
+LimitNOFILE=512
+TasksMax=64
+
+[Install]
+WantedBy=default.target

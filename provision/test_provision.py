@@ -1,0 +1,162 @@
+"""Offline enrollment, image, admission and result controls. No hardware required."""
+import base64
+import json
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import batch
+import campaign
+import enroll
+import inventory
+import manage
+import seed_master
+import worker_health
+
+LAN = "192.0.2."
+MAC = "02:00:00:00:00:01"
+BOOT = "a" * 8 + "-abcd" * 3 + "-" + "a" * 12
+
+
+def message(mac=MAC, tag=1):
+    raw = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + bytes([tag]) * 32
+    return dict(ssh="ssh-ed25519 " + base64.b64encode(raw).decode(),
+                mac=mac, invitation="temporary", boot=BOOT)
+
+
+def config():
+    return dict(lan=LAN + "0/24", expires=time.time()+90, slots=1, invitation="temporary")
+
+
+def device():
+    return enroll.identity(config(), LAN + "5", message())
+
+
+class Enrollment(unittest.TestCase):
+    def test_label(self):
+        self.assertEqual(device()["name"], inventory.node_name(MAC))
+        for value in ("", "host", MAC+"\n", "ff:ff:ff:ff:ff:ff"):
+            with self.assertRaises(ValueError):
+                inventory.node_name(value)
+
+    def test_malformed_registration(self):
+        for changes in (dict(ssh="oops"), dict(ssh=message()["ssh"]+"\n"),
+                        dict(address="127.0.0.1"), dict(boot="bad"), dict(mac=1)):
+            with self.assertRaises(ValueError):
+                enroll.identity(config(), LAN+"7", dict(message(), **changes))
+        for addr in ("127.0.0.1", LAN+"255", LAN+"0"):
+            self.assertRaises(ValueError, enroll.identity, config(), addr, message())
+
+    def test_invitation_and_limit(self):
+        cfg = config()
+        self.assertIsNone(enroll.authorize(cfg, device(), "temporary", []))
+        self.assertRaises(ValueError, enroll.authorize, cfg, device(), "unrelated", [])
+        other = enroll.identity(cfg, LAN + "8", message("02:00:00:00:00:02", 2))
+        self.assertRaises(ValueError, enroll.authorize, cfg, device(), "temporary",
+                          [dict(other, source="image")])
+        cfg["expires"] = time.time()-1
+        self.assertRaises(ValueError, enroll.authorize, cfg, device(), "temporary", [])
+        self.assertEqual(enroll.authorize(cfg, dict(device(), address=LAN+"7"), "", [device()]),
+                         device())
+
+    def test_pin_replacement_and_address_collisions(self):
+        a = device()
+        b = enroll.identity(config(), LAN+"8", message("02:00:00:00:00:02", 2))
+        for bad in (dict(a, ssh=b["ssh"]), dict(b, digest=a["digest"]), dict(b, address=a["address"])):
+            self.assertRaises(ValueError, enroll.authorize, config(), bad, "temporary", [a])
+
+    def test_private_records(self):
+        with tempfile.TemporaryDirectory() as private:
+            folder = Path(private)
+            path = folder / (device()["name"] + ".json")
+            inventory.atomic(path, json.dumps(device()))
+            self.assertEqual(list(inventory.records(folder)), [device()])
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            path.chmod(0o644)
+            self.assertRaises(ValueError, list, inventory.records(folder))
+            inventory.atomic(path, json.dumps(dict(device(), digest="unexpected")))
+            self.assertRaises(ValueError, list, inventory.records(folder))
+
+    def test_refusal_before_ssh(self):
+        with tempfile.TemporaryDirectory() as private, patch.object(enroll, "POOL", Path(private)), \
+                patch.object(enroll, "command", return_value=[]), patch.object(enroll, "verify_ssh") as ssh:
+            cfg = dict(config(), dev="example")
+            self.assertRaises(ValueError, enroll.process, cfg, LAN+"5", json.dumps(message()))
+            ssh.assert_not_called()
+
+    def test_authorized_first_checkin(self):
+        with tempfile.TemporaryDirectory() as private, patch.object(enroll, "POOL", Path(private)), \
+                patch.object(enroll, "command", return_value=[dict(lladdr=MAC)]), \
+                patch.object(enroll, "verify_ssh", return_value={
+                    "boot": BOOT, "machine": "sample", "card": "sample", "serial": "sample",
+                    "cloud": "done", "synced": "yes", "checkin": "active"}) as ssh:
+            for folder in ("enrolled", "snapshots", "seen"):
+                (Path(private)/folder).mkdir()
+            cfg = dict(config(), dev="example")
+            enroll.process(cfg, LAN+"5", json.dumps(message()))
+            enroll.process(cfg, LAN+"5", json.dumps(dict(message(), invitation="")))
+            self.assertEqual(len(list(inventory.records(Path(private)/"enrolled"))), 1)
+            ssh.assert_called_once()
+
+
+class Boot(unittest.TestCase):
+    def test_common_seed(self):
+        cfg = dict(users=[dict(name="worker")], runcmd=[
+            ["/usr/bin/python3", "-I", "-B", "/usr/local/lib/greybeard/clone_firstboot.py"]])
+        settings = json.dumps(dict(invitation="x"*64, endpoints=["example.invalid"], ca="sample"))
+        result = seed_master.seed(cfg, settings)
+        self.assertEqual(result["runcmd"][0], cfg["runcmd"][0])
+        self.assertEqual(len(result["write_files"]), 4)
+        self.assertNotIn("hostname", result)
+        self.assertNotIn("ssh_keys", result)
+        self.assertNotIn("sudo", str(result["users"]))
+        self.assertIn("enable-linger", result["runcmd"][-2])
+        self.assertEqual(result["runcmd"][-1][2], "worker")
+        self.assertRaises(ValueError, seed_master.seed, result, settings)
+
+    def test_cloud_init_reports(self):
+        warning = ("Could not find module named cc_netplan_nm_patch "
+                   "(searched ['cc_netplan_nm_patch', 'cloudinit.config.cc_netplan_nm_patch'])")
+        for code, warnings, status in ((0, [], "done"), (2, [warning], "degraded-netplan-module"),
+                                       (2, [warning, "new issue"], "unexpected-warning")):
+            data = dict(status="done", datasource="nocloud",
+                        recoverable_errors={"WARNING": warnings} if warnings else {})
+            proc = subprocess.CompletedProcess([], code, json.dumps(data))
+            with patch.object(worker_health.subprocess, "run", return_value=proc):
+                self.assertEqual(worker_health.cloud(), status)
+
+
+class Workload(unittest.TestCase):
+    def test_manifest_and_result(self):
+        spec = batch.spec_for("3.13.5")
+        tasks = spec["tasks"]
+        self.assertEqual(len(tasks), 1024)
+        self.assertEqual(len({v for t in tasks for v in t["streams"].values()}), 2048)
+        digest = batch.pilot.digest(batch.pilot.canonical(spec))
+        sample = dict(flags="throttled=0x0", temp=40000, available=700000, utc=time.time())
+        name = device()["name"]
+        row = dict(manifest=digest, task=tasks[0], host=name, boot=BOOT, cpu=1,
+                   errors=0, seconds=0.3, rss_KiB=20123, before=sample, after=sample)
+        campaign.check_row(row, tasks[0], digest, name, dict(boot=BOOT))
+        for changes in (dict(boot="different"), dict(task=tasks[1]), dict(errors=1),
+                        dict(cpu=4), dict(seconds=float("nan")), dict(errors=False),
+                        dict(after=dict(sample, temp=75000))):
+            self.assertRaises(ValueError, campaign.check_row, dict(row, **changes),
+                              tasks[0], digest, name, dict(boot=BOOT))
+
+    def test_recovery_avoids_previous_worker(self):
+        with patch.object(campaign, "attempt", return_value=[]) as dispatch:
+            campaign.recover(None, {}, {}, ["one", "two"], [dict(host="one", count=8, start=0)])
+            self.assertEqual(dispatch.call_args.args[3:], (["two"], [0], 8))
+
+    def test_incomplete_facts_never_admit(self):
+        self.assertFalse(manage.valid(device(), {}, time.time()))
+        self.assertFalse(manage.valid(device(), {"name": device()["name"]}, time.time()))
+
+
+if __name__ == "__main__":
+    unittest.main()

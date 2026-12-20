@@ -60,3 +60,11 @@ Found six old SSH key payloads in free blocks after shrinking. Cleared unallocat
 ## 2026-12-20 UTC · First 16-card tray verified
 
 Wrote one physical-pilot master to the full tray from 00:34:22 through sync at 00:54:47 UTC. Read back 54,853,771,264 bytes between 00:55:04 and 01:20:10 UTC. All 16 complete lengths, SHA-256 digests and partition layouts matched. Safely ejected all 16. Preserved the private master and receipts outside Git. [Measured throughput and remaining boot checks](READINESS.md) are recorded separately.
+
+## 2026-12-20 UTC · Ansible fleet and distributed execution
+
+Stopped the initial second-tray write on operator instruction and retained the interruption record. Confirmed 14 first-tray workers using the supplied leases and first-use host pins. Verified independent identities, ARM64, expanded filesystems, clock, Ethernet and all four local updates. Traced the common cloud-init warning to a missing package module. Kept the working network configuration.
+
+Installed Ansible Core 2.20.12 on the controller. Tested user-level check-in on one Pi, then all 14. A repeat application made zero changes. Tested first admission in an empty isolated registry with a live worker. Prepared the automatic-enrollment seed on a private physical-master derivative, verified the Linux filesystem remained byte-identical and began a fresh 16-output second-tray write.
+
+Ran the four- and fourteen-board synthetic pilots. Both passed native checks. GNU Parallel 20231122 then completed 1,024 unique tasks with an interrupted process, cross-board retry, one preserved duplicate and an explicitly rejected conflict. Rechecked the ledger independently. See [readiness](READINESS.md) for timings, network counters and remaining qualification work.
