@@ -1,0 +1,92 @@
+row	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_seconds	scratch_mib	profile	basis	flags
+110A-4800Z-1fixed	serial	3600	6619	911	8000	1860	640	large	mem fit; wall own row measured (2 rows)	-
+110A-4800Z-2f-2ms-0p5hz	serial	3600	6619	1102	8000	2220	640	large	mem fit; wall own row measured (2 rows)	-
+110A-2400L-1fixed	serial	3600	6619	1503	8000	3060	640	large	mem fit; wall own row measured (3 rows)	-
+110A-2400L-2f-2ms-1hz	serial	3600	6619	3165	8000	6360	640	large	mem fit; wall own row measured (3 rows)	-
+110A-2400L-2f-2ms-5hz	serial	3600	6619	6047	8000	12120	640	large	mem fit; wall own row measured (2 rows)	-
+110A-2400L-2f-5ms-1hz	serial	3600	6619	4776	8000	9600	640	large	mem fit; wall own row measured (2 rows)	-
+110A-1200L-2f-2ms-1hz	serial	3600	6619	3372	8000	6780	640	large	mem fit; wall own row measured (3 rows)	-
+110A-600L-2f-2ms-1hz	serial	3600	6619	2488	8000	4980	640	large	mem fit; wall own row measured (2 rows)	-
+110A-300L-2f-5ms-5hz	serial	3600	6619	3296	8000	6600	640	large	mem fit; wall own row measured (2 rows)	-
+110A-150L-2f-5ms-5hz	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
+110A-75L-2f-5ms-5hz	serial	3600	6619	536	8000	1080	640	large	mem fit; wall own row measured (2 rows)	-
+110B-4800Z-1fixed	serial	3600	6619	911	8000	1860	640	large	mem fit; wall own row measured (2 rows)	-
+110B-4800Z-2f-2ms-0p5hz	serial	3600	6619	1102	8000	2220	640	large	mem fit; wall own row measured (2 rows)	-
+110B-2400L-1fixed	serial	3600	6619	1503	8000	3060	640	large	mem fit; wall own row measured (3 rows)	-
+110B-2400L-2f-2ms-1hz	serial	3600	6619	3165	8000	6360	640	large	mem fit; wall own row measured (3 rows)	-
+110B-2400L-2f-2ms-5hz	serial	3600	6619	6047	8000	12120	640	large	mem fit; wall own row measured (2 rows)	-
+110B-2400L-2f-5ms-1hz	serial	3600	6619	4776	8000	9600	640	large	mem fit; wall own row measured (2 rows)	-
+110B-1200L-2f-2ms-1hz	serial	3600	6619	3372	8000	6780	640	large	mem fit; wall own row measured (3 rows)	-
+110B-600L-2f-2ms-1hz	serial	3600	6619	2488	8000	4980	640	large	mem fit; wall own row measured (2 rows)	-
+110B-300L-2f-5ms-5hz	serial	3600	6619	3296	8000	6600	640	large	mem fit; wall own row measured (2 rows)	-
+110B-150L-2f-5ms-5hz	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
+110B-75L-2f-5ms-5hz	serial	3600	6619	536	8000	1080	640	large	mem fit; wall own row measured (2 rows)	-
+110B-C-9600VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110B-C-9600VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-8000VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110B-C-8000VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-6400VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110B-C-6400VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-4800VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110B-C-4800VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-3200VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110B-C-3200VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-9600VL-doppler-shift-p75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
+110B-C-9600VL-doppler-shift-m75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
+110B-C-9600VL-doppler-sweep	appc	3600	2447	3079	2944	6180	256	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
+110D-4800Z-1fixed	serial	3600	6619	911	8000	1860	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-4800Z-2f-2ms-0p5hz	serial	3600	6619	1102	8000	2220	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-2400L-1fixed	serial	3600	6619	1503	8000	3060	640	large	mem fit; wall own row measured (3 rows)	-
+110D-2400L-2f-2ms-1hz	serial	3600	6619	3165	8000	6360	640	large	mem fit; wall own row measured (3 rows)	-
+110D-2400L-2f-2ms-5hz	serial	3600	6619	6047	8000	12120	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-2400L-2f-5ms-1hz	serial	3600	6619	4776	8000	9600	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-1200L-2f-2ms-1hz	serial	3600	6619	3372	8000	6780	640	large	mem fit; wall own row measured (3 rows)	-
+110D-600L-2f-2ms-1hz	serial	3600	6619	2488	8000	4980	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-300L-2f-5ms-5hz	serial	3600	6619	3296	8000	6600	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-150L-2f-5ms-5hz	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
+110D-75L-2f-5ms-5hz	serial	3600	6619	536	8000	1080	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-C-9600VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110D-C-9600VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-8000VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110D-C-8000VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-6400VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110D-C-6400VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-4800VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110D-C-4800VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-3200VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
+110D-C-3200VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-9600VL-doppler-shift-p75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
+110D-C-9600VL-doppler-shift-m75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
+110D-C-9600VL-doppler-sweep	appc	3600	2447	3079	2944	6180	256	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
+110D-D-wid0L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid0L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid1L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid1L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid2L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid2L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid3L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid3L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid4L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid4L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid5L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid5L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid6L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid6L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid7L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid7L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid8L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid8L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid9L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid9L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid10L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid10L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-wid11L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid12L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid13L-awgn	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid13L-poor	appd	18000	11797	3612	13312	7260	1088	large	mem fit; wall fit 10+0.20s	tight-mem
+110D-D-static-3k-wid2L	appd	600	487	132	640	300	64	large	mem fit; wall fit 10+0.20s	-
+110D-D-static-3k-wid10L	appd	600	487	132	640	300	64	large	mem fit; wall fit 10+0.20s	-
+110D-D-static-3k-wid12L	appd	600	487	132	640	300	64	large	mem fit; wall fit 10+0.20s	-
+110D-D-wid10L-doppler-shift-p75	appd	300	292	72	384	180	64	small	mem fit; wall fit 10+0.20s	-
+110D-D-wid10L-doppler-shift-m75	appd	300	292	72	384	180	64	small	mem fit; wall fit 10+0.20s	-
+110D-D-wid10L-doppler-sweep	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
