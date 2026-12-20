@@ -1,0 +1,23 @@
+---
+- name: Collect worker health in private controller storage
+  hosts: workers
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Read the worker identity, software and hardware state
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-"]
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}
+          {{ lookup('ansible.builtin.file', playbook_dir + '/worker_health.py') }}
+      changed_when: false
+      register: snapshot
+      no_log: true
+
+    - name: Save private evidence for this enrollment
+      ansible.builtin.copy:
+        content: "{{ snapshot.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.json"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true

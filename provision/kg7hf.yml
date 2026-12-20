@@ -1,0 +1,64 @@
+---
+- name: Distribute reviewed issue 5 fixed-file pairs
+  hosts: workers
+  gather_facts: false
+  become: false
+  strategy: free
+  tasks:
+    - name: Allocate a private executable tmpfs directory for this attempt
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-", reserve]
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/kg7hf_worker.py') }}"
+      register: scratch
+      no_log: true
+
+    - name: Run unprivileged and keep the receipt off the SD card
+      block:
+        - name: Deliver one pinned input and receiver bundle into RAM
+          ansible.builtin.copy:
+            src: "{{ replay_bundle }}"
+            dest: "{{ scratch.stdout }}/bundle.zip"
+            mode: '0600'
+          vars:
+            ansible_remote_tmp: "{{ scratch.stdout }}"
+          no_log: true
+
+        - name: Run both receivers sequentially on the assigned pair
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - -B
+              - "-"
+              - run
+              - "{{ inventory_hostname }}"
+              - "{{ replay_sha }}"
+              - "{{ assignments[inventory_hostname].boot }}"
+              - "{{ assignments[inventory_hostname].case }}"
+            chdir: "{{ scratch.stdout }}"
+            stdin: |
+              {{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}
+              {{ lookup('ansible.builtin.file', playbook_dir + '/kg7hf_worker.py') }}
+          register: execution
+          failed_when: false
+          no_log: true
+
+        - name: Collect original evidence including invalid decoder attempts
+          ansible.builtin.fetch:
+            src: "{{ scratch.stdout }}/receipt.zip"
+            dest: "{{ evidence_dir }}/{{ inventory_hostname }}.zip"
+            flat: true
+            validate_checksum: true
+          no_log: true
+
+        - name: Require a complete attempt
+          ansible.builtin.assert:
+            that: execution.rc == 0
+          no_log: true
+      always:
+        - name: Remove just this job's temporary RAM workspace
+          ansible.builtin.file:
+            path: "{{ scratch.stdout }}"
+            state: absent
+          when: scratch.stdout is match('^(/tmp|/dev/shm|/run/user/[0-9]+)/gb-replay-[a-z0-9_]+$')
+          no_log: true

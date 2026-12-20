@@ -1,0 +1,86 @@
+---
+- name: Keep enrolled Pi workers reachable after a reboot or DHCP lease change
+  hosts: workers
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Read account and user service state
+      ansible.builtin.command:
+        argv: [loginctl, show-user, "{{ ansible_user }}", "-p", Linger, --value]
+      changed_when: false
+      register: linger
+
+    - name: Enable the operator's service manager at boot
+      ansible.builtin.command:
+        argv: [loginctl, --no-ask-password, enable-linger]
+      when: linger.stdout == 'no'
+
+    - name: Make the operator service directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0700'
+      loop:
+        - .config/greybeard
+        - .config/systemd/user
+
+    - name: Install the check-in client and controller certificate
+      ansible.builtin.copy:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: '0600'
+      loop:
+        - src: "{{ playbook_dir }}/checkin.py"
+          dest: .config/greybeard/checkin.py
+        - src: "{{ playbook_dir }}/../local/controller/known.json"
+          dest: .config/greybeard/join.json
+        - src: "{{ playbook_dir }}/greybeard-checkin.service"
+          dest: .config/systemd/user/greybeard-checkin.service
+      register: files
+      no_log: true
+
+    - name: Install the reviewed synthetic runner as the operator
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/{{ item }}"
+        dest: ".config/greybeard/{{ item | basename }}"
+        mode: '0600'
+      loop:
+        - batch_worker.py
+        - pilot_worker.py
+        - power_window.py
+        - ../cluster/rehearse.py
+
+    - name: Start the worker address check-in service
+      ansible.builtin.systemd_service:
+        name: greybeard-checkin.service
+        scope: user
+        daemon_reload: "{{ files.changed }}"
+        enabled: true
+        state: "{{ 'restarted' if files.changed else 'started' }}"
+
+    - name: Verify a complete check-in from this worker
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, .config/greybeard/checkin.py, --once]
+      register: checkin
+      retries: 3
+      delay: 5
+      until: checkin.rc == 0
+      changed_when: false
+      no_log: true
+
+    - name: Exercise all four synthetic conditions on the installed runner
+      ansible.builtin.command:
+        argv: "{{ ['/usr/bin/python3', '-I', '-B', '.config/greybeard/batch_worker.py', smoke_digest, '0', '4']
+                  + (['--tolerate-power'] if inventory_hostname in (tolerate_power | default([])) else []) }}"
+      changed_when: false
+      register: smoke
+      no_log: true
+
+    - name: Preserve the four task receipts for controller validation
+      ansible.builtin.copy:
+        content: "{{ smoke.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.smoke"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true
+      changed_when: false

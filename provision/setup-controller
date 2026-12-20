@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Controller only. Uses the local operator's previously pinned station account.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+root=$PWD
+state="$root/local/controller"
+test -f local/station
+test -O local
+test ! -L local
+test "$(stat -c %a local)" = 700
+mkdir -p "$state"/{enrolled,seen,snapshots,managed,drain,ansible-home/tmp,packages}
+test -O "$state"
+test ! -L "$state"
+test "$(stat -c %a "$state")" = 700
+# A controller move that is not finished must not meet a running manager: its watch loop would
+# fail the active request on the half-changed policy. See MANAGEMENT.md, "Moving the controller".
+journal="$state/controller-move.json"
+if [[ -e "$journal" ]]; then
+    move_state=$(python3 -I -B -c 'import json, sys; print(json.load(open(sys.argv[1])).get("state", ""))' "$journal")
+    case "$move_state" in
+        done|rolled-back) ;;
+        *)
+            echo "Controller move journal is '$move_state'. Finish it with ./fleet move-controller first." >&2
+            exit 1
+            ;;
+    esac
+fi
+if [[ ! -x "$state/venv/bin/ansible-playbook" ]]; then
+    python3 -m venv "$state/venv"
+    "$state/venv/bin/python" -m pip install --disable-pip-version-check --no-input \
+        -r provision/requirements.txt > "$state/venv-install.log" 2>&1
+fi
+"$state/venv/bin/python" -c 'from ansible.release import __version__; assert __version__ == "2.20.12"'
+if [[ ! -x "$state/parallel/usr/bin/parallel" ]]; then
+    (
+        cd "$state/packages"
+        apt-get download parallel=20231122+ds-1 > download.log 2>&1
+        pkg=parallel_20231122+ds-1_all.deb
+        printf '%s  %s\n' fa16dd98a0d45672666f0b93eb9a5c1eeab76da2634d4aff59a4e3ef6c8a5db5 "$pkg" | sha256sum -c -
+        dpkg-deb -x "$pkg" ../parallel
+    )
+fi
+"$state/parallel/usr/bin/parallel" --version | grep -q '^GNU parallel 20231122$'
+python3 -B provision/prepare_controller.py "$@"
+export XDG_RUNTIME_DIR=/run/user/$(id -u)
+test "$(loginctl show-user "$(id -u)" -p Linger --value)" = yes
+units="$HOME/.config/systemd/user"
+mkdir -p "$units"
+for name in greybeard-enroll greybeard-manage; do
+    unit="$units/$name.service"
+    if [[ -e "$unit" ]]; then
+        grep -Fxq "WorkingDirectory=$root" "$unit"
+    fi
+    test ! -L "$unit"
+    sed "s|@ROOT@|$root|g" "provision/$name.service.in" > "$state/$name.service"
+    systemd-analyze --user verify "$state/$name.service" 2> "$state/$name-check.log"
+    if ! cmp -s "$state/$name.service" "$unit"; then
+        install -m 600 "$state/$name.service" "$unit"
+        systemctl --user daemon-reload
+    fi
+    systemctl --user enable --now "$name.service"
+    systemctl --user is-active "$name.service"
+done
+./fleet activate
+./fleet status

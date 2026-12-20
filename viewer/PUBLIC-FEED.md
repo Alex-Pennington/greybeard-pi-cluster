@@ -1,0 +1,103 @@
+# Cluster watch snapshot
+
+[public_feed.py](public_feed.py) extracts one small read-only snapshot for a separate publisher. Its only network request is a GET to the workstation viewer on loopback. It has no credentials and does not connect to the website, the scheduler or a Pi. The public page can read the last accepted snapshot even if the workstation goes offline.
+
+## Local handoff
+
+With [the local viewer](README.md) running, use the trusted cluster checkout on Linux. The script needs only Python 3.9 or newer and its standard library.
+
+```sh
+set -eu
+umask 077
+mkdir -p local/cluster-watch
+python3 -I -B viewer/public_feed.py --outbox local/cluster-watch
+python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch.json
+```
+
+The output is `local/cluster-watch/cluster-watch.json`. Keep the directory private. With no arguments the producer prints the snapshot on standard output. The check command validates an input file offline. It does not update its time or establish that it is current.
+
+The producer validates the whole snapshot before publishing a file, serializes concurrent writers, and replaces the file by rename in the same directory. The file is owner-only. A failed source read, a stale viewer, invalid evidence, a conflicting sequence or an older timestamp leaves the last good file untouched. An identical snapshot is a no-op. A nonzero exit indicates a failed export. Treat the last good file as historical until a new snapshot arrives. Do not change an old file's time to make it look new.
+
+## Version 1
+
+[The synthetic example](public-v1.json.example) is a fixed test vector. Every key is required. The validator rejects extra and repeated keys, non-finite measurements, booleans in integer fields and bodies over 4,096 bytes.
+
+| Field | Meaning |
+| --- | --- |
+| `version`, `seq`, `utc` | Schema 1, the original viewer snapshot's Unix time in seconds and its equivalent UTC timestamp. A new snapshot advances both. |
+| `fleet` | Expected and enrolled boards. Ready, held, offline, pending and drained add up to enrolled. Pending includes boards awaiting the protected LED check. |
+| `fleet.holds` | One reason per held board. Power, temperature, swap, memory and other must sum to held. |
+| `fleet.peak_c`, `fleet.oldest_sample_s` | Peak temperature and oldest available online health sample age at collection. Missing readings are null. |
+| `queue` | Counts of running, queued, completed and failed requests. |
+| `job` | The running request, first waiting request or most recent finished request. Null for an empty ledger. General-runner and soak requests have no kind in either version: the producer shows the most recent request of a supported kind instead, or null, and leaves them out of `recent`. `queue` still counts every request. |
+| `job.kind`, `job.status` | Fixed workload family and request state. The page supplies its own labels. |
+| `job.verified`, `job.total` | Units the controller has accepted and units planned. |
+| `job.assigned`, `job.received` | Current assignments and provisional returns. Never add returns to the verified total. |
+| `job.waveforms`, `job.records` | Matrix bases contribute six waveforms each, fixed replay cases contribute one each. Each waveform contributes two receiver records. Both fields are null for synthetic tasks. |
+| `job.last_wave` | The latest checked wave or null. Divide accepted units by positive seconds for observed throughput. Duration includes transfer time. Hide rates if seconds are unknown. The peak is in degrees Celsius. |
+
+The feed excludes raw evidence, board and request identifiers, site credentials, private names, job titles, issue numbers, logs and receiver scores. Checked work is a measure of processing progress. Any formal modem verdict requires a separately qualified procedure.
+
+## Version 2
+
+Version 2 carries everything the local viewer shows: job titles and issue numbers, UTC start and finish times, the exact-deliveries outcome panel, memory and swap, historical warnings, up to 18 checked waves, failed attempts and up to 5 recent jobs. It adds one required field, `dispatch`, and the body cap is 8,192 bytes. The contract is the site's `docs/cluster-feed.md`. [The synthetic example](public-v2.json.example) is a fixed test vector. Version 1 stays the default and its output does not change.
+
+```sh
+python3 -I -B viewer/public_feed.py --version 2 --outbox local/cluster-watch   # writes cluster-watch-v2.json
+python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch-v2.json
+python3 -I -B viewer/publish_feed.py --url URL --outbox local/cluster-watch/cluster-watch-v2.json
+```
+
+The v2 file has its own name, and the publisher keeps its sent and rejected sequences in `publish-state-v2.json` beside it, so the two versions never settle each other's sequence. The publisher picks the validator from the version the file claims. The unit templates still publish version 1. `--check` accepts either version.
+
+The validator enforces every rule of the contract: exact keys, counts as integers, bounds, sums, enums, two decimal places on the numbers version 2 adds, the 80-character title set, times no later than `utc`, `last_wave` equal to the last row of `waves`, the first `recent` row equal to `job`, and the cap. A failed check keeps the last good file.
+
+`dispatch` says whether the dispatcher is handing out work, apart from the ticket's status. No file records it, so the producer asks the user service manager, read-only and with a 5 second timeout, `systemctl --user is-active greybeard-manage.service`.
+
+| Value | Rule |
+| --- | --- |
+| `active` | A request is running or queued and the manager service is active. |
+| `paused` | A request is running or queued and the manager service is not active (stopped, failed or restarting). |
+| `idle` | No request is running or queued. The manager is not consulted. |
+
+If the service manager cannot be asked, or answers with anything unexpected, the export fails and the last good file stays. A running manager can still be waiting on boards, so `active` means the dispatcher is up, not that boards are being assigned this minute. Truncation follows the contract's list bounds: the newest 18 waves and the 5 recent rows the viewer already sends. The largest realistic body is about 3.4 KB compact.
+
+## Publication boundary
+
+The receiving site and publisher are separate from this producer. A publisher needs only the validated file and its own site-issued, publish-only credential. Keep controller credentials on the controller. Keep the local viewer on loopback.
+
+The proposed publishing interval is one minute. Forward only the latest valid snapshot, preserving its sequence and time on retries. Display relative age, flag delays after five minutes and mark figures as out of date after thirty minutes. A desktop outage should become visible through the age of the last update.
+
+This repository change enables no transfer, timer or public listener. A production handoff requires approval of the host arrangement and page wording.
+
+## Publisher
+
+[publish_feed.py](publish_feed.py) sends the file the producer wrote to the receiving site. It uses only the standard library and does one send per run, so a timer starts it. It has no default URL. Nothing is sent unless the caller passes `--url`, and plain `http` is accepted only for loopback.
+
+```sh
+python3 -I -B viewer/publish_feed.py --url URL [--outbox FILE] [--token-file FILE] [--state FILE]
+```
+
+- It validates the file with the producer's own validator and refuses to send an invalid one.
+- It reads the Bearer token from `~/.config/marscom-cluster/token`. The directory must be mode 0700 and the file mode 0600, both owned by the running user. The token is never printed or logged.
+- It sends the file's exact bytes with a 10 second timeout. After no answer, a timeout, a 5xx or a 429 it resends after 15, 30 and 60 seconds, switching to a newer valid snapshot if one has appeared, then stops for that run.
+- `publish-state.json` beside the snapshot file holds the last sequence the site accepted and the sequences it rejected. A snapshot that is not newer is not sent.
+- A 400, 413 or 409 answer is logged with the site's reason, truncated, and that sequence is never resent. A 401 or 403 writes `publish-state.json.stop`. While that file exists every run refuses to send. Fix the token, then remove the file.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Sent, or nothing new to send |
+| 1 | Not delivered after the retries. The next run continues |
+| 2 | Refused before sending: token files, invalid or missing snapshot, bad URL or stop marker |
+| 3 | The site rejected the snapshot or the request |
+| 4 | Token fault. The stop marker is written |
+
+[The unit templates](systemd/) run the producer and then the publisher once a minute. They are templates. No unit is installed or enabled by this repository, and the site address is left for the owner to supply. The tests use a stub on loopback and compare the output with the site's validator when that repository is available locally.
+
+## Verification
+
+```sh
+python3 -B -m unittest discover -s viewer
+python3 -I -B viewer/public_feed.py --check < viewer/public-v1.json.example
+python3 -I -B viewer/public_feed.py --check < viewer/public-v2.json.example
+```

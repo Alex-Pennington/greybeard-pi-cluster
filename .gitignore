@@ -15,3 +15,4 @@ network-config
 
 known_hosts
 *.ext4
+/.tmp/

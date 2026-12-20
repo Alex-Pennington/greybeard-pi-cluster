@@ -1,0 +1,285 @@
+"""Synthetic controller state and an ephemeral loopback listener only."""
+import contextlib
+import io
+import http.client
+import json
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import server
+
+
+def put(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value))
+
+
+class ViewerTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.pool = Path(scratch.name)
+        (self.pool / "enrolled").mkdir()
+        self.members = {}
+        for setting in (patch.object(server.spool, "POOL", self.pool),
+                        patch.object(server.manage, "state", return_value=self.members),
+                        patch.object(server, "HERE", self.pool)):
+            setting.start()
+            self.addCleanup(setting.stop)
+
+    def request_job(self, workload, status, serial=1):
+        key = f"{serial:019d}-000000000000"
+        job = dict(id=key, workload=workload, attempts=int(status != "queued"), status=status,
+                   title="PRIVATE", failure="PRIVATE", started=123, finished="PRIVATE")
+        put(self.pool / "requests" / key / "job", job)
+        if status == "completed":
+            count = {server.spool.SYNTHETIC: 1024, server.spool.kg7hf.WORKLOAD: 8,
+                     server.spool.matrix_job.WORKLOAD: 4752}[workload]
+            put(self.pool / "requests" / key / "result", dict(accepted=count, missing=0))
+        return self.pool / "jobs" / (key + "-1")
+
+    def test_overview(self):
+        self.members.update({
+            "PRIVATE": ("ready", dict(temp="51000", available=256 * 1024, swap=0,
+                                     flags="throttled=0x50000")),
+            "b": ("held", dict(temp="76000", available=128 * 1024, swap=1024)),
+            "c": ("awaiting_admin", dict(temp="PRIVATE", available=True, swap=-1)),
+            "d": ("drained", dict(temp="999999", available="PRIVATE", swap=float("inf"))),
+            "e": ("offline", dict(temp="85000", available=0, swap=1024, flags="throttled=0x10000")),
+            "f": ("pending", {}),
+        })
+        data = server.snapshot()
+        self.assertEqual(data["fleet"], dict(expected=80, enrolled=6, ready=1, held=1, pending=2,
+                                              offline=1, drained=1, peak_c=76, min_available_mib=128,
+                                              swap_mib=1, history_warnings=1, oldest_sample_s=None,
+                                              holds=dict(power=0, swap=0, temperature=1, memory=0, other=0)))
+        self.assertIsNone(data["job"])
+        self.assertEqual(data["recent"], [])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_holds_and_sample_age(self):
+        put(self.pool / "power-hold" / "PRIVATE", "PRIVATE")
+        self.members.update({
+            "PRIVATE": ("held", dict(flags="throttled=0x0", swap=32, now=998.5)),
+            "a": ("held", dict(flags="throttled=0x50005", temp="77000", now=930)),
+            "b": ("held", dict(temp="75000", available=131072, swap=10, now=1001)),
+            "c": ("held", dict(swap=1, available=1000, flags="throttled=0x50000",
+                               power=dict(uptime=500, lost=100, restored=120))),
+            "d": ("held", dict(available=131072, now="PRIVATE")),
+            "e": ("held", dict(flags="PRIVATE", temp="PRIVATE", swap=True, available=-1)),
+            "f": ("offline", dict(now=10)),
+            "g": ("ready", dict(now=990, flags="throttled=0x50000")),
+        })
+        with patch.object(server.time, "time", return_value=1000):
+            fleet = server.fleet()
+        self.assertEqual(fleet["holds"], dict(power=2, temperature=1, swap=1, memory=1, other=1))
+        self.assertEqual(sum(fleet["holds"].values()), fleet["held"])
+        self.assertEqual(fleet["oldest_sample_s"], 70)
+        self.assertNotIn("PRIVATE", json.dumps(fleet))
+
+    def test_published_matrix_outcome(self):
+        matrix = server.spool.matrix_job
+        observed = dict(paul_exact=100, alex_whole_exact=200, alex_stream_exact=150)
+        result = dict(workload=matrix.WORKLOAD, bundle=matrix.BUNDLE, reference=matrix.REFERENCE,
+                      accepted=4752, bases=792, records=9504, invalid=0, missing=0,
+                      scheduled_workers=8, stable_workers=7, peak_c=65.2, peak_rss_kib=1536,
+                      cpu_seconds=200.5, network_delta=dict(rx_dropped=4, tx_dropped=0,
+                      rx_errors=2, tx_errors=1, private="PRIVATE"), private="PRIVATE",
+                      exact={key: value * 18 for key, value in observed.items()},
+                      groups=[dict(group=[i], count=264, observed=observed) for i in range(18)])
+        self.request_job(matrix.WORKLOAD, "running")
+        published = next(self.pool.glob("requests/*")) / "result"
+        put(published, result)
+        self.assertIsNone(server.snapshot()["job"]["outcome"])
+        self.request_job(matrix.WORKLOAD, "completed")
+        self.assertIsNone(server.snapshot()["job"]["outcome"])  # Insufficient result evidence.
+        put(published, result)
+        data = server.snapshot()
+        self.assertEqual(data["job"]["outcome"], dict(kg7hf=1800, whole=3600, stream=2700,
+                         stable_workers=7, peak_c=65.2, peak_mib=1.5, cpu_seconds=200.5,
+                         rx_dropped=4, tx_dropped=0, rx_errors=2, tx_errors=1))
+        self.assertNotIn("outcome", data["recent"][0])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        result.update(network_delta={"rx_errors": True, "tx_errors": "PRIVATE", "rx_dropped": -1},
+                      peak_c=999, peak_rss_kib="PRIVATE", cpu_seconds=float("nan"), stable_workers=1000)
+        put(published, result)
+        safe = server.snapshot()["job"]["outcome"]
+        self.assertTrue(all(v is None for k, v in safe.items() if k not in ("kg7hf", "whole", "stream")))
+        self.assertNotIn("PRIVATE", json.dumps(safe, allow_nan=False))
+        result["exact"]["paul_exact"] += 1
+        put(published, result)
+        self.assertIsNone(server.snapshot()["job"]["outcome"])
+        self.request_job(server.spool.kg7hf.WORKLOAD, "completed")
+        self.assertIsNone(server.snapshot()["job"]["outcome"])
+
+    def test_wave_transitions(self):
+        root = self.request_job(server.spool.matrix_job.WORKLOAD, "running")
+        folder = root / "wave-0000"
+        put(folder / "plan", {"assignments": {"PRIVATE": {"base": "a"}, "b": {"base": "b"}}})
+        put(folder / "PRIVATE.zip", "PRIVATE")
+        put(folder / "unassigned.zip", "PRIVATE")
+        put(root / "accepted" / "a.zip", "PRIVATE")
+        data = server.snapshot()
+        self.assertEqual(data["waves"], [])
+        self.assertEqual(data["job"], dict(issue=6, title="KG7HF 110A full matrix", status="running",
+                                         started=123, finished=None, wave=1, assigned=2, received=1,
+                                         completed=0, total=792, unit="bases", waveforms=0,
+                                         records=0, rejected=0, outcome=None, soak=False))
+        put(folder / "start", 100)
+        put(folder / "finish", 110.25)
+        put(folder / "checked", dict(accepted=["a"], failed={"b": ["PRIVATE"]},
+                                     peaks={"temperature_c": 62.25}))
+        data = server.snapshot()
+        self.assertEqual(data["waves"], [dict(wave=1, assigned=2, accepted=1, failed=1,
+                                               peak_c=62.25, seconds=10.25)])
+        self.assertEqual(data["job"]["assigned"], 0)
+        self.assertEqual(data["job"]["received"], 0)
+        self.assertEqual(data["recent"][0]["completed"], 1)
+        put(root / "wave-0001" / "plan", {"assignments": {"PRIVATE": {"base": "b"}}})
+        put(root / "wave-0001" / "checked", dict(accepted=["b"], failed={}, peaks={}))
+        data = server.snapshot()
+        self.assertEqual(data["job"]["completed"], 2)
+        self.assertEqual(data["job"]["waveforms"], 12)
+        self.assertEqual(data["job"]["records"], 24)
+        self.assertEqual(data["job"]["rejected"], 1)
+        self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_general_and_soak_jobs_are_marked(self):
+        self.request_job(server.spool.SYNTHETIC, "completed")
+        key = f"{2:019d}-000000000000"
+        put(self.pool / "requests" / key / "job", dict(
+            id=key, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=123, issue=1, primary="PRIVATE"))
+        put(self.pool / "jobs" / (key + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        put(self.pool / "jobs" / (key + "-1") / "accepted" / "x.zip", "")
+        data = server.snapshot()
+        self.assertTrue(data["job"]["soak"])
+        self.assertEqual((data["job"]["completed"], data["job"]["total"], data["job"]["unit"]), (1, 274, "units"))
+        self.assertEqual([j["soak"] for j in data["recent"]], [True, False])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_primary_preempting_a_soak_is_the_current_job(self):
+        soak = f"{1:019d}-000000000000"
+        put(self.pool / "requests" / soak / "job", dict(
+            id=soak, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=100, paused=True))
+        put(self.pool / "jobs" / (soak + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        self.request_job(server.spool.SYNTHETIC, "running", 2)
+        data = server.snapshot()
+        self.assertEqual((data["job"]["title"], data["job"]["soak"]), ("Synthetic BPSK control", False))
+        self.assertEqual(data["queue"]["running"], 2)
+        self.assertEqual(data["general"], dict(queued=0, running=1, completed=0, failed=0))
+
+    def test_queue_and_fixed_titles(self):
+        self.request_job(server.spool.SYNTHETIC, "completed")
+        self.request_job(server.spool.kg7hf.WORKLOAD, "failed", 2)
+        self.request_job(server.spool.matrix_job.WORKLOAD, "queued", 3)
+        data = server.snapshot()
+        self.assertEqual(data["queue"], dict(queued=1, running=0, completed=1, failed=1))
+        self.assertEqual([j["completed"] for j in data["recent"]], [0, 0, 1024])
+        self.assertEqual(data["recent"][1]["title"], "KG7HF 110A fixed-file replay")
+        self.assertNotIn("PRIVATE", json.dumps(data))
+        self.request_job(server.spool.matrix_job.WORKLOAD, "completed", 3)
+        self.assertEqual(server.snapshot()["job"]["waveforms"], 4752)
+        root = self.request_job(server.spool.SYNTHETIC, "running", 4)
+        put(root / "accepted" / "manifest", {})
+        put(root / "accepted" / "0.json", {})
+        data = server.snapshot()
+        self.assertEqual(data["job"]["completed"], 1)
+        self.assertIsNone(data["job"]["waveforms"])
+
+    def test_missing_and_partial_evidence(self):
+        root = self.request_job(server.spool.matrix_job.WORKLOAD, "running")
+        put(root / "progress", dict(completed_bases=4, total=792, wave=3))
+        job = server.snapshot()["job"]
+        self.assertEqual((job["wave"], job["completed"], job["assigned"]), (3, 4, 0))
+        put(root / "progress", dict(completed_bases=793, total=792, wave=3))
+        self.assertEqual(server.Cache().status()[0], 503)
+        self.request_job(server.spool.kg7hf.WORKLOAD, "completed")
+        self.assertEqual(server.snapshot()["job"]["records"], 16)
+        next(self.pool.glob("requests/*/result")).unlink()
+        self.assertEqual(server.Cache().status()[0], 503)
+
+    def test_cache_and_invalid_input(self):
+        cache = server.Cache()
+        with patch.object(server.manage, "state", side_effect=OSError("PRIVATE")):
+            self.assertEqual(cache.status(), (503, b'{"version":1,"stale":true}'))
+        cache.until = 0
+        code, body = cache.status()
+        self.assertEqual(code, 200)
+        self.assertFalse(json.loads(body)["stale"])
+        root = self.request_job(server.spool.matrix_job.WORKLOAD, "running")
+        put(root / "wave-0000" / "plan", {"assignments": {"PRIVATE": {}}})
+        put(root / "wave-0000" / "checked", {})
+        self.assertEqual(cache.status(), (code, body))
+        cache.until = 0
+        stale = json.loads(cache.status()[1])
+        self.assertEqual(stale, dict(json.loads(body), stale=True))
+        self.assertNotIn("PRIVATE", json.dumps(stale))
+        self.request_job(server.spool.SYNTHETIC, "PRIVATE")
+        self.assertEqual(server.Cache().status()[0], 503)
+        self.request_job(server.spool.SYNTHETIC, "completed")
+        cache.until = 0
+        self.assertFalse(json.loads(cache.status()[1])["stale"])
+
+    def test_loopback_and_fixed_routes(self):
+        with server.Viewer(port=0) as httpd:
+            self.assertEqual(httpd.server_address[0], "127.0.0.1")
+            thread = threading.Thread(target=httpd.serve_forever, args=(0.02,), daemon=True)
+            thread.start()
+            self.addCleanup(thread.join, 1)
+            try:
+                def fetch(path, code, method="GET", **headers):
+                    client = http.client.HTTPConnection(*httpd.server_address, timeout=3)
+                    try:
+                        client.request(method, path, headers=headers)
+                        response = client.getresponse()
+                        self.assertEqual(response.status, code)
+                        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+                        self.assertIsNone(response.getheader("Access-Control-Allow-Origin"))
+                        self.assertIn("default-src 'self'", response.getheader("Content-Security-Policy"))
+                        body = response.read()
+                        self.assertNotIn(b"PRIVATE", body)
+                        return body
+                    finally:
+                        client.close()
+
+                for route, (name, _) in server.ASSETS.items():
+                    (self.pool / name).write_bytes(b"fixed")
+                    self.assertEqual(fetch(route, 200), b"fixed")
+                self.assertEqual(json.loads(fetch("/api/status", 200))["version"], 1)
+                self.assertEqual(fetch("/api/status", 200, "HEAD"), b"")
+                fetch("/api/status", 403, Host="PRIVATE")
+                fetch("/api/status", 403, Origin="PRIVATE")
+                fetch("/api/status", 403, **{"Sec-Fetch-Site": "cross-site"})
+                nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
+                       "Sec-Fetch-Dest": "document"}
+                fetch("/", 200, **nav)
+                fetch("/api/status", 403, **nav)
+                fetch("/style.css", 403, **nav)
+                for path in ("/PRIVATE", "/../PRIVATE", "/api/status?PRIVATE", "//api/status", "/server.py"):
+                    fetch(path, 404)
+                for method in ("POST", "PUT", "DELETE", "OPTIONS"):
+                    fetch("/api/status", 405, method)
+            finally:
+                httpd.shutdown()
+
+
+    def test_named_hosts_and_bind_guard(self):
+        with server.Viewer(port=0, names=("saga.internal",)) as httpd:
+            port = httpd.server_port
+            self.assertIn(f"saga.internal:{port}", httpd.hosts)
+            self.assertIn(f"127.0.0.1:{port}", httpd.hosts)
+            self.assertNotIn(f"other:{port}", httpd.hosts)
+        for bad in ("0.0.0.0", "8.8.8.8", "::1"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                server.main(["--bind", bad])
+
+
+if __name__ == "__main__":
+    unittest.main()

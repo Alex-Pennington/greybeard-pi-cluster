@@ -1,0 +1,18 @@
+[Unit]
+Description=Greybeard Ansible provisioning of checked-in workers
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+ExecStart=/usr/bin/python3 -B @ROOT@/provision/manage.py watch
+Restart=always
+RestartSec=12
+NoNewPrivileges=true
+UMask=0077
+LimitNOFILE=512
+TasksMax=256
+
+[Install]
+WantedBy=default.target

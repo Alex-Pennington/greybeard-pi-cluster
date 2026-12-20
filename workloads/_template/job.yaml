@@ -1,31 +1,57 @@
 # Replace nulls and empty lists. This is a review manifest, never a shell script.
-schema_version: 1
-project: null
-job_name: null
+# The general runner (provision/general_job.py) reads schema_version 2 and rejects any
+# file that fails its contract. It never runs a command from this file through a shell:
+# each command is an argv list, and only the placeholders named below are substituted.
+schema_version: 2
+project: null            # lowercase-with-hyphens
+job_name: null           # lowercase-with-hyphens; the workload name is project/job_name
 source:
-  repository: null
-  git_commit: null
+  repository: null       # https:// URL of the application repository
+  git_commit: null       # full 40-character commit
   working_directory: null
+bundle:
+  sha256: null           # SHA-256 of the worker bundle ZIP the operator stages on the controller
+build:
+  architecture: arm64
+  command: null          # how the ARM64 bundle was built from git_commit (review text)
+  binaries: {}           # relative path inside the bundle -> SHA-256, one entry per executable
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
   dependencies: []
-task:
-  id: null
-  deterministic_seed: null
-  inputs: []  # Each input needs a logical name, size and SHA-256.
-  build_command: null
-  run_command: null
-  verify_command: null
-  expected_result: null
+tasks:                   # stable IDs; a retry reuses the same ID, seed and parameters
+  - id: null             # letters, digits and . _ + / -
+    group: null          # selects a command below
+    seed: null           # integer or list of integers; never from the worker, retry or clock
+    params: {}           # optional name -> short value, available as {param.NAME}
+commands:                # one entry per task group
+  example-group:
+    # argv[0] is /usr/bin/python3 followed by -I and a script in the bundle, or a binary
+    # listed in build.binaries. Placeholders: {task_id} {group} {seed} {attempt_dir}
+    # {work_dir} {param.NAME}. {attempt_dir} is returned to the controller; {work_dir} is not.
+    argv: []
+    exit_codes: [0]      # exits the worker returns for verification; others fail the attempt
+smoke:
+  task: null             # a task ID above with a known answer; it runs first
+  boards: 1              # 1, or 2 for two sequential qualifications on distinct boards
+  expect_exit: 0
+verifier:
+  # Runs on the controller as a DynamicUser with no network and a read-only view of the
+  # bundle and the attempt. argv is /usr/bin/python3, -I, a script in the bundle, then
+  # arguments. Placeholders: {task_id} {group} {seed} {attempt_dir} {exit} {param.NAME}.
+  argv: []
+  accept_exit: [0]
+  timeout_seconds: 60    # at most 600
+  memory_mib: 256        # at most 1024
 resources:
-  cpus: 1
-  peak_ram_mib: null
-  scratch_mib: null
+  cpus: 1                # one CPU per task
+  peak_ram_mib: null     # group RSS stop, at most 640
+  scratch_mib: null      # attempt plus work directory, at most 1024
+  timeout_seconds: null  # wall clock stop, at most 3600
+  output_mib: null       # returned attempt directory, at most 16
+  min_available_mib: null  # board admission floor before a task, 128 to 900
   expected_seconds: null
-  timeout_seconds: null
-  output_mib: null
-outputs: []  # Relative filenames and formats in the task output directory.
+outputs: []  # Relative filenames and formats in the attempt directory.
 constraints:
   offline: true
   physical_rf: false

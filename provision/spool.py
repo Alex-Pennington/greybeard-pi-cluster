@@ -1,0 +1,329 @@
+"""Persistent, controller-local FIFO for the reviewed campaigns."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import time
+
+from inventory import POOL, atomic
+import functools
+
+import general_job
+import tolerance
+from power_window import power_ok
+import kg7hf
+import matrix_job
+
+HERE = Path(__file__).resolve().parent
+REQUEST = re.compile(r"\d{19}-[a-f0-9]{12}")
+DONE = {"completed", "failed"}
+SYNTHETIC = "synthetic-BPSK-AWGN-1024-v1"
+
+
+def build(policy):
+    h = hashlib.sha256(policy.encode())
+    for name in ("campaign.py", "transport.py", "remote.py", "batch.py",
+                 "../reference/pilot.py", "../reference/audit.py"):
+        h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
+    return h.hexdigest()
+
+
+def ids():
+    return sorted(p.name for p in (POOL / "requests").glob("*")
+                  if REQUEST.fullmatch(p.name) and (p / "job").is_file())
+
+
+def path(identifier):
+    if not REQUEST.fullmatch(identifier):
+        raise ValueError("Invalid request ID")
+    return POOL / "requests" / identifier
+
+
+def get(identifier):
+    item = json.loads((path(identifier) / "job").read_bytes())
+    if item["id"] != identifier:
+        raise ValueError("Request identity changed")
+    return item
+
+
+def save(job):
+    atomic(path(job["id"]) / "job", json.dumps(job, indent=2))
+
+
+def report(identifier):
+    job = get(identifier)
+    public = {field: job[field] for field in ("id", "status", "attempts", "created", "workload")}
+    if job.get("soak"):
+        public.update(soak=True, issue=job["issue"], primary=job["primary"],
+                      **{k: job.get(k) for k in ("soak_pass", "stop", "paused")})
+    if job.get("runner") == "general" and job["attempts"]:
+        progress = POOL / "jobs" / (identifier + "-" + str(job["attempts"])) / "progress"
+        if progress.is_file():
+            public["progress"] = json.loads(progress.read_bytes())
+    if job["workload"] == matrix_job.WORKLOAD and job["attempts"]:
+        progress = POOL / "jobs" / (identifier + "-1") / "progress"
+        if progress.is_file():
+            public["progress"] = json.loads(progress.read_bytes())
+    if job.get("failure"):
+        public["failure"] = job["failure"]
+    if job["status"] == "completed":
+        summary = json.loads((path(identifier) / "result").read_bytes())
+        summary.pop("manifest", None)
+        public["result"] = summary
+    return public
+
+
+def enqueue(policy, issue=None, workload=None):
+    extra = {}
+    if workload is not None:
+        if issue is not None:
+            raise ValueError("Choose an issue or a workload")
+        pin = general_job.fingerprint(policy, workload)
+        extra = dict(runner="general")
+    elif issue is None:
+        workload, pin = SYNTHETIC, build(policy)
+    elif issue == 5:
+        workload, pin = kg7hf.WORKLOAD, kg7hf.fingerprint(policy)
+    elif issue == 6:
+        workload, pin = matrix_job.WORKLOAD, matrix_job.fingerprint(policy)
+    else:
+        raise ValueError("No reviewed runner for issue")
+    parent = POOL / "requests"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    identifier = str(time.time_ns()) + "-" + secrets.token_hex(6)
+    path(identifier).mkdir(mode=0o700)
+    save(dict(id=identifier, status="queued", created=time.time(), build=pin,
+              attempts=0, workload=workload, **extra))
+    return report(identifier)
+
+
+def unfinished():
+    return [item for item in map(get, ids()) if item["status"] not in DONE]
+
+
+def next_job():
+    """Primary requests first in FIFO order; a soak ticket only when no primary is unfinished."""
+    items = unfinished()
+    return (next((i for i in items if not i.get("soak")), None)
+            or next((i for i in items if i.get("soak")), None))
+
+
+SOAKS = "soaks.json"
+STOPS = {"until-removed"}
+
+
+def nomination(entry):
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def soak_entries():
+    """The operator's approval file. No file means no soak; a bad file means no soak."""
+    source = POOL / SOAKS
+    if not source.is_file() or source.is_symlink():
+        return [], None
+    try:
+        data = json.loads(source.read_bytes())
+        entries = data["soaks"]
+        if type(entries) is not list:
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        return [], "soaks.json is not a valid approval file"
+    return [e for e in entries if isinstance(e, dict)], None
+
+
+def soak_decision(policy, entry, jobs):
+    """Return (request fields, None) when a new pass may start, else (None, reason)."""
+    try:
+        name, priority, issue, stop = entry["workload"], entry["priority"], entry["issue"], entry["stop"]
+    except KeyError as missing:
+        return None, "entry lacks " + str(missing)
+    if type(priority) is not int or type(issue) is not int or issue < 1:
+        return None, "priority and issue must be integers"
+    if name not in general_job.REGISTRY:
+        return None, "workload is not registered with the general runner"
+    if entry.get("manifest") != general_job.REGISTRY[name]:
+        return None, "manifest differs from the reviewed registry pin"
+    try:
+        pin = general_job.fingerprint(policy, name)
+    except (OSError, ValueError, KeyError):
+        return None, "workload is not approved or its bundle is not staged"
+    mine = [j for j in jobs if j.get("runner") == "general" and j["workload"] == name]
+    primary = [j for j in mine if not j.get("soak") and j["status"] == "completed"
+               and json.loads((path(j["id"]) / "result").read_bytes()).get("manifest") == entry["manifest"]]
+    if entry.get("primary") is not None:
+        primary = [j for j in primary if j["id"] == entry["primary"]]
+    if not primary:
+        return None, "awaiting a completed primary request for this workload and manifest"
+    key = nomination(entry)
+    passes = [j for j in mine if j.get("soak") and j.get("nomination") == key]
+    if any(j["status"] == "failed" and j.get("failure") != "reviewed build changed" for j in passes):
+        return None, "a pass failed; edit or remove the entry to approve again"
+    if isinstance(stop, dict) and set(stop) == {"passes"} and type(stop["passes"]) is int and stop["passes"] > 0:
+        if sum(j["status"] == "completed" for j in passes) >= stop["passes"]:
+            return None, "stop condition reached: passes"
+    elif isinstance(stop, dict) and set(stop) == {"until"} and type(stop["until"]) in (int, float):
+        if time.time() >= stop["until"]:
+            return None, "stop condition reached: deadline"
+    elif stop not in STOPS:
+        return None, "stop must be {passes: N}, {until: EPOCH} or until-removed"
+    # The soak fields a later public contract can carry: flag, pass number, stop rule,
+    # primary request and paused (set by pause_soaks, cleared when the pass resumes).
+    return dict(workload=name, build=pin, runner="general", soak=True, nomination=key,
+                issue=issue, primary=primary[-1]["id"], priority=priority,
+                soak_pass=len(passes) + 1, stop=stop, paused=False), None
+
+
+def soak_due(policy):
+    """Pick the highest-priority approved soak. Log every skipped entry's reason on change."""
+    if any(not i.get("soak") for i in unfinished()):
+        return None
+    entries, problem = soak_entries()
+    jobs = [get(k) for k in ids()]
+    status, chosen = {}, None
+    if problem:
+        status["file"] = problem
+    for index, entry in sorted(enumerate(entries), key=lambda p: (
+            p[1].get("priority") if type(p[1].get("priority")) is int else 2**31, p[0])):
+        fields, reason = soak_decision(policy, entry, jobs)
+        label = f"{index}:{entry.get('workload')}"
+        status[label] = reason or ("eligible" if chosen is None else "eligible, lower priority")
+        if fields and chosen is None:
+            chosen = fields
+    text = json.dumps(status, sort_keys=True)
+    log = POOL / "soak-status.json"
+    if not log.is_file() or log.read_text() != text:
+        atomic(log, text)
+        with (POOL / "soak-log.jsonl").open("a") as out:
+            out.write(json.dumps(dict(utc=time.time(), status=status), sort_keys=True) + "\n")
+    return chosen
+
+
+def start_soak(policy):
+    """Each pass is a new request ID. A completed ticket is never run again."""
+    fields = soak_due(policy)
+    if not fields:
+        return None
+    (POOL / "requests").mkdir(mode=0o700, exist_ok=True)
+    identifier = str(time.time_ns()) + "-" + secrets.token_hex(6)
+    path(identifier).mkdir(mode=0o700)
+    save(dict(id=identifier, status="queued", created=time.time(), attempts=0, **fields))
+    return get(identifier)
+
+
+def pause_soaks(current):
+    for item in unfinished():
+        if item.get("soak") and item["status"] == "running" and item["id"] != current["id"]:
+            if not item.get("paused"):
+                item.update(paused=True, paused_at=time.time(), paused_for=current["id"])
+                save(item)
+            try:
+                general_job.pause(item["id"] + "-" + str(item["attempts"]), item["workload"])
+            except (OSError, ValueError, KeyError, RuntimeError):
+                pass  # The cache cleanup is retried at the next primary; the wave ledger is untouched.
+
+
+def publish(job, folder):
+    """A terminal result is the immutable winner for this request."""
+    result = path(job["id"]) / "result"
+    source = folder / "summary"
+    summary = json.loads(source.read_bytes())
+    if job.get("runner") == "general":
+        general_job.validate(summary, job["workload"])
+    elif job["workload"] == kg7hf.WORKLOAD:
+        kg7hf.validate(summary)
+    elif job["workload"] == matrix_job.WORKLOAD:
+        matrix_job.validate(summary)
+    elif (job["workload"] != SYNTHETIC or summary["accepted"] != 1024
+          or summary["streams"] != 2048 or summary["missing"] or summary["scheduled_workers"] < 2):
+        raise ValueError("Insufficient acceptance evidence")
+    try:
+        os.link(source, result)
+    except FileExistsError:
+        if not os.path.samefile(source, result):
+            raise ValueError("Conflicting completed request") from None
+    job.update(status="completed", finished=time.time())
+    save(job)
+
+
+def release_general(job):
+    """Clear a general request's worker RAM cache on a terminal path. Never masks the verdict."""
+    if job.get("runner") != "general" or not job.get("attempts"):
+        return
+    try:
+        left = general_job.release(job["id"] + "-" + str(job["attempts"]))
+    except Exception as error:  # Recorded; the failure verdict stands either way.
+        left = type(error).__name__
+    job["unconfirmed_cleanup"] = left
+    save(job)
+
+
+def consume(policy, state, audit, run):
+    """Called under the workload lock. No request can choose code or a target."""
+    job = next_job() or start_soak(policy)
+    if not job:
+        return
+    if not job.get("soak"):
+        pause_soaks(job)
+    elif job.get("paused"):
+        job.update(paused=False)  # Resumes at its next wave; general_job.submit drops the marker.
+        save(job)
+    key = job["id"]
+    if job["status"] == "running":
+        # A previous controller instance released the lock before returning a verdict.
+        prior = POOL / "jobs" / (key + "-" + str(job["attempts"]))
+        if (prior / "summary").is_file():
+            publish(job, prior)
+            return
+    general = job.get("runner") == "general"
+    matrix = job["workload"] == matrix_job.WORKLOAD and not general
+    replay = job["workload"] == kg7hf.WORKLOAD and not general
+    try:
+        pin = (general_job.fingerprint(policy, job["workload"]) if general else
+               matrix_job.fingerprint(policy) if matrix else
+               kg7hf.fingerprint(policy) if replay else build(policy))
+    except (OSError, ValueError, KeyError):
+        pin = None
+    known = general or job["workload"] in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD)
+    if not pin or job["build"] != pin or not known:
+        job.update(status="failed", failure="reviewed build changed")
+        save(job)
+        release_general(job)
+        return
+    if job["attempts"] >= 3:
+        job.update(status="failed", failure="controller restart limit")
+        save(job)
+        release_general(job)
+        return
+    if not general:
+        # Only the general runner carries power tolerance to its worker and verifier.
+        # Other workloads never see a marked board that is admitted only by tolerance.
+        state = {n: v for n, v in state.items() if not tolerance.tolerated(n) or power_ok(v[1])}
+    ready = sum(s == "ready" for s, _ in state.values())
+    if replay:
+        if ready < 8 or ready != len(state):
+            return
+        run = kg7hf.submit
+    elif ready < 2:
+        return
+    if matrix:
+        run = matrix_job.submit
+    if general:
+        tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
+        run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
+    waves = matrix or general
+    if not waves or job["status"] != "running":
+        job.update(status="running", attempts=job["attempts"]+1, started=time.time())
+        save(job)
+    folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
+    try:
+        result = run(state, audit, folder_name=folder.name)
+        if waves and result is None:
+            return  # Resume at the next wave with the same private ledger.
+        publish(job, folder)
+    except Exception as error:
+        job.update(status="failed", failure=type(error).__name__, finished=time.time())
+        save(job)
+        release_general(job)
+        raise

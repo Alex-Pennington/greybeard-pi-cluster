@@ -1,6 +1,8 @@
-# Clone the physical pilot onto 16 cards
+# Clone the physical pilot with the 16-port reader
 
-Follow [Kennesaw State’s microSD duplicator procedure](https://campus.kennesaw.edu/colleges-departments/ccse/outreach/raspberry-pi/resources/duplicate-sd.php). The source is the **actual development Pi's card** in the separate reader. The workstation stores the image. The 16 hub cards are disposable destinations. Do not back them up. Never use an emulator, alternative OS build or preboot file as the source for this rollout.
+**Current 80-board campaign.** Four full trays and one 15-card tray account for the 79 available worker cards. The reserved pilot socket is omitted only from the last tray. Use [commissioning](COMMISSIONING.md) and the protected administration release. Both earlier images deny direct root login. Sections below document the original process, including the historical readback procedure. The new operator instruction requires immediate ejection after write and sync, without destination readback or sampling.
+
+Follow [Kennesaw State’s microSD duplicator procedure](https://campus.kennesaw.edu/colleges-departments/ccse/outreach/raspberry-pi/resources/duplicate-sd.php). The source is the **actual development Pi's card** in the separate reader. The workstation stores the image. Only positively identified delivery cards are disposable destinations. Do not back them up. Never use an emulator, alternative OS build or preboot file as the source for this rollout.
 
 ## 1. Capture the pilot
 
@@ -49,6 +51,17 @@ The common image retains wired DHCP and the operator's public key. Raspberry Pi 
 
 All 16 original boot partitions specified `dtoverlay=gpio-shutdown,gpio_pin=21`. The image uses that exact setting for the UPS and button. Preserve the input wiring and avoid output drivers on that line. Verify both signals and restoration of power on an isolated board before testing a shared shutdown circuit.
 
+## Managed release for remaining trays
+
+Use the [controller setup](MANAGEMENT.md). Start from the sealed physical capture above, with its private capture and release receipts. Use a child directory of that master for the derivative. With `base` pointing to its private directory and `out` an unused directory, run
+
+    python3 -B provision/seed_master.py "$base" "$out"
+    python3 -B provision/seal_master.py "$out"
+
+This attaches cloud-init files for controller check-in to a new derivative of the same pilot. The program checks capture provenance and SHA-256, validates the cloud-init schema, reads back the seed, compares the boot record and full Linux partition to the physical master and runs the release screen again. Verify both filesystems and seal the new image against its own SHA-256 before duplication. Keep the original master and the derivative private. The release has a shared time-limited enrollment invitation and controller certificate. No individual addresses or private SSH keys are injected. Preserve the original account, firmware, GPIO 21, package updates and automatic expansion.
+
+Never release a partially written tray. After an interruption, preserve the failed run receipt, recheck every original device identity and the partial header, then perform a full new write and readback in a fresh receipt directory.
+
 ## 3. Write the tray once and verify every output
 
 Recheck all 16 physical paths, logical units, insertion sequence numbers, capacities, partitions, mounts, swap and device holders. Exclude the source, workstation disks and every device in use. With a Bash array named `destinations` containing exactly those 16 distinct, verified whole-device paths, use a single [dcfldd](https://manpages.debian.org/trixie/dcfldd/dcfldd.1.en.html) invocation.
@@ -61,6 +74,18 @@ Recheck all 16 physical paths, logical units, insertion sequence numbers, capaci
 
 Flush the block buffers and independently read exactly the image length from each unmounted card. Check every byte count and SHA-256 against the sealed image. Retain a private result per port. Keep interrupted or mismatched media out of service. Eject safely once verification completes.
 
+### Remaining production trays
+
+Use the [single-tray program](provision/duplicate.py) on this controller. It uses the private delivery ledger and the existing tray 1 and 2 intake records. The operator only needs to exchange the physical cards after a verified ejection and boot the copies over Ethernet. A previous ejection receipt, private sealed master, correct hub mapping and original factory signatures are required. The private `local/duplicate-review/managed-release.json` contains the absolute directory under `master`, the verified executable path under `dcfldd` and the independently sealed digest under `sha256`. It is owner-only. The program verifies these against both the capture chain and the signed-package duplicator digest before opening a destination.
+
+For each full bank of original cards, select the corresponding tray number from 3 through 5. For example, run
+
+    python3 -B provision/duplicate.py run 3
+
+This single invocation checks the historical ejections, original card labels, factory image fingerprints, block devices, insertion sequence numbers, reader ports, partition layouts, mounts, swap and holders. It unmounts only operator media mounts on the designated hub. It excludes the separate reader. It makes one 16-output write, synchronizes, rechecks the release, reads four cards concurrently, and ejects only a complete verified tray. It never proceeds to a subsequent tray. An error leaves the review evidence in place.
+
+The `review` action checks and unmounts a new original tray without writing it. `verify` accepts a completed write with an untouched verification directory. `eject` requires the complete hash and layout evidence. Never reuse a tray's write receipt on moved or interrupted media. The issued invitation is time-limited. Keep the listener and Ansible manager running.
+
 ## 4. Boot headlessly
 
-Boot one copy over wired Ethernet. Verify root expansion, ARM64, package versions, clock, DHCP, SSH, cooling and power. Use an independently trusted public host-key pin before connecting. Confirm a second copy gets a different lease, name, machine ID and SSH identity, and both retain their identities through reboot. Confirm no old jobs return. Follow [fleet admission](FLEET.md) and the [distributed pilot checklist](ROADMAP.md). Keep raw evidence, device mappings, identities and images private.
+All boards and recovery steps are headless. For the managed release, boot copies over wired Ethernet, then follow [enrollment and verification](MANAGEMENT.md). The original tray predates automatic registration. The operator public key is in both the installed account and the firmware seed. Record each new public host key separately before the first SSH connection. Historical Buster addresses describe the incoming cards and do not establish the current DHCP assignments. Verify root expansion, ARM64, package versions, clock, DHCP, SSH, cooling and power. Retain the trust provenance for each pin. For a physical recovery, verify the public host key in the separate reader before replacing any trusted record. Confirm a second copy gets a different lease, name, machine ID and SSH identity, and both retain their identities through reboot. Confirm no old jobs return. Follow [fleet admission](FLEET.md) and the [distributed pilot checklist](ROADMAP.md). Keep raw evidence, device mappings, identities and images private.

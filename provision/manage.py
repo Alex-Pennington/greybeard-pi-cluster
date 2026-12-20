@@ -1,0 +1,468 @@
+"""Operator interface and first-contact Ansible reconciliation."""
+import argparse
+import collections
+import contextlib
+import csv
+import io
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+import spool
+import indicators
+import tolerance
+from power_window import GOOD_SECONDS, power_ok
+
+from inventory import POOL, ROOT, atomic, records
+from observations import alerts, observe
+from native import native_check
+from verify_batch import pilot
+
+HERE = Path(__file__).resolve().parent
+POLICY = ("apply.yml", "ansible.cfg", "inventory.py", "greybeard-checkin.service",
+          "checkin.py", "power_window.py", "batch_worker.py", "pilot_worker.py", "../cluster/rehearse.py")
+PACKAGES = {
+    "bluez": "5.82-1.1+rpt3",
+    "libbluetooth3": "5.82-1.1+rpt3",
+    "libtalloc2": "2:2.6.0+samba4.22.11+dfsg-0+deb13u3",
+    "libwbclient0": "2:4.22.11+dfsg-0+deb13u3",
+}
+
+
+def policy():
+    h = hashlib.sha256()
+    for path in [HERE / p for p in POLICY] + [POOL / "known.json"]:
+        h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def read(path):
+    try:
+        return json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def valid(rec, row, now):
+    try:
+        return (
+            row["name"] == rec["name"] and row["mac"] == rec["mac"] and row["boot"]
+            and row["model"].startswith("Raspberry Pi 4 Model B") and row["arch"] == "aarch64"
+            and row["cpus"] == 4 and row["kib"] >= 800000 and row["available"] > 131072
+            and row["swap"] == 0 and tolerance.admit(rec["name"], row)
+            and 0 < int(row["temp"]) < 75000 and row["synced"] == "yes"
+            and row["speed"] == "100" and row["duplex"] == "full" and row["carrier"] == "1"
+            and row["worker"] == "inactive" and row["checkin"] == "active"
+            and row["linger"] == "yes" and row["ready"] == "verified" and row["gpio"]
+            and row["free"] > 2**30 and row["root"] > 20 * 2**30
+            and row["cloud"] in ("done", "degraded-netplan-module")
+            and row["code"] == pilot.build() and -30 <= now - row["now"] < 1000
+            and all(row["versions"][pkg] == "install ok installed|arm64|" + ver
+                    for pkg, ver in PACKAGES.items()))
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def roster():
+    return {row["name"]: row for row in records(POOL / "enrolled")}
+
+
+def state():
+    now = time.time()
+    desired = policy()
+    result = {}
+    for name, rec in roster().items():
+        file = name + ".json"
+        seen = read(POOL / "seen" / file)
+        facts = read(POOL / "snapshots" / file)
+        applied = read(POOL / "managed" / file)
+        if not seen or now - seen["checked_in"] > 450 or seen["boot"] != facts.get("boot"):
+            status = "offline"
+        elif (POOL / "power-hold" / name).exists() and not tolerance.tolerated(name):
+            status = "held"
+        elif (POOL / "drain" / name).exists():
+            status = "drained"
+        elif (not tolerance.admit(name, facts) or not facts.get("temp", "").isdigit()
+              or not 0 < int(facts["temp"]) < 75000 or facts.get("swap") != 0
+              or facts.get("available", 0) <= 131072):
+            status = "held"
+        elif ((POOL / "admin.json").exists() and
+              indicators.confirmed(rec, facts).get("mode") not in
+              (("off", "flash") if tolerance.tolerated(name) else ("off",))):
+            status = "awaiting_admin"
+        elif applied.get("boot") != facts["boot"] or applied.get("policy") != desired:
+            status = "pending"
+        elif not applied.get("smoke") or not valid(rec, facts, now):
+            status = "held"
+        else:
+            status = "ready"
+        result[name] = (status, facts)
+    return result
+
+
+def export_inventory():
+    """Write an operator-only roster. Include no login credentials or public key material."""
+    members, current = state(), roster()
+    fields = ("worker", "address", "mac", "state", "last_checkin_utc", "origin", "model",
+              "memory_kib", "arch", "cpus", "kernel", "python", "speed_mbps", "duplex",
+              "clock_synced", "temp_c", "throttle", "boot_report", "workload_checks", "root_confirmed", "red_led")
+    fp = io.StringIO(newline="")
+    writer = csv.writer(fp)
+    writer.writerow(fields)
+    for name, (status_name, row) in members.items():
+        record = current[name]
+        check = read(POOL / "seen" / (name + ".json"))
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(check["checked_in"])) if check else ""
+        receipt = read(POOL / "managed" / (name + ".json"))
+        checks = receipt.get("smoke", {}).get("conditions", 0) if (
+            receipt and row.get("boot") and receipt.get("boot") == row["boot"]
+            and receipt.get("policy") == policy()) else 0
+        proof = indicators.confirmed(record, row) if status_name != "offline" else {}
+        values = (name, record["address"], record["mac"], status_name, when,
+                  record.get("source"), row.get("model"), row.get("kib"), row.get("arch"),
+                  row.get("cpus"), row.get("kernel"), row.get("python"), row.get("speed"),
+                  row.get("duplex"), row.get("synced"), int(row["temp"])/1000 if row.get("temp") else "",
+                  row.get("flags"), row.get("cloud"), checks, bool(proof), proof.get("mode"))
+        writer.writerow([safe_cell(value) for value in values])
+    atomic(POOL / "workers.csv", fp.getvalue())
+    return dict(workers=len(members), private_file="local/controller/workers.csv")
+
+
+def safe_cell(value):
+    # Treat returned data as plain text even if a spreadsheet opens the file.
+    text = "" if value is None else str(value).replace("\n", " ").replace("\r", " ")
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+
+
+def status():
+    members = state()
+    counts = collections.Counter(v[0] for v in members.values())
+    cfg = read(POOL / "listener.json")
+    db = roster()
+    lamps = collections.Counter(indicators.confirmed(db[n], facts).get("mode")
+                                for n, (status_name, facts) in members.items()
+                                if status_name != "offline" and n in db)
+    return dict(expected=80, enrolled=len(members), missing=80-len(members),
+                root_confirmed=sum(lamps[m] for m in ("on", "off", "flash")),
+                red_off=lamps["off"], red_flashing=lamps["flash"],
+                red_on=lamps["on"], awaiting_admin=counts["awaiting_admin"],
+                checked_in=len(members)-counts["offline"],
+                workload_verified=sum(read(POOL / "managed" / (name + ".json")).get("smoke", {})
+                                      .get("conditions") == 4 and s == "ready"
+                                      for name, (s, _) in members.items()),
+                **{k: counts[k] for k in ("ready", "pending", "held", "offline", "drained")},
+                firmware_alerts=dict(collections.Counter(alert for _, row in members.values()
+                                                         if row for alert in alerts(row.get("flags")))),
+                known_boot_warnings=sum(v.get("cloud") == "degraded-netplan-module"
+                                        for _, v in members.values()),
+                enrollment_window_open=bool(cfg.get("invitation") and time.time() < cfg["expires"]),
+                released_policy=(read(POOL / "release").get("policy") == policy()))
+
+
+@contextlib.contextmanager
+def exclusive(name):
+    with (POOL / (name + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def new_dir(label):
+    return Path(tempfile.mkdtemp(prefix=label + "-", dir=POOL))
+
+
+def play(what, names, folder, extra=()):
+    if not names or not set(names) <= roster().keys() or len(names) != len(set(names)):
+        raise ValueError("Require distinct enrolled workers")
+    selected = folder / "selected"
+    selected.write_text("\n".join(sorted(names)) + "\n")
+    env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"),
+               ANSIBLE_HOME=str(POOL / "ansible-home"),
+               ANSIBLE_LOCAL_TEMP=str(POOL / "ansible-home/tmp"),
+               ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")
+    env["PATH"] = str(POOL / "venv/bin") + os.pathsep + env["PATH"]
+    cmd = [str(POOL / "venv/bin/ansible-playbook"), str(HERE / (what + ".yml")),
+           "--limit", "@" + str(selected), "--forks", str(min(80 if what in ("matrix", "general") else 16, len(names))),
+           "-e", "evidence_dir=" + str(folder), *extra]
+    start = time.time()
+    (folder / "start").write_text(str(start))
+    with (folder / "log").open("wb") as log:
+        child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
+                               timeout=(1500 if what == "matrix" else 4500 if what == "general" else 360 + 20 * len(names) +
+                                        (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0)))
+    (folder / "finish").write_text(str(time.time()))
+    result = {}
+    for line in (folder / "log").read_text(errors="replace").splitlines():
+        m = re.match(r"^(gb-[a-f0-9]{12})\s+:\s+ok=", line)
+        if m and m[1] in names:
+            fields = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+            if (fields.get("ok", 0) and fields.get("unreachable") == fields.get("failed") == 0
+                    and not fields.get("ignored") and not fields.get("rescued")):
+                result[m[1]] = fields["changed"]
+    if child.returncode and len(result) == len(names):
+        raise RuntimeError("Ansible returned inconsistent results")
+    return result
+
+
+def smoke_manifest():
+    from batch import spec_for
+    # A runtime change is a new experiment build requiring review.
+    spec = spec_for("3.13.5")
+    tasks = spec["tasks"][:4]
+    return dict(digest=pilot.digest(pilot.canonical(spec)), tasks=tasks,
+                errors=[pilot.simulate(task) for task in tasks])
+
+
+def smoke_receipt(file, name, boot, spec, tolerate=False):
+    from campaign import check_row
+    rows = [json.loads(line) for line in file.read_bytes().splitlines()]
+    if len(rows) != 4:
+        raise ValueError("Incomplete synthetic admission test")
+    for row, task, errors in zip(rows, spec["tasks"], spec["errors"]):
+        check_row(row, task, spec["digest"], name, dict(boot=boot), tolerate)
+        if row["errors"] != errors:
+            raise ValueError("Synthetic admission result differs from controller replay")
+    return dict(conditions=4, bits=400000, source=spec["digest"],
+                peak_c=max(r["after"]["temp"] for r in rows)/1000)
+
+
+def power_candidates(members):
+    """Refresh held nodes when their boot-relative recovery can be due."""
+    db = roster()
+    now = time.time()
+    candidates = []
+    for name, (stage, row) in members.items():
+        if stage != "held" or not indicators.release_markers(name, row):
+            continue
+        if indicators.confirmed(db[name], row).get("mode") != "flash":
+            continue
+        # This estimate only schedules a probe. Live probes before and after
+        # load must both prove the interval with the Pi's own monotonic clock.
+        detail = row.get("power") or {}
+        last = detail.get("restored", 0)
+        wait = max(0, GOOD_SECONDS - (detail.get("uptime", GOOD_SECONDS) - last))
+        if not power_ok(row, returning=True) and row.get("now", 0) + wait > now:
+            continue
+        candidates.append(name)
+    return sorted(candidates, key=lambda n: members[n][1].get("now", 0))[:16]
+
+
+def returnable(name, db, members):
+    stage, row = members[name]
+    if (stage != "held" or not power_ok(row, returning=True)
+            or indicators.confirmed(db[name], row).get("mode") != "flash"):
+        return []
+    return indicators.release_markers(name, row)
+
+
+def apply(names, *, recovering=False):
+    if not names:
+        return dict(configured=0, changed=0, failed=0)
+    with exclusive("configure"), exclusive("workload"):
+        if recovering:
+            db = roster()
+            _, eligible = audit(names)
+            initial = state()
+            holds = {n: returnable(n, db, initial) for n in eligible}
+            names = [n for n in eligible if holds[n]]
+            if not names:
+                return dict(configured=0, changed=0, failed=0, recovered=0)
+        folder = new_dir("apply")
+        before = {n: read(POOL / "seen" / (n + ".json")).get("boot") for n in names}
+        version = policy()
+        smoke = smoke_manifest()
+        marked = sorted(tolerance.marked() & set(names))
+        ok = play("apply", names, folder, ("-e", "smoke_digest=" + smoke["digest"],
+                                           "-e", json.dumps(dict(tolerate_power=marked))))
+        if version != policy():
+            raise ValueError("Policy changed during deployment")
+        managed = POOL / "managed"
+        managed.mkdir(mode=0o700, exist_ok=True)
+        confirmed = {}
+        for name, changes in ok.items():
+            seen = read(POOL / "seen" / (name + ".json"))
+            if seen and (not before[name] or seen["boot"] == before[name]):
+                try:
+                    result = smoke_receipt(folder / (name + ".smoke"), name, seen["boot"], smoke,
+                                           tolerance.tolerated(name))
+                except (ValueError, TypeError, KeyError, OSError):
+                    continue
+                atomic(managed / (name + ".json"), json.dumps(
+                    dict(boot=seen["boot"], policy=version, utc=time.time(), changed=changes,
+                         smoke=result, evidence=str(folder))))
+                confirmed[name] = changes
+        # Admission is a write path: log the boards it admitted only by operator tolerance.
+        tolerance.note({n: ("ready", read(POOL / "snapshots" / (n + ".json"))) for n in confirmed}, "admission")
+        result = dict(configured=len(confirmed), changed=sum(confirmed.values()),
+                      failed=len(names) - len(confirmed))
+        if recovering and confirmed:
+            _, eligible = audit(list(confirmed))
+            final = state()
+            current = roster()
+            if policy() != version or read(POOL/"release").get("policy") != version:
+                raise ValueError("Unreleased policy during power recovery")
+            recovered = []
+            for name in eligible:
+                row = final[name][1]
+                if (current.get(name) != db[name] or before[name] != row["boot"]
+                        or initial[name][1]["boot"] != row["boot"]
+                        or returnable(name, db, final) != holds[name]
+                        or not valid(db[name], row, time.time())):
+                    continue
+                receipt = dict(utc=time.time(), boot=row["boot"], seconds=GOOD_SECONDS,
+                               flags=row["flags"], power=row["power"], controls=4)
+                atomic(folder/(name+".recovery"), json.dumps(receipt))
+                # Remove the actual power hold last. A current, protected
+                # PWR-off receipt is still required before scheduling.
+                for marker in holds[name]:
+                    marker.rename(folder/(name+"."+marker.parent.name))
+                recovered.append(name)
+            result["recovered"] = len(recovered)
+            indicators.send()
+        atomic(folder / "summary", json.dumps(result))
+        atomic(POOL / "latest-apply", str(folder))
+        return result
+
+
+def current_preflight(member, probe, latest, now):
+    """Allow a newer healthy observation of the very same boot to race the play."""
+    return (valid(member, probe, now) and valid(member, latest, now)
+            and latest["now"] >= probe["now"]
+            and all(probe.get(k) and probe[k] == latest.get(k)
+                    for k in ("boot", "serial", "machine", "card", "python", "kernel")))
+
+
+def audit(names):
+    folder = new_dir("health")
+    ok = play("verify", names, folder)
+    current = roster()
+    rows = {n: read(folder / (n + ".json")) for n in ok}
+    for key in ("machine", "serial", "boot", "name", "card", "mac"):
+        if len({row.get(key) for row in rows.values() if row.get(key)}) != len(rows):
+            raise ValueError("Incomplete or repeated " + key)
+    qualified = []
+    for name, row in rows.items():
+        if row.get("name") != name or row.get("mac") != current[name]["mac"]:
+            raise ValueError("Unexpected worker identity")
+        # Preserve a negative preflight immediately, even if the campaign cannot start.
+        observe(POOL, name, row, "audit")
+        latest = read(POOL / "snapshots" / (name + ".json"))
+        if current_preflight(current[name], row, latest, time.time()):
+            qualified.append(name)
+    atomic(POOL / "latest-health", str(folder))
+    return folder, sorted(qualified)
+
+
+def distributed_pilot(count):
+    # The pilot never carries power tolerance: a marked board joins only on its own evidence.
+    names = sorted(k for k, (s, row) in state().items() if s == "ready" and power_ok(row)
+                   and (count != 4 or row["flags"] == "throttled=0x0"))[:count]
+    if len(names) != count or not 1 <= count <= 64:
+        raise ValueError("Insufficient healthy workers or more than 64 workers requested")
+    with exclusive("workload"):
+        evidence, admitted = audit(names)
+        if admitted != names:
+            raise ValueError("Preflight health or membership differs")
+        folder = new_dir("pilot")
+        (folder / "health").write_text(str(evidence))
+        ok = play("pilot", names, folder, ("-e", "code_sha=" + pilot.build()))
+        if sorted(ok) != names:
+            raise ValueError("Incomplete run, see the private pilot directory")
+        result = native_check(folder)
+        atomic(POOL / f"latest-pilot-{count}", str(folder))
+        return result
+
+
+def reconcile():
+    indicators.send()
+    if read(POOL / "release").get("policy") != policy():
+        return {"policy_update_required": True}
+    members = state()
+    pending = [n for n, (s, _) in members.items() if s == "pending"]
+    due = power_candidates(members) if (POOL / "power-hold").is_dir() else []
+    recovery = apply(due, recovering=True) if due else None
+    # Give joining groups a turn even when an earlier board needs manual hardware repair.
+    def priority(name):
+        marker = POOL / "last-attempt" / name
+        return marker.stat().st_mtime if marker.exists() else 0
+    batch = sorted(pending, key=priority)[:16]
+    if not batch:
+        return recovery or apply([])
+    (POOL / "last-attempt").mkdir(mode=0o700, exist_ok=True)
+    for name in batch:
+        (POOL / "last-attempt" / name).touch()
+    result = apply(batch)
+    if result["configured"]:
+        _, qualified = audit(batch)
+        result["qualified"] = len(qualified)
+    return result
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("status", "inventory", "enqueue", "jobs", "result", "activate", "apply", "verify", "pilot",
+                                           "watch", "reconcile", "submit", "recovery"))
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--job", help="Queued campaign ID")
+    parser.add_argument("--issue", type=int, choices=(5, 6), help="Reviewed workload for enqueue")
+    parser.add_argument("--workload", help="Registered general-runner workload (project/job-name) for enqueue")
+    args = parser.parse_args()
+    if (args.issue is not None or args.workload is not None) and args.action != "enqueue":
+        parser.error("--issue and --workload apply to enqueue only")
+    if args.action == "watch":
+        while True:
+            try:
+                result = reconcile()
+                if result.get("configured") or result.get("failed"):
+                    print(json.dumps(result), flush=True)
+                if not result.get("policy_update_required") and (spool.next_job() or spool.soak_due(policy())):
+                    from campaign import submit
+                    with exclusive("workload"):
+                        spool.consume(policy(), state(), audit, submit)
+                time.sleep(90 if result.get("failed") else 15)
+            except (BlockingIOError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                print("Reconciliation deferred", type(exc).__name__, flush=True)
+                time.sleep(60)
+    if args.action == "status":
+        result = status()
+    elif args.action == "enqueue":
+        result = spool.enqueue(policy(), args.issue, args.workload)
+    elif args.action == "jobs":
+        result = {"jobs": [spool.report(key) for key in spool.ids()[-10:]]}
+    elif args.action == "result":
+        if not args.job:
+            parser.error("Use --job with a queued campaign ID")
+        result = spool.report(args.job)
+    elif args.action == "inventory":
+        result = export_inventory()
+    elif args.action == "activate":
+        atomic(POOL / "release", json.dumps(dict(policy=policy(), utc=time.time())))
+        result = reconcile()
+    elif args.action == "reconcile":
+        result = reconcile()
+    elif args.action == "apply":
+        result = apply([n for n, (s, _) in state().items() if s in ("pending", "ready")])
+    elif args.action == "verify":
+        names = list(roster())
+        _, qualified = audit(names)
+        result = dict(qualified=len(qualified), failed=len(names)-len(qualified))
+    elif args.action == "pilot":
+        result = distributed_pilot(args.workers)
+    else:
+        from campaign import submit
+        with exclusive("workload"):
+            result = submit(state(), audit, recovery=args.action == "recovery")
+    print(json.dumps(result, sort_keys=True))
+    if result.get("failed") or result.get("policy_update_required"):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

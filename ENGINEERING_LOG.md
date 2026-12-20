@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-20 · General runner, soak scheduler and power tolerance
+
+- Operator ruling relayed by the cluster coordinator: build a general runner and a soak scheduler, and let two named low-voltage boards run after issue 6. Independent review shaped the design.
+- Added `provision/general_job.py`, one reviewed adapter for schema_version 2 job files, with a hash-pinned registry, bundle and binary pins, a fingerprint rechecked before each wave, a smoke qualification phase, ramped waves, three attempts per task on distinct boards and first-receipt hard links. The project verifier runs through a root-owned systemd-run wrapper as a DynamicUser with no network. Its one-time install needs sudo (`provision/setup-verify-sandbox`). A fixture in #1's shape passes the contract. #1 itself is not converted and nothing is registered.
+- Added soaks to the existing manager from an operator-edited private file, with priority order, pass, deadline or until-removed stops, a link to a completed primary, and logged skips for unregistered entries. Primaries preempt at a wave boundary. Each pass is a new request.
+- Added an operator marker for power tolerance on named boards. Active firmware conditions, swap and temperature still stop work. No marker was created.
+- Fixed independent review findings the same day. The verifier wrapper's interpreter line passed `-I -B` as one argument and exited 2 every time; it now reads `-IB`, the installer executes the installed copy as a self-check, `argv.json` is opened without following links and capped, and the unit adds RestrictNamespaces, SystemCallFilter=@system-service and ProtectProc=invisible. The smoke task must exit with `smoke.expect_exit`. The public feed producer no longer stops on a general or soak job (contract gap for a later version). clear-swap understands general-runner waves and paused soaks, and `release` hands clear-swap's own drain to power recovery when a later power warning holds the board. Worker RAM caches are released on every terminal path and on pause. Tolerance covers only the `0x10000` and `0x50000` under-voltage history with a restored journal. Pinned binaries run by absolute path. Restart-lost waves cost no attempt. Tolerance checks in `state()` and `valid()` are read-only, and the distributed pilot excludes tolerated boards. `verify_sandbox.py` changed, so rerun `sudo provision/setup-verify-sandbox` after review; the controller refuses to verify until the installed copy matches.
+- Offline tests only. No fleet, service or controller state was touched. Changed `power_window.py`, `apply.yml`, `batch_worker.py`, `pilot_worker.py` and `campaign.py` alter the released policy and the synthetic manifest, so the role needs review and `./fleet activate` before the manager uses them.
+
 ## 2026-12-18 · Pilot history and readiness review
 
 - Reviewed mars-suite branch codex/pi-lab-handoff at 60c8935. Its x86 rehearsal and planning documents predate hardware measurements.
@@ -56,3 +65,205 @@ Recovered one missing microSD slot by reattaching the idle reader's driver. All 
 Followed the [Kennesaw State sequence](CLONING.md) with the operator's development card. Verified its public identity and complete installed package inventory. Captured the full source, corrected the FAT shutdown flag on the copy and checked both filesystems. Prepared the common first boot, wired DHCP, shutdown input and four local ARM64 packages. Shrunk the capture with automatic expansion enabled.
 
 Found six old SSH key payloads in free blocks after shrinking. Cleared unallocated ext4 blocks and verified the remaining signature against the byte-identical cloud-init example from the original OS image. Added a release check for this failure mode. Safely ejected the source reader. Started one 16-output dcfldd process, including the previously interrupted card. No destination backups were retained.
+
+## 2026-12-20 UTC · First 16-card tray verified
+
+Wrote one physical-pilot master to the full tray from 00:34:22 through sync at 00:54:47 UTC. Read back 54,853,771,264 bytes between 00:55:04 and 01:20:10 UTC. All 16 complete lengths, SHA-256 digests and partition layouts matched. Safely ejected all 16. Preserved the private master and receipts outside Git. [Measured throughput and remaining boot checks](READINESS.md) are recorded separately.
+
+## 2026-12-20 UTC · Ansible fleet and distributed execution
+
+Stopped the initial second-tray write on operator instruction and retained the interruption record. Confirmed 14 first-tray workers using the supplied leases and first-use host pins. Verified independent identities, ARM64, expanded filesystems, clock, Ethernet and all four local updates. Traced the common cloud-init warning to a missing package module. Kept the working network configuration.
+
+Installed Ansible Core 2.20.12 on the controller. Tested user-level check-in on one Pi, then all 14. A repeat application made zero changes. Tested first admission in an empty isolated registry with a live worker. Prepared the automatic-enrollment seed on a private physical-master derivative, verified the Linux filesystem remained byte-identical and began a fresh 16-output second-tray write.
+
+Ran the four- and fourteen-board synthetic pilots. Both passed native checks. GNU Parallel 20231122 then completed 1,024 unique tasks with an interrupted process, cross-board retry, one preserved duplicate and an explicitly rejected conflict. Rechecked the ledger independently. See [readiness](READINESS.md) for timings, network counters and remaining qualification work.
+
+## 2026-12-20 UTC · Controller acceptance on first workers
+
+Reapplied the controller installer. Both user services remained enabled, and all 14 workers passed verification. A direct four-board pilot and normal 1,024-task submission passed. Confirmed separate campaign records. The controller now refreshes newly booted workers while clocks or cloud-init are settling. Pending groups rotate so one incomplete group cannot hold up the rest. Verified 65 offline tests and three Ansible syntax checks.
+
+## 2026-12-20 UTC · Automated admission and detached requests
+
+Added four synthetic conditions to the per-boot Ansible role. All 14 current workers matched the controller replay, with a maximum observed 36.998 °C during admission. Added a private, refreshable worker CSV. The unattended queue completed one ordinary request and recovered another after its process was deliberately restarted during isolated test work. Both returned the expected 1,024 results with clean endpoint counters. Checked both terminal reports through the operator command. No worker or controller host was rebooted.
+
+Verified the versioned release checker on the existing sealed image. The single-tray program matched every live second-tray reader identity and partition boundary in read-only checks. The first two tray intake ledgers account for 32 distinct destination cards. The remaining three tray operations require the physical card exchanges.
+
+## 2026-12-20 UTC · Second tray verified
+
+Rewrote all 16 original second-tray cards from the managed physical-pilot image. The single dcfldd operation began at 02:03:04 UTC and sync completed at 02:23:25. Full readback ran from 02:23:39 to 02:45:44 UTC. All 16 lengths, hashes and partition maps matched. The operating system released all 16 cards. The total is 32 distinct verified delivery cards, with 48 original destinations remaining. This result covers media only.
+
+## 2026-12-20 UTC · Automatic enrollment of a complete tray
+
+All 16 managed cards joined over Ethernet without manual lease entries. The controller verified 30 distinct physical workers in total. One new worker had historical undervoltage and throttle flags. Confirmed the flags again directly over pinned SSH and kept that boot out of the workload pool. Automated admission now holds unhealthy boots ahead of Ansible retry. The other 15 new Pis joined the 14 original workers for a 1,024-task run. Independent ledger verification confirmed participation of all 29 with no missing results or endpoint counter growth. See [readiness](READINESS.md).
+
+One third-tray USB reader failed to enumerate. The first isolated reset failed. A longer, isolated 75-second power cycle restored the reader without disturbing neighboring cards. Confirmed all 16 original factory signatures and unused delivery records. Began a new guarded 16-output run.
+
+## 2026-12-20 UTC · Controller health history
+
+Stored the verified per-board health observations in private controller history. All 30 workers returned snapshots and 29 remained eligible. The original flagged boot still showed historical undervoltage and throttling. Verified the private log permissions and reran 83 offline tests and all Ansible syntax checks. Test fixtures cover retention of negative preflights after a subsequent clean boot.
+
+## 2026-12-20 UTC · Live controller race and pilot confirmation
+
+Verified 30 successful SSH logins with the Ansible ping module, including the held board. An initial 29-worker preflight stopped safely because a fresh background health check overtook one Ansible observation by 3.1 seconds. Kept each newer receipt, required both observations to pass and compared boot, hardware, kernel and runtime identities. Replayed the overlapping observations successfully. The negative cases still refused changed boots and power flags. All 84 offline tests passed. Repeated the live pilot on 29 Pis. The original ARM64 checker confirmed 64 tasks, 128 streams and the same four error totals.
+
+## 2026-12-20 UTC · Tray 3 verified
+
+The guarded single-pass write ran from 03:40:04 to 04:00:33 UTC including sync. Full independent readback ran from 04:00:44 to 04:25:51. All 16 lengths, hashes and partition bounds matched and all ejections succeeded. The private ledger reconciled 48 distinct delivery cards. Live worker admission remains a separate check.
+
+## 2026-12-20 UTC · Deployment stopped and reviewed
+
+Confirmed 45 ordinary SSH logins and 42 active synthetic workers from saved evidence. Three boards had historical power flags. The [42-worker runs](READINESS.md) passed both controls. One live administrative check failed before the stop. Both sealed files matched their hashes and explicitly disabled root SSH.
+
+An independent agent rejected the first proposal. The [revised plan](RECOVERY_PLAN.md) and [failure checks](ADVERSARIAL_REVIEW.md) retain the stop. No new card writes, SSH probes, workload runs or service changes were made during planning.
+
+## 2026-12-20 UTC · Fresh commissioning release
+
+The operator pulled the cards and authorized a complete fresh burn of 80, with ejection immediately after write and sync and no readback. The old root policy failure reproduced against the earlier images. Both new key authorizations are distinct from the worker account. Verified the effective candidate policy with native OpenSSH, both filesystems and the sealed source digest. The original pilot and previous enrollment and job evidence are preserved. The three supply holds follow board identity.
+
+The protected Ansible account now controls the red PWR indication before worker configuration. Normal power requests red off. A current or retained power warning requests flashing. The controller records the resulting trigger and boot identity separately from synthetic results. Verified account isolation, temporary credentials, installed file consistency, play syntax and 95 offline tests. Physical login and visual confirmation require the new boots. See [commissioning](COMMISSIONING.md).
+
+## 2026-12-20 UTC · New tray 1 released
+
+The fresh burn reached 16 of 80 cards. Tray 1 completed writing and sync at 10:06:22 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+## 2026-12-20 UTC · Headless maintenance reboot fixed
+
+The administrative SSH key forbids terminals. Ansible requested one for the reboot action, so the first attempt stopped before rebooting. Disabled forced terminal allocation for administrative plays on the controller. Worker credentials and media remain unchanged. The regression test reproduced the failure and passed after the fix. All 96 offline tests and all five play syntax checks passed.
+
+A single drained Pi rebooted and checked in 46.9 seconds after the retry started. The controller verified a different boot with the original hardware, card, machine ID and pinned host key. Ansible confirmed LED off on the new boot. After clock synchronization the operator logged in as root, the ordinary account still lacked root access, and four fresh matching admission results returned this worker to the pool of 16.
+
+## 2026-12-20 UTC · First 16 administered workers
+
+All 16 fresh registrations passed direct operator root SSH, ordinary Ansible ping, PWR readback and the four per-boot admission controls. The drained test Pi completed authenticated APT refresh, a temporary package installation, a no-change upgrade and removal. The [readiness report](READINESS.md) records the successful 64-task pilot and both 1,024-task campaigns. The controlled interruption migrated a slice, preserved its first result and rejected a conflicting replay. The initial group is available for synthetic work. One separate restart during installation remains unexplained.
+
+## 2026-12-20 UTC · First application handoff reviewed
+
+The [review of workload 1](workloads/reviews/1-modem-110-short.md) found terminal formatting in every row ID, false acceptances in the record checker and mismatched memory limits. Reviewed the pinned table keys and tested only small offline checker fixtures. The application remains off the live queue.
+
+## 2026-12-20 UTC · New tray 2 released
+
+The fresh burn reached 32 of 80 cards. Tray 2 completed writing and sync at 10:42:12 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+## 2026-12-20 UTC · 32 administered workers
+
+At 10:52:22 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 17.626 seconds of dispatch time. All 30 eligible boards contributed. Each contributed 32 to 40 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 30 boards. Verified operator and ordinary access on all 32. Red PWR was off on 30 boards. Verified a 400/600 ms flashing timer and both brightness levels on 2 held boards. Both job rosters excluded every power hold.
+
+## 2026-12-20 UTC · Return after a supply inspection
+
+The controller could recreate a cleared supply hold solely because an earlier warning kept the LED flashing on a clean boot. Reproduced this on a fixture. The power job now distinguishes the retained indication from a new firmware warning. The [post-inspection command](COMMISSIONING.md#return-a-flashing-board-to-service) checks the selected board with ordinary Ansible tests under the hold. A successful retest archives the original hold. Admission still waits for the protected PWR-off receipt.
+
+All 103 offline tests passed, including seven new tests for power recovery and adjacent maintenance. Reloaded the idle manager and compared every hold, drain and managed receipt. All matched. Neither flashing board has been released or claimed as physically inspected.
+
+## 2026-12-20 UTC · New tray 3 released
+
+The fresh burn reached 48 of 80 cards. Tray 3 completed writing and sync at 11:05:50 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+## 2026-12-20 UTC · Second review of workload 1
+
+The revised row and verifier tests all passed on the controller. Strict validation rejected all 182 historical records, as intended. The [second review](workloads/reviews/1-modem-110-short.md) records five remaining inconsistent cases. None of the first 30 eligible workers met the proposed 768 MiB admission threshold during the survey. The packet remains outside the queue.
+
+## 2026-12-20 UTC · 48 administered workers
+
+At 11:16:21 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 12.425 seconds of dispatch time. All 44 eligible boards contributed. Each contributed 16 to 24 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 44 boards. Verified operator and ordinary access on all 48. Red PWR was off on 44 boards. Verified a 400/600 ms flashing timer and both brightness levels on 4 held boards. Both job rosters excluded every power hold.
+
+## 2026-12-20 UTC · New tray 4 released
+
+The fresh burn reached 64 of 80 cards. Tray 4 completed writing and sync at 11:28:50 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+## 2026-12-20 UTC · 64 administered workers
+
+At 11:37:52 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 11.791 seconds of dispatch time. All 57 eligible boards contributed. Each contributed 16 to 24 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 57 boards. Verified operator and ordinary access on all 64. Red PWR was off on 57 boards. Verified a 400/600 ms flashing timer and both brightness levels on 7 held boards. Both job rosters excluded every power hold.
+
+## 2026-12-20 UTC · Final bank and original source
+
+Destination checks stopped the first attempt before any write. The smaller card matched the original pilot's public SSH identity. Ejected it without writing. The operator reported that these were all available cards, leaving 15 authorized outputs after four full trays. The final intake accounts for 32 original delivery cards and 47 previous copies in total. One earlier clone remains unaccounted for. Its former board has already registered with a different card.
+
+Added an explicit final-tray option that requires one excluded, empty socket in the same 16-reader bank and all four prior successful write and ejection histories. The ordinary mode continues to require a complete bank. The final write uses one dcfldd invocation, sync and immediate ejection. All 104 offline tests passed. Count this tray only after its final receipts.
+
+## 2026-12-20 UTC · New tray 5 released
+
+The fresh burn reached 79 of 80 cards. Tray 5 completed writing and sync at 11:56:59 UTC. All 15 ejected successfully. The original development card was identified by its stored public host identity and safely ejected before this batch. It received no writes. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+The installed package comparison used pinned, unprivileged Ansible sessions on all 64 registered boards, including all seven power holds. All 635 installed packages and versions matched the maintenance canary on every board. All four pinned updates were present. No failed system units, package audit findings or pending reboot requests were observed. The published revision passed 104 offline tests and the syntax checks for all five plays. The live worker policy matched the release.
+
+## 2026-12-20 UTC · 79 administered workers
+
+At 12:04:46 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 10.190 seconds of dispatch time. All 71 eligible boards contributed. Each contributed 8 to 16 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 64 boards. Verified operator and ordinary access on all 79. Red PWR was off on 71 boards. Verified a 400/600 ms flashing timer and both brightness levels on 8 held boards. Both job rosters excluded every power hold.
+
+At 79 boards, all 316 ARM64 cores were visible on Pi 4 Model B Rev 1.1 hardware. Each worker had four cores, a distinct physical card, machine, boot, board, Ethernet and pinned host identity, synchronized time, matching Python 3.13.5 and a full-duplex 100 Mb/s link. The final 15 boots brought the initial number of flashing boards to eight. Of 45 cards with older registrations, 44 returned by physical card ID. The one missing card was absent from all 79 new boots.
+
+The first 71-worker recovery exercise interrupted one disposable process after publishing its first result. Another Pi replayed that result and finished the remaining seven tasks in the slice. The conflicting duplicate was rejected. All 1,024 results reconciled in 14.271 seconds with no counter increases and a peak of 56.965 °C.
+
+The operator specified automatic return following five minutes of good power. Use the current boot’s monotonic voltage history, preserve raw firmware readings and verify recovery under load.
+
+## 2026-12-20 UTC · Automatic recovery and the 80th card
+
+The controller now logs boot-relative voltage transitions. The first seven return checks passed after 300 seconds of good power, with the same board, boot, card and SSH pin. Four had clean boots and three had historical firmware flags. The latter retained their original flags. All seven passed four synthetic controls, the second live health check and the protected red-off confirmation. An eighth board had another dip before admission and its timer restarted. No Pi reboot, LED override, manual acknowledgment or change to the shared UPS was needed. The isolated suite passed 114 tests and all five Ansible syntax checks.
+
+The operator provided a separate replacement for the missing delivery card. The original physical pilot remained excluded. The replacement matched the sole new media insertion and differed from the factory image. After validating the original release digest, enrollment settings, privileged authorizations and remaining slot, the controller wrote one output in 139.8 s. The write and sync finished at 12:22:11 UTC and ejection succeeded. All 80 receipts reconciled. No destination backup or verification read was made.
+
+## 2026-12-20 UTC · Maintenance after a logged power event
+
+The old maintenance play would deny a recovered worker whenever the raw flags still recorded an earlier event. The new regression failed on that condition. The protected maintenance play now uses the same live power and boot-relative recovery check as admission. All 115 offline tests and five playbook syntax checks passed. An already recovered Pi with historical flags completed an authenticated package audit and simulated upgrade, passed all four ordinary controls and returned to duty on the same boot. Its raw flags stayed intact. No software package was changed.
+
+## 2026-12-20 UTC · All 80 workers and the first issue-driven Ansible replay
+
+Both login paths and four current-boot controls passed on 80 worker cards. All 80 red indicators were confirmed off. Ansible returned matching sets of 635 installed packages on all 80, with clean package audits. Five historical flags remained visible after automatic recovery. The earlier pilot and its stopped endurance run were left alone.
+
+[Issue 5](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/5) requested the [fixed-file 110A replay](REPLAY.md) submitted in PR 4. The first build identified an x86-only profiling counter. An ARM64 compiler guard now traps a call to that unused counter. The pinned source trees and receiver arguments stayed unchanged. A clean offline rebuild reproduced the six-tool manifest.
+
+The controller gained a reviewed issue adapter in `676fa2c` without a worker policy change. The FIFO ran both qualifications and distributed all 80 fleet pairs through the pinned Ansible inventory. At 12:54:33 UTC the first attempt completed with eight accepted pairs, 16 of 16 historical matches and full repeat agreement. Independent verification reopened all 82 receipts. Expected misses were retained. The only raw-text differences were timing values. No active voltage or thermal warning occurred, and all 80 remained eligible.
+
+Keep native execution on one CPU per pair. No RF, live channel, formal modem acceptance or multi-slot result follows from this fixed replay. The 274-task handoff in PR 1 remains a separate review request.
+
+## 2026-12-20 UTC · Revised PR 1 verifier
+
+The [third intake review](workloads/reviews/1-modem-110-short.md) reproduced both 91-row files and passed all 78 offline checks. All 80 ready boards cleared the revised idle memory threshold in the saved observations. The author still requests review only, pending the updated modem pin and real reference records. No Pi was changed and no PR 1 task was dispatched.
+
+## 2026-12-20 UTC · Local cluster viewer
+
+[Cluster watch](viewer/README.md) reads the existing queue, wave checks and worker observations through a loopback-only user service. The read-only interface separates returned files, verified bases, failed attempts and completed requests. It groups holds by cause and shows the oldest available online sample. The service does not dispatch workloads or address boards. The controller and running ticket retained the same executable fingerprint.
+
+Checked read-only access, response privacy, failure recovery, chart selection and phone layouts. Keep a future public site separate from the controller and export only reviewed aggregates.
+
+## 2026-12-20 UTC · Public snapshot handoff
+
+Added the [version 1 producer](viewer/PUBLIC-FEED.md) for a future public Cluster watch page. The command reads the loopback viewer, validates aggregate counts and replaces one owner-readable file atomically. It refuses stale local readings and keeps provisional returns separate from verified results. The site contract uses a sequence derived from the source clock. Feed transport, credentials and public hosting remain separate.
+
+The synthetic example matched the receiving project's documented fixture. Eighteen local tests passed. Eight concurrent writers submitted 181 out-of-order versions while a reader validated successive files. The latest version won and all reads returned complete documents. A local sample from the active matrix also passed. No live export was transmitted or scheduled.
+
+## 2026-12-20 UTC · Cluster watch publisher
+
+Added the [publisher](viewer/PUBLIC-FEED.md) that sends the validated snapshot to the receiving site, with unit templates for a one-minute timer. It has no default address, reads a private token file, keeps the last accepted sequence and follows the site's retry rules. A token fault writes a stop marker that blocks every later run until the owner clears it. Nothing is installed or enabled, and no test leaves loopback.
+
+Tests use a loopback stub for each answer class and run the producer's output through the site's own validator when that repository is present locally.
+
+## 2026-12-20 UTC · Controller handoff
+
+Stopped dispatch at the [wave 9 checkpoint](READINESS.md#controller-handoff--2026-12-20-utc) with 380 of 792 bases verified. Disabled the source controller services and the viewer. Verified the private transfer before relocating paths on the destination. Rechecked Ansible, all 80 enrollment records, the release and matrix fingerprints and every winning receipt link offline. The production owner accepted the ticket. The workers still had the previous enrollment endpoints at handoff. See [continuation checks](MATRIX.md#resume-the-existing-primary) and [open operational issues](MANAGEMENT.md#unattended-handoff).
+
+The isolated checkout passed 79 provisioning and 37 viewer and publisher tests. Three optional receiver tests skipped because the website uses a separate worktree. A separate offline check passed the fixture and four producer states through the actual receiver, including duplicate handling. The application rejected invalid or unauthorized inputs and showed delayed and stale data correctly. The live publisher and idle repeats remain off.
+
+## 2026-12-20 UTC · Controller move tooling
+
+Added `./fleet move-controller` and the [move procedure](MANAGEMENT.md#moving-the-controller) for issue 8. The controller changes host on the same Pi LAN. The old host cannot hand over its address, because the listener needs exactly one address in that network. So the workers need new check-in endpoints. Those endpoints are part of the policy hash that pins the active #6 ticket.
+
+The tool rewrites only the `known.json` endpoints. It re-pins unfinished requests only when every other policy input keeps its digest and each request first matches its pin under the old policy, recomputed from the current code on a resume. Any other drift still fails the request at dispatch. The ticket keeps its identifier, attempt, wave ledger and accepted hard links. A journal written before any change makes the step resumable. It also allows a rollback while no wave has run since. A rollback marks the journal before it changes anything, so a later `--endpoints` cannot resume the move from it. Every writing step refuses while `greybeard-manage` is enabled or active, and `--endpoints` refuses after any check-in within 450 s. `setup-controller` refuses while the journal is unfinished.
+
+The endpoint push reaches every enrolled worker that is offline by check-in with a verified boot, power-held and health-held ones included, because those holds clear only after a check-in. It excludes drained workers and lists awaiting-admin workers that have no admin receipt for the current boot. It copies `join.json` and restarts the check-in client, and leaves every hold and drain marker to normal recovery. One canary goes first, and the rest follow only after this controller records its check-in. The original per-job RAM cache token comes from the recorded wave plans and is cleaned with the reviewed matrix cleanup. The cleanup records each board it cleaned, reports unreachable and skipped boards separately and reaches only the missing boards on a rerun. Waves on the new path use a new token, because changing the token code would change the ticket's pinned build. `--plan` counts accepted receipts still hard-linked to their wave files. No fingerprinted file changed.
+
+Offline tests cover refusal with a wave in flight, a held lock, an enabled or running manager or a recent check-in, and drift in each other policy file. A resume test uses the real matrix fingerprint inputs and refuses after `matrix_worker.py` changes. Other tests cover the 380-receipt ledger carried unchanged with the resumed attempt, push targeting with holds untouched, the canary stop, rollback and its interruptions, the push back, a rerunnable cache cleanup, the receipt-link count and the `setup-controller` guard. The isolated checkout passed 104 provisioning and 41 viewer and publisher tests. Nothing ran against the fleet. The cutover remains open.
+
+## 2026-12-20 UTC · Cluster watch schema version 2
+
+Added a version 2 export to the [Cluster watch producer](viewer/PUBLIC-FEED.md#version-2) on the operator's ruling that the public page shows everything the local viewer shows. `public_feed.py --version 2` writes job titles and issue numbers, UTC times, the exact-deliveries panel, memory and swap, historical warnings, up to 18 waves, failed attempts and up to 5 recent jobs, plus a `dispatch` field of active, paused or idle. It goes to its own outbox file and the publisher keeps separate state for it. A validator enforces every rule of the site's contract before anything is written or sent. Version 1 stays the default and its output is unchanged.
+
+Dispatch comes from the controller: idle with no open request, otherwise active when the manager user service runs and paused when it does not. The unit templates still publish version 1, and nothing is installed or sent. The contract tests import the site's whole receiver package and pass against its version 1 and version 2 validator.
+
+## 2026-12-20 UTC · Swap-only hold route
+
+Nine boards were held only because their snapshots showed swap in use. The amounts were small and flat or falling, left from issue 6 waves 2 to 5, with ample available memory. The admission rule requires zero swap. Only a reboot clears it, and `./fleet maintain BOARD reboot` refuses a held board. Nothing else drains it. On the operator's ruling, added `./fleet maintain BOARD clear-swap` to the [maintenance commands](COMMISSIONING.md#administration).
+
+It accepts one board whose only failing hold test is swap. It refuses a power hold, an existing drain, any other health or admission failure, a missing receipt or proof for this boot, and a board in an unfinished wave of a running matrix request. It also refuses while any other request is running. It writes its own drain marker and runs the existing protected reboot. The existing `release` returns the board after the ordinary health recheck and four admission controls. It removes only a drain the maintenance commands created. Release is a separate step because it needs the new boot's check-in and administrative receipt, which arrive asynchronously. Waiting for them inside the command would hold the workload lock and stall the running matrix between waves.
+
+Only `maintenance_cli.py` and its documentation changed. No fingerprinted or policy file changed. A held lock now gives a clear refusal for every maintenance operation. Offline tests cover the accepted path through release, the failed-reboot retry, refusal of power-held, otherwise health-held, unadmitted, ready, offline, drained and in-wave boards, and the busy lock. Power-hold markers stay byte-identical. The isolated checkout passed 116 provisioning and 75 viewer tests. Nothing ran against the fleet.

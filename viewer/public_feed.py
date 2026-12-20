@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Build a bounded Cluster watch snapshot from the local, read-only viewer."""
+import argparse
+import calendar
+import datetime as dt
+import fcntl
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+MAX_BYTES = 4096  # Version 1. Version 2 has its own cap below.
+MAX_BYTES_V2 = 8192
+V1_FILE = "cluster-watch.json"
+V2_FILE = "cluster-watch-v2.json"
+MANAGER = "greybeard-manage.service"
+DISPATCH = ("active", "paused", "idle")
+MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
+MAX_FUTURE = 600
+MAX_BOARDS = 1000
+STATES = ("ready", "held", "offline", "pending", "drained")
+HOLDS = ("power", "temperature", "swap", "memory", "other")
+QUEUE = ("running", "queued", "completed", "failed")
+KINDS = {(6, "bases"): "matrix", (5, "cases"): "replay", (None, "tasks"): "synthetic"}
+WAVS = {"matrix": 6, "replay": 1, "synthetic": None}
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Invalid Cluster watch snapshot")
+
+
+def exact(row, keys):
+    require(type(row) is dict and row.keys() == set(keys))
+
+
+def integer(value, maximum, minimum=0):
+    require(type(value) is int and minimum <= value <= maximum)
+
+
+def numeric(value, maximum, minimum=0):
+    require(type(value) in (int, float) and minimum <= value <= maximum and math.isfinite(value))
+
+
+def temperature(value, minimum=0):
+    if value is not None:
+        numeric(value, 120, minimum)
+        require(value > 0)
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def check_fleet(f, extra=()):
+    exact(f, (*STATES, "expected", "enrolled", "holds", "peak_c", "oldest_sample_s", *extra))
+    integer(f["expected"], MAX_BOARDS, 1)
+    for key in ("enrolled", *STATES):
+        integer(f[key], MAX_BOARDS)
+    require(sum(f[k] for k in STATES) == f["enrolled"])
+    exact(f["holds"], HOLDS)
+    for key in HOLDS:
+        integer(f["holds"][key], f["held"])
+    require(sum(f["holds"].values()) == f["held"])
+    temperature(f["peak_c"])
+    if f["oldest_sample_s"] is not None:
+        integer(f["oldest_sample_s"], 604800)
+
+
+def check_queue(q):
+    exact(q, QUEUE)
+    for state in QUEUE:
+        integer(q[state], 100000)
+
+
+def check_job(j, expected, extra=(), two_places=False):
+    exact(j, ("kind", "status", "verified", "total", "assigned", "received",
+              "waveforms", "records", "last_wave", *extra))
+    require(type(j["kind"]) is str and j["kind"] in WAVS)
+    require(type(j["status"]) is str and j["status"] in QUEUE)
+    multiplier = WAVS[j["kind"]]
+    integer(j["total"], 100000, 1)
+    integer(j["verified"], j["total"])
+    integer(j["assigned"], expected)
+    integer(j["received"], j["assigned"])
+    require(j["status"] != "completed" or j["verified"] == j["total"])
+    if multiplier is None:
+        require(j["waveforms"] is None and j["records"] is None)
+    else:
+        wavs = j["verified"] * multiplier
+        integer(j["waveforms"], wavs, wavs)
+        integer(j["records"], wavs * 2, wavs * 2)
+    w = j["last_wave"]
+    if w is not None:
+        exact(w, ("accepted", "seconds", "peak_c"))
+        integer(w["accepted"], expected)
+        if w["seconds"] is not None:
+            numeric(w["seconds"], 604800)
+            require(w["seconds"] > 0)
+        temperature(w["peak_c"], 1)
+        if two_places:
+            for key in ("seconds", "peak_c"):
+                require(w[key] is None or round(w[key], 2) == w[key])
+
+
+def validate(doc, now):
+    """Check a v1 snapshot before replacing the last good public copy."""
+    exact(doc, ("version", "seq", "utc", "fleet", "queue", "job"))
+    integer(doc["seq"], 2**53 - 1, 1)
+    integer(doc["version"], 1, 1)
+    stamp = doc["utc"]
+    require(type(stamp) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp))
+    epoch = calendar.timegm(dt.datetime.strptime(stamp, STAMP).timetuple())
+    require(epoch <= now + MAX_FUTURE)
+    check_fleet(doc["fleet"])
+    check_queue(doc["queue"])
+    if doc["job"] is not None:
+        check_job(doc["job"], doc["fleet"]["expected"])
+
+
+# ---- Schema version 2 (contract: greybeard-marscomap docs/cluster-feed.md) ----
+V2_TOP = ("version", "seq", "utc", "dispatch", "fleet", "queue", "job", "waves", "recent")
+V2_FLEET = ("min_available_mib", "swap_mib", "history_warnings")
+V2_JOB = ("issue", "title", "started", "finished", "wave", "rejected", "outcome")
+V2_WAVE = ("wave", "assigned", "accepted", "failed", "seconds", "peak_c")
+V2_ROW = ("issue", "title", "kind", "status", "verified", "total", "started", "finished")
+V2_OUTCOME = ("kg7hf", "whole", "stream", "rx_dropped", "tx_dropped", "rx_errors", "tx_errors",
+              "stable_workers", "peak_c", "peak_mib", "cpu_seconds")
+MAX_WAVES, MAX_RECENT = 18, 5
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]Z")
+TITLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 .,()/+-]*[A-Za-z0-9.)])?")
+
+
+def moment(value):
+    """Unix time of a strict UTC stamp. Raises ValueError for anything else."""
+    require(type(value) is str and TIME.fullmatch(value))
+    return calendar.timegm(dt.datetime.strptime(value, STAMP).timetuple())
+
+
+def places(value, maximum, minimum=0):
+    """A number with at most two decimal places, as version 2 requires of its added numbers."""
+    numeric(value, maximum, minimum)
+    require(round(value, 2) == value)
+
+
+def title(value):
+    require(type(value) is str and 1 <= len(value) <= 80 and TITLE.fullmatch(value) and "  " not in value)
+
+
+def check_identity(row, utc):
+    """issue, title, started and finished, shared by job and recent[]."""
+    if row["issue"] is not None:
+        integer(row["issue"], 100000, 1)
+    title(row["title"])
+    start = None if row["started"] is None else moment(row["started"])
+    finish = None if row["finished"] is None else moment(row["finished"])
+    for stamp in (start, finish):
+        require(stamp is None or stamp <= utc)
+    require(finish is None or (start is not None and finish >= start))
+
+
+def check_outcome(o, waveforms, expected):
+    exact(o, V2_OUTCOME)
+    for key in ("kg7hf", "whole", "stream"):
+        if o[key] is not None:
+            integer(o[key], waveforms)
+    for key in ("rx_dropped", "tx_dropped", "rx_errors", "tx_errors"):
+        if o[key] is not None:
+            integer(o[key], 2**53 - 1)
+    if o["stable_workers"] is not None:
+        integer(o["stable_workers"], expected)
+    if o["peak_c"] is not None:
+        places(o["peak_c"], 120, 1)
+    if o["peak_mib"] is not None:
+        places(o["peak_mib"], 16384)
+        require(o["peak_mib"] > 0)
+    if o["cpu_seconds"] is not None:
+        places(o["cpu_seconds"], 31536000000)
+
+
+def validate_v2(doc, now):
+    """Check every rule of the version 2 contract before a snapshot is written or sent."""
+    exact(doc, V2_TOP)
+    integer(doc["version"], 2, 2)
+    integer(doc["seq"], 2**53 - 1, 1)
+    require(doc["seq"] <= now + MAX_FUTURE)
+    utc = moment(doc["utc"])
+    require(utc <= now + MAX_FUTURE)
+    require(type(doc["dispatch"]) is str and doc["dispatch"] in DISPATCH)
+    f, q, j = doc["fleet"], doc["queue"], doc["job"]
+    check_fleet(f, V2_FLEET)
+    if f["min_available_mib"] is not None:
+        places(f["min_available_mib"], 16384)
+    if f["swap_mib"] is not None:
+        places(f["swap_mib"], 16384000)
+    integer(f["history_warnings"], f["enrolled"] - f["offline"])
+    check_queue(q)
+    waves, recent = doc["waves"], doc["recent"]
+    require(type(waves) is list and len(waves) <= MAX_WAVES)
+    require(type(recent) is list and len(recent) <= MAX_RECENT)
+    # The site never infers dispatch. It only checks that it agrees with the job.
+    unfinished = j is not None and type(j) is dict and j.get("status") in ("running", "queued")
+    require((doc["dispatch"] != "idle") == unfinished)
+    if j is None:
+        require(not waves and not recent)
+        return
+    check_job(j, f["expected"], V2_JOB, two_places=True)
+    check_identity(j, utc)
+    if j["wave"] is not None:
+        integer(j["wave"], 10000, 1)
+    integer(j["rejected"], 100000)
+    if j["outcome"] is not None:
+        require(j["kind"] == "matrix" and j["status"] == "completed")
+        check_outcome(j["outcome"], j["waveforms"], f["expected"])
+    last = 0
+    for row in waves:
+        exact(row, V2_WAVE)
+        integer(row["wave"], 10000, last + 1)
+        last = row["wave"]
+        integer(row["assigned"], f["expected"], 1)
+        integer(row["accepted"], row["assigned"])
+        integer(row["failed"], row["assigned"])
+        require(row["accepted"] + row["failed"] == row["assigned"])
+        if row["seconds"] is not None:
+            places(row["seconds"], 604800)
+            require(row["seconds"] > 0)
+        if row["peak_c"] is not None:
+            places(row["peak_c"], 120, 1)
+    if waves:
+        require(j["kind"] == "matrix")
+        require(j["wave"] is not None and j["wave"] >= last)
+    tail = None if not waves else {k: waves[-1][k] for k in ("accepted", "seconds", "peak_c")}
+    require(j["last_wave"] == tail)
+    require(1 <= len(recent) <= sum(q.values()))
+    for row in recent:
+        exact(row, V2_ROW)
+        require(type(row["kind"]) is str and row["kind"] in WAVS)
+        require(type(row["status"]) is str and row["status"] in QUEUE)
+        integer(row["total"], 100000, 1)
+        integer(row["verified"], row["total"])
+        require(row["status"] != "completed" or row["verified"] == row["total"])
+        check_identity(row, utc)
+    require(all(recent[0][key] == j[key] for key in V2_ROW))
+
+
+def decode(body, now):
+    """Validate the wire format, including duplicate keys and the byte limit."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES)
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+        validate(doc, now)
+        return doc
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Cluster watch snapshot") from None
+
+
+def refuse_constant(name):
+    raise ValueError(name)
+
+
+def decode_v2(body, now):
+    """Validate a version 2 body: the wire format, duplicate keys and the 8192 byte cap."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V2)
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
+        validate_v2(doc, now)
+        return doc
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Cluster watch snapshot") from None
+
+
+def version_of(body):
+    """The schema version a body claims, or None. Only a hint: a validator still checks it."""
+    try:
+        doc = json.loads(body.decode("utf-8"))
+        return doc["version"] if type(doc["version"]) is int else None
+    except (ValueError, TypeError, KeyError, UnicodeDecodeError, RecursionError):
+        return None
+
+
+def decode_any(body, now):
+    """Validate a v1 or v2 body, by the version it claims."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V2)
+    return decode_v2(body, now) if version_of(body) == 2 else decode(body, now)
+
+
+def select(row, keys):
+    return {key: row[key] for key in keys}
+
+
+def public_kind(row):
+    """The one mapping from a viewer request row to its public kind, or None.
+
+    Version 2 has kinds matrix, replay and synthetic. General-runner requests (primary
+    or soak, unit "units") have none yet: a later contract version adds their kind here,
+    and reads the soak fields (soak, soak_pass, stop, primary, paused) the ledger records.
+    """
+    require(type(row) is dict)
+    return KINDS.get((row.get("issue"), row.get("unit")))
+
+
+def supported(row):
+    return public_kind(row) is not None
+
+
+def shown_counts(data):
+    """Queue counts less the general-runner requests the contract cannot show.
+
+    The public queue still counts every request. This is the part the job and recent
+    rows can account for, and the coherence and recent-row checks use it.
+    """
+    q = select(data["queue"], QUEUE)
+    check_queue(q)
+    hidden = data.get("general")
+    hidden = dict.fromkeys(QUEUE, 0) if hidden is None else select(hidden, QUEUE)
+    for state in QUEUE:
+        integer(hidden[state], q[state])
+    return {state: q[state] - hidden[state] for state in QUEUE}
+
+
+def visible(data, rows=True):
+    """The job, waves and recent rows the contract can carry. Never fails on a general job.
+
+    When the current request is a general-runner job (a soak, or a primary run through the
+    general runner), the job shown is the most recent request of a supported kind, as the
+    viewer listed it, or null if there is none. General rows are left out of recent[].
+    """
+    job, waves = data["job"], data["waves"]
+    general = job is not None and not supported(job)
+    # Version 1 never reads recent[] unless it needs the fallback job.
+    recent = [row for row in data["recent"] if supported(row)] if rows or general else []
+    if general:
+        job, waves = None, []
+        if recent:
+            row = recent[0]
+            multiplier = WAVS[public_kind(row)]
+            wavs = None if multiplier is None else row["completed"] * multiplier
+            job = dict(row, assigned=0, received=0, rejected=0, wave=None, outcome=None,
+                       waveforms=wavs, records=None if wavs is None else wavs * 2)
+    return job, waves, recent
+
+
+def recent_within_counts(doc, counts):
+    """No status appears in recent[] more often than the queue counts it."""
+    for state in QUEUE:
+        require(sum(row["status"] == state for row in doc.get("recent", ())) <= counts[state])
+
+
+def coherent(doc, counts=None):
+    """The local controller has one FIFO. Refuse mixed snapshots during a transition.
+
+    counts: the queue counts the job can account for (shown_counts), default the queue.
+    """
+    q, j = (doc["queue"] if counts is None else counts), doc["job"]
+    require(q["running"] <= 1)
+    if j is None:
+        require(not any(q.values()))
+    else:
+        require(q[j["status"]] > 0)
+        if q["running"] or q["queued"]:
+            require(j["status"] == ("running" if q["running"] else "queued"))
+        require(j["status"] == "running" or j["assigned"] == 0)
+        require(j["status"] != "queued" or j["verified"] == 0)
+        require(j["verified"] + j["assigned"] <= j["total"])
+
+
+def project(data, now):
+    """Project explicitly selected fields only. Discard all source strings except enums."""
+    integer(data["version"], 1, 1)
+    require(data["stale"] is False)
+    epoch = data["generated_at"]
+    integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
+    fleet = data["fleet"]
+    public = select(fleet, ("expected", "enrolled", *STATES, "oldest_sample_s"))
+    public["holds"] = select(fleet["holds"], HOLDS)
+    public["peak_c"] = fleet["peak_c"]
+    doc = dict(version=1, seq=epoch, utc=time.strftime(STAMP, time.gmtime(epoch)),
+               fleet=public, queue=select(data["queue"], QUEUE), job=None)
+    counts = shown_counts(data)
+    job, waves, _ = visible(data, rows=False)
+    if job is not None:
+        require(job["issue"] is None or type(job["issue"]) is int)
+        kind = public_kind(job)
+        out = select(job, ("status", "total", "assigned", "received", "waveforms", "records"))
+        out.update(kind=kind, verified=job["completed"], last_wave=None)
+        if kind == "matrix" and waves:
+            out["last_wave"] = select(waves[-1], ("accepted", "seconds", "peak_c"))
+        doc["job"] = out
+    validate(doc, now)
+    coherent(doc, counts)
+    return doc
+
+
+def manager_running(run=subprocess.run):
+    """Is the controller's manager service running? Our rule; the viewer has no such signal.
+
+    No file records whether the manager dispatches (a stopped service leaves the FIFO untouched),
+    so ask the user service manager, read-only, with a timeout. Anything but a plain answer
+    raises, so the last good snapshot stays rather than a guess going out.
+    """
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", "/run/user/%d" % os.getuid())
+    try:
+        done = run(["systemctl", "--user", "is-active", MANAGER], capture_output=True, text=True,
+                   timeout=5, env=env, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("manager state unavailable") from None
+    word = done.stdout.strip()
+    require(word in ("active", "inactive", "failed", "activating", "deactivating", "reloading"))
+    return word == "active"
+
+
+def places2(value):
+    """Round a viewer figure for version 2. Null stays null."""
+    if value is None:
+        return None
+    numeric(value, 2**53)
+    return round(value, 2)
+
+
+def stamp_of(epoch):
+    return None if epoch is None else time.strftime(STAMP, time.gmtime(int(epoch)))
+
+
+def project_v2(data, now, running=manager_running):
+    """Version 2 body from the viewer's /api/status. Explicit fields only; titles are checked.
+
+    `running` is called only when a job is open, and says whether the manager service runs.
+    """
+    integer(data["version"], 1, 1)
+    require(data["stale"] is False)
+    epoch = data["generated_at"]
+    integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
+    fleet = data["fleet"]
+    public = select(fleet, ("expected", "enrolled", *STATES, "oldest_sample_s", "peak_c", "history_warnings"))
+    public["holds"] = select(fleet["holds"], HOLDS)
+    public["min_available_mib"] = places2(fleet["min_available_mib"])  # server.py:84-85
+    public["swap_mib"] = places2(fleet["swap_mib"])
+    doc = dict(version=2, seq=epoch, utc=stamp_of(epoch), dispatch="idle", fleet=public,
+               queue=select(data["queue"], QUEUE), job=None, waves=[], recent=[])
+    counts = shown_counts(data)
+    job, waves, recent = visible(data)
+    if job is not None:
+        require(job["issue"] is None or type(job["issue"]) is int)
+        kind = public_kind(job)
+        out = select(job, ("status", "total", "assigned", "received", "waveforms", "records",
+                           "issue", "title", "rejected"))
+        out.update(kind=kind, verified=job["completed"], last_wave=None,
+                   started=stamp_of(job["started"]), finished=stamp_of(job["finished"]),
+                   wave=None, outcome=None)
+        wave = job["wave"]  # server.py:123, 151: an int, or a float from a progress file
+        if type(wave) is float and wave.is_integer():
+            wave = int(wave)
+        out["wave"] = wave if type(wave) is int else None
+        if kind == "matrix":
+            rows = []
+            for row in waves[-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
+                seconds = places2(row["seconds"])
+                rows.append(dict(select(row, ("wave", "assigned", "accepted", "failed")),
+                                 seconds=seconds if seconds is not None and seconds > 0 else None,
+                                 peak_c=places2(row["peak_c"])))
+            doc["waves"] = rows
+            if rows:
+                out["last_wave"] = select(rows[-1], ("accepted", "seconds", "peak_c"))
+            raw = job["outcome"]
+            if raw is not None and job["status"] == "completed":
+                shown = select(raw, V2_OUTCOME)
+                for key in ("peak_c", "peak_mib", "cpu_seconds"):
+                    shown[key] = places2(shown[key])
+                if shown["peak_mib"] is not None and shown["peak_mib"] <= 0:
+                    shown["peak_mib"] = None  # rounds to nothing; the contract wants above 0
+                out["outcome"] = shown
+        doc["job"] = out
+        doc["recent"] = [select(dict(item, kind=public_kind(item),
+                                     verified=item["completed"],
+                                     started=stamp_of(item["started"]),
+                                     finished=stamp_of(item["finished"])), V2_ROW)
+                         for item in recent]
+        if out["status"] in ("running", "queued"):
+            doc["dispatch"] = "active" if running() else "paused"
+    validate_v2(doc, now)
+    coherent(doc, counts)
+    recent_within_counts(doc, counts)
+    return doc
+
+
+def export(now=None, version=1, running=manager_running):
+    """Read only loopback. Never resolve a remote host, follow redirects or consult proxies."""
+    client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=5)
+    try:
+        client.request("GET", "/api/status")
+        response = client.getresponse()
+        require(response.status == 200 and response.getheader("Content-Type", "").split(";")[0] == "application/json")
+        raw = response.read(65537)
+        require(len(raw) <= 65536)
+    finally:
+        client.close()
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+    now = int(time.time()) if now is None else now
+    if version == 2:
+        public = project_v2(data, now, running)
+    else:
+        public = project(data, now)
+    body = json.dumps(public, separators=(",", ":"), allow_nan=False, sort_keys=True).encode() + b"\n"
+    require(decode_any(body, now) == public)
+    return body
+
+
+def save(body, folder, name=V1_FILE):
+    """Replace one file atomically. Errors preserve the previous snapshot."""
+    folder = Path(folder)
+    now = int(time.time())
+    doc = decode_any(body, now)
+    target = folder / name
+    # Serialize local producers so a slow earlier read cannot win the rename.
+    directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if target.is_symlink():
+            raise ValueError("Unexpected snapshot path")
+        if target.exists():
+            require(target.is_file())
+            with target.open("rb") as stream:
+                old = decode_any(stream.read(MAX_BYTES_V2 + 1), now)
+            if old == doc:
+                return
+            require(old["seq"] < doc["seq"] and old["utc"] < doc["utc"])
+        scratch = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+        try:
+            with scratch:
+                scratch.write(body)
+                scratch.flush()
+                os.fsync(scratch.fileno())
+            os.replace(scratch.name, target)
+        finally:
+            Path(scratch.name).unlink(missing_ok=True)
+    finally:
+        os.close(directory)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", type=int, choices=(1, 2), default=1,
+                        help="schema version to write (default 1)")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--outbox", type=Path, metavar="DIR",
+                         help="atomically replace DIR/cluster-watch.json (DIR/cluster-watch-v2.json "
+                              "for --version 2) on a successful export")
+    actions.add_argument("--check", action="store_true",
+                         help="check a snapshot on standard input without contacting the viewer")
+    args = parser.parse_args()
+    try:
+        if args.check:
+            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V2 + 1), int(time.time()))
+            print("Valid Cluster watch v%d snapshot." % doc["version"])
+            return
+        body = export(version=args.version)
+        if args.outbox is None:
+            sys.stdout.buffer.write(body)
+        else:
+            save(body, args.outbox, V2_FILE if args.version == 2 else V1_FILE)
+    except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError,
+            OverflowError, RecursionError, IndexError, subprocess.SubprocessError):
+        sys.exit("Cluster watch export unavailable. Keep the last valid snapshot.")
+
+
+if __name__ == "__main__":
+    main()

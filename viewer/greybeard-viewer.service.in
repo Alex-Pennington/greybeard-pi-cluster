@@ -1,0 +1,16 @@
+[Unit]
+Description=Greybeard read-only cluster viewer
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+ExecStart=/usr/bin/python3 -B @ROOT@/viewer/server.py
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+UMask=0077
+LimitNOFILE=256
+TasksMax=48
+
+[Install]
+WantedBy=default.target

@@ -1,5 +1,7 @@
 # Greybeard hardware and network plan
 
+**All 80 worker cards released, including one separately supplied replacement.** The original development pilot is separate. See [current commissioning](COMMISSIONING.md) for operator access, power indication and previous campaign isolation. Counts for the original 48 cards are historical.
+
 Follow [the 16-port duplicator procedure](CLONING.md) for a common image, automatic first-boot identity and staged admission. Keep the original test card available for rollback.
 
 ## Reported delivery · 2026-12-19
@@ -7,6 +9,10 @@ Follow [the 16-port duplicator procedure](CLONING.md) for a common image, automa
 The operator reports **80 Raspberry Pi 4 boards, each with 1 GB, connected through 100 Mb/s switches**. The [Pi 4 Model B product brief](https://pip-assets.raspberrypi.com/categories/545-raspberry-pi-4-model-b/documents/RP-008344-DS-7-raspberry-pi-4-product-brief.pdf?disposition=inline#page=3) lists a quad-core processor. The working estimate is 320 physical cores and 80 GB installed across separate memory domains. Each process must fit its own host alongside Linux, monitoring and other workers.
 
 The previous 30-board mixed-model scenario is historical. The original [gigabit pilot](READINESS.md) supplies one hardware data point. Verify whether it belongs to the delivered set before counting it. Switch count, topology, uplink speeds, board revisions, storage and OS state remain unverified. No host names or addresses follow from the board count.
+
+## Managed fleet
+
+Use the [Ansible controller](MANAGEMENT.md) for the current rollout. Newly imaged workers announce their identity and address. The management service applies the released role on first enrollment and each new boot. The first delivery group uses an operator-lease bootstrap. Dynamic inventory and SSH pins remain private. One provisional synthetic slot per healthy Pi is the measured distributed test profile. The control path uses GNU Parallel for independent slices. Slurm and cgroup qualification remain planned.
 
 ## Work placement
 

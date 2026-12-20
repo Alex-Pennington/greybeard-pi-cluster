@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "seq": 1767225600,
+  "utc": "2026-01-01T00:00:00Z",
+  "fleet": {
+    "expected": 80,
+    "enrolled": 80,
+    "ready": 76,
+    "held": 3,
+    "offline": 1,
+    "pending": 0,
+    "drained": 0,
+    "holds": {
+      "power": 1,
+      "temperature": 0,
+      "swap": 2,
+      "memory": 0,
+      "other": 0
+    },
+    "peak_c": 54.2,
+    "oldest_sample_s": 84
+  },
+  "queue": {
+    "running": 1,
+    "queued": 2,
+    "completed": 5,
+    "failed": 0
+  },
+  "job": {
+    "kind": "matrix",
+    "status": "running",
+    "verified": 80,
+    "total": 792,
+    "assigned": 60,
+    "received": 7,
+    "waveforms": 480,
+    "records": 960,
+    "last_wave": {
+      "accepted": 59,
+      "seconds": 240,
+      "peak_c": 55.5
+    }
+  }
+}

@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+if [ "${1-}" = root ]; then
+    shift
+    exec /usr/bin/python3 -B provision/root_ssh.py "$@"
+fi
+if [ "${1-}" = move-controller ]; then
+    shift
+    exec /usr/bin/python3 -B provision/move_controller.py "$@"
+fi
+if [ "${1-}" = maintain ]; then
+    shift
+    exec /usr/bin/python3 -B provision/maintenance_cli.py "$@"
+fi
+exec /usr/bin/python3 -B provision/manage.py "$@"

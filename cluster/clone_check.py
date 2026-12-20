@@ -11,6 +11,7 @@ import struct
 import subprocess
 
 import yaml
+import admin_profile
 
 
 def offsets(sector, size):
@@ -112,7 +113,8 @@ def check(image):
             or user.get("preserve_hostname") is not True):
         flags.append("automatic hostname policy unconfirmed")
     if ({"ssh_keys", "chpasswd", "password"} & user.keys()
-            or user.get("ssh_pwauth") is not False or user.get("disable_root") is not True):
+            or user.get("ssh_pwauth") is not False
+            or (user.get("disable_root") is not True and not admin_profile.approved(user))):
         flags.append("SSH policy requires review")
     accounts = user.get("users", [])
     if not isinstance(accounts, list) or not accounts or not all(
