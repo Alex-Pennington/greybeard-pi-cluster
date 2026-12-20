@@ -152,3 +152,7 @@ The fresh burn reached 48 of 80 cards. Tray 3 completed writing and sync at 11:0
 ## 2026-12-20 UTC · Second review of workload 1
 
 The revised row and verifier tests all passed on the controller. Strict validation rejected all 182 historical records, as intended. The [second review](workloads/reviews/1-modem-110-short.md) records five remaining inconsistent cases. None of the first 30 eligible workers met the proposed 768 MiB admission threshold during the survey. The packet remains outside the queue.
+
+## 2026-12-20 UTC · 48 administered workers
+
+At 11:16:21 UTC the queue had returned all 1,024 accepted results and 2,048 reproducible streams in 12.425 seconds of dispatch time. All 44 eligible boards contributed. Each contributed 16 to 24 tasks. There were 0 unsuccessful slices, 0 replays and no missing tasks. The reference totals matched and no endpoint error, drop or collision counter grew. The 64-task native check passed on 44 boards. Verified operator and ordinary access on all 48. Red PWR was off on 44 boards. Verified a 400/600 ms flashing timer and both brightness levels on 4 held boards. Both job rosters excluded every power hold.

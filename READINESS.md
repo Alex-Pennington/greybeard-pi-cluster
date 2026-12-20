@@ -19,6 +19,7 @@ Each row is cumulative and represents one successful managed run at a specific f
 | Complete UTC | Enrolled | Root | Off | Flashing | Pilot workers | Queue workers | Accepted | Dispatch | Peak |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 10:52:22 | 32 | 32 | 30 | 2 | 30 | 30 | 1,024 | 17.626 s | 39.433 °C |
+| 11:16:21 | 48 | 48 | 44 | 4 | 44 | 44 | 1,024 | 12.425 s | 46.738 °C |
 
 #### Power and management observations
 
