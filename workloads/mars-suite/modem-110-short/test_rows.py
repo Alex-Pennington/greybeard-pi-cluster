@@ -45,6 +45,12 @@ class RowList(unittest.TestCase):
         self.assertEqual(len(self.rows) - len(appcd), 33)
         self.assertIn(SMOKE, self.rows)
 
+    def test_row_table_matches_runner_resolution(self):
+        sys.path.insert(0, str(HERE))
+        import gen_rows
+        _, ids = gen_rows.runnable_ids(SRC)
+        self.assertEqual((HERE / "row_table.tsv").read_text(), "".join(gen_rows.table_lines(SRC, ids)))
+
     def test_matches_runner_plan(self):
         sys.path.insert(0, str(HERE))
         import gen_rows

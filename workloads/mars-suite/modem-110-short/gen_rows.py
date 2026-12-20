@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Write rows.txt from the pinned modem tables.
+"""Write rows.txt and row_table.tsv from the pinned modem tables.
 
 Usage: python3 -I gen_rows.py MODEM_SRC [OUT]
+row_table.tsv (id, rate_bps, kind, max_ber) is the pinned table resolution (runner_lib.row_rate, the
+row's kind and max_ber) that verify_task.py binds a record to; the record is never the source.
 MODEM_SRC is a directory holding the pinned tree's conformance/ (see README "Check the row list").
 A row is runnable when the pinned runner's plan_row() picks a TX/RX pair for it; the other rows
 raise Gap. The ids come from the `id` field of the table JSON, in table order, never from a
@@ -30,13 +32,26 @@ def runnable_ids(modem_src):
     return rows, ids
 
 
+def table_lines(modem_src, ids):
+    import runner_lib as R
+    rows = R.load_rows()
+    out = []
+    for i in ids:
+        r = rows[i]
+        mb = r.get("max_ber")
+        out.append(f"{i}\t{R.row_rate(r)}\t{r['kind']}\t{'-' if mb is None else repr(float(mb))}\n")
+    return out
+
+
 def main(argv):
     if len(argv) not in (2, 3):
         sys.exit(__doc__)
     _, ids = runnable_ids(argv[1])
     out = Path(argv[2]) if len(argv) == 3 else Path(__file__).resolve().parent / "rows.txt"
     out.write_text("".join(i + "\n" for i in ids))
-    print(f"wrote {len(ids)} rows to {out}")
+    tsv = out.with_name("row_table.tsv")
+    tsv.write_text("".join(table_lines(argv[1], ids)))
+    print(f"wrote {len(ids)} rows to {out} and {tsv}")
 
 
 if __name__ == "__main__":

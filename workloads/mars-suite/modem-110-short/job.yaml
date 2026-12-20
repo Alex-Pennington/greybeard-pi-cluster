@@ -12,16 +12,16 @@ target:
   dependencies:
     - git
     - python3 (3.11 or later)
-    - python3-numpy
-    - python3-scipy
+    - python3-numpy (1.26 or later; install prerequisite on the cluster side: apt install python3-numpy)
+    - python3-scipy (1.11 or later; install prerequisite on the cluster side: apt install python3-scipy)
     - cmake, g++ and make (build only; or cross-compile and copy the seven binaries, see README)
   admission_checks:  # all must pass on the node before it takes any task; see README "Admit a node"
     - "uname -m is aarch64"
     - "python3 -c 'import sys; assert sys.version_info >= (3, 11)'"
-    - "python3 -I -c 'import numpy, scipy' succeeds (python3-numpy, python3-scipy installed)"
+    - "python3 -I -c 'import numpy, scipy' succeeds, NumPy 1.26 or later and SciPy 1.11 or later (Debian and Raspberry Pi OS packages python3-numpy and python3-scipy, installed by the cluster side before admission)"
     - "the seven pinned binaries exist and run from the build directory"
     - "scratch directory on the node's own disk with at least 1024 MiB free (task need 250 MiB; four times margin)"
-    - "MemAvailable in /proc/meminfo at least 768 MiB with the node idle (limit 512 plus 256 for the system)"
+    - "MemAvailable in /proc/meminfo at least 579 MiB with the node idle: 1.5 x the largest x86_64 peak measured (385.4 MiB), above the 512 MiB task limit; replace with 1.5 x the ARM64 peak from the cluster's single-node qualification run"
     - "swap off or unused: SwapTotal 0, or SwapFree equal to SwapTotal, at admission and after each task"
     - "no other task running on the node: one process group, one CPU"
 task:

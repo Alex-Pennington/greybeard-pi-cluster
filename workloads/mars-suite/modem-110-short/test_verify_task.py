@@ -19,14 +19,14 @@ D, C = 1, 1
 def good(group, row=None):
     """A valid synthetic record for the group, shaped like the runner's output at the pinned commit."""
     row = row or (SMOKE if group == "smoke" else "110A-2400L-1fixed" if group != "short" else "110B-C-3200VL-awgn")
-    rate = 3200 if "3200" in row else 2400
+    rate, tkind, tmax = V.load_table()[row]
     secs = V.expected_seconds(group, row)
     bits = (int(rate * secs) // 8) * 8
     zero = group in ("smoke", "zero")
     bad = group == "knownbad"
     r = {
         "schema": V.SCHEMA, "record_class": V.RECORD_CLASS[group], "conformance": False,
-        "row_id": row, "kind": "ber", "rate_bps": rate,
+        "row_id": row, "kind": tkind, "rate_bps": rate,
         "channel": {"model": "none"} if zero else {"model": "watterson"},
         "simulator": None if zero else {"name": "m110d_chan"},
         "modem": {"repository": V.REPO, "commit": V.PINNED_COMMIT, "tree_dirty": False},
@@ -35,15 +35,14 @@ def good(group, row=None):
         "duration": {"signal_s": secs + 5.0, "full_bits": bits * 100, "override": f"--seconds {secs}.0", "full_length": False},
         "bits_sent": bits, "bit_errors": 0,
         "alignment": {"method": "x", "delivered_bits": bits, "missing_bits": 0, "extra_bits": 0, "slip_hint": None},
-        "receiver": {"acquired": True},
+        "receiver": {"acquired": True, "eom": True},
         "received_sha256": SHA_B,
-        "pass_line": {"max_ber": 0 if zero else 0.001, "max_errors": 0 if zero else 10, "basis": "x"},
+        "pass_line": {"max_ber": 0 if zero else tmax, "max_errors": 0 if zero else V.pass_line_errors(tmax, bits), "basis": "x"},
         "result": "fail" if bad else "pass", "run_status": "complete",
         "run_time": {"memory": {"peak_mb": 101.5, "limit_mb": V.MAX_RSS_MB}},
     }
     if bad:
         r["bit_errors"] = bits // 3
-        r["pass_line"]["max_errors"] = 10
         r["precheck"] = {"kind": "known-bad", "expected": "fail", "satisfied": True, "snr_row_db": 17, "snr_used_db": 7}
     elif zero:
         r["precheck"] = {"kind": "zero", "expected": "pass", "satisfied": True, "snr_row_db": 9, "snr_used_db": 9}
@@ -116,6 +115,70 @@ class Cases(unittest.TestCase):
         r = good("short"); del r["received_sha256"]
         self.reject(Attempt(self.tmp, "short", r, 0), "received_sha256")
 
+    # ---- second review: the five mutations (rate, kind and limit come from row_table.tsv, never the record)
+    def test_second_review_short_not_acquired_but_pass(self):
+        r = good("short"); r["receiver"]["acquired"] = False
+        self.reject(Attempt(self.tmp, "short", r, 0), "disagrees")
+
+    def test_second_review_knownbad_zero_errors_failed_verdict(self):
+        r = good("knownbad"); r["bit_errors"] = 0
+        self.assertEqual(r["result"], "fail")
+        self.reject(Attempt(self.tmp, "knownbad", r, 0), "disagrees")
+
+    def test_second_review_zero_2400_row_with_1200_rate_and_36000_bits(self):
+        r = good("zero"); self.assertEqual(r["row_id"], "110A-2400L-1fixed")
+        r["rate_bps"] = 1200
+        r["bits_sent"] = r["data"]["bits"] = r["alignment"]["delivered_bits"] = 36000
+        self.reject(Attempt(self.tmp, "zero", r, 0), "table's 2400")
+
+    def test_second_review_zero_delivered_0_of_72000_sent_0_missing(self):
+        r = good("zero"); self.assertEqual(r["bits_sent"], 72000)
+        r["alignment"]["delivered_bits"] = 0
+        self.reject(Attempt(self.tmp, "zero", r, 0), "alignment disagrees")
+
+    def test_second_review_zero_channel_seed_member_omitted(self):
+        r = good("zero"); del r["seeds"]["channel"]
+        self.reject(Attempt(self.tmp, "zero", r, 0), "seeds.channel is absent")
+
+    # ---- table binding and derived verdict, both directions
+    def test_kind_not_the_tables(self):
+        r = good("zero"); r["kind"] = "sync"
+        self.reject(Attempt(self.tmp, "zero", r), "kind")
+
+    def test_pass_line_not_the_tables(self):
+        r = good("short"); r["pass_line"]["max_ber"] = 0.5
+        self.reject(Attempt(self.tmp, "short", r), "pass_line")
+
+    def test_ber_fail_recorded_but_within_limit(self):
+        r = good("short"); r["result"] = "fail"
+        self.reject(Attempt(self.tmp, "short", r, 1), "disagrees")
+
+    def test_ber_pass_recorded_but_over_limit(self):
+        r = good("short"); r["bit_errors"] = r["pass_line"]["max_errors"] + 1
+        self.reject(Attempt(self.tmp, "short", r, 0), "max_errors")
+
+    def test_sync_row_accepted_and_both_verdict_mismatches_rejected(self):
+        row = "110B-C-9600VL-doppler-shift-p75"
+        r = good("short", row); self.assertEqual(r["kind"], "sync")
+        self.assertTrue(self.run_v(Attempt(self.tmp, "short", r, 0)).startswith("accept"))
+        r = good("short", row); r["receiver"]["eom"] = False       # pass recorded without EOM
+        self.reject(Attempt(self.tmp, "short", r, 0), "disagrees")
+        r = good("short", row); r["result"] = "fail"               # fail recorded though acquired, EOM, nothing missing
+        self.reject(Attempt(self.tmp, "short", r, 1), "disagrees")
+
+    def test_alignment_extra_bits_must_match(self):
+        r = good("short"); r["alignment"]["delivered_bits"] += 16
+        self.reject(Attempt(self.tmp, "short", r, 0), "alignment disagrees")
+
+    def test_bit_errors_below_missing_plus_extra(self):
+        r = good("short"); r["alignment"]["delivered_bits"] -= 8; r["alignment"]["missing_bits"] = 8
+        self.reject(Attempt(self.tmp, "short", r, 0), "below missing")
+
+    def test_retry_bit_errors_must_match(self):
+        a = Attempt(self.tmp, "short", good("short"))
+        self.assertTrue(self.run_v(a, expect_bit_errors=0).startswith("accept"))
+        self.reject(a, "earlier attempt", expect_bit_errors=3)
+
     # ---- identity
     def test_wrong_commit(self):
         r = good("zero"); r["modem"]["commit"] = "0" * 40
@@ -130,8 +193,8 @@ class Cases(unittest.TestCase):
         self.reject(Attempt(self.tmp, "zero", r, row="110A-2400L-1fixed"), "row_id")
 
     def test_row_not_in_rows_txt(self):
-        r = good("zero", "110A-9999X-bogus")
-        self.reject(Attempt(self.tmp, "zero", r), "rows.txt")
+        r = good("zero"); r["row_id"] = "110A-9999X-bogus"
+        self.reject(Attempt(self.tmp, "zero", r, row="110A-9999X-bogus"), "rows.txt")
 
     def test_smoke_wrong_row(self):
         r = good("zero")
