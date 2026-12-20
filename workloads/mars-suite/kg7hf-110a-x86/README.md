@@ -8,7 +8,7 @@ The [schema v2 declaration](job.yaml) targets the x86 worker class. The cluster 
 
 ## Worker bundle
 
-Use the `kg7hf-110a-x86.zip` linked on [PR #19](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/19). Check its SHA-256 against `bundle.sha256` in job.yaml before extracting it. The ZIP contains the seven pinned executables, `build.json`, `build-signal-lab.json`, public design and reference data, unmodified upstream matrix.py, worker and verification code, notices and the original NumPy wheel. No network or package installation is needed at runtime.
+The handoff for [PR #19](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/19) is `kg7hf-110a-x86.zip` (21,424,711 bytes). Check its SHA-256 against `bundle.sha256` in job.yaml before extracting it. The ZIP contains the seven pinned executables, `build.json`, `build-signal-lab.json`, public design and reference data, unmodified upstream matrix.py, worker and verification code, notices and the original NumPy wheel. No network or package installation is needed at runtime.
 
 - **Worker** — Ubuntu 24.04 LTS x86_64, /usr/bin/python3 (CPython 3.12), glibc 2.39, libm, libgcc and libstdc++. The highest GLIBCXX requirement is 3.4.32.
 - **NumPy** — 2.2.6, PyPI cp312 manylinux_2_17 x86_64 wheel, SHA-256 `fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249`. Packaging and the isolated worker both check the wheel. The worker extracts it into fresh scratch, checks the import path and version and runs matrix.py in that same interpreter. Scratch must allow mapping the wheel's native libraries. Signal Lab uses libc `tmpfile()` for its render spool and needs a writable temporary directory at /tmp even when TMPDIR points elsewhere.
@@ -21,7 +21,24 @@ The packager checks each ELF with `readelf --wide --version-info` and rejects an
 | GLIBC_2.34 | m110_tx_to_pcm, modem_tx_wav |
 | GLIBC_2.38 | hfchansim, m110_app_decode, pathsim_chain, signal_lab_render, stream_vs_whole |
 
-## Rebuild from public inputs
+## Reproduce the ZIP on any Linux x86_64 build host
+
+The [Dockerfile](Dockerfile) provides a Debian 13 toolchain without requiring it on the host. It builds the tools from their public commits and exports only the ZIP after the reviewed hashes match. The build needs a network connection for dependencies and source, and runs the design and packaging checks offline. This is an optional build recipe. The worker does not use Docker.
+
+From the repository root at the reviewed revision, with Docker BuildKit and Git installed, run
+
+```sh
+set -eu
+W=$(mktemp -d)
+git archive HEAD workloads/mars-suite/kg7hf-110a-matrix workloads/mars-suite/kg7hf-110a-x86 |
+  docker build --platform linux/amd64 -f workloads/mars-suite/kg7hf-110a-x86/Dockerfile \
+    --output "type=local,dest=$W" -
+sha256sum "$W/kg7hf-110a-x86.zip"
+```
+
+The exported file can go straight to the smoke check below. The container image is pinned by digest. If an upstream dependency changes any pinned output, packaging will fail. Do not substitute an unverified build.
+
+## Rebuild directly from public inputs
 
 From this directory, with the [sibling packet](../kg7hf-110a-matrix/) available, use a clean Linux x86_64 build directory. The [source pins](../kg7hf-110a-matrix/packet.py) match the archive's reproduce/source-revisions.json. The shared build wrapper filters directories out of Linux target discovery. The Signal Lab dependencies follow the pinned gitlinks.
 
