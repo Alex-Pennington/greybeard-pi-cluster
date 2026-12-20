@@ -95,7 +95,10 @@ def run(root, mid, spec, machines, hosts, starts):
                     break
     except Exception as error:  # An x86 fault never fails the Pi workload.
         fallback, reasons = list(starts), ["x86 dispatch fault: " + type(error).__name__]
-    x86.atomic(root / "x86-decisions", json.dumps(log))
+    try:
+        x86.atomic(root / "x86-decisions", json.dumps(log))
+    except Exception as error:  # Without the record the x86 rows cannot be accounted for.
+        fallback, reasons = list(starts), ["x86 record fault: " + type(error).__name__]
     return dict(fallback=sorted(set(fallback)), reasons=reasons, replays=0 if reasons else 2)
 
 
@@ -131,15 +134,16 @@ def drop(root, starts, hostnames=()):
     """
     accepted, aside = root / "accepted", root / "x86-dropped"
     aside.mkdir(mode=0o700, exist_ok=True)
-    wanted = {i for start in starts for i in range(start, start + SLICE)}
-    moved, slices = dropped(root), set(starts)
-    for path in sorted(accepted.glob("*.json")):
-        row = json.loads(path.read_bytes())
-        task = int(path.stem)
-        if row.get("hw_class") == HW_CLASS and (task in wanted or row["host"] in hostnames):
+    rows = {int(path.stem): (path, json.loads(path.read_bytes())) for path in accepted.glob("*.json")}
+    ours = {task: (path, row) for task, (path, row) in rows.items() if row.get("hw_class") == HW_CLASS}
+    # First every slice that loses a row, then every x86 row in those slices, whichever host
+    # published it: a retry on another host may have filled part of a slice the Pis now rerun.
+    slices = set(starts) | {task - task % SLICE for task, (_, row) in ours.items() if row["host"] in hostnames}
+    moved = dropped(root)
+    for task, (path, _) in sorted(ours.items()):
+        if task - task % SLICE in slices:
             path.rename(aside / path.name)
             moved.add(task)
-            slices.add(task - task % SLICE)
     x86.atomic(root / "x86-dropped.json", json.dumps(sorted(moved)))
     return sorted(slices)
 

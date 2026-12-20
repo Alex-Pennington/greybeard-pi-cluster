@@ -1034,6 +1034,7 @@ class MixedSynthetic(Pool):
         self.diverge = set()          # Task IDs the x86 stand-in miscomputes, every time.
         self.after = None             # Post-run probe row factory, once dispatch has started.
         self.python = {}              # Per-host Python override for the preflight probe.
+        self.partial = lambda rec, start: 0  # Rows a host returns before it reports failure.
         self.manage_state = manage.state  # The real Pi roster, before the stand-in below.
 
         def expected(task):
@@ -1087,21 +1088,23 @@ class MixedSynthetic(Pool):
     def x86_probe(self, rec):
         self.probes.append(rec["name"])
         if self.after and self.x86_calls:
-            return self.after()
-        return good_row(python=self.python.get(rec["name"], platform.python_version()))
+            return self.after(rec)
+        return good_row(name=rec["name"][4:], python=self.python.get(rec["name"], platform.python_version()))
 
     def x86_remote(self, rec, argv, stdin=b"", timeout=60):
         mid, start, count, slots = argv[-4], int(argv[-3]), int(argv[-2]), int(argv[-1])
         self.x86_calls.append((rec["name"], start))
         if self.fail_x86:
             return 1, b""
+        partial = self.partial(rec, start)
         spec = x86.spec_for(platform.python_version())
         sample = dict(utc=time.time(), temp=45000, available=20 << 20, load=0.1)
-        return 0, "\n".join(json.dumps(dict(
+        body = "\n".join(json.dumps(dict(
             manifest=mid, task=task, errors=x86.pilot.simulate(task) + (task["id"] in self.diverge),
-            host="munin", boot="boot-1",
+            host=rec["name"][4:], boot="boot-1",
             seconds=0.05, before=sample, after=sample, slot=0, rss_KiB=20000, cpu=0,
-            hw_class="x86", arch="x86_64")) for task in spec["tasks"][start:start + count]).encode()
+            hw_class="x86", arch="x86_64")) for task in spec["tasks"][start:start + count][:partial or count]).encode()
+        return (1 if partial else 0), body
 
     def fleet(self, *argv):
         """`./fleet <argv>`: the shell wrapper execs manage.main with these arguments."""
@@ -1246,14 +1249,14 @@ class MixedSynthetic(Pool):
 
     def test_rebooted_x86_host_falls_back_to_the_pis(self):
         self.admit()
-        self.after = lambda: good_row(boot="boot-2")
+        self.after = lambda rec: good_row(boot="boot-2")
         result = self.fleet("submit")
         self.assert_all_on_pis(result, "x86 host rebooted during campaign")
         self.assertEqual(result["classes"]["x86"]["post_check"], {"rebooted": 1})
 
     def test_unreadable_post_run_probe_is_not_a_reboot(self):
         self.admit()
-        self.after = lambda: dict(now=time.time(), error="probe failed")
+        self.after = lambda rec: dict(now=time.time(), error="probe failed")
         before = len(self.probes)
         result = self.fleet("submit")
         other = result["classes"]["x86"]
@@ -1261,6 +1264,95 @@ class MixedSynthetic(Pool):
         self.assertGreater(other["tasks"], 0)
         self.assertEqual(other["dropped_reasons"], [])
         self.assertEqual(len(self.probes) - before, 4)  # One preflight, three post-run tries.
+
+    def test_slice_shared_by_a_rebooted_host_and_its_retry_host_moves_whole(self):
+        """Saga returns half a slice and fails; Munin's retry fills the rest; Saga then reads a
+        new boot ID. Every x86 row of those slices, Munin's too, must move before the Pi rerun."""
+        x86_hosts.update("x86-saga", enable=True)
+        self.admit("x86-saga")
+        self.admit("x86-munin")
+        self.partial = lambda rec, start: 4 if rec["name"] == "x86-saga" else 0
+        self.after = lambda rec: good_row(name=rec["name"][4:],
+                                          boot="boot-2" if rec["name"] == "x86-saga" else "boot-1")
+        result = self.fleet("submit")
+        root, rows = self.accepted()
+        self.assertIn("x86 host rebooted during campaign", result["classes"]["x86"]["dropped_reasons"])
+        self.assertNotIn("saga", {r["host"] for r in rows})
+        shared = {s for n, s in self.x86_calls if n == "x86-saga"} & {s for n, s in self.x86_calls if n == "x86-munin"}
+        self.assertTrue(shared, "the stand-in never split a slice between the two hosts")
+        for start in shared:
+            self.assertEqual({rows[i]["hw_class"] for i in range(start, start + 8)}, {"pi4"})
+        self.assertEqual(result["accepted"], 1024)
+
+    def test_drop_moves_every_x86_row_of_a_shared_slice(self):
+        import x86_synthetic
+        root = Path(tempfile.mkdtemp(dir=self.pool))
+        (root / "accepted").mkdir()
+        for i in range(16):
+            host, cls = ("saga", "x86") if i < 4 else ("munin", "x86") if i < 8 else ("gb-0", "pi4")
+            (root / "accepted" / f"{i}.json").write_text(json.dumps(dict(host=host, hw_class=cls)))
+        self.assertEqual(x86_synthetic.drop(root, [], {"saga"}), [0])
+        self.assertEqual(sorted(int(p.stem) for p in (root / "accepted").glob("*.json")), list(range(8, 16)))
+        self.assertEqual(x86_synthetic.dropped(root), set(range(8)))
+
+    def test_validate_catches_an_x86_row_that_slipped_past_dispatch(self):
+        self.admit()
+        self.fleet("submit")
+        root, rows = self.accepted()
+        index = next(i for i, r in enumerate(rows) if r["hw_class"] == "x86")
+        for change in (dict(slot=99), dict(rss_KiB=1 << 30), dict(boot="boot-9")):
+            with self.subTest(change):
+                path = root / "accepted" / f"{index}.json"
+                original = path.read_bytes()
+                path.write_bytes(x86.pilot.canonical(dict(rows[index], **change)))
+                with self.assertRaises(ValueError):
+                    self.campaign.validate(root)
+                path.write_bytes(original)
+
+    def test_a_held_host_beside_a_ready_one_is_never_selected(self):
+        x86_hosts.update("x86-saga", enable=True)
+        self.admit("x86-saga")
+        self.admit("x86-munin")
+        x86.atomic(x86.base() / "snapshots" / "x86-saga.json", json.dumps(good_row(synced="no")))
+        self.assertEqual(x86.state()["x86-saga"][0], "held")
+        result = self.fleet("submit")
+        self.assertGreater(result["classes"]["x86"]["tasks"], 0)
+        self.assertNotIn("x86-saga", set(self.probes) | {n for n, _ in self.x86_calls})
+        root, _ = self.accepted()
+        self.assertEqual(json.loads((root / "context").read_bytes())["x86"]["excluded"], {"x86-saga": "held"})
+
+    def test_failed_x86_record_write_falls_back_to_the_pis(self):
+        self.admit()
+        real = x86.atomic
+
+        def failing(path, payload):
+            if Path(path).name == "x86-decisions":
+                raise OSError("disk full")
+            return real(path, payload)
+        with patch.object(x86, "atomic", failing):
+            result = self.fleet("submit")
+        self.assert_all_on_pis(result, "x86 record fault: OSError")
+
+    def test_post_check_fault_falls_back_to_the_pis(self):
+        self.admit()
+        with patch("x86_synthetic.post_check", side_effect=OSError("probe route gone")):
+            result = self.fleet("submit")
+        self.assert_all_on_pis(result, "x86 post-run fault: OSError")
+
+    def test_setup_and_summary_faults_never_fail_the_campaign(self):
+        self.admit()
+        with patch("x86_synthetic.roster", side_effect=KeyError("name")):
+            result = self.fleet("submit")
+        self.assertEqual(set(result["classes"]), {"pi4"})
+        root, _ = self.accepted()
+        self.assertEqual(json.loads((root / "context").read_bytes())["x86"]["excluded"]["*"],
+                         "x86 setup fault: KeyError")
+        with patch("x86_synthetic.summary_extra", side_effect=TypeError("x")):
+            result = self.fleet("submit")
+        self.assertEqual(result["classes"]["x86"]["summary_fault"], "TypeError")
+        with patch("x86_synthetic.share", side_effect=ValueError("x")):
+            result = self.fleet("submit")
+        self.assertEqual(result["classes"]["x86"]["tasks"], 0)
 
     def test_python_version_guard_excludes_every_x86_host(self):
         x86_hosts.update("x86-saga", enable=True)

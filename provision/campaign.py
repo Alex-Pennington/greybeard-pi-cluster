@@ -250,10 +250,15 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
     (accepted / "manifest").write_bytes(pilot.canonical(spec))
     machines, x86_spec = {}, None
     if hosts:
-        x86_spec = module.spec_for(x86_python)
-        machines = module.roster(hosts, x86_before)
-        atomic(root / "x86-roster", json.dumps(machines))
-        atomic(root / "x86-manifest", pilot.canonical(x86_spec).decode())
+        try:
+            x86_spec = module.spec_for(x86_python)
+            machines = module.roster(hosts, x86_before)
+            atomic(root / "x86-manifest", pilot.canonical(x86_spec).decode())
+            atomic(root / "x86-roster", json.dumps(machines))  # Last: its presence means x86 ran.
+        except Exception as error:  # An x86 fault never fails the Pi workload.
+            (root / "x86-roster").unlink(missing_ok=True)
+            hosts, machines = [], {}
+            excluded["*"] = "x86 setup fault: " + type(error).__name__
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     begin = time.time()
     atomic(root / "context", json.dumps(dict(revision=sha, recovery=recovery, before=str(before),
@@ -277,10 +282,13 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
         else:
             raise ValueError("Contradictory result was not rejected")
     starts = list(range(size if recovery else 0, 1024, size))
+    elsewhere = []
     if machines:
-        starts, elsewhere = module.share(starts, len(names), sum(v["slots"] for v in machines.values()))
-    else:
-        elsewhere = []
+        try:
+            starts, elsewhere = module.share(starts, len(names), sum(v["slots"] for v in machines.values()))
+        except Exception as error:
+            elsewhere = []
+            excluded["*"] = "x86 share fault: " + type(error).__name__
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as side:
         remote = (side.submit(module.run, root, module.digest(x86_spec), x86_spec, machines, hosts,
                               elsewhere) if elsewhere else None)
@@ -290,10 +298,15 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
     if machines:
         # An x86 fault never fails the campaign. Its slices, and every row from a host that
         # rebooted, move back to the Pis and are recorded there honestly as pi4.
-        post = module.post_check(hosts, machines)
-        rebooted = {machines[n]["host"] for n, v in post.items() if v == "rebooted"}
-        reasons = outcome["reasons"] + (["x86 host rebooted during campaign"] if rebooted else [])
-        fallback = module.drop(root, outcome["fallback"], rebooted)
+        try:
+            post = module.post_check(hosts, machines)
+            rebooted = {machines[n]["host"] for n, v in post.items() if v == "rebooted"}
+            reasons = outcome["reasons"] + (["x86 host rebooted during campaign"] if rebooted else [])
+            fallback = module.drop(root, outcome["fallback"], rebooted)
+        except Exception as error:  # Drop the whole x86 share back to the Pis.
+            post = {}
+            reasons = outcome["reasons"] + ["x86 post-run fault: " + type(error).__name__]
+            fallback = module.drop(root, elsewhere)
         outcome.update(reasons=reasons, fallback_all=fallback)
         if fallback:
             log = attempt(root, spec, roster, names, fallback, size)
@@ -301,7 +314,10 @@ def campaign(state, audit, stack, recovery=False, folder_name=None):
         atomic(root / "x86-outcome", json.dumps(dict(outcome, post_check=post)))
     result = validate(root)
     if machines:
-        result["classes"][X86_CLASS].update(module.summary_extra(root, machines, outcome, post))
+        try:
+            result["classes"][X86_CLASS].update(module.summary_extra(root, machines, outcome, post))
+        except Exception as error:
+            result["classes"][X86_CLASS]["summary_fault"] = type(error).__name__
     result["elapsed_s"] = round(time.time()-begin, 3)
     result["conflict_rejected"] = (root / "conflict-test").is_file()
     after, admitted = audit(names)
