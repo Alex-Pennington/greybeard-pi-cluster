@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import time
 import unittest
@@ -25,6 +27,11 @@ OLD = ["controller-a.local", LAN + "9"]
 TICKET = "1797773295817867785-9b9479cf254b"
 OLD_ROOT = "/srv/old-checkout/local/controller/jobs/" + TICKET + "-1"
 TOKEN = hashlib.sha256(OLD_ROOT.encode()).hexdigest()[:32]
+REAL_FINGERPRINT = matrix_job.fingerprint
+PROVISION = Path(__file__).resolve().parent
+MANAGE_ENABLED = mc.manage_enabled
+OFFLINE_PLUS = mc.OFFLINE + 60
+PUSHED_KEYS = ("target", "power_hold", "held", "awaiting_admin", "held2", "inherited")
 
 
 def boot(i):
@@ -61,17 +68,19 @@ class Move(unittest.TestCase):
         atomic(self.pool / "known.json", json.dumps(self.known))
         atomic(self.pool / "listener.json", json.dumps(dict(dev="eth9", lan=LAN + "0/24")))
         self.modes = {}
-        for target, value in ((manage, "HERE"), (manage, "POOL"), (spool, "POOL")):
+        for target, value in ((manage, "HERE"), (manage, "POOL"), (spool, "POOL"), (indicators, "POOL")):
             p = patch.object(target, value, self.here if value == "HERE" else self.pool)
             p.start()
             self.addCleanup(p.stop)
         for target, name, kwargs in (
                 (matrix_job, "fingerprint", dict(side_effect=fingerprint)),
                 (mc, "manage_active", dict(return_value=False)),
+                (mc, "manage_enabled", dict(return_value=False)),
+                (mc, "CANARY_WAIT", dict(new=0)),
                 (manage, "play", dict(side_effect=AssertionError("no Ansible in offline tests"))),
                 (mc, "this_controller", dict(return_value=[HERE_NAME, HERE_ADDR])),
-                (indicators, "confirmed", dict(side_effect=lambda rec, row: {
-                    "mode": self.modes.get(rec["name"], "off")}))):
+                (indicators, "confirmed", dict(side_effect=lambda rec, row: {} if self.modes.get(
+                    rec["name"], "off") is None else {"mode": self.modes.get(rec["name"], "off")}))):
             p = patch.object(target, name, **kwargs)
             p.start()
             self.addCleanup(p.stop)
@@ -98,8 +107,9 @@ class Move(unittest.TestCase):
                 (folder / (name + ".zip")).write_bytes(case.encode())
                 os.link(folder / (name + ".zip"), self.root / "accepted" / (case + ".zip"))
                 accepted.append(case)
+            bases = accepted + ["R-%04d" % i for i in range(len(names) - len(accepted))]
             atomic(folder / "plan", json.dumps(dict(
-                ticket=TOKEN, assignments={n: dict(boot="b", base="x") for n in names},
+                ticket=TOKEN, assignments={n: dict(boot="b", base=b) for n, b in zip(names, bases)},
                 artifact=matrix_job.BUNDLE, bundle="/srv/old-checkout/matrix.zip", action="reserve")))
             atomic(folder / "checked", json.dumps(dict(accepted=accepted, failed={})))
         atomic(self.root / "progress", json.dumps(dict(completed_bases=380, wave=9, assigned=0, total=792)))
@@ -236,8 +246,8 @@ class Move(unittest.TestCase):
         self.assertFalse((self.pool / mc.JOURNAL).exists())
 
     def test_push_back_after_rollback(self):
-        names = self.fleet()
         self.move()
+        names = self.fleet()
         atomic(self.pool / "release", json.dumps(dict(policy=manage.policy())))
         mc.rollback()
         with patch.object(manage, "play") as play:
@@ -246,9 +256,48 @@ class Move(unittest.TestCase):
         atomic(self.pool / "release", json.dumps(dict(policy=manage.policy())))
         with patch.object(manage, "play", side_effect=lambda w, s, f, e=(): {n: 0 for n in s}) as play:
             result = mc.push()
-        self.assertEqual(play.call_args.args[:2], ("move", [names["target"]]))
-        self.assertEqual((result["direction"], result["checked_in"], result["failed"]), ("back", 1, 0))
+        # The rollback push reaches the same target set as the forward push.
+        pushed = [n for call in play.call_args_list for n in call.args[1]]
+        self.assertEqual(play.call_args_list[0].args[:2], ("move", [names["target"]]))
+        self.assertEqual(sorted(pushed), sorted(names[k] for k in PUSHED_KEYS))
+        self.assertEqual((result["direction"], result["checked_in"], result["failed"]),
+                         ("back", len(PUSHED_KEYS), 0))
         self.assertRaises(mc.Refused, mc.clean_cache)
+
+    def test_rollback_crash_before_archive_cannot_redo_the_move(self):
+        known = (self.pool / "known.json").read_bytes()
+        self.move()
+        real = os.replace
+
+        def crash(src, dst):
+            if "rolled-back" in str(dst):
+                raise OSError("power cut")
+            return real(src, dst)
+
+        with patch.object(os, "replace", side_effect=crash):
+            self.assertRaises(OSError, mc.rollback)
+        self.assertEqual(json.loads((self.pool / mc.JOURNAL).read_bytes())["state"], "rolled-back")
+        self.assertRaises(mc.Refused, self.move)
+        self.assertEqual((self.pool / "known.json").read_bytes(), known)
+        self.assertEqual(spool.get(TICKET)["build"], fingerprint(self.old_policy))
+        self.assertRaises(mc.Refused, mc.push)
+        mc.rollback()  # Finishes the archive.
+        self.assertFalse((self.pool / mc.JOURNAL).exists())
+        self.assertEqual(len(list(self.pool.glob("controller-move-rolled-back-*.json"))), 1)
+
+    def test_rollback_interrupted_midway_cannot_resume_the_move(self):
+        with patch.object(spool, "save", side_effect=OSError("disk")):
+            self.assertRaises(OSError, self.move)  # Journal left prepared.
+        known = (self.pool / "known.json").read_bytes()
+        self.assertNotEqual(json.loads(known)["endpoints"], OLD)
+        with patch.object(mc, "pin", side_effect=OSError("disk")):
+            self.assertRaises(OSError, mc.rollback)
+        self.assertEqual(json.loads((self.pool / mc.JOURNAL).read_bytes())["state"], "rolling-back")
+        self.assertRaises(mc.Refused, self.move)
+        self.assertEqual(json.loads((self.pool / "known.json").read_bytes())["endpoints"], OLD)
+        mc.rollback()
+        self.assertEqual(manage.policy(), self.old_policy)
+        self.assertEqual(spool.get(TICKET)["build"], fingerprint(self.old_policy))
 
     def test_rollback_refused_after_a_new_wave(self):
         self.move()
@@ -263,43 +312,89 @@ class Move(unittest.TestCase):
     # --- endpoint push --------------------------------------------------------------------
 
     def fleet(self):
-        (self.pool / "drain").mkdir()
-        (self.pool / "power-hold").mkdir()
+        (self.pool / "drain").mkdir(exist_ok=True)
+        (self.pool / "power-hold").mkdir(exist_ok=True)
         atomic(self.pool / "admin.json", json.dumps({}))
         names = dict(
             target=self.worker(1), checked_in=self.worker(2, age=30),
             drained=self.worker(3), power_hold=self.worker(4),
             held=self.worker(5, facts=dict(temp="80000")),
             awaiting_admin=self.worker(6), unverified_boot=self.worker(7, same_boot=False),
-            held2=self.worker(8, facts=dict(flags="throttled=0x50000")))
+            held2=self.worker(8, facts=dict(flags="throttled=0x50000")),
+            unconfirmed=self.worker(9),
+            inherited=self.worker(10, facts=dict(serial="s10")),
+            operator_drain=self.worker(11))
         (self.pool / "drain" / names["drained"]).touch()
-        (self.pool / "power-hold" / names["power_hold"]).touch()
+        atomic(self.pool / "power-hold" / names["power_hold"], "Power warning requiring inspection\n")
         self.modes[names["awaiting_admin"]] = "on"
+        self.modes[names["unconfirmed"]] = None
+        # A firmware hold carried across reimaging, with the drain recovery archives with it.
+        atomic(self.pool / "power-hold" / names["inherited"],
+               "Prior firmware warning retained across reimaging\n")
+        atomic(self.pool / "drain" / names["inherited"],
+               "Previous power or maintenance hold. Retest after inspection.\n")
+        past = self.pool / "previous-commission" / "snapshots"
+        past.mkdir(parents=True)
+        atomic(past / (names["inherited"] + ".json"), json.dumps(dict(
+            flags="throttled=0x50005", serial="s10", boot="older")))
+        # A power hold with an operator's own drain stays out.
+        atomic(self.pool / "power-hold" / names["operator_drain"], "Power warning requiring inspection\n")
+        atomic(self.pool / "drain" / names["operator_drain"], "maintenance\n")
         return names
 
-    def test_push_targets_offline_by_checkin_only(self):
-        names = self.fleet()
+    def markers(self):
+        return {str(p.relative_to(self.pool)): p.read_bytes()
+                for d in ("drain", "power-hold") for p in sorted((self.pool / d).glob("*"))}
+
+    def checkin(self, selected):
+        for name in selected:
+            atomic(self.pool / "seen" / (name + ".json"), json.dumps(dict(
+                checked_in=time.time() + 1, boot=json.loads(
+                    (self.pool / "snapshots" / (name + ".json")).read_bytes())["boot"])))
+
+    def test_push_includes_held_workers_and_excludes_drained(self):
         self.assertRaises(mc.Refused, mc.push)  # Not moved yet.
         self.move()
+        names = self.fleet()
         self.assertRaises(mc.Refused, mc.push)  # Moved policy not activated.
         atomic(self.pool / "release", json.dumps(dict(policy=manage.policy())))
-        calls = []
+        markers, calls = self.markers(), []
 
         def play(what, selected, folder, extra=()):
             calls.append((what, sorted(selected)))
-            for name in selected:
-                atomic(self.pool / "seen" / (name + ".json"), json.dumps(dict(
-                    checked_in=time.time() + 1, boot=json.loads(
-                        (self.pool / "snapshots" / (name + ".json")).read_bytes())["boot"])))
+            self.checkin(selected)
             return {n: 1 for n in selected}
 
         with patch.object(manage, "play", side_effect=play):
             result = mc.push()
-        self.assertEqual(calls, [("move", [names["target"]])])
-        self.assertEqual((result["targets"], result["checked_in"], result["failed"]), (1, 1, 0))
-        self.assertEqual(result["skipped"], dict(checked_in=1, drained=1, power_hold=1, held=2,
-                                                 awaiting_admin=1, unverified_boot=1))
+        rest = sorted(names[k] for k in PUSHED_KEYS if k != "target")
+        self.assertEqual(calls, [("move", [names["target"]]), ("move", rest)])
+        self.assertEqual((result["targets"], result["checked_in"], result["failed"]),
+                         (len(PUSHED_KEYS), len(PUSHED_KEYS), 0))
+        self.assertEqual(result["by_reason"], dict(target=1, power_hold=2, held=2, awaiting_admin=1))
+        self.assertEqual(result["skipped"], dict(checked_in=1, drained=2, unverified_boot=1,
+                                                 awaiting_admin_unconfirmed=1))
+        self.assertEqual(result["awaiting_admin_unconfirmed"], [names["unconfirmed"]])
+        # The push readmits nothing: every hold and drain marker is untouched.
+        self.assertEqual(self.markers(), markers)
         self.assertEqual(spool.get(TICKET)["status"], "running")
+
+    def test_canary_failure_pushes_nothing_else(self):
+        self.move()
+        names = self.fleet()
+        atomic(self.pool / "release", json.dumps(dict(policy=manage.policy())))
+        for outcome in ("unrecorded", "unreachable"):
+            calls = []
+
+            def play(what, selected, folder, extra=()):
+                calls.append(sorted(selected))
+                return {} if outcome == "unreachable" else {n: 1 for n in selected}
+
+            with patch.object(manage, "play", side_effect=play):
+                result = mc.push()
+            self.assertEqual(calls, [[names["target"]]])
+            self.assertEqual((result["canary"], result["canary_ok"], result["failed"]),
+                             (names["target"], False, 1))
 
     def test_push_refuses_with_a_wave_in_flight(self):
         self.worker(1)
@@ -310,6 +405,35 @@ class Move(unittest.TestCase):
             self.assertRaises(mc.Refused, mc.push)
         play.assert_not_called()
 
+    def test_refuses_while_manage_is_enabled(self):
+        self.worker(1)
+        with patch.object(mc, "manage_enabled", return_value=True):
+            self.assertUnmoved(mc.Refused)
+        self.move()
+        atomic(self.pool / "release", json.dumps(dict(policy=manage.policy())))
+        with patch.object(mc, "manage_enabled", return_value=True), \
+                patch.object(manage, "play") as play:
+            self.assertRaises(mc.Refused, mc.push)
+        play.assert_not_called()
+        self.assertEqual(mc.plan()["manage_enabled"], False)
+
+    def test_unit_state_parsing(self):
+        for out, enabled in (("enabled", True), ("disabled", False), ("not-found", False),
+                             ("masked", False), ("", True), ("enabled-runtime", True)):
+            with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, stdout=out + "\n")):
+                self.assertEqual(MANAGE_ENABLED(), enabled, out)
+        with patch.object(subprocess, "run", side_effect=OSError("no systemctl")):
+            self.assertTrue(MANAGE_ENABLED())
+
+    def test_endpoints_refuse_after_a_recent_checkin(self):
+        name = self.worker(1, age=30)
+        self.assertEqual(mc.plan()["recent_workers"], [name])
+        self.assertUnmoved(mc.Refused)
+        self.worker(1, age=OFFLINE_PLUS)
+        self.assertEqual(mc.plan()["recent_checkins"], 0)
+        self.move()
+
     def test_classification_matches_manage_state(self):
         names = self.fleet()
         fresh = {}
@@ -319,14 +443,16 @@ class Move(unittest.TestCase):
             fresh[name] = manage.state()[name][0]
             atomic(self.pool / "seen" / (name + ".json"), json.dumps(dict(seen, checked_in=0)))
         stale = mc.classify()
-        mapping = dict(pending="target", drained="drained", awaiting_admin="awaiting_admin")
+        mapping = dict(pending=("target",), drained=("drained",),
+                       awaiting_admin=("awaiting_admin", "awaiting_admin_unconfirmed"),
+                       held=("held", "power_hold", "drained"))
         for name, status in fresh.items():
             if name == names["unverified_boot"]:
                 self.assertEqual((status, stale[name]), ("offline", "unverified_boot"))
-            elif status == "held":
-                self.assertIn(stale[name], ("held", "power_hold"))
             else:
-                self.assertEqual(stale[name], mapping[status])
+                self.assertIn(stale[name], mapping[status])
+        self.assertEqual(stale[names["operator_drain"]], "drained")
+        self.assertEqual(stale[names["inherited"]], "power_hold")
 
     # --- original RAM cache token ---------------------------------------------------------
 
@@ -347,8 +473,37 @@ class Move(unittest.TestCase):
         self.assertEqual(selected, ["gb-%012x" % n for n in range(1, 80)])
         self.assertEqual(set(plan["assignments"]), set(selected))
         self.assertEqual(extra[0], "-e")
-        self.assertEqual(result, dict(cleaned=79, failed=0, drained=1, unchanged=0))
+        self.assertEqual(result, dict(cleaned=79, already_cleaned=0, unreachable=0, failed=0,
+                                      skipped=dict(drained=1, unchanged=0),
+                                      remaining=["gb-%012x" % 0]))
         self.assertEqual(spool.get(TICKET)["continuations"][0]["ram_token"], TOKEN)
+
+    def test_cache_cleanup_reports_unreachable_and_reruns_for_the_missed(self):
+        self.move()
+        everyone = ["gb-%012x" % n for n in range(80)]
+        down, broken = everyone[:3], everyone[3:5]
+        calls = []
+
+        def play(what, selected, folder, extra=()):
+            calls.append(list(selected))
+            recap = ["%s : ok=0 changed=0 unreachable=1 failed=0" % n for n in selected if n in down]
+            recap += ["%s : ok=1 changed=0 unreachable=0 failed=1" % n for n in selected if n in broken]
+            (folder / "log").write_text("\n".join(recap) + "\n")
+            return {n: 0 for n in selected if n not in down + broken}
+
+        with patch.object(manage, "play", side_effect=play):
+            first = mc.clean_cache()
+        self.assertEqual((first["cleaned"], first["unreachable"], first["failed"]), (75, 3, 2))
+        self.assertEqual(first["remaining"], sorted(down + broken))
+        down, broken = [], []
+        with patch.object(manage, "play", side_effect=play):
+            second = mc.clean_cache()
+        self.assertEqual(calls[1], sorted(everyone[:5]))
+        self.assertEqual((second["cleaned"], second["already_cleaned"], second["failed"],
+                          second["remaining"]), (5, 75, 0, []))
+        with patch.object(manage, "play") as again:
+            self.assertEqual(mc.clean_cache()["already_cleaned"], 80)
+        again.assert_not_called()
 
     def test_unchanged_path_leaves_cleanup_to_completion(self):
         token = hashlib.sha256(str(self.root).encode()).hexdigest()[:32]
@@ -356,8 +511,81 @@ class Move(unittest.TestCase):
             atomic(path, json.dumps(dict(json.loads(path.read_bytes()), ticket=token)))
         self.move()
         with patch.object(manage, "play") as play:
-            self.assertEqual(mc.clean_cache()["unchanged"], 1)
+            self.assertEqual(mc.clean_cache()["skipped"]["unchanged"], 1)
         play.assert_not_called()
+
+    # --- receipt links, resume over a code change, setup-controller -----------------------
+
+    def test_plan_counts_receipts_still_linked_to_their_wave_files(self):
+        self.assertEqual(mc.plan()["tickets"][0]["receipts"],
+                         dict(accepted=380, linked=380, unlinked=0, broken=0))
+        receipt = self.root / "accepted" / "B-0007.zip"
+        data = receipt.read_bytes()
+        receipt.unlink()
+        receipt.write_bytes(data)  # Same bytes, no longer the wave file.
+        self.assertEqual(mc.plan()["tickets"][0]["receipts"],
+                         dict(accepted=380, linked=379, unlinked=1, broken=1))
+
+    def test_resume_refuses_after_a_fingerprinted_code_change(self):
+        code = self.here.parent / "code"
+        code.mkdir()
+        for path in list(PROVISION.glob("*.py")) + list(PROVISION.glob("*.yml")):
+            shutil.copy2(path, code / path.name)
+
+        def staged(path):
+            return {"matrix.zip": matrix_job.BUNDLE, "cases.csv": matrix_job.REFERENCE}[path.name]
+
+        with patch.object(matrix_job, "fingerprint", REAL_FINGERPRINT), \
+                patch.object(matrix_job, "HERE", code), patch.object(matrix_job, "digest", staged):
+            job = spool.get(TICKET)
+            job["build"] = matrix_job.fingerprint(self.old_policy)
+            spool.save(job)
+            with patch.object(spool, "save", side_effect=OSError("disk")):
+                self.assertRaises(OSError, self.move)
+            self.assertEqual(json.loads((self.pool / mc.JOURNAL).read_bytes())["state"], "prepared")
+            worker = code / "matrix_worker.py"
+            original = worker.read_bytes()
+            worker.write_bytes(original + b"\n# changed between interruption and resume\n")
+            self.assertRaises(mc.Refused, self.move)
+            self.assertEqual(spool.get(TICKET)["build"], job["build"])
+            worker.write_bytes(original)
+            self.move()
+            self.assertEqual(spool.get(TICKET)["build"], matrix_job.fingerprint(manage.policy()))
+
+    def setup_controller(self, state):
+        root = self.here.parent / "setup"
+        (root / "provision").mkdir(parents=True)
+        shutil.copy2(PROVISION / "setup-controller", root / "provision" / "setup-controller")
+        local = root / "local"
+        pool = local / "controller"
+        (pool / "venv" / "bin").mkdir(parents=True)
+        local.chmod(0o700)
+        pool.chmod(0o700)
+        (local / "station").write_text("operator@controller\n")
+        marker = root / "reached-venv"
+        for name, body in (("ansible-playbook", "exit 0"),
+                           ("python", "touch '%s'; exit 1" % marker)):
+            path = pool / "venv" / "bin" / name
+            path.write_text("#!/bin/sh\n" + body + "\n")
+            path.chmod(0o700)
+        if state:
+            atomic(pool / mc.JOURNAL, json.dumps(dict(state=state)))
+        env = dict(os.environ, TMPDIR=str(self.here.parent))
+        run = subprocess.run(["bash", str(root / "provision" / "setup-controller")],
+                             capture_output=True, text=True, timeout=30, env=env)
+        return run, marker.exists()
+
+    def test_setup_controller_refuses_an_unfinished_move(self):
+        for state in ("prepared", "rolling-back"):
+            run, reached = self.setup_controller(state)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("Controller move journal", run.stderr)
+            self.assertFalse(reached)
+            shutil.rmtree(self.here.parent / "setup")
+        for state in ("done", "rolled-back", None):
+            run, reached = self.setup_controller(state)
+            self.assertTrue(reached, state)  # Passed the guard, stopped at the stub venv.
+            shutil.rmtree(self.here.parent / "setup")
 
 
 if __name__ == "__main__":

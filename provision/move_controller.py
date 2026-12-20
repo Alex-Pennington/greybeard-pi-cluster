@@ -1,14 +1,18 @@
 """One-time controller move with a reviewed continuation of the active queue.
 
-Run each step from the trusted checkout on the new controller, with greybeard-manage stopped.
-None of these steps dispatches a wave.
+Run each step from the trusted checkout on the new controller, with greybeard-manage disabled
+and stopped. None of these steps dispatches a wave.
 
   --endpoints NAME ADDRESS  Rewrite known.json endpoints and re-pin every unfinished request.
-                            No network operation.
-  --plan                    Read-only. Show the move journal, pins and endpoint-push targets.
-  --push                    Push the moved endpoints over pinned SSH to workers that are offline
-                            only because they still check in to the old controller.
+                            No network operation. Refuses after any check-in within 450 s.
+  --plan                    Read-only. Show the move journal, pins, receipt links, recent
+                            check-ins and endpoint-push targets.
+  --push                    Push the endpoints over pinned SSH to enrolled workers that are offline
+                            by check-in, held ones included and drained ones excluded. One canary
+                            first; the rest only after this controller records its check-in.
+                            Copies join.json and restarts the check-in client, nothing else.
   --clean-original-cache    Remove the active ticket's RAM cache under its original token.
+                            Rerunnable: a later run cleans the boards an earlier one missed.
   --rollback                Restore the old known.json and pins while no wave has run since.
                             A later --push sends the restored endpoints back.
 
@@ -38,7 +42,12 @@ import spool
 from inventory import atomic
 
 JOURNAL = "controller-move.json"
+CACHE = "controller-move-cache.json"
 OFFLINE = 450  # manage.py:85
+CANARY_WAIT = 120  # Seconds to wait for this controller's seen/ record after the play.
+# Offline-by-check-in reasons that receive the endpoints. Holds clear only after a check-in
+# (manage.py:85-88 reports offline before held), so held workers must be pushed too.
+PUSHED = ("target", "power_hold", "held", "awaiting_admin")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}\.local")
 
 
@@ -103,17 +112,27 @@ def ledger(job):
                 token=tokens.pop() if tokens else None)
 
 
-def manage_active():
+def unit(query):
     try:
-        out = subprocess.run(["systemctl", "--user", "is-active", "greybeard-manage.service"],
-                             capture_output=True, text=True, timeout=10).stdout.strip()
+        return subprocess.run(["systemctl", "--user", query, "greybeard-manage.service"],
+                              capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.SubprocessError):
-        return True  # Unknown counts as running.
-    return out not in ("inactive", "failed")
+        return ""  # Unknown counts as enabled and running.
+
+
+def manage_active():
+    return unit("is-active") not in ("inactive", "failed")
+
+
+def manage_enabled():
+    """Restart=always plus an enabled unit brings the watch loop back. Unknown counts as enabled."""
+    return unit("is-enabled") not in ("disabled", "masked", "not-found")
 
 
 def quiet():
-    refuse(not manage_active(), "Stop greybeard-manage first. Its watch loop can start a wave")
+    refuse(not manage_enabled() and not manage_active(),
+           "Run systemctl --user disable --now greybeard-manage.service first. "
+           "Its watch loop can start a wave")
     for job in tickets():
         if job["status"] != "running":
             continue
@@ -164,11 +183,16 @@ def move(name, address):
         journal = read(pool / JOURNAL)
         current = known.read_bytes()
         if journal:
+            refuse(journal["state"] in ("prepared", "done"),
+                   "A rollback is recorded. Run --rollback again to finish it, then start afresh")
             refuse(journal["endpoints"] == [name, address], "A different controller move is recorded")
             if journal["state"] == "done":
                 refuse(current == journal["new"].encode(), "known.json changed after the move")
                 return dict(moved=True, already=True, tickets=len(journal["tickets"]))
-        else:
+        recent = recent_checkins()
+        refuse(not recent, "%d workers checked in within %d s. Stop the old controller and wait"
+               % (len(recent), OFFLINE))
+        if not journal:
             old = json.loads(current)
             refuse(set(old) == {"ca", "port", "endpoints"}, "Unexpected known.json fields")
             refuse(old["endpoints"] != [name, address], "Workers already use these endpoints")
@@ -193,6 +217,13 @@ def move(name, address):
         refuse(inputs()[:-1] == journal["inputs"][:-1], "A policy file other than known.json changed")
         refuse(same_except_endpoints(json.loads(journal["old"]), json.loads(journal["new"])),
                "Only the endpoints may change")
+        for entry in journal["tickets"]:
+            # On a resume the code may have changed since the journal was written. The digests
+            # above cover manage.POLICY only, not each workload's own fingerprint files.
+            job = spool.get(entry["id"])
+            if job["build"] == entry["old_build"]:
+                refuse(pin(job, journal["old_policy"]) == entry["old_build"],
+                       "Request code changed since the move was prepared: " + entry["id"])
         if current != journal["new"].encode():
             atomic(known, journal["new"])
         refuse(manage.policy() == new_policy and inputs()[:-1] == journal["inputs"][:-1],
@@ -222,12 +253,30 @@ def healthy(facts):
             and facts.get("available", 0) > 131072)
 
 
-def classify(now=None):
-    """Why each worker would or would not receive the moved endpoints.
+def recent_checkins(now=None):
+    """Workers whose last check-in, on any boot, is within the offline window."""
+    now = time.time() if now is None else now
+    return sorted(name for name in manage.roster()
+                  if now - read(manage.POOL / "seen" / (name + ".json")).get("checked_in", 0) <= OFFLINE)
 
-    The target is a worker that manage.state() reports offline only because its check-in
-    is stale. Its last verified boot must still match. With a fresh check-in it would be
-    pending rather than held, drained or awaiting an administrative receipt.
+
+def releasable_drain(name, facts):
+    """A drain that power recovery archives together with the power hold (indicators.py:86-104)."""
+    try:
+        return manage.POOL / "drain" / name in indicators.release_markers(name, facts)
+    except (KeyError, TypeError, ValueError, OSError):
+        return False
+
+
+def classify(now=None):
+    """Why each worker would or would not receive the endpoints.
+
+    manage.roster() validates every pinned host key, so a bad pin refuses the whole step.
+    A worker is pushed when it is offline by check-in and its last verified boot still
+    matches: held, power-held and awaiting-admin workers included, because those gates clear
+    only after a check-in. Reasons follow manage.state(): a power hold outranks a drain, but a
+    drain power recovery cannot archive still excludes the worker. An awaiting-admin worker is
+    pushed only when its admin receipt confirms the current boot; otherwise it is listed.
     """
     now = time.time() if now is None else now
     pool = manage.POOL
@@ -236,6 +285,7 @@ def classify(now=None):
     for name, rec in manage.roster().items():
         seen = read(pool / "seen" / (name + ".json"))
         facts = read(pool / "snapshots" / (name + ".json"))
+        drain = (pool / "drain" / name).exists()
         if not seen or not facts:
             why = "no_evidence"
         elif seen["boot"] != facts.get("boot"):
@@ -243,13 +293,14 @@ def classify(now=None):
         elif now - seen["checked_in"] <= OFFLINE:
             why = "checked_in"
         elif (pool / "power-hold" / name).exists():
-            why = "power_hold"
-        elif (pool / "drain" / name).exists():
+            why = "drained" if drain and not releasable_drain(name, facts) else "power_hold"
+        elif drain:
             why = "drained"
         elif not healthy(facts):
             why = "held"
         elif admin and indicators.confirmed(rec, facts).get("mode") != "off":
-            why = "awaiting_admin"
+            why = ("awaiting_admin" if indicators.confirmed(rec, facts)
+                   else "awaiting_admin_unconfirmed")
         else:
             why = "target"
         out[name] = why
@@ -280,6 +331,23 @@ def pushed_file():
     return "back"
 
 
+def recorded(names, start, direction):
+    """Wait for this controller's seen/ to record each check-in after start.
+
+    Going back, the check-in reaches the old controller, which this host cannot observe;
+    move.yml's verified check-in against the restored endpoint is then the evidence.
+    """
+    if direction == "back":
+        return sorted(names)
+    deadline = time.time() + CANARY_WAIT
+    while True:
+        done = sorted(n for n in names
+                      if read(manage.POOL / "seen" / (n + ".json")).get("checked_in", 0) >= start)
+        if len(done) == len(names) or time.time() >= deadline:
+            return done
+        time.sleep(2)
+
+
 def push():
     pool = manage.POOL
     direction = pushed_file()
@@ -287,53 +355,109 @@ def push():
            "Activate the current policy first: ./fleet activate")
     with writer():
         reasons = classify()
-        names = sorted(n for n, why in reasons.items() if why == "target")
-        skipped = dict(collections.Counter(why for why in reasons.values() if why != "target"))
+        names = sorted(n for n, why in reasons.items() if why in PUSHED)
+        skipped = dict(collections.Counter(why for why in reasons.values() if why not in PUSHED))
+        result = dict(direction=direction, targets=len(names), skipped=skipped,
+                      by_reason=dict(collections.Counter(reasons[n] for n in names)),
+                      awaiting_admin_unconfirmed=sorted(
+                          n for n, why in reasons.items() if why == "awaiting_admin_unconfirmed"))
         if not names:
-            return dict(direction=direction, targets=0, skipped=skipped)
+            return dict(result, pushed=0, checked_in=0, failed=0)
         folder = manage.new_dir("move-push")
+        # A healthy worker makes the cleanest canary.
+        canary = min(names, key=lambda n: (reasons[n] != "target", n))
         start = time.time()
-        ok = manage.play("move", names, folder)
-        # move.yml passes only after a check-in the endpoint accepted. Going forward, this
-        # controller must also have recorded it.
-        back = sorted(n for n in ok if direction == "back" or
-                      read(pool / "seen" / (n + ".json")).get("checked_in", 0) >= start)
-        result = dict(direction=direction, targets=len(names), pushed=len(ok),
-                      checked_in=len(back), failed=len(names) - len(back), skipped=skipped)
+        ok = manage.play("move", [canary], canary_dir(folder))
+        back = recorded([n for n in ok if n == canary], start, direction)
+        if back != [canary]:
+            result.update(canary=canary, canary_ok=False, pushed=len(ok), checked_in=0, failed=1)
+            atomic(folder / "summary", json.dumps(dict(result, workers=[])))
+            return result
+        rest = [n for n in names if n != canary]
+        if rest:
+            start = time.time()
+            done = manage.play("move", rest, rest_dir(folder))
+            back += recorded([n for n in rest if n in done], start, direction)
+            ok = dict(ok, **done)
+        back = sorted(back)
+        result.update(canary=canary, canary_ok=True, pushed=len(ok), checked_in=len(back),
+                      failed=len(names) - len(back))
         atomic(folder / "summary", json.dumps(dict(result, workers=back)))
         return result
 
 
+def canary_dir(folder):
+    path = folder / "canary"
+    path.mkdir()
+    return path
+
+
+def rest_dir(folder):
+    path = folder / "rest"
+    path.mkdir()
+    return path
+
+
+def recap(folder):
+    """Unreachable hosts from an Ansible recap (the line manage.play parses)."""
+    out = set()
+    log = folder / "log"
+    if not log.is_file():
+        return out
+    for line in log.read_text(errors="replace").splitlines():
+        m = re.match(r"^(gb-[a-f0-9]{12})\s+:\s+ok=", line)
+        if m and int((re.search(r"unreachable=(\d+)", line) or [0, "0"])[1]):
+            out.add(m[1])
+    return out
+
+
 def clean_cache():
-    """matrix_job.cleanup with each ticket's original RAM cache token (matrix_job.py:324-337)."""
+    """matrix_job.cleanup with each ticket's original RAM cache token (matrix_job.py:324-337).
+
+    Cleaned boards are recorded per token, so a rerun reaches only the boards still missing.
+    Success means every reachable, non-drained board that used the token is clean.
+    """
     journal = moved()
+    pool = manage.POOL
     with writer():
-        result = dict(cleaned=0, failed=0, drained=0, unchanged=0)
+        ledger_file = read(pool / CACHE)
+        result = dict(cleaned=0, already_cleaned=0, unreachable=0, failed=0,
+                      skipped=dict(drained=0, unchanged=0), remaining=[])
         for entry in journal["tickets"]:
-            if not entry.get("token"):
+            token = entry.get("token")
+            if not token:
                 continue
             job = spool.get(entry["id"])
-            if matrix_job.sha(str(root(job)).encode())[:32] == entry["token"]:
-                result["unchanged"] += 1  # The path is unchanged, so complete() cleans it.
+            if matrix_job.sha(str(root(job)).encode())[:32] == token:
+                result["skipped"]["unchanged"] += 1  # The path is unchanged, so complete() cleans it.
                 continue
             used = set()
             for path in sorted(root(job).glob("wave-*/plan")):
                 plan = json.loads(path.read_bytes())
-                if plan["ticket"] == entry["token"]:
+                if plan["ticket"] == token:
                     used.update(plan["assignments"])
-            drained = {n for n in used if (manage.POOL / "drain" / n).exists()}
-            names = sorted(used - drained)
-            result["drained"] += len(drained)
+            done = set(ledger_file.get(token, [])) & used
+            drained = {n for n in used - done if (pool / "drain" / n).exists()}
+            names = sorted(used - done - drained)
+            result["already_cleaned"] += len(done)
+            result["skipped"]["drained"] += len(drained)
+            result["remaining"] += sorted(drained)
             if not names:
                 continue
             folder = manage.new_dir("move-cache")
             atomic(folder / "plan", json.dumps(dict(
-                ticket=entry["token"], assignments={n: dict(boot="-", base="-") for n in names},
+                ticket=token, assignments={n: dict(boot="-", base="-") for n in names},
                 artifact=matrix_job.BUNDLE, bundle=str(matrix_job.STORE / "matrix.zip"),
                 action="cleanup")))
             ok = manage.play("matrix", names, folder, ("-e", "@" + str(folder / "plan")))
+            lost = recap(folder) - set(ok)
+            ledger_file[token] = sorted(done | set(ok))
+            atomic(pool / CACHE, json.dumps(ledger_file, indent=2))
             result["cleaned"] += len(ok)
-            result["failed"] += len(names) - len(ok)
+            result["unreachable"] += len(lost & set(names))
+            result["failed"] += len(set(names) - set(ok) - lost)
+            result["remaining"] += sorted(set(names) - set(ok))
+        result["remaining"] = sorted(result["remaining"])
         return result
 
 
@@ -341,7 +465,8 @@ def rollback():
     pool = manage.POOL
     known = pool / "known.json"
     journal = read(pool / JOURNAL)
-    refuse(journal.get("state") in ("prepared", "done"), "No controller move to roll back")
+    refuse(journal.get("state") in ("prepared", "done", "rolling-back", "rolled-back"),
+           "No controller move to roll back")
     with writer():
         refuse(inputs()[:-1] == journal["inputs"][:-1], "Policy code changed since the move")
         refuse(sorted(j["id"] for j in tickets()) == sorted(e["id"] for e in journal["tickets"]),
@@ -353,6 +478,10 @@ def rollback():
         current = known.read_bytes()
         refuse(current in (journal["old"].encode(), journal["new"].encode()),
                "known.json changed after the move")
+        # Mark the journal first, so no later --endpoints can resume the move from it.
+        if journal["state"] in ("prepared", "done"):
+            journal.update(state="rolling-back", rolling_back=time.time())
+            atomic(pool / JOURNAL, json.dumps(journal, indent=2))
         if current != journal["old"].encode():
             atomic(known, journal["old"])
         refuse(manage.policy() == journal["old_policy"], "Old policy not restored")
@@ -367,10 +496,36 @@ def rollback():
                     old_build=pin(job, new_policy), new_build=entry["old_build"]))
                 spool.save(job)
             refuse(job["build"] == pin(job, journal["old_policy"]), "Old pin not restored")
-        journal.update(state="rolled-back", rolled_back=time.time())
-        atomic(pool / JOURNAL, json.dumps(journal, indent=2))
+        if journal["state"] != "rolled-back":
+            journal.update(state="rolled-back", rolled_back=time.time())
+            atomic(pool / JOURNAL, json.dumps(journal, indent=2))
         os.replace(pool / JOURNAL, pool / ("controller-move-rolled-back-%d.json" % time.time_ns()))
     return dict(rolled_back=True, tickets=len(journal["tickets"]))
+
+
+def receipt_links(job):
+    """Every accepted receipt must still be the same file as its checked wave file."""
+    folder = root(job)
+    accepted = {p.stem: p for p in (folder / "accepted").glob("*.zip")}
+    linked = set()
+    broken = 0
+    for path in sorted(folder.glob("wave-*/plan")):
+        checked = read(path.parent / "checked")
+        for name, spec in json.loads(path.read_bytes())["assignments"].items():
+            base = spec.get("base")
+            if base not in checked.get("accepted", []):
+                continue
+            try:
+                same = os.path.samefile(folder / "accepted" / (base + ".zip"),
+                                        path.parent / (name + ".zip"))
+            except OSError:
+                same = False
+            if same:
+                linked.add(base)
+            else:
+                broken += 1
+    return dict(accepted=len(accepted), linked=len(linked & accepted.keys()),
+                unlinked=len(accepted.keys() - linked), broken=broken)
 
 
 def plan():
@@ -385,11 +540,19 @@ def plan():
             pinned = False
         book = ledger(job)
         rows.append(dict(id=job["id"], status=job["status"], pinned=pinned,
-                         waves=book["waves"], checked=book["checked"], accepted=book["accepted"]))
+                         waves=book["waves"], checked=book["checked"], accepted=book["accepted"],
+                         receipts=receipt_links(job)))
+    reasons = classify()
+    recent = recent_checkins()
     return dict(journal=journal.get("state", "none"),
                 released=read(pool / "release").get("policy") == policy,
-                manage_active=manage_active(),
-                workers=dict(collections.Counter(classify().values())), tickets=rows)
+                manage_active=manage_active(), manage_enabled=manage_enabled(),
+                recent_checkins=len(recent), recent_workers=recent,
+                workers=dict(collections.Counter(reasons.values())),
+                push_targets=sum(why in PUSHED for why in reasons.values()),
+                awaiting_admin_unconfirmed=sorted(
+                    n for n, why in reasons.items() if why == "awaiting_admin_unconfirmed"),
+                tickets=rows)
 
 
 def main():
