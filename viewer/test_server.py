@@ -368,3 +368,10 @@ class ViewerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RegistryLinks(unittest.TestCase):
+    def test_every_registered_general_workload_has_a_link(self):
+        # A registered workload without a map entry would publish with no GitHub link.
+        missing = set(server.general_job.REGISTRY) - set(server.GENERAL_ISSUES)
+        self.assertEqual(missing, set())
