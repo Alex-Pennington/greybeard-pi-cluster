@@ -126,6 +126,17 @@ Power, GPIO, LED and SD card are reported as `n/a`, never as passing. Swap is re
 
 **Slots.** Each slot runs as the operator's account under `systemd-run --user --scope` with `CPUQuota=100%`, `MemoryMax=512M` and `MemorySwapMax=0`. It also has a 512 MiB address limit, a CPU time limit, single-core affinity and a host-side slot lock. The role installs the record's slot cap in a file on the host, and the runner takes the lower of that file and its argument and refuses to run when the file is missing, so no more slots run than the record allows. A host is admitted only with no slots running, and a changed cap needs `./fleet x86 apply` again. The controller never has more slices in flight per host than its cap. Every x86 task record carries `hw_class` and `arch`. The x86 synthetic control uses the same 1,024-task manifest with the x86 runner digest. It is verified by the same statistical bounds, an exact controller replay of eight tasks and a reboot check, and it keeps its evidence under `local/controller/x86/jobs/`. It uses its own lock, never the Pi workload lock.
 
+**Scheduled refresh.** `./fleet x86 refresh` probes enabled hosts only over the same pinned route, one at a time, and prints a count per host name with no address, key or error text. A disabled record is never read for a connection. It takes the x86 lock without waiting and skips with exit 0 while a `pilot`, `apply` or another probe holds it. No new probe starts after 200 s and each probe is capped at 40 s. A host that cannot be probed is logged to the history file but the last good snapshot stays, so status ages it to `stale` rather than losing it, and the command exits 1 so the journal shows the failed unit. It is outside the Pi pins: it lives in `x86.py`, not in `manage.py`, and no `POLICY` or fingerprint file changes. Install the templates [`x86-refresh.service.in`](provision/x86-refresh.service.in) and [`x86-refresh.timer`](provision/x86-refresh.timer) as user units. The timer runs every 5 minutes with up to 45 s of jitter, so evidence stays under about 10 minutes old against the 1,000 s limit:
+
+```
+sed "s|@ROOT@|$PWD|" provision/x86-refresh.service.in > ~/.config/systemd/user/greybeard-x86-refresh.service
+cp provision/x86-refresh.timer ~/.config/systemd/user/greybeard-x86-refresh.timer
+systemctl --user daemon-reload
+systemctl --user enable --now greybeard-x86-refresh.timer
+```
+
+Check with `systemctl --user list-timers greybeard-x86-refresh.timer`, `journalctl --user -u greybeard-x86-refresh -n 20` and `./fleet x86 status`. Disable with `systemctl --user disable --now greybeard-x86-refresh.timer`. Nothing installs these units automatically.
+
 **Hosts.** Saga is the controller and runs the estate's services. Its record is written `--disabled` and stays disabled until those services are reviewed. Munin is written `--enabled --slots 4`, leaving half its cores for its own services.
 
 ## Controller installation and recovery

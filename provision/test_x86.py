@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -249,6 +250,104 @@ class SagaStaysDisabled(Pool):
         summary = Campaign.run_fake(self)
         self.assertEqual(set(summary["hosts"]), {"x86-munin"})
         self.assertEqual(x86.status()["disabled"], 1)
+
+
+class Refresh(Pool):
+    """The scheduled refresh probes enabled hosts only and keeps the last evidence on failure."""
+
+    def recorder(self, outcome=None):
+        calls = []
+
+        def fake(rec, keep_evidence=False):
+            calls.append(rec["name"])
+            return outcome or dict(boot="boot-1")
+        return calls, fake
+
+    def test_disabled_host_is_never_contacted(self):
+        calls, fake = self.recorder()
+        ssh = []
+        with patch.object(x86, "remote", side_effect=lambda rec, *a, **k: ssh.append(rec["name"]) or (1, b"")):
+            result = x86.refresh(probe_fn=fake)
+            x86.refresh()  # The real probe path, with SSH recorded rather than run.
+        self.assertEqual(calls, ["x86-munin"])
+        self.assertEqual(set(ssh), {"x86-munin"})
+        self.assertEqual(result, dict(probed={"x86-munin": "probed"}, failed=0))
+        self.assertFalse((self.pool / "x86" / "snapshots" / "x86-saga.json").exists())
+
+    def test_skips_cleanly_while_another_x86_job_holds_the_lock(self):
+        calls, fake = self.recorder()
+        with x86.exclusive():
+            # flock is per open file description, so a second open in this process conflicts.
+            outcome = x86.refresh(probe_fn=fake)
+        self.assertEqual(calls, [])
+        self.assertIn("skipped", outcome)
+        self.assertEqual(outcome["probed"], {})
+        self.assertFalse(outcome.get("failed"))
+
+    def test_failed_probe_keeps_last_good_snapshot(self):
+        good = self.admit()
+        with patch.object(x86, "remote", return_value=(255, b"")):
+            result = x86.refresh()
+        self.assertEqual(result["probed"], {"x86-munin": "failed"})
+        self.assertEqual(result["failed"], 1)
+        kept = x86.read(x86.base() / "snapshots" / "x86-munin.json")
+        self.assertEqual(kept["boot"], good["boot"])
+        self.assertNotIn("error", kept)
+        history = (x86.base() / "history" / "x86-munin.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(history[-1])["error"], "probe failed")
+
+    def test_manual_probe_still_records_the_failure(self):
+        self.admit()
+        with patch.object(x86, "remote", return_value=(255, b"")):
+            x86.probe(x86_hosts.enabled()[0])
+        self.assertEqual(x86.read(x86.base() / "snapshots" / "x86-munin.json")["error"], "probe failed")
+
+    def test_exception_names_only_its_class_and_run_continues(self):
+        self.admit()
+        extra = x86_hosts.add("x86-extra", "secret-host.internal", "op", "/home/op/.ssh/id_ed25519",
+                              2, True, key=key())
+
+        def fake(rec, keep_evidence=False):
+            if rec["name"] == "x86-extra":
+                raise OSError("connect to secret-host.internal 10.1.2.3 failed")
+            return dict(boot="b")
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            result = x86.refresh(probe_fn=fake)
+        self.assertEqual(result["probed"], {"x86-extra": "failed", "x86-munin": "probed"})
+        self.assertEqual(err.getvalue().strip(), "x86 refresh: x86-extra: OSError")
+        self.assertNotIn("secret-host", json.dumps(result) + err.getvalue())
+
+    def test_runtime_is_bounded(self):
+        x86_hosts.add("x86-extra", "extra.internal", "op", "/home/op/.ssh/id_ed25519", 2, True, key=key())
+        late = x86.REFRESH_SECONDS + 1
+        clock = iter([0, 0, late, late])
+        calls, fake = self.recorder()
+        result = x86.refresh(now=lambda: next(clock), probe_fn=fake)
+        self.assertEqual(calls, ["x86-extra"])
+        self.assertEqual(result["probed"], {"x86-extra": "probed", "x86-munin": "deferred"})
+        self.assertEqual(result["failed"], 1)
+
+    def test_cli_exit_status_and_output(self):
+        out = io.StringIO()
+        with patch.object(x86, "remote", return_value=(255, b"")), patch("sys.stdout", out):
+            with self.assertRaises(SystemExit) as caught:
+                x86.main(["refresh"])
+        self.assertEqual(caught.exception.code, 1)
+        self.assertNotIn("munin.internal", out.getvalue())
+        with x86.exclusive(), patch("sys.stdout", io.StringIO()):
+            x86.main(["refresh"])  # A skip exits 0.
+
+    def test_unit_templates_fit_the_stale_limit(self):
+        timer = (HERE / "x86-refresh.timer").read_text()
+        unit = (HERE / "x86-refresh.service.in").read_text()
+        self.assertIn("OnUnitActiveSec=5min", timer)
+        self.assertIn("RandomizedDelaySec=45", timer)
+        self.assertIn("x86.py refresh", unit)
+        self.assertIn("Type=oneshot", unit)
+        timeout = int(re.search(r"TimeoutStartSec=(\d+)", unit)[1])
+        self.assertGreater(timeout, x86.REFRESH_SECONDS + 40)
+        self.assertLess(300 + 45 + timeout, x86.FRESH_SECONDS)
 
 
 class Admission(Pool):

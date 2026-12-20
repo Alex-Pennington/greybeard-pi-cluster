@@ -1,0 +1,13 @@
+# Template. Not installed. Replace @ROOT@ with the checkout. Nothing runs until a person installs
+# the unit and enables the timer. It reads and writes only local/controller/x86/.
+[Unit]
+Description=Greybeard x86 probe refresh: probe enabled x86 hosts once
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+UMask=0077
+NoNewPrivileges=true
+# No new probe starts after 200 s and each probe is capped at 40 s, so a run ends within 240 s.
+TimeoutStartSec=280
+ExecStart=/usr/bin/python3 -B @ROOT@/provision/x86.py refresh
