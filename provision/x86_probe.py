@@ -1,19 +1,74 @@
 """Read-only facts from one designated x86 host. Streamed over pinned SSH, never installed.
 
-It changes nothing on the host. Missing evidence is reported as empty, never as a pass.
+It changes nothing on the host beyond one short-lived scratch directory, which it removes.
+Missing evidence is reported as empty, never as a pass. Given the slot launcher source and the
+slot confinement properties as arguments, it starts one transient unit under them, runs the
+launcher's check under the same Landlock ruleset a slot gets, and reports what the confined
+process observed, never what was requested.
+
+What it trusts: root-owned code and configuration only. The controller starts it as
+`/usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/python3 -I -B -` from the account's /bin/sh, so
+no environment variable, user site directory or working-directory module reaches it, and every
+program it runs is named by absolute path under /usr/bin. What sshd and PAM load before that
+(~/.ssh/rc, ~/.ssh/authorized_keys, ~/.pam_environment) is root-owned, and the probe reports
+that layout (home) so admission holds a host where it has been undone. The staged runner is
+the slot account's to write, so `code` is informational: every slot re-verifies it against the
+controller's hash before it runs.
+
+What an unconfined process of the account could leave behind to strip a slot's confinement
+before the launcher runs is reported under `hooks`: drop-ins that apply to a slot-named unit,
+runtime and control unit directories, generator output beyond the xdg autostart generator's own
+units, anything in the transient directory but the plain unit file of a running slot service
+(a `.d` directory, a timer, path or socket is a hook, whatever its name), entries in the
+root-owned ~/.config/systemd/user that are not masks, the user manager's environment, the
+account's crontab, active units of the user manager besides dbus and running slot services,
+any slot-prefixed unit that is not a service, and processes of the account outside its user
+manager and this probe's own session. No listing exempts the slot prefix. Admission requires
+x86.expected_hooks(). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
+it too. These are tripwires for an earlier escape or a tampered host, not a boundary.
 """
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import pwd
+import re
+import secrets
+import shutil
 import socket
+import stat
 import subprocess
+import sys
 import time
 
-RUNNER = Path.home() / ".local/lib/greybeard-x86"
+HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+USER = pwd.getpwuid(os.getuid()).pw_name
+RUNNER = HOME / ".local/lib/greybeard-x86"
+CHECK_SCRATCH = HOME / "scratch/check"
+RUNTIME = Path("/run/user/%d" % os.getuid())
+CHECK_LOCK = RUNTIME / "greybeard-x86-check.lock"
+SLOT_PREFIX = "greybeard-x86-slot-"
+SLOT_SERVICE = re.compile(r"greybeard-x86-slot-[a-z0-9-]+\.service")
+# What systemd-xdg-autostart-generator writes to generator.late, the only generator output the
+# account's manager has on Munin (measured). Anything else there is a hook.
+AUTOSTART = re.compile(r"app-[^/]+@autostart\.service")
+AUTOSTART_WANTS = "xdg-desktop-autostart.target.wants"
+# Active user manager units allowed besides slots. Equal to x86.USER_UNITS (a test keeps it so).
+ALLOWED_UNITS = ("dbus.service", "dbus.socket")
+# Unit directories the manager reads that the account itself can write, beside user and
+# user.control (which must be absent or empty) and transient (slots only).
+GENERATED = ("generator", "generator.early", "generator.late")
 # Order matters: the controller hashes the same files in the same order.
 CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py")
+# One systemd property per argument, and one syscall or syscall group per SystemCallFilter=.
+PROPERTY = re.compile(r"[A-Z][A-Za-z]+=[~@A-Za-z0-9_%.-]+")
+LAYOUT = (".", ".ssh", ".ssh/authorized_keys", ".ssh/rc", ".config", ".config/systemd",
+          ".config/systemd/user", ".pam_environment",
+          ".local", ".local/share", ".local/lib", ".local/state", ".cache",
+          ".local/lib/greybeard-x86", "scratch")
+ENV = dict(PATH="/usr/bin:/bin", XDG_RUNTIME_DIR="/run/user/%d" % os.getuid())
 
 
 def read(file):
@@ -25,7 +80,7 @@ def read(file):
 
 def query(*args):
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=6)
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=6, env=ENV)
         return proc.stdout.strip() if proc.returncode == 0 else ""
     except (subprocess.TimeoutExpired, OSError):
         return ""
@@ -34,8 +89,8 @@ def query(*args):
 def manager():
     """User manager state. is-system-running exits non-zero for "degraded", so keep its output."""
     try:
-        proc = subprocess.run(["systemctl", "--user", "is-system-running"],
-                              capture_output=True, text=True, timeout=6)
+        proc = subprocess.run(["/usr/bin/systemctl", "--user", "is-system-running"],
+                              capture_output=True, text=True, timeout=6, env=ENV)
     except (subprocess.TimeoutExpired, OSError):
         return "unknown"
     return proc.stdout.strip() or "unknown"
@@ -63,6 +118,222 @@ def temperature():
     return str(max(values)) if values else ""
 
 
+STARTED = set()              # Units this probe started, all stopped before hooks() lists anything.
+
+
+def unit_run(launcher, properties, unit, mode):
+    """The JSON line one confined launcher run prints, or {} when refused or unreadable. The
+    check mode is told its own unit name, which its self-check compares with its cgroup."""
+    STARTED.add(unit + ".service")
+    argv = ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir",
+            "--unit=" + unit, *("-p" + p for p in properties),
+            "--", "/usr/bin/python3", "-I", "-B", "-c", launcher, mode, *([unit] if mode == "check" else [])]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
+                              env=ENV, cwd=HOME)
+        row = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.returncode == 0 else {}
+    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+        return {}
+    return row if isinstance(row, dict) else {}
+
+
+def remove_check_scratch():
+    """Remove the check scratch directory unless a check still holds its lock."""
+    try:
+        with open(CHECK_LOCK, "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            shutil.rmtree(CHECK_SCRATCH, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def confinement(launcher, properties):
+    """What confined transient units observe. Empty when unasked, refused or unreadable.
+
+    The check unit runs under the slot properties. A second unit runs the launcher's tcp mode
+    with socket() allowed, so `landlock_tcp` measures Landlock's TCP rule on its own."""
+    if not launcher or not properties or not all(PROPERTY.fullmatch(p) for p in properties):
+        return {}
+    name = SLOT_PREFIX + "check-" + secrets.token_hex(6)
+    open_tcp = [p for p in properties if p != "SystemCallFilter=~@network-io"
+                and not p.startswith("RestrictAddressFamilies=")] + ["RestrictAddressFamilies=AF_INET"]
+    try:
+        row = unit_run(launcher, properties, name, "check")
+        if row:
+            row.update(unit_run(launcher, open_tcp, name + "-tcp", "tcp") or dict(landlock_tcp=False))
+    finally:
+        remove_check_scratch()
+    return row
+
+
+def dropins():
+    """Drop-ins a slot-named unit loads (DropInPaths of a loaded helper unit with the slot
+    prefix: a not-found unit reports none), and slot-applicable entries in generator output."""
+    unit = SLOT_PREFIX + "check-" + secrets.token_hex(6) + "-dropins"
+    STARTED.add(unit + ".service")
+    found = []
+    try:
+        started = subprocess.run(["/usr/bin/systemd-run", "--user", "--quiet", "--collect", "--unit=" + unit,
+                                  "-pRemainAfterExit=yes", "--", "/usr/bin/true"], capture_output=True,
+                                 timeout=6, env=ENV, stdin=subprocess.DEVNULL).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        started = False
+    if started:
+        found += query("/usr/bin/systemctl", "--user", "show", "-p", "DropInPaths", "--value", unit).split()
+        query("/usr/bin/systemctl", "--user", "stop", unit)
+    else:
+        found.append("<no helper unit>")
+    for name in GENERATED:
+        found += [name + "/" + entry for entry in generated(RUNTIME / "systemd" / name)]
+    return sorted(found)
+
+
+def generated(directory):
+    """Generator output other than the xdg autostart generator's plain app-*@autostart.service
+    files and its target's wants links to them: a drop-in directory, a timer, any other unit."""
+    found = []
+    for entry in listing(directory):
+        path = directory / entry
+        if AUTOSTART.fullmatch(entry) and path.is_file() and not path.is_symlink():
+            continue
+        if entry == AUTOSTART_WANTS and path.is_dir() and not path.is_symlink():
+            found += [entry + "/" + link for link in listing(path)
+                      if not (AUTOSTART.fullmatch(link) and os.path.islink(path / link)
+                              and os.readlink(path / link) == "../" + link)]
+            continue
+        found.append(entry)
+    return found
+
+
+def running_slots():
+    """Slot service units the manager reports running now."""
+    text = query("/usr/bin/systemctl", "--user", "list-units", "--type=service", "--state=running",
+                 "--plain", "--no-legend", SLOT_PREFIX + "*")
+    return {line.split()[0] for line in text.splitlines() if line.strip()}
+
+
+def transient(running):
+    """Everything in the transient unit directory except the plain unit file of a running slot
+    service (or of a unit this probe started and has stopped). No exemption by name alone."""
+    directory = RUNTIME / "systemd/transient"
+    found = []
+    for entry in listing(directory):
+        path = directory / entry
+        plain = path.is_file() and not path.is_symlink()
+        if plain and SLOT_SERVICE.fullmatch(entry) and (entry in running or entry in STARTED):
+            continue
+        found.append(entry)
+    return found
+
+
+def all_units():
+    """(name, active state) of every loaded service, socket, path and timer unit."""
+    text = query("/usr/bin/systemctl", "--user", "list-units", "--all",
+                 "--type=service,socket,path,timer", "--plain", "--no-legend")
+    return [(fields[0], fields[2]) for fields in (line.split() for line in text.splitlines()) if len(fields) > 2]
+
+
+def listing(directory):
+    try:
+        return sorted(os.listdir(directory))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return ["<unreadable>"]
+
+
+def environment():
+    """The user manager's environment, with this account's uid, home and name as placeholders."""
+    found = {}
+    for line in query("/usr/bin/systemctl", "--user", "show-environment").splitlines():
+        key, sep, value = line.partition("=")
+        if not sep:
+            continue
+        value = value.replace("/run/user/%d" % os.getuid(), "/run/user/{uid}")
+        found[key] = {str(HOME): "{home}", USER: "{user}"}.get(value, value)
+    return found
+
+
+def cron():
+    """"denied" when cron.deny refuses the account, "empty" with no crontab, else "present"."""
+    try:
+        proc = subprocess.run(["/usr/bin/crontab", "-l"], capture_output=True, text=True, timeout=6,
+                              env=ENV, stdin=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, OSError):
+        return "unknown"
+    if "not allowed" in proc.stderr:
+        return "denied"
+    if proc.returncode != 0 and "no crontab for" in proc.stderr:
+        return "empty"
+    return "present" if proc.returncode == 0 else "unknown"
+
+
+def processes():
+    """cgroups of this account's processes outside its user manager core, dbus, slots and this
+    probe's own session: an unconfined process left running by an earlier login."""
+    uid = str(os.getuid())
+    own = read("/proc/self/cgroup").split(":", 2)[-1]
+    manager = "/user.slice/user-%s.slice/user@%s.service/" % (uid, uid)
+    allowed = [manager + "init.scope", manager + "session.slice/dbus.service",
+               manager + "app.slice/dbus.service"]
+    found = set()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        status = read("/proc/%s/status" % pid)
+        if not any(line.split()[1:2] == [uid] for line in status.splitlines() if line.startswith("Uid:")):
+            continue
+        group = read("/proc/%s/cgroup" % pid).split(":", 2)[-1]
+        if not group or group == own or group in allowed or group.startswith(manager + "app.slice/" + SLOT_PREFIX):
+            continue
+        found.add(group.rsplit("/", 1)[-1])
+    return sorted(found)
+
+
+def hooks():
+    """What an unconfined process of the account could have left to strip a slot's confinement.
+    The transient directory and the unit list are read before the drop-in helper unit starts."""
+    config = HOME / ".config/systemd/user"
+    running = running_slots()
+    found_transient = transient(running)
+    units = sorted({name for name, active in all_units()
+                    if (active == "active" and name not in ALLOWED_UNITS and name not in running)
+                    or (name.startswith(SLOT_PREFIX) and not SLOT_SERVICE.fullmatch(name))})
+    return dict(
+        dropins=dropins(),
+        runtime=listing(RUNTIME / "systemd/user"),
+        control=listing(RUNTIME / "systemd/user.control"),
+        transient=found_transient,
+        user_config=[name for name in listing(config)
+                     if not (os.path.islink(config / name) and os.readlink(config / name) == "/dev/null")],
+        environment=environment(),
+        cron=cron(),
+        units=units,
+        processes=processes(),
+    )
+
+
+def layout():
+    """Who owns each home path that sshd, PAM, the user manager or Python would read."""
+    uid, found = os.getuid(), {}
+    for name in LAYOUT:
+        try:
+            info = (HOME / name).lstat()
+        except FileNotFoundError:
+            found[name] = "absent"
+            continue
+        except OSError:
+            found[name] = ""
+            continue
+        if info.st_uid == 0 and not info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode):
+            found[name] = "root"
+        elif info.st_uid == uid and stat.S_ISDIR(info.st_mode):
+            found[name] = "user"
+        else:
+            found[name] = "other"
+    return found
+
+
 def code():
     files = [RUNNER / name for name in CODE]
     if not all(p.is_file() for p in files):
@@ -70,14 +341,18 @@ def code():
     return hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
 
 
-def probe():
+def probe(launcher="", properties=()):
+    # Hooks first: a drop-in directory in the transient directory applies to the next slot-named
+    # transient unit, and systemd deletes it when that unit is collected (measured on Munin), so
+    # the check units below would consume it before a later listing could see it.
+    found_hooks = hooks()
     uid = os.getuid()
     nic = default_route()
     net = Path("/sys/class/net") / nic if nic else None
     info = {line.split(":")[0]: int(line.split()[1])
             for line in read("/proc/meminfo").splitlines() if line.endswith("kB")}
     delegated = read(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers")
-    scopes = query("systemctl", "--user", "list-units", "--type=scope", "--state=running",
+    units = query("/usr/bin/systemctl", "--user", "list-units", "--type=service,scope", "--state=running",
                    "--plain", "--no-legend", "greybeard-x86-slot-*")
     return dict(
         hw_class="x86", name=socket.gethostname(), arch=platform.machine(),
@@ -86,15 +361,18 @@ def probe():
         os=read("/etc/os-release").splitlines()[0] if read("/etc/os-release") else "",
         cpus=os.cpu_count(), kib=info.get("MemTotal", 0), available=info.get("MemAvailable", 0),
         swap=info.get("SwapTotal", 0) - info.get("SwapFree", 0),
-        synced=query("timedatectl", "show", "-p", "NTPSynchronized", "--value"),
+        synced=query("/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"),
         now=time.time(), load=read("/proc/loadavg").split()[:3],
         nic=nic, speed=read(net / "speed") if net else "", duplex=read(net / "duplex") if net else "",
         carrier=read(net / "carrier") if net else "", operstate=read(net / "operstate") if net else "",
         temp=temperature(),
         manager=manager(),
-        linger=query("loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
+        linger=query("/usr/bin/loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
         delegated=delegated.split(),
-        running=len([line for line in scopes.splitlines() if line.strip()]),
+        running=len([line for line in units.splitlines() if line.strip()]),
+        confinement=confinement(launcher, properties),
+        home=layout(),
+        hooks=found_hooks,
         code=code(),
         # Pi-only evidence. Recorded as not applicable, never as passing.
         power="n/a", gpio="n/a", led="n/a", sd_card="n/a",
@@ -102,4 +380,4 @@ def probe():
 
 
 if __name__ == "__main__":
-    print(json.dumps(probe()))
+    print(json.dumps(probe(sys.argv[1] if len(sys.argv) > 1 else "", tuple(sys.argv[2:]))))

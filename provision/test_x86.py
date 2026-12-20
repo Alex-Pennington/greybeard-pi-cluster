@@ -74,7 +74,9 @@ def good_row(**changes):
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
-               code=x86.code_hash(), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
+               code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT),
+               hooks=x86.expected_hooks(),
+               power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)
     return row
 
@@ -104,7 +106,7 @@ class Pool(unittest.TestCase):
         x86.atomic(x86.base() / "snapshots" / (name + ".json"), json.dumps(row))
         x86.atomic(x86.base() / "managed" / (name + ".json"), json.dumps(dict(
             boot=row["boot"], role=x86.role_fingerprint(), slots={r["name"]: r for r in x86_hosts.records()}[name]["slots"],
-            smoke=dict(conditions=4))))
+            user={r["name"]: r for r in x86_hosts.records()}[name]["user"], smoke=dict(conditions=4))))
         return row
 
 
@@ -698,9 +700,9 @@ class Campaign(Pool):
         lock = threading.Lock()
         self.active, self.peak, self.calls = 0, 0, []
 
-        def run(rec, argv, timeout):
+        def run(rec, argv, timeout, token=None):
             mid, start, count, slots = argv[-4], int(argv[-3]), int(argv[-2]), int(argv[-1])
-            self.assertEqual(argv[:5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"])
+            self.assertEqual(argv[:len(x86.UNIT)], list(x86.UNIT))
             self.assertIn("-pCPUQuota=100%", argv)
             self.assertIn("-pMemoryMax=512M", argv)
             with lock:
@@ -795,21 +797,40 @@ class Apply(Pool):
         row = good_row()
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
         self.assertEqual(x86.state()["x86-munin"][0], "pending")
+        slots = []
 
-        def play(names, folder, digest):
+        def run(rec, argv, timeout=60, token=None):
+            # The smoke is a gated slot from the controller, like every slot: four conditions.
+            slots.append((argv, token))
+            mid, start, count = argv[-4], int(argv[-3]), int(argv[-2])
             spec = x86.spec_for(row["python"])
             sample = dict(utc=time.time(), temp=None, available=20 << 20, load=0.1)
-            lines = [json.dumps(dict(manifest=digest, task=t, errors=x86.pilot.simulate(t),
+            lines = [json.dumps(dict(manifest=mid, task=t, errors=x86.pilot.simulate(t),
                                      host="munin", boot="boot-1", seconds=0.5, before=sample,
                                      after=sample, slot=0, rss_KiB=1, cpu=0, hw_class="x86",
-                                     arch="x86_64")) for t in spec["tasks"][:4]]
-            (folder / "x86-munin.smoke").write_text("\n".join(lines) + "\n")
-            return list(names)
-        with patch.object(x86, "play", side_effect=play), \
+                                     arch="x86_64")) for t in spec["tasks"][start:start + count]]
+            return 0, ("\n".join(lines) + "\n").encode()
+        with patch.object(x86, "play", side_effect=lambda names, folder: list(names)), \
                 patch.object(x86, "probe", return_value=row), \
                 patch.object(x86.pilot, "simulate", side_effect=lambda t: 0 if t["eb_n0_db"] is None else 7):
-            self.assertEqual(x86.apply(), dict(configured=1, failed=0))
+            self.assertEqual(x86.apply(run=run), dict(configured=1, failed=0))
         self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        (argv, token), = slots
+        self.assertEqual(argv[-3:-1], ["0", "4"])
+        self.assertIsNotNone(token)
+        receipt = json.loads((x86.base() / "managed" / "x86-munin.json").read_text())
+        self.assertTrue((Path(receipt["evidence"]) / "x86-munin.smoke").exists())
+
+    def test_a_refused_smoke_writes_no_receipt_and_holds_the_host(self):
+        x86.activate()
+        row = good_row()
+        x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
+        with patch.object(x86, "play", side_effect=lambda names, folder: list(names)), \
+                patch.object(x86, "probe", return_value=row), patch("sys.stderr"):
+            self.assertEqual(x86.apply(run=lambda rec, argv, timeout=60, token=None: (x86.GATED, b"[]")),
+                             dict(configured=0, failed=1))
+        self.assertFalse((x86.base() / "managed" / "x86-munin.json").exists())
+        self.assertTrue(x86.fault_path("x86-munin").exists())
 
 
 class HostSide(unittest.TestCase):
@@ -943,18 +964,26 @@ class SlotCap(unittest.TestCase):
 
 
 class RoleAndControl(Pool):
-    def test_role_installs_the_slot_cap_before_the_smoke(self):
+    def test_role_installs_the_slot_cap_and_runs_no_slot(self):
         text = (HERE / "x86_role.yml").read_text()
         self.assertIn("dest: .local/lib/greybeard-x86/slots", text)
         self.assertIn('content: "{{ x86_slots }}', text)
-        self.assertLess(text.index("lib/greybeard-x86/slots"), text.index("Exercise all four"))
+        self.assertNotIn("systemd-run", text)
 
     def test_smoke_unit_name_is_unique_per_run(self):
-        text = (HERE / "x86_role.yml").read_text()
-        unit = next(line for line in text.splitlines() if "--unit=" in line)
-        self.assertIn("boot_id.stdout", unit)
-        self.assertIn("random", unit)
-        self.assertLess(text.index("register: boot_id"), text.index("--unit="))
+        units = []
+
+        def run(rec, argv, timeout=60, token=None):
+            units.append(next(a for a in argv if a.startswith("--unit="))[len("--unit="):])
+            return 1, b""
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        folder = self.pool / "job"
+        folder.mkdir()
+        for _ in range(2):
+            self.assertIsNone(x86.smoke(rec, "d" * 64, "b00t1d00-x", folder, run))
+        self.assertEqual(len(set(units)), 2)
+        for unit in units:
+            self.assertTrue(unit.startswith("greybeard-x86-slot-smoke-" + "d" * 12 + "-b00t1d00-"))
 
     def test_duplicate_host_or_key_is_refused_before_writing(self):
         before = sorted(p.name for p in (self.pool / "x86" / "hosts").iterdir())
@@ -995,7 +1024,7 @@ class RoleAndControl(Pool):
                 return 0
         with patch.object(subprocess, "Popen", Proc), patch.object(x86.os, "killpg") as kill:
             try:
-                x86.play(["x86-munin"], folder, "digest")
+                x86.play(["x86-munin"], folder)
             finally:
                 self.killed = kill.call_args_list
         return seen
@@ -1092,7 +1121,7 @@ class MixedSynthetic(Pool):
             return self.after(rec)
         return good_row(name=rec["name"][4:], python=self.python.get(rec["name"], platform.python_version()))
 
-    def x86_remote(self, rec, argv, stdin=b"", timeout=60):
+    def x86_remote(self, rec, argv, stdin=b"", timeout=60, token=None):
         mid, start, count, slots = argv[-4], int(argv[-3]), int(argv[-2]), int(argv[-1])
         self.x86_calls.append((rec["name"], start))
         if self.fail_x86:
@@ -1241,7 +1270,7 @@ class MixedSynthetic(Pool):
     def test_x86_dispatch_fault_falls_back_to_the_pis(self):
         self.admit()
 
-        def broken(rec, argv, stdin=b"", timeout=60):
+        def broken(rec, argv, stdin=b"", timeout=60, token=None):
             self.x86_calls.append((rec["name"], int(argv[-3])))
             raise RuntimeError("stand-in fault")
         with patch.object(x86, "remote", broken):

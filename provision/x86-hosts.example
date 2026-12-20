@@ -1,5 +1,5 @@
 {
-  "comment": "Template only. Never copy keys here. Write each record with `./fleet x86 add`, which stores one owner-only JSON file per host under local/controller/x86/hosts/ and pins the key from --key or the trusted known_hosts entry.",
+  "comment": "Template only. Never copy keys here. Write each record with `./fleet x86 add`, which stores one owner-only JSON file per host under local/controller/x86/hosts/ and pins the key from --key or the trusted known_hosts entry. Slots run in a dedicated unprivileged account on each host, never the operator's; set it with `./fleet x86 set NAME --user ACCOUNT --identity KEY`.",
   "hosts": [
     {
       "name": "x86-saga",
@@ -16,8 +16,8 @@
       "name": "x86-munin",
       "hw_class": "x86",
       "host": "munin.internal",
-      "user": "OPERATOR",
-      "identity": "/home/OPERATOR/.ssh/id_ed25519",
+      "user": "gbx86",
+      "identity": "/CHECKOUT/local/controller/x86/keys/gbx86_ed25519",
       "ssh": "ssh-ed25519 PINNED-FROM-KNOWN-HOSTS",
       "digest": "SHA256:WRITTEN-BY-FLEET-X86-ADD",
       "slots": 4,

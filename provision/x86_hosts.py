@@ -1,7 +1,7 @@
 """Private records for operator-designated x86 hosts. Never searches the network.
 
 One owner-only JSON file per host under local/controller/x86/hosts/. A record carries the host
-name the controller connects to, the operator's existing account and key, the pinned ed25519
+name the controller connects to, the host's dedicated slot account and its key, the pinned ed25519
 host key, a slot cap and an enabled flag. There is no invitation, enrollment or check-in for x86.
 A key is pinned from an operator-supplied value or from an existing trusted known_hosts entry,
 never accepted on first use.
@@ -137,8 +137,8 @@ def add(name, host, user, identity, slots, enable, key=None, known_hosts=None, p
     return dict(rec, ssh="<pinned>")
 
 
-def update(name, slots=None, enable=None, pool=None):
-    """Change the slot cap or enabled flag only. The host and pin stay as recorded."""
+def update(name, slots=None, enable=None, pool=None, user=None, identity=None):
+    """Change the slot cap, enabled flag, account or key only. The host and pin stay as recorded."""
     current = {rec["name"]: rec for rec in records(pool)}
     if name not in current:
         raise ValueError("No such x86 record")
@@ -147,6 +147,12 @@ def update(name, slots=None, enable=None, pool=None):
         rec["slots"] = slots
     if enable is not None:
         rec["enabled"] = enable
+    if user is not None:
+        rec["user"] = user
+    if identity is not None:
+        rec["identity"] = str(Path(identity).expanduser())
+        if not Path(rec["identity"]).is_file():
+            raise ValueError("No private key at that identity path")
     save(rec, pool)
     return dict(rec, ssh="<pinned>")
 
