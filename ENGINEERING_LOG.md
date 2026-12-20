@@ -148,3 +148,7 @@ All 103 offline tests passed, including seven new tests for power recovery and a
 ## 2026-12-20 UTC · New tray 3 released
 
 The fresh burn reached 48 of 80 cards. Tray 3 completed writing and sync at 11:05:50 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.
+
+## 2026-12-20 UTC · Second review of workload 1
+
+The revised row and verifier tests all passed on the controller. Strict validation rejected all 182 historical records, as intended. The [second review](workloads/reviews/1-modem-110-short.md) records five remaining inconsistent cases. None of the first 30 eligible workers met the proposed 768 MiB admission threshold during the survey. The packet remains outside the queue.
