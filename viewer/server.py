@@ -184,12 +184,35 @@ def listed_issue(value):
     return value if type(value) is int and not isinstance(value, bool) and 1 <= value <= 100000 else None
 
 
+# Registered general workload -> the greybeard-pi-cluster issue or pull request it was submitted
+# on. Reviewed by hand and read only here: it feeds no pin input. Registering
+# a workload in general_job.REGISTRY adds its entry here. A request's own recorded issue wins.
+GENERAL_ISSUES = {
+    "mars-suite/modem-110-short": 1,
+    "mars-suite/modem-110-peak": 1,
+    "mars-suite/hf-primer": 21,
+    "rhizomatica/mercury-rung-sweep": 7,
+    "rhizomatica/mercury-rung-peak": 7,
+}
+
+
+def general_issue(item):
+    """The public issue of a general-runner request: its recorded issue, else the map, else None."""
+    recorded = listed_issue(item.get("issue"))
+    if recorded is not None:
+        return recorded
+    try:
+        return listed_issue(GENERAL_ISSUES.get(item["workload"]))
+    except (KeyError, TypeError):
+        return None
+
+
 def request_issue(identifier):
     """The public issue of a request, or None when it has none or cannot be read."""
     try:
         item = spool.get(identifier)
         if item.get("runner") == "general":
-            return listed_issue(item.get("issue"))
+            return general_issue(item)
         return listed_issue(JOBS[item["workload"]][0])
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -253,7 +276,7 @@ def describe(item, detail=False):
     if general:
         job["declared_unit"] = shown_unit  # Only general-runner rows carry the extra fields.
         job["soak_info"] = None
-        job["issue"] = listed_issue(item.get("issue"))  # a soak records the issue it was approved for
+        job["issue"] = general_issue(item)  # a soak records its own issue; else the workload's map entry
     if item.get("soak"):
         job["soak_info"] = {"pass": item.get("soak_pass"), "stop": item.get("stop"),
                             "repeats": request_issue(item.get("primary")),  # null when the primary has no cluster issue (site contract)

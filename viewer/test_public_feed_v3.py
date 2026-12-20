@@ -89,6 +89,17 @@ class Projection(unittest.TestCase):
         self.assertEqual(doc["recent"][0], {k: j[k] for k in feed.V3_ROW})
         feed.decode_v3(body_of(doc), NOW)
 
+    def test_mapped_general_primary_issue_is_valid_in_v3_and_v4(self):
+        data = general_viewer(soak=False)
+        data["job"]["issue"] = data["recent"][0]["issue"] = 1
+        doc = make(data)
+        self.assertEqual((doc["job"]["kind"], doc["job"]["issue"]), ("general", 1))
+        feed.decode_v3(body_of(doc), NOW)
+        doc4 = feed.project_v4(data, NOW, lambda: True)
+        self.assertEqual(doc4["job"]["issue"], 1)
+        feed.decode_v4(json.dumps(doc4).encode(), NOW)
+        self.assertNotEqual(feed.project_v2(data, NOW, lambda: True)["job"]["issue"], 1)  # v2 still hides general
+
     def test_soak_running(self):
         doc = make(general_viewer())
         self.assertEqual(doc["job"]["soak"], {"pass": 3, "stop": {"rule": "until-removed"},

@@ -213,6 +213,41 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual((doc["dispatch"], doc["job"]["kind"], doc["job"]["soak"]["repeats"]), ("paused", "general", 7))
         self.assertEqual(doc["job"]["soak"]["stop"], {"rule": "passes", "passes": 5})
 
+    def test_general_issue_comes_from_the_map_unless_recorded(self):
+        def general(n, workload, status, **extra):
+            key = f"{n:019d}-000000000000"
+            put(self.pool / "requests" / key / "job", dict(
+                id=key, workload=workload, runner="general", attempts=1, status=status, started=n, **extra))
+            if status == "completed":
+                put(self.pool / "requests" / key / "result", dict(tasks=4, accepted=4, missing=0))
+            return key
+        general(1, "mars-suite/modem-110-peak", "completed")
+        general(2, "rhizomatica/mercury-rung-sweep", "completed")
+        general(3, "example/unmapped", "completed")
+        general(4, "mars-suite/hf-primer", "completed", issue=9)  # a recorded issue wins
+        general(5, "mars-suite/hf-primer", "completed", issue=True)  # an invalid record falls to the map
+        general(6, "mars-suite/modem-110-short", "running")
+        data = server.snapshot()
+        self.assertEqual(data["job"]["issue"], 1)  # current row
+        self.assertEqual([j["issue"] for j in data["recent"]], [1, 21, 9, None, 7])  # recent rows, newest first, five at most
+        self.assertEqual(server.GENERAL_ISSUES["rhizomatica/mercury-rung-peak"], 7)
+
+    def test_soak_repeats_resolves_the_primary_through_the_map(self):
+        first, second = f"{1:019d}-000000000000", f"{2:019d}-000000000000"
+        put(self.pool / "requests" / first / "job", dict(
+            id=first, workload="mars-suite/modem-110-short", runner="general", attempts=1,
+            status="completed", started=100, finished=200))
+        put(self.pool / "requests" / first / "result", dict(tasks=4, accepted=4, missing=0))
+        put(self.pool / "requests" / second / "job", dict(
+            id=second, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=300, primary=first, soak_pass=1, stop="until-removed"))
+        job = server.snapshot()["job"]
+        self.assertEqual((job["issue"], job["soak_info"]["repeats"]), (1, 1))
+        put(self.pool / "requests" / first / "job", dict(
+            id=first, workload="example/unmapped", runner="general", attempts=1,
+            status="completed", started=100, finished=200))
+        self.assertEqual(server.snapshot()["job"]["soak_info"]["repeats"], None)
+
     def test_general_total_falls_back_to_the_job_file(self):
         key = f"{1:019d}-000000000000"
         put(self.pool / "requests" / key / "job", dict(
@@ -333,3 +368,10 @@ class ViewerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RegistryLinks(unittest.TestCase):
+    def test_every_registered_general_workload_has_a_link(self):
+        # A registered workload without a map entry would publish with no GitHub link.
+        missing = set(server.general_job.REGISTRY) - set(server.GENERAL_ISSUES)
+        self.assertEqual(missing, set())
