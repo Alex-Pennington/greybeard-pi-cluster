@@ -1,0 +1,662 @@
+#!/usr/bin/python3 -IB
+"""Set up the x86 slot account on this host, once, as root. MANAGEMENT.md, "x86 host setup".
+
+    sudo provision/setup-x86-account --controller-key KEY.pub --from ADDR [--from ADDR ...]
+                                     [--account NAME] [--dry-run]
+
+It creates or completes the slot account (`gbx86` unless --account names another) exactly as
+MANAGEMENT.md's "Slot account and confinement", "Home layout" and "Account hooks" describe and as
+x86.HOME_LAYOUT and x86.expected_hooks() require:
+
+- a regular user with its own group only, no sudo, a locked password and shell /bin/sh;
+- a root-owned home whose only account-writable paths are scratch/, .local/lib/greybeard-x86/ and
+  .ansible/;
+- .ssh/authorized_keys holding the controller's public key with `restrict` and the given from=
+  list, nothing else;
+- the account listed in /etc/cron.deny;
+- root-owned /dev/null masks for every unit the account's user manager would start by itself on
+  this host, except dbus.socket and dbus.service;
+- linger, enabled last, so the user manager first starts with the masks in place.
+
+It plans everything first and changes nothing when any check refuses. It never deletes a file,
+removes a group membership or replaces another key: an existing account whose shape would need
+that is reported and left alone. --dry-run prints the plan and changes nothing; it runs without
+root, and then marks what it could not read. It never discovers addresses: every from= entry is
+an argument. It prints no key material.
+"""
+import argparse
+import base64
+import grp
+import ipaddress
+import os
+import pwd
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+DEFAULT_ACCOUNT = "gbx86"
+SHELL = "/bin/sh"
+COMMENT = "greybeard x86 slot account"
+KEY_COMMENT = "greybeard-x86-controller"
+NAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}\Z")
+ROOT_UID = 0                 # The tests point this at their own uid.
+# Where a fresh user manager finds unit files and enablement links, highest priority first.
+UNIT_DIRS = ("etc/systemd/user", "usr/local/lib/systemd/user", "usr/lib/systemd/user")
+# What a user manager starts by itself: default.target, which requires basic.target, which wants
+# the sockets, timers and paths targets.
+START = ("default.target", "basic.target", "sockets.target", "timers.target", "paths.target")
+KEEP = {"dbus.socket", "dbus.service"}
+# (path under the home, owner, mode, kind). "root" is root:ACCOUNT, "user" is ACCOUNT:ACCOUNT.
+# Owners match x86.HOME_LAYOUT; the modes are MANAGEMENT.md's: root-owned and group-readable, so
+# sshd, PAM and the user manager (running as the account) can read them and the account writes
+# none of them. Parents come before children.
+LAYOUT = (
+    (".", "root", 0o750, "dir"),
+    (".ssh", "root", 0o750, "dir"),
+    (".ssh/authorized_keys", "root", 0o640, "keys"),
+    (".config", "root", 0o750, "dir"),
+    (".config/systemd", "root", 0o750, "dir"),
+    (".config/systemd/user", "root", 0o750, "dir"),
+    (".pam_environment", "root", 0o640, "empty"),
+    (".local", "root", 0o750, "dir"),
+    (".local/share", "root", 0o750, "dir"),
+    (".local/lib", "root", 0o750, "dir"),
+    (".local/state", "root", 0o750, "dir"),
+    (".cache", "root", 0o750, "dir"),
+    (".local/lib/greybeard-x86", "user", 0o700, "dir"),
+    ("scratch", "user", 0o700, "dir"),
+    (".ansible", "user", 0o700, "dir"),
+)
+ABSENT = (".ssh/rc", ".config/environment.d")
+# Directories that may hold nothing beyond these names: anything else is a key, a hook or a
+# user site directory the script would have to delete.
+ONLY = {".ssh": {"authorized_keys"}, ".config/systemd": {"user"}, ".local/lib": {"greybeard-x86"}}
+
+
+class Refused(Exception):
+    pass
+
+
+class Host:
+    """Read-only view of a root directory: "/" for this host, a fake tree in tests."""
+
+    def __init__(self, root="/"):
+        self.root = Path(root)
+        self.live = self.root == Path("/")
+        self.unreadable = []
+
+    def path(self, rel):
+        return self.root / str(rel).lstrip("/")
+
+    def text(self, rel):
+        try:
+            return self.path(rel).read_text(errors="replace")
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            self.unreadable.append(str(rel))
+            return None
+
+    def _table(self, rel):
+        return [line.split(":") for line in (self.text(rel) or "").splitlines()
+                if line and not line.startswith("#")]
+
+    def user(self, name):
+        if self.live:
+            try:
+                p = pwd.getpwnam(name)
+            except KeyError:
+                return None
+            return dict(uid=p.pw_uid, gid=p.pw_gid, home=p.pw_dir, shell=p.pw_shell)
+        for row in self._table("etc/passwd"):
+            if len(row) >= 7 and row[0] == name:
+                return dict(uid=int(row[2]), gid=int(row[3]), home=row[5], shell=row[6])
+        return None
+
+    def groups(self):
+        """(name, gid, members) for every group."""
+        if self.live:
+            return [(g.gr_name, g.gr_gid, list(g.gr_mem)) for g in grp.getgrall()]
+        return [(row[0], int(row[2]), [m for m in row[3].split(",") if m])
+                for row in self._table("etc/group") if len(row) >= 4]
+
+    def uid_min(self):
+        for line in (self.text("etc/login.defs") or "").splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "UID_MIN" and parts[1].isdigit():
+                return int(parts[1])
+        return 1000
+
+
+# --- inputs ------------------------------------------------------------------------------------
+
+def controller_key(path):
+    """The key type and base64 blob of an ed25519 public key file. Never returns or prints a
+    private key: such a file is refused by its header alone."""
+    path = Path(path)
+    if path.suffix != ".pub":
+        raise Refused("controller key %s: give the public key file (.pub)" % path)
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise Refused("controller key %s: %s" % (path, exc.strerror))
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 16384:
+        raise Refused("controller key %s: not a small regular file" % path)
+    text = path.read_text(errors="replace")
+    if "PRIVATE KEY" in text:
+        raise Refused("controller key %s: this is a private key; give the .pub file" % path)
+    lines = [line.split() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    if len(lines) != 1 or len(lines[0]) < 2 or lines[0][0] != "ssh-ed25519":
+        raise Refused("controller key %s: expected exactly one ssh-ed25519 public key" % path)
+    blob = lines[0][1]
+    try:
+        raw = base64.b64decode(blob, validate=True)
+    except ValueError:
+        raise Refused("controller key %s: the key is not valid base64" % path)
+    if not raw.startswith(b"\x00\x00\x00\x0bssh-ed25519") or len(raw) != 51:
+        raise Refused("controller key %s: not an ed25519 public key" % path)
+    return "ssh-ed25519", blob
+
+
+def sources(values):
+    """The from= list: each entry an address or network, as given, in order, without repeats."""
+    if not values:
+        raise Refused("give at least one --from address")
+    out = []
+    for value in values:
+        try:
+            net = ipaddress.ip_network(value, strict=True)
+        except ValueError:
+            raise Refused("--from %r is not an IP address or network" % value)
+        if net.prefixlen == 0:
+            raise Refused("--from %s would admit every address" % value)
+        text = str(net.network_address) if net.num_addresses == 1 else str(net)
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def key_blobs(text):
+    """The key blob of every entry in an authorized_keys text; a line with no recognisable key
+    counts as itself, so it is never mistaken for the controller's key."""
+    blobs = set()
+    for line in text.splitlines():
+        tokens = line.split()
+        if not tokens or tokens[0].startswith("#"):
+            continue
+        for i, token in enumerate(tokens[:-1]):
+            if re.match(r"(ssh-|ecdsa-|sk-)", token):
+                blobs.add(tokens[i + 1])
+                break
+        else:
+            blobs.add(line)
+    return blobs
+
+
+def key_line(key, froms):
+    return 'restrict,from="%s" %s %s %s\n' % (",".join(froms), key[0], key[1], KEY_COMMENT)
+
+
+# --- the units a fresh user manager would start -------------------------------------------------
+
+def _unit_file(host, name):
+    names = [name]
+    if "@" in name:
+        stem, _, rest = name.partition("@")
+        names.append("%s@.%s" % (stem, rest.rpartition(".")[2]))
+    for candidate in names:
+        for d in UNIT_DIRS:
+            path = host.path(d) / candidate
+            if os.path.lexists(path):
+                return path
+    return None
+
+
+def _sections(text):
+    section, found = "", {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            continue
+        key, sep, value = line.partition("=")
+        if sep:
+            found.setdefault((section, key.strip()), []).extend(value.split())
+    return found
+
+
+def _globally_masked(host, name):
+    path = host.path("etc/systemd/user") / name
+    return path.is_symlink() and os.readlink(path) == "/dev/null"
+
+
+def _deps(host, name):
+    """Units `name` pulls in when it starts: its .wants/.requires links in every unit directory,
+    Wants=, Requires= and BindsTo= in its file and drop-ins, and the service a socket, timer or
+    path unit activates."""
+    deps = set()
+    for d in UNIT_DIRS:
+        for suffix in (".wants", ".requires"):
+            folder = host.path(d) / (name + suffix)
+            if folder.is_dir():
+                deps.update(entry.name for entry in folder.iterdir())
+    texts = []
+    path = _unit_file(host, name)
+    if path is not None and not (path.is_symlink() and os.readlink(path) == "/dev/null"):
+        try:
+            texts.append(path.read_text(errors="replace"))
+        except OSError:
+            pass
+    for d in UNIT_DIRS:
+        folder = host.path(d) / (name + ".d")
+        if folder.is_dir():
+            texts.extend(p.read_text(errors="replace") for p in sorted(folder.glob("*.conf")))
+    keys = {}
+    for text in texts:
+        for k, v in _sections(text).items():
+            keys.setdefault(k, []).extend(v)
+    for key in ("Wants", "Requires", "BindsTo"):
+        deps.update(keys.get(("Unit", key), []))
+    stem, _, kind = name.rpartition(".")
+    if kind == "socket":
+        if keys.get(("Socket", "Service")):
+            deps.update(keys[("Socket", "Service")])
+        elif keys.get(("Socket", "Accept"), ["no"])[-1].lower() in ("yes", "true", "1", "on"):
+            deps.add(stem + "@.service")
+        else:
+            deps.add(stem + ".service")
+    elif kind in ("timer", "path"):
+        section = kind.capitalize()
+        deps.update(keys.get((section, "Unit"), []) or [stem + ".service"])
+    return deps
+
+
+def masks(host):
+    """Every unit a fresh account's user manager would start by itself on this host, from the
+    vendor and administrator enablement, less the targets, dbus and units already masked for
+    every user."""
+    seen, queue = set(), list(START)
+    while queue:
+        name = queue.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in KEEP or _globally_masked(host, name):
+            continue
+        queue.extend(sorted(_deps(host, name) - seen))
+    return sorted(name for name in seen
+                  if not name.endswith(".target") and name not in KEEP
+                  and not _globally_masked(host, name))
+
+
+def delegation(host):
+    """(controllers delegated to user@.service, drop-in needed?)."""
+    value = None
+    for d in ("etc/systemd/system", "usr/lib/systemd/system"):
+        text = host.text(d + "/user@.service")
+        if text is not None:
+            value = _sections(text).get(("Service", "Delegate"))
+            break
+    for d in ("usr/lib/systemd/system", "run/systemd/system", "etc/systemd/system"):
+        folder = host.path(d) / "user@.service.d"
+        if folder.is_dir():
+            for conf in sorted(folder.glob("*.conf")):
+                found = _sections(conf.read_text(errors="replace")).get(("Service", "Delegate"))
+                if found is not None:
+                    value = found
+    words = value or []
+    if words in (["yes"], ["true"], ["1"]):
+        controllers = {"cpu", "memory", "pids", "io", "cpuset"}
+    elif words in (["no"], ["false"], ["0"], []):
+        controllers = set()
+    else:
+        controllers = set(words)
+    return sorted(controllers), not {"cpu", "memory", "pids"} <= controllers
+
+
+# --- planning ----------------------------------------------------------------------------------
+
+def plan(host, account, key, froms):
+    """(actions, refusals, notes). Each action is (text, op, args); nothing here writes."""
+    actions, refusals, notes = [], [], []
+    uid_min = host.uid_min()
+    user = host.user(account)
+    groups = host.groups()
+    home = "/home/" + account
+    if user is None:
+        if any(name == account for name, _, _ in groups):
+            refusals.append("group %s exists without its user; useradd --user-group would fail" % account)
+        if os.path.lexists(host.path(home)):
+            refusals.append("%s exists but the account does not; it would be adopted unseen" % home)
+        actions.append(("create account %s: group %s only, shell %s, home %s, password locked"
+                        % (account, account, SHELL, home), "useradd", (account, home)))
+    else:
+        if user["uid"] < uid_min:
+            refusals.append("%s has uid %d, below UID_MIN %d: not a regular user"
+                            % (account, user["uid"], uid_min))
+        if user["shell"] != SHELL:
+            refusals.append("%s has shell %s, not %s" % (account, user["shell"], SHELL))
+        if user["home"] != home:
+            refusals.append("%s has home %s, not %s" % (account, user["home"], home))
+        primary = [name for name, gid, _ in groups if gid == user["gid"]]
+        if primary != [account]:
+            refusals.append("%s's primary group is %s, not its own group %s"
+                            % (account, ",".join(primary) or user["gid"], account))
+        extra = sorted(name for name, gid, members in groups if account in members and gid != user["gid"])
+        if extra:
+            refusals.append("%s is in other groups: %s" % (account, ", ".join(extra)))
+        shadow = host.text("etc/shadow")
+        if shadow is None:
+            notes.append("password lock unchecked: /etc/shadow needs root")
+        else:
+            for line in shadow.splitlines():
+                row = line.split(":")
+                if row[0] == account and len(row) > 1 and row[1][:1] not in ("!", "*"):
+                    refusals.append("%s has a usable password; lock it (passwd -l) first" % account)
+    sudoers = [host.path("etc/sudoers")]
+    if host.path("etc/sudoers.d").is_dir():
+        try:
+            sudoers += sorted(host.path("etc/sudoers.d").iterdir())
+        except PermissionError:
+            host.unreadable.append("etc/sudoers.d")
+    word = re.compile(r"(^|[\s,%])" + re.escape(account) + r"($|[\s,=:])", re.M)
+    for path in sudoers:
+        text = host.text(path.relative_to(host.root))
+        if text and word.search(text):
+            refusals.append("%s names %s; the slot account holds no sudo" % (path, account))
+
+    if host.path("etc/cron.allow").exists():
+        refusals.append(
+            "/etc/cron.allow exists. cron then reads only cron.allow and ignores cron.deny, so "
+            "listing %s in cron.deny would not deny it; it is denied only by being absent from "
+            "cron.allow. The probe needs `crontab -l` refused for the account. Check that "
+            "cron.allow does not list %s, then decide by hand; this script edits neither file "
+            "while cron.allow exists." % (account, account))
+    else:
+        deny = host.text("etc/cron.deny")
+        if deny is None or account not in [line.strip() for line in deny.splitlines()]:
+            actions.append(("list %s in /etc/cron.deny" % account, "cron", (account,)))
+
+    wanted = masks(host)
+    line = key_line(key, froms)
+    base = host.path(home)
+    readable = True
+    for rel, owner, mode, kind in LAYOUT:
+        path = base / rel if rel != "." else base
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            info = None
+        except PermissionError:
+            readable = False
+            break
+        label = "~%s/%s" % (account, rel) if rel != "." else "~%s" % account
+        want = "%s:%s %04o" % ("root" if owner == "root" else account, account, mode)
+        if info is None:
+            if kind == "dir":
+                actions.append(("create %s/ %s" % (label, want), "dir", (rel, owner, mode)))
+            elif kind == "keys":
+                actions.append(("write %s %s: one key, restrict, from=%s"
+                                % (label, want, ",".join(froms)), "file", (rel, owner, mode, line)))
+            else:
+                actions.append(("create empty %s %s" % (label, want), "file", (rel, owner, mode, "")))
+            continue
+        if kind == "dir" and not stat.S_ISDIR(info.st_mode):
+            refusals.append("%s is not a directory" % label)
+            continue
+        if kind != "dir" and not stat.S_ISREG(info.st_mode):
+            refusals.append("%s is not a regular file" % label)
+            continue
+        if kind == "empty" and info.st_size:
+            refusals.append("%s is not empty; pam_env would read it" % label)
+            continue
+        if kind == "keys":
+            try:
+                current = path.read_text(errors="replace")
+            except PermissionError:
+                readable = False
+                break
+            if current != line:
+                if key_blobs(current) - {key[1]}:
+                    refusals.append("%s holds another key; remove it by hand" % label)
+                    continue
+                actions.append(("rewrite %s %s: restrict, from=%s" % (label, want, ",".join(froms)),
+                                "file", (rel, owner, mode, line)))
+                continue
+        uid_ok = info.st_uid == ROOT_UID if owner == "root" else (user is not None and info.st_uid == user["uid"])
+        gid_ok = user is not None and info.st_gid == user["gid"]
+        if not (uid_ok and gid_ok and stat.S_IMODE(info.st_mode) == mode):
+            op = "dir" if kind == "dir" else "own"
+            actions.append(("set %s to %s" % (label, want), op, (rel, owner, mode)))
+    if readable:
+        for rel in ABSENT:
+            if os.path.lexists(base / rel):
+                refusals.append("~%s/%s exists; remove it by hand" % (account, rel))
+        for rel, allowed in ONLY.items():
+            folder = base / rel
+            if folder.is_dir() and not folder.is_symlink():
+                extra = sorted(set(os.listdir(folder)) - allowed)
+                if extra:
+                    refusals.append("~%s/%s holds %s; remove by hand" % (account, rel, ", ".join(extra)))
+        units = base / ".config/systemd/user"
+        present = set()
+        if units.is_dir() and not units.is_symlink():
+            for name in sorted(os.listdir(units)):
+                path = units / name
+                if path.is_symlink() and os.readlink(path) == "/dev/null":
+                    present.add(name)
+                    if path.lstat().st_uid != ROOT_UID:
+                        actions.append(("set mask %s to root" % name, "mask", (name,)))
+                else:
+                    refusals.append("~%s/.config/systemd/user/%s is not a mask; remove it by hand"
+                                    % (account, name))
+        for name in wanted:
+            if name not in present:
+                actions.append(("mask %s" % name, "mask", (name,)))
+    else:
+        notes.append("~%s is unreadable as this user: run the dry run as root to see its shape" % account)
+        actions.extend(("mask %s (if not masked)" % name, "mask", (name,)) for name in wanted)
+
+    if not host.path("var/lib/systemd/linger/" + account).exists():
+        actions.append(("enable linger for %s (last, so its manager starts masked)" % account,
+                        "linger", (account,)))
+    if user is not None and host.path("run/user/%d" % user["uid"]).exists():
+        notes.append("%s's user manager is running and may have started units before the masks; "
+                     "restart it once with `systemctl restart user@%d.service`" % (account, user["uid"]))
+    for rel in sorted(set(host.unreadable)):
+        notes.append("unread without root: /%s" % rel)
+    return actions, refusals, notes, wanted
+
+
+# --- applying ----------------------------------------------------------------------------------
+
+class Applier:
+    """Carries out a plan as root. Every path is opened from the home's directory descriptor with
+    O_NOFOLLOW, parents first, so a link the account planted cannot redirect a chown or a write."""
+
+    def __init__(self, host, account, run=subprocess.run, chown=None):
+        self.host, self.account, self.run = host, account, run
+        self.chown = chown or self._chown
+        self.home = str(host.path("/home/" + account))
+
+    @staticmethod
+    def _chown(fd, name, uid, gid):
+        if name is None:
+            os.fchown(fd, uid, gid)
+        else:
+            os.chown(name, uid, gid, dir_fd=fd, follow_symlinks=False)
+
+    def ids(self, owner):
+        user = self.host.user(self.account)
+        return (ROOT_UID if owner == "root" else user["uid"]), user["gid"]
+
+    def _open(self, rel):
+        """Descriptor of the home or a directory beneath it, never through a link."""
+        parent = os.open(os.path.dirname(self.home), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fd = os.open(os.path.basename(self.home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                         dir_fd=parent)
+        finally:
+            os.close(parent)
+        for part in [p for p in rel.split("/") if p not in ("", ".")]:
+            try:
+                nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            finally:
+                os.close(fd)
+            fd = nxt
+        return fd
+
+    def _parent(self, rel):
+        head, _, name = rel.rpartition("/")
+        return self._open(head or "."), name
+
+    def useradd(self, account, home):
+        self.run(["/usr/sbin/useradd", "--user-group", "--no-create-home", "--home-dir", home,
+                  "--shell", SHELL, "--comment", COMMENT, account], check=True)
+
+    def dir(self, rel, owner, mode):
+        uid, gid = self.ids(owner)
+        if rel == ".":
+            parent = os.open(os.path.dirname(self.home), os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                if not os.path.lexists(self.home):
+                    os.mkdir(os.path.basename(self.home), 0o700, dir_fd=parent)
+            finally:
+                os.close(parent)
+        else:
+            fd, name = self._parent(rel)
+            try:
+                if not os.path.lexists(os.path.join(self.home, rel)):
+                    os.mkdir(name, 0o700, dir_fd=fd)
+            finally:
+                os.close(fd)
+        fd = self._open(rel)
+        try:
+            self.chown(fd, None, uid, gid)
+            os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+
+    def own(self, rel, owner, mode):
+        uid, gid = self.ids(owner)
+        fd, name = self._parent(rel)
+        try:
+            f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            try:
+                if not stat.S_ISREG(os.fstat(f).st_mode):
+                    raise Refused("%s changed under the script" % rel)
+                self.chown(f, None, uid, gid)
+                os.fchmod(f, mode)
+            finally:
+                os.close(f)
+        finally:
+            os.close(fd)
+
+    def file(self, rel, owner, mode, content):
+        uid, gid = self.ids(owner)
+        fd, name = self._parent(rel)
+        tmp = "." + name + ".setup-x86-account"
+        try:
+            try:
+                os.unlink(tmp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+            f = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+            try:
+                os.write(f, content.encode())
+                self.chown(f, None, uid, gid)
+                os.fchmod(f, mode)
+                os.fsync(f)
+            finally:
+                os.close(f)
+            os.rename(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            os.close(fd)
+
+    def mask(self, unit):
+        fd = self._open(".config/systemd/user")
+        try:
+            if not os.path.lexists(os.path.join(self.home, ".config/systemd/user", unit)):
+                os.symlink("/dev/null", unit, dir_fd=fd)
+            self.chown(fd, unit, ROOT_UID, 0 if ROOT_UID == 0 else os.getgid())
+        finally:
+            os.close(fd)
+
+    def cron(self, account):
+        path = self.host.path("etc/cron.deny")
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        try:
+            os.write(fd, (account + "\n").encode())
+        finally:
+            os.close(fd)
+
+    def linger(self, account):
+        self.run(["/usr/bin/loginctl", "enable-linger", account], check=True)
+
+    def apply(self, actions):
+        for text, op, args in actions:
+            getattr(self, op)(*args)
+            print("done: " + text)
+
+
+# --- main --------------------------------------------------------------------------------------
+
+def main(argv=None, host=None):
+    parser = argparse.ArgumentParser(prog="setup-x86-account", description=__doc__.split("\n")[0])
+    parser.add_argument("--account", default=None, help="slot account name (default gbx86)")
+    parser.add_argument("--controller-key", required=True, metavar="KEY.pub",
+                        help="the controller's ed25519 public key for this account")
+    parser.add_argument("--from", dest="froms", action="append", default=[], metavar="ADDR",
+                        help="an address or network for authorized_keys from=; repeat for each")
+    parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    args = parser.parse_args(argv)
+    account = args.account if args.account is not None else DEFAULT_ACCOUNT
+    host = host or Host("/")
+    if not NAME.match(account) or account == "root":
+        print("refused: %r is not a slot account name" % account, file=sys.stderr)
+        return 2
+    if os.getuid() != 0 and not args.dry_run:
+        print("refused: run as root (or with --dry-run to plan)", file=sys.stderr)
+        return 2
+    try:
+        key = controller_key(args.controller_key)
+        froms = sources(args.froms)
+    except Refused as exc:
+        print("refused: %s" % exc, file=sys.stderr)
+        return 2
+    actions, refusals, notes, wanted = plan(host, account, key, froms)
+    controllers, dropin = delegation(host)
+    print("setup-x86-account: account %s on this host%s" % (account, " (dry run)" if args.dry_run else ""))
+    print("masks (%d), what a fresh user manager here would start, dbus kept:" % len(wanted))
+    for name in wanted:
+        print("  " + name)
+    print("delegation: user@.service delegates %s; %s" % (
+        " ".join(controllers) or "nothing",
+        "a drop-in is needed: /etc/systemd/system/user@.service.d/delegate.conf with "
+        "[Service] Delegate=cpu memory pids (this script does not write it)" if dropin
+        else "cpu, memory and pids are delegated, no drop-in needed"))
+    print("plan (%d):" % len(actions) if actions else "plan: nothing to change")
+    for text, _, _ in actions:
+        print("  " + text)
+    for note in notes:
+        print("note: " + note)
+    if refusals:
+        for text in refusals:
+            print("refused: " + text, file=sys.stderr)
+        print("nothing changed", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        print("dry run: nothing changed")
+        return 0
+    Applier(host, account).apply(actions)
+    if dropin:
+        print("still needed: the delegation drop-in above")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
