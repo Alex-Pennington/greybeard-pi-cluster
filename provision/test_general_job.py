@@ -3,7 +3,11 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import platform
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -248,6 +252,314 @@ class Waves(Staged):
         self.assertEqual(len(self.plays[2]), 4)
         self.assertEqual(report["result"]["accepted"], 8)
         self.assertEqual(list(stage.iterdir()), [stage / ("b" + spec["bundle"]["sha256"][:31])])
+
+
+class Killed(BaseException):
+    """A manager stop mid-play: not an Exception, so spool.consume() does not record a verdict."""
+
+
+class WrapperExecutes(unittest.TestCase):
+    """Run the real wrapper file, through its own interpreter line, as the controller user."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_interpreter_line_reaches_main(self):
+        wrapper = self.tmp / "greybeard-verify"
+        wrapper.write_bytes((HERE / "verify_sandbox.py").read_bytes())
+        wrapper.chmod(0o755)
+        # Linux passes everything after the interpreter as one argument: allow at most one word.
+        self.assertLessEqual(len(wrapper.read_text().splitlines()[0][2:].split()), 2)
+        done = subprocess.run([str(wrapper), "b1234567", "a1234567", "60", "256"], capture_output=True,
+                              text=True, timeout=30, env=dict(PATH="/usr/bin:/bin"))
+        # Not root: main() refuses with its own usage status. A broken interpreter line exits 2.
+        self.assertEqual((done.returncode, done.stderr.strip()[:22]), (64, "usage: greybeard-verif"))
+
+    def run_main(self, argv_json=None, link=False, size=None):
+        stage = self.tmp / "stage"
+        for token in ("b1234567", "a7654321"):
+            (stage / token / "attempt").mkdir(parents=True, exist_ok=True)
+        target = stage / "a7654321" / "argv.json"
+        if link:
+            (self.tmp / "elsewhere.json").write_text(json.dumps(argv_json))
+            target.symlink_to(self.tmp / "elsewhere.json")
+        elif size:
+            target.write_text(json.dumps(["/usr/bin/python3", "-I", "v.py", "x" * size]))
+        else:
+            target.write_text(json.dumps(argv_json))
+        record = self.tmp / "execv.json"
+        driver = self.tmp / "driver.py"
+        driver.write_text(
+            "import json, os, runpy, sys\n"
+            "from pathlib import Path\n"
+            f"sys.path.insert(0, {str(HERE)!r})\n"
+            "import verify_sandbox as w\n"
+            f"w.STAGE = Path({str(stage)!r})\n"
+            "w.os.geteuid = lambda: 0\n"
+            f"w.os.execv = lambda path, argv: Path({str(record)!r}).write_text(json.dumps([path, argv]))\n"
+            "w.main(sys.argv[1:])\n")
+        env = dict(PATH="/usr/bin:/bin", SUDO_UID=str(os.getuid()))
+        done = subprocess.run([sys.executable, "-B", str(driver), "b1234567", "a7654321", "60", "256"],
+                              capture_output=True, text=True, timeout=30, env=env)
+        return done, (json.loads(record.read_text()) if record.is_file() else None)
+
+    def test_main_execs_systemd_run_with_the_checked_argv(self):
+        done, (path, argv) = self.run_main(["/usr/bin/python3", "-I", "verify_task.py", "--row", "r1"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(path, "/usr/bin/systemd-run")
+        props = [argv[i + 1] for i, word in enumerate(argv) if word == "-p"]
+        for prop in ("NoNewPrivileges=yes", "RestrictNamespaces=yes", "SystemCallFilter=@system-service",
+                     "ProtectProc=invisible", "DynamicUser=yes", "PrivateNetwork=yes"):
+            self.assertIn(prop, props)
+        self.assertEqual(argv[argv.index("--") + 1:], ["/usr/bin/python3", "-I", "verify_task.py", "--row", "r1"])
+
+    def test_argv_file_must_not_be_a_link_or_oversize(self):
+        for kwargs in (dict(argv_json=["/usr/bin/python3", "-I", "v.py"], link=True),
+                       dict(size=70000)):
+            with self.subTest(list(kwargs)):
+                done, record = self.run_main(**kwargs)
+                self.assertEqual((done.returncode, record), (64, None))
+                self.assertIn("argv", done.stderr)
+                for leftover in (self.tmp / "stage", self.tmp / "elsewhere.json", self.tmp / "execv.json"):
+                    if leftover.is_dir():
+                        import shutil
+                        shutil.rmtree(leftover)
+                    else:
+                        leftover.unlink(missing_ok=True)
+
+
+class VerifierOutput(unittest.TestCase):
+    def test_verifier_output_is_never_buffered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = Path(tmp) / "greybeard-verify"
+            wrapper.write_bytes((HERE / "verify_sandbox.py").read_bytes())
+            dirs = dict(bundle=Path("/stage/b123456789"), attempt=Path("/stage/a987654321"))
+            with patch.object(job, "WRAPPER", wrapper), patch("subprocess.run") as run:
+                run.return_value.returncode = 0
+                job.sandbox(dirs, job.load(dump(issue1_shaped())))
+            self.assertEqual((run.call_args.kwargs["stdout"], run.call_args.kwargs["stderr"]),
+                             (subprocess.DEVNULL, subprocess.DEVNULL))
+
+
+class Lifecycle(Staged):
+    """Every terminal path of a general ticket clears the worker RAM cache; restarts cost nothing."""
+
+    fake_play = Waves.fake_play
+
+    def setUp(self):
+        super().setUp()
+        self.plays, self.cleaned, self.receipts = [], [], True
+        self.stage_dir = self.root / "stage"
+        self.stage_dir.mkdir()
+        spec = issue1_shaped()
+        spec["tasks"] = spec["tasks"][:8]
+        spec["commands"] = {g: spec["commands"][g] for g in ("smoke", "zero")}
+        spec["bundle"]["sha256"] = job.digest(self.bundle)
+        self.spec = spec
+        self.raw = dump(spec)
+        (self.root / "workloads" / NAME / "job.yaml").write_bytes(self.raw)
+        job.REGISTRY[NAME] = hashlib.sha256(self.raw).hexdigest()
+        job.stage(NAME, self.bundle)
+        job.staged_bundle.cache_clear()
+        self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefgh"}
+        self.audit = lambda names: (self.root, sorted(names))
+        import manage
+        for p in (patch.object(manage, "play", self.play), patch.object(job, "STAGE", self.stage_dir),
+                  patch.object(job, "sandbox", return_value=0), patch("subprocess.check_output", return_value="rev")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.key = spool.enqueue("policy", workload=NAME)["id"]
+
+    def play(self, what, names, folder, extra):
+        plan = json.loads((folder / "plan").read_bytes())
+        if plan["action"] == "cleanup":
+            self.cleaned.append(sorted(names))
+            return names
+        if not self.receipts:
+            self.plays.append(sorted(names))
+            return {}
+        return self.fake_play(what, names, folder, extra)
+
+    def consume(self, audit=None):
+        spool.consume("policy", self.state, audit or self.audit, None)
+        return spool.get(self.key)
+
+    def smoke_done(self):
+        self.assertEqual(self.consume()["status"], "running")
+        self.assertEqual(self.cleaned, [])
+
+    def test_build_changed_releases_the_cache(self):
+        self.smoke_done()
+        (self.root / "workloads" / NAME / "job.yaml").write_bytes(self.raw + b"# edited\n")
+        self.assertEqual(self.consume()["failure"], "reviewed build changed")
+        self.assertEqual(self.cleaned, [["a"]])
+
+    def test_play_exception_releases_the_cache(self):
+        self.smoke_done()
+
+        def broken(*args):
+            plan = json.loads((args[2] / "plan").read_bytes())
+            if plan["action"] == "cleanup":
+                return self.play(*args)
+            raise RuntimeError("ansible died")
+        import manage
+        with patch.object(manage, "play", broken):
+            self.assertRaises(RuntimeError, self.consume)
+        self.assertEqual(spool.get(self.key)["status"], "failed")
+        self.assertEqual(self.cleaned, [["a"]])  # every board this request used
+
+    def test_audit_exception_releases_the_cache(self):
+        self.smoke_done()
+
+        def audit(names):
+            raise OSError("health snapshot unreadable")
+        self.assertRaises(OSError, self.consume, audit)
+        self.assertEqual(self.cleaned, [["a"]])
+
+    def test_low_controller_disk_releases_the_cache(self):
+        self.smoke_done()
+        import collections
+        usage = collections.namedtuple("usage", "total used free")(1, 1, 2**20)
+        with patch.object(job.shutil, "disk_usage", return_value=usage):
+            self.assertRaises(ValueError, self.consume)
+        self.assertEqual(self.cleaned, [["a"]])
+
+    def test_whole_wave_failure_releases_the_cache(self):
+        self.smoke_done()
+        self.consume()                 # wave of 1 accepted
+        self.receipts = False          # the 4-board wave returns nothing
+        self.assertRaises(ValueError, self.consume)
+        self.assertEqual(spool.get(self.key)["failure"], "ValueError")
+        self.assertEqual(len(self.cleaned), 1)
+        self.assertEqual(self.cleaned[0], ["a", "b", "c", "d"])
+
+    def test_pause_releases_even_when_the_pin_changed(self):
+        self.smoke_done()
+        (self.root / "workloads" / NAME / "job.yaml").write_bytes(self.raw + b"# edited\n")
+        self.assertEqual(job.pause(self.key + "-1", NAME), 0)
+        self.assertEqual(self.cleaned, [["a"]])
+        self.assertTrue((self.root / "jobs" / (self.key + "-1") / "paused").is_file())
+        self.assertEqual(job.pause(self.key + "-1", NAME), 0)  # once per pause
+        self.assertEqual(self.cleaned, [["a"]])
+
+    def test_manager_restarts_mid_wave_cost_no_attempt(self):
+        import manage
+
+        def killed(what, names, folder, extra):
+            plan = json.loads((folder / "plan").read_bytes())
+            if plan["action"] == "cleanup":
+                return self.play(what, names, folder, extra)
+            raise Killed()
+        for run in range(job.ATTEMPTS + 1):
+            with patch.object(job, "RUN_ID", "run-%d" % run), patch.object(manage, "play", killed):
+                self.assertRaises(Killed, self.consume)
+        with patch.object(job, "RUN_ID", "run-final"):
+            self.assertEqual(self.consume()["status"], "running")
+        root = self.root / "jobs" / (self.key + "-1")
+        checked = [json.loads((f / "checked").read_bytes()) for f in sorted(root.glob("wave-*"))]
+        self.assertEqual([c["lost"] for c in checked[:-1]], [["a"]] * (job.ATTEMPTS + 1))
+        self.assertEqual([c["failed"] for c in checked], [{}] * len(checked))
+        self.assertEqual(checked[-1]["verified"], [job.key(self.spec["smoke"]["task"])])
+
+    def test_worker_failure_in_this_run_still_counts(self):
+        self.receipts = False
+        for _ in range(job.ATTEMPTS - 1):
+            self.consume()             # one board, no receipt: a failure, not a loss
+        root = self.root / "jobs" / (self.key + "-1")
+        checked = [json.loads((f / "checked").read_bytes()) for f in sorted(root.glob("wave-*"))]
+        self.assertTrue(all(c["failed"] and not c["lost"] for c in checked))
+        self.consume()
+        self.assertRaises(ValueError, self.consume)  # three failed smoke attempts
+        self.assertEqual(spool.get(self.key)["status"], "failed")
+
+    def test_smoke_exit_must_match_expect_exit(self):
+        spec = copy.deepcopy(self.spec)
+        spec["commands"]["smoke"]["exit_codes"] = [0, 1]   # a declared code, but not the known answer
+        raw = dump(spec)
+        (self.root / "workloads" / NAME / "job.yaml").write_bytes(raw)
+        job.REGISTRY[NAME] = hashlib.sha256(raw).hexdigest()
+        spec = job.load(raw)
+        folder = self.root / "jobs" / "t" / "wave-0000"
+        (folder.parent / "accepted").mkdir(parents=True)
+        folder.mkdir()
+        task = next(t for t in spec["tasks"] if t["id"] == spec["smoke"]["task"])
+        plan = {"a": job.assignment("a", task, spec, dict(boot="boot-a"))}
+        (folder / "plan").write_text(json.dumps(job.options(folder.parent, spec["bundle"]["sha256"], plan,
+                                                            self.bundle)))
+        self.fake_play("general", ["a"], folder, ())
+        with zipfile.ZipFile(folder / "a.zip") as z:
+            items = {n: z.read(n) for n in z.namelist()}
+        metrics = json.loads(items["metrics.json"])
+        metrics["exit"] = 1
+        with zipfile.ZipFile(folder / "a.zip", "w") as z:
+            z.writestr("attempt/exit", "1\n")
+            z.writestr("attempt/records/r.json", "{}")
+            z.writestr("metrics.json", json.dumps(metrics))
+        result = job.reconcile_wave(folder.parent, folder, spec, self.bundle)
+        self.assertEqual(result["verified"], [])
+        self.assertIn("expect_exit", result["failed"]["a"][1])
+
+
+class WorkerEndToEnd(unittest.TestCase):
+    """general_worker.main on a tiny real bundle, in a child process (it sets rlimits and affinity)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def run_worker(self, argv):
+        slot, run = self.tmp / "slot", self.tmp / "run"
+        slot.mkdir()
+        (run / str(os.getuid())).mkdir(parents=True)
+        bundle = slot / "bundle.zip"
+        with zipfile.ZipFile(bundle, "w") as z:
+            tool = zipfile.ZipInfo("tool")
+            tool.external_attr = 0o100755 << 16
+            z.writestr(tool, "#!/usr/bin/python3 -I\nimport pathlib, sys\n"
+                             "pathlib.Path(sys.argv[1], 'out.txt').write_text('pinned binary ran')\n")
+            z.writestr("run.py", "import pathlib, sys\npathlib.Path(sys.argv[1], 'out.txt').write_text('script ran')\n")
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        name = platform.node()
+        spec = dict(name=name, boot=boot, task="t1", key=job.key("t1"), argv=argv, exit_codes=[0],
+                    limits=dict(peak_ram_mib=512, scratch_mib=16, timeout_seconds=60, output_mib=1,
+                                min_available_mib=128), tolerate_power=False)
+        driver = self.tmp / "driver.py"
+        driver.write_text(
+            "import sys\nfrom pathlib import Path\n"
+            f"sys.path.insert(0, {str(HERE)!r})\n"
+            "import general_worker as g\n"
+            f"g.RUN = Path({str(run)!r})\n"
+            "g.platform.machine = lambda: 'aarch64'\n"
+            "g.health = lambda: dict(flags='throttled=0x0', power=dict(uptime=1000.0), utc=0.0,\n"
+            "                        temp=40000, available=600000, swap=0, carrier=1)\n"
+            f"g.slot = lambda token, cleanup: Path({str(slot)!r})\n"
+            "g.main()\n")
+        done = subprocess.run([sys.executable, "-B", str(driver), "run", "0" * 32, name, boot,
+                               job.digest(bundle), json.dumps(spec)],
+                              capture_output=True, text=True, timeout=120, env=dict(PATH="/usr/bin:/bin"))
+        with zipfile.ZipFile(slot / "receipt.zip") as z:
+            return done, json.loads(z.read("metrics.json")), {n: z.read(n) for n in z.namelist()}
+
+    def test_pinned_binary_without_slash_runs_from_the_bundle(self):
+        done, row, z = self.run_worker(["tool", "../attempt"])
+        self.assertEqual(done.returncode, 0, (done.stderr, row.get("reason")))
+        self.assertNotIn("failure", row)
+        self.assertEqual((row["exit"], row["argv"]), (0, ["tool", "../attempt"]))
+        self.assertEqual(z["attempt/out.txt"], b"pinned binary ran")
+
+    def test_isolated_script_runs(self):
+        done, row, z = self.run_worker(["/usr/bin/python3", "-I", "run.py", "../attempt"])
+        self.assertEqual(done.returncode, 0, (done.stderr, row.get("reason")))
+        self.assertEqual(z["attempt/out.txt"], b"script ran")
+
+    def test_bare_name_never_resolves_on_path(self):
+        # "true" exists on PATH but not in the bundle: refused, never run from /usr/bin.
+        done, row, _ = self.run_worker(["true"])
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(row["reason"], "Binary")
 
 
 if __name__ == "__main__":

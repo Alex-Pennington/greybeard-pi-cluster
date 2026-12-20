@@ -163,6 +163,18 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual([j["soak"] for j in data["recent"]], [True, False])
         self.assertNotIn("PRIVATE", json.dumps(data))
 
+    def test_primary_preempting_a_soak_is_the_current_job(self):
+        soak = f"{1:019d}-000000000000"
+        put(self.pool / "requests" / soak / "job", dict(
+            id=soak, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=100, paused=True))
+        put(self.pool / "jobs" / (soak + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        self.request_job(server.spool.SYNTHETIC, "running", 2)
+        data = server.snapshot()
+        self.assertEqual((data["job"]["title"], data["job"]["soak"]), ("Synthetic BPSK control", False))
+        self.assertEqual(data["queue"]["running"], 2)
+        self.assertEqual(data["general"], dict(queued=0, running=1, completed=0, failed=0))
+
     def test_queue_and_fixed_titles(self):
         self.request_job(server.spool.SYNTHETIC, "completed")
         self.request_job(server.spool.kg7hf.WORKLOAD, "failed", 2)

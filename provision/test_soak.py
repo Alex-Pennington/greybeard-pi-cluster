@@ -117,6 +117,11 @@ class Soaks(Staged):
         self.assertIsNone(spool.soak_due("policy"))
         self.assertEqual(self.status()["0:" + NAME], "stop condition reached: passes")
         self.assertTrue(spool.report(passes[0])["soak"])
+        # The ledger carries the soak fields a later public contract reads.
+        for number, key in enumerate(passes, 1):
+            ticket = spool.get(key)
+            self.assertEqual((ticket["soak"], ticket["soak_pass"], ticket["stop"], ticket["primary"],
+                              ticket["paused"]), (True, number, dict(passes=2), waiting, False))  # latest primary
 
     def test_primary_preempts_at_wave_boundary(self):
         self.finish_primary()
@@ -128,7 +133,11 @@ class Soaks(Staged):
         self.consume()
         self.assertTrue((self.root / "jobs" / (soak + "-1") / "paused").is_file())
         self.assertEqual(spool.get(primary)["status"], "running")
+        self.assertEqual((spool.get(soak)["paused"], spool.get(soak)["paused_for"]), (True, primary))
+        self.assertTrue(spool.report(soak)["paused"])
         self.run_until(primary)
+        self.consume()
+        self.assertFalse(spool.get(soak)["paused"])   # resumed
         self.run_until(soak)
         self.assertEqual(spool.get(soak)["attempts"], 1)
 

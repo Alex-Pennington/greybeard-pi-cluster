@@ -1,4 +1,4 @@
-#!/usr/bin/python3 -I -B
+#!/usr/bin/python3 -IB
 """Root-owned wrapper: run one project verifier in a transient systemd unit.
 
 Installed by provision/setup-verify-sandbox as /usr/local/libexec/greybeard-verify,
@@ -10,11 +10,13 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 STAGE = Path("/var/lib/greybeard-verify/stage")
 TOKEN = re.compile(r"[ab][A-Za-z0-9_]{6,40}")
 WORD = re.compile(r"[A-Za-z0-9._+=:,/-]{0,400}")
+ARGV_BYTES = 64 * 1024
 
 
 def fail(why):
@@ -32,6 +34,27 @@ def staged(token, owner):
     return path
 
 
+def read_argv(attempt):
+    """argv.json from the controller-owned stage: a regular file, never a link, bounded."""
+    try:
+        fd = os.open(attempt / "argv.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        fail("argv file")
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > ARGV_BYTES:
+            fail("argv file")
+        raw = os.read(fd, ARGV_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > ARGV_BYTES:
+        fail("argv file")
+    try:
+        return json.loads(raw)
+    except ValueError:
+        fail("argv")
+
+
 def check_argv(argv):
     if (type(argv) is not list or len(argv) < 3 or argv[:2] != ["/usr/bin/python3", "-I"]
             or not all(type(w) is str and WORD.fullmatch(w) for w in argv)
@@ -47,6 +70,7 @@ def systemd_argv(bundle, attempt, argv, seconds, memory):
         "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
         "NoNewPrivileges=yes", "CapabilityBoundingSet=", "ProtectKernelTunables=yes",
         "ProtectKernelModules=yes", "ProtectControlGroups=yes", "TemporaryFileSystem=/var/lib/greybeard-verify",
+        "RestrictNamespaces=yes", "SystemCallFilter=@system-service", "ProtectProc=invisible",
         f"BindReadOnlyPaths={bundle}:/verify/bundle {attempt}/attempt:/verify/attempt",
         "WorkingDirectory=/verify/bundle", f"MemoryMax={memory}M", "MemorySwapMax=0",
         f"RuntimeMaxSec={seconds}", "TasksMax=64", "LimitCORE=0",
@@ -66,7 +90,7 @@ def main(args):
     if not (args[0].startswith("b") and args[1].startswith("a") and args[2].isdigit() and args[3].isdigit()
             and 1 <= int(args[2]) <= 600 and 16 <= int(args[3]) <= 1024):
         fail("limits")
-    argv = check_argv(json.loads((attempt / "argv.json").read_bytes()))
+    argv = check_argv(read_argv(attempt))
     os.execv("/usr/bin/systemd-run", systemd_argv(bundle, attempt, argv, int(args[2]), int(args[3])))
 
 

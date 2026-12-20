@@ -180,7 +180,7 @@ def describe(item, detail=False):
     general = item.get("runner") == "general"
     if general:
         # A registered general-runner workload. "units" has no public feed kind, so the
-        # publisher refuses it rather than mislabel it (public_feed.KINDS).
+        # public feed leaves it out rather than mislabel it (public_feed.supported).
         issue, title, total, unit = None, str(item["workload"])[:80], 0, "units"
     else:
         issue, title, total, unit = JOBS[item["workload"]]
@@ -241,10 +241,15 @@ def describe(item, detail=False):
 
 def snapshot():
     queue = dict.fromkeys(("queued", "running", "completed", "failed"), 0)
+    general = dict(queue)
     jobs = [spool.get(key) for key in spool.ids()]
     for item in jobs:
         queue[item["status"]] += 1
-    current = next((j for j in jobs if j["status"] == "running"), None)
+        if item.get("runner") == "general":
+            general[item["status"]] += 1  # The public feed counts these but cannot show them.
+    # A primary that preempts a soak runs while the paused soak is still "running".
+    current = next((j for j in jobs if j["status"] == "running" and not j.get("soak")), None)
+    current = current or next((j for j in jobs if j["status"] == "running"), None)
     current = current or next((j for j in jobs if j["status"] == "queued"), None)
     current = current or (jobs[-1] if jobs else None)
     job, waves = describe(current, True) if current else (None, [])
@@ -258,7 +263,7 @@ def snapshot():
             if len(recent) == 5:
                 break
     return dict(version=1, generated_at=int(time.time()), stale=False, fleet=fleet(),
-                queue=queue, job=job, waves=waves, recent=recent)
+                queue=queue, general=general, job=job, waves=waves, recent=recent)
 
 
 class Cache:

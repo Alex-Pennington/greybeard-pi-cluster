@@ -56,7 +56,7 @@ def valid(rec, row, now):
             row["name"] == rec["name"] and row["mac"] == rec["mac"] and row["boot"]
             and row["model"].startswith("Raspberry Pi 4 Model B") and row["arch"] == "aarch64"
             and row["cpus"] == 4 and row["kib"] >= 800000 and row["available"] > 131072
-            and row["swap"] == 0 and tolerance.admit(rec["name"], row, "admission")
+            and row["swap"] == 0 and tolerance.admit(rec["name"], row)
             and 0 < int(row["temp"]) < 75000 and row["synced"] == "yes"
             and row["speed"] == "100" and row["duplex"] == "full" and row["carrier"] == "1"
             and row["worker"] == "inactive" and row["checkin"] == "active"
@@ -89,7 +89,7 @@ def state():
             status = "held"
         elif (POOL / "drain" / name).exists():
             status = "drained"
-        elif (not tolerance.admit(name, facts, "state") or not facts.get("temp", "").isdigit()
+        elif (not tolerance.admit(name, facts) or not facts.get("temp", "").isdigit()
               or not 0 < int(facts["temp"]) < 75000 or facts.get("swap") != 0
               or facts.get("available", 0) <= 131072):
             status = "held"
@@ -297,6 +297,8 @@ def apply(names, *, recovering=False):
                     dict(boot=seen["boot"], policy=version, utc=time.time(), changed=changes,
                          smoke=result, evidence=str(folder))))
                 confirmed[name] = changes
+        # Admission is a write path: log the boards it admitted only by operator tolerance.
+        tolerance.note({n: ("ready", read(POOL / "snapshots" / (n + ".json"))) for n in confirmed}, "admission")
         result = dict(configured=len(confirmed), changed=sum(confirmed.values()),
                       failed=len(names) - len(confirmed))
         if recovering and confirmed:
@@ -358,7 +360,8 @@ def audit(names):
 
 
 def distributed_pilot(count):
-    names = sorted(k for k, (s, row) in state().items() if s == "ready"
+    # The pilot never carries power tolerance: a marked board joins only on its own evidence.
+    names = sorted(k for k, (s, row) in state().items() if s == "ready" and power_ok(row)
                    and (count != 4 or row["flags"] == "throttled=0x0"))[:count]
     if len(names) != count or not 1 <= count <= 64:
         raise ValueError("Insufficient healthy workers or more than 64 workers requested")

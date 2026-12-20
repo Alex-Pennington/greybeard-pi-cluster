@@ -56,7 +56,8 @@ def report(identifier):
     job = get(identifier)
     public = {field: job[field] for field in ("id", "status", "attempts", "created", "workload")}
     if job.get("soak"):
-        public.update(soak=True, issue=job["issue"], primary=job["primary"])
+        public.update(soak=True, issue=job["issue"], primary=job["primary"],
+                      **{k: job.get(k) for k in ("soak_pass", "stop", "paused")})
     if job.get("runner") == "general" and job["attempts"]:
         progress = POOL / "jobs" / (identifier + "-" + str(job["attempts"])) / "progress"
         if progress.is_file():
@@ -167,8 +168,11 @@ def soak_decision(policy, entry, jobs):
             return None, "stop condition reached: deadline"
     elif stop not in STOPS:
         return None, "stop must be {passes: N}, {until: EPOCH} or until-removed"
+    # The soak fields a later public contract can carry: flag, pass number, stop rule,
+    # primary request and paused (set by pause_soaks, cleared when the pass resumes).
     return dict(workload=name, build=pin, runner="general", soak=True, nomination=key,
-                issue=issue, primary=primary[-1]["id"], priority=priority), None
+                issue=issue, primary=primary[-1]["id"], priority=priority,
+                soak_pass=len(passes) + 1, stop=stop, paused=False), None
 
 
 def soak_due(policy):
@@ -211,10 +215,13 @@ def start_soak(policy):
 def pause_soaks(current):
     for item in unfinished():
         if item.get("soak") and item["status"] == "running" and item["id"] != current["id"]:
+            if not item.get("paused"):
+                item.update(paused=True, paused_at=time.time(), paused_for=current["id"])
+                save(item)
             try:
                 general_job.pause(item["id"] + "-" + str(item["attempts"]), item["workload"])
             except (OSError, ValueError, KeyError, RuntimeError):
-                pass  # The cache cleanup is retried at the next primary; the ledger is untouched.
+                pass  # The cache cleanup is retried at the next primary; the wave ledger is untouched.
 
 
 def publish(job, folder):
@@ -240,6 +247,18 @@ def publish(job, folder):
     save(job)
 
 
+def release_general(job):
+    """Clear a general request's worker RAM cache on a terminal path. Never masks the verdict."""
+    if job.get("runner") != "general" or not job.get("attempts"):
+        return
+    try:
+        left = general_job.release(job["id"] + "-" + str(job["attempts"]))
+    except Exception as error:  # Recorded; the failure verdict stands either way.
+        left = type(error).__name__
+    job["unconfirmed_cleanup"] = left
+    save(job)
+
+
 def consume(policy, state, audit, run):
     """Called under the workload lock. No request can choose code or a target."""
     job = next_job() or start_soak(policy)
@@ -247,6 +266,9 @@ def consume(policy, state, audit, run):
         return
     if not job.get("soak"):
         pause_soaks(job)
+    elif job.get("paused"):
+        job.update(paused=False)  # Resumes at its next wave; general_job.submit drops the marker.
+        save(job)
     key = job["id"]
     if job["status"] == "running":
         # A previous controller instance released the lock before returning a verdict.
@@ -267,10 +289,12 @@ def consume(policy, state, audit, run):
     if not pin or job["build"] != pin or not known:
         job.update(status="failed", failure="reviewed build changed")
         save(job)
+        release_general(job)
         return
     if job["attempts"] >= 3:
         job.update(status="failed", failure="controller restart limit")
         save(job)
+        release_general(job)
         return
     if not general:
         # Only the general runner carries power tolerance to its worker and verifier.
@@ -286,6 +310,7 @@ def consume(policy, state, audit, run):
     if matrix:
         run = matrix_job.submit
     if general:
+        tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
         run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
     waves = matrix or general
     if not waves or job["status"] != "running":
@@ -300,4 +325,5 @@ def consume(policy, state, audit, run):
     except Exception as error:
         job.update(status="failed", failure=type(error).__name__, finished=time.time())
         save(job)
+        release_general(job)
         raise

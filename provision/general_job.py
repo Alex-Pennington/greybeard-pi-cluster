@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -48,6 +49,9 @@ TOP = {"schema_version", "project", "job_name", "source", "bundle", "build", "ta
 CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
 MIB = 1 << 20
 ATTEMPTS = 3
+# This controller process. A wave plan records it, so a wave left unchecked by an earlier
+# process (a manager restart or controller reboot) is told apart from a worker failure.
+RUN_ID = secrets.token_hex(8)
 
 
 def require(ok, why):
@@ -233,19 +237,38 @@ def assignment(name, task, spec, facts, tolerate=False):
                 limits={k: spec["resources"][k] for k in LIMITS}, tolerate_power=bool(tolerate))
 
 
-def options(root, spec, assignments, bundle, cleanup=False):
+def options(root, artifact, assignments, bundle, cleanup=False):
     token = sha(str(root).encode())[:32]
-    return dict(ticket=token, assignments=assignments, artifact=spec["bundle"]["sha256"],
-                bundle=str(bundle), action="cleanup" if cleanup else "reserve")
+    out = dict(ticket=token, assignments=assignments, artifact=artifact,
+               bundle=str(bundle), action="cleanup" if cleanup else "reserve")
+    return out if cleanup else dict(out, run=RUN_ID)
 
 
-def cleanup(root, spec, bundle, names, play):
+def cleanup(root, artifact, bundle, names, play):
     if not names:
         return 0
     folder = Path(tempfile.mkdtemp(prefix="cleanup-", dir=root))
-    atomic(folder / "plan", json.dumps(options(root, spec, {n: dict(boot="-") for n in names}, bundle, True)))
+    atomic(folder / "plan", json.dumps(options(root, artifact, {n: dict(boot="-") for n in names}, bundle, True)))
     ok = play("general", sorted(names), folder, ("-e", "@" + str(folder / "plan")))
     return len(set(names) - set(ok))
+
+
+def release(folder_name):
+    """Remove one request's RAM cache from every board its waves used.
+
+    Reads only the request's own wave plans, so it works on every terminal path,
+    including a job file or bundle that no longer matches its pin. Returns the number
+    of boards whose cleanup was not confirmed.
+    """
+    from manage import play
+    require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."), "Invalid request path")
+    root = POOL / "jobs" / folder_name
+    plans = sorted(root.glob("wave-*/plan"))
+    if not plans:
+        return 0
+    last = read(plans[-1])
+    used = {w for f in plans for w in read(f)["assignments"]}
+    return cleanup(root, last["artifact"], last["bundle"], used, play)
 
 
 def sample_ok(point, tolerate):
@@ -259,6 +282,8 @@ def metrics(row, spec_row, spec):
             and row["arch"] == "aarch64" and row["exit"] in spec_row["exit_codes"]
             and all(row[k] == spec_row[k] for k in ("name", "boot", "task", "key", "argv")),
             "Wrong boot, assignment or exit")
+    require(row["task"] != spec["smoke"]["task"] or row["exit"] == spec["smoke"]["expect_exit"],
+            "Smoke exit differs from expect_exit")
     res = spec["resources"]
     require(len(row["affinity"]) == 1 and 0 < row["rss_kib"] <= res["peak_ram_mib"] * 1024
             and 0 < row["wall"] <= res["timeout_seconds"] and row["polls"] > 0
@@ -275,7 +300,8 @@ def sandbox(stage_dir, spec):
     ver = spec["verifier"]
     cmd = ["/usr/bin/sudo", "-n", str(WRAPPER), stage_dir["bundle"].name, stage_dir["attempt"].name,
            str(ver["timeout_seconds"]), str(ver["memory_mib"])]
-    return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    # Only the exit status decides. The verifier's output is never buffered by the controller.
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                           timeout=ver["timeout_seconds"] + 60).returncode
 
 
@@ -335,10 +361,18 @@ def accept(root, file, task_key):
     return os.path.samefile(file, dest)
 
 
-def reconcile_wave(root, folder, spec, bundle):
+def reconcile_wave(root, folder, spec, bundle, interrupted=False):
+    """Check every receipt of one wave once.
+
+    interrupted: the wave was planned by an earlier controller process. A missing
+    receipt there is lost to the restart, not a worker failure, and costs no attempt.
+    """
     plan = read(folder / "plan")["assignments"]
-    result = {"accepted": [], "verified": [], "failed": {}, "peaks": {}, "tolerated": 0}
+    result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "peaks": {}, "tolerated": 0}
     for name, spec_row in plan.items():
+        if interrupted and not (folder / (name + ".zip")).exists():
+            result["lost"].append(name)
+            continue
         try:
             row = verify(folder / (name + ".zip"), spec_row, spec, bundle)
         except (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
@@ -423,12 +457,16 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
     for folder in waves:
+        plan = read(folder / "plan")
         if not (folder / "checked").exists():
-            reconcile_wave(root, folder, spec, bundle)
-        for worker, row in read(folder / "plan")["assignments"].items():
+            reconcile_wave(root, folder, spec, bundle, interrupted=plan.get("run") != RUN_ID)
+        lost = set(read(folder / "checked").get("lost", ()))
+        for worker, row in plan["assignments"].items():
+            used.add(worker)
+            if worker in lost:
+                continue  # Lost to a controller restart: neither an attempt nor a refusal.
             attempts[row["task"]] += 1
             previous[row["task"]].add(worker)
-            used.add(worker)
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
@@ -438,8 +476,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
         return complete(name, pin, spec, root, bundle, audit, waves, used, play)
     if any(attempts[t] >= ATTEMPTS for t in pending) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
-        cleanup(root, spec, bundle, used, play)
-        raise ValueError("Repeated invalid evidence, retained for review")
+        raise ValueError("Repeated invalid evidence, retained for review")  # spool releases the cache
     ready = sorted(n for n, (s, _) in state.items() if s == "ready")
     if not ready:
         return None
@@ -456,7 +493,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     folder = root / f"wave-{len(waves):04d}"
     folder.mkdir(exist_ok=True)
     plan = {n: assignment(n, by_id[t], spec, state[n][1], n in tolerated) for n, t in tasks.items()}
-    atomic(folder / "plan", json.dumps(options(root, spec, plan, bundle)))
+    atomic(folder / "plan", json.dumps(options(root, spec["bundle"]["sha256"], plan, bundle)))
     atomic(root / "progress", json.dumps(dict(completed=len(accepted), wave=len(waves) + 1,
                                              assigned=len(tasks), total=len(spec["tasks"]))))
     play("general", sorted(tasks), folder, ("-e", "@" + str(folder / "plan")))
@@ -465,26 +502,22 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
                                              wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
                                              last_failed=len(result["failed"]))))
     if not result["accepted"] and len(result["failed"]) > 1:
-        cleanup(root, spec, bundle, used | set(tasks), play)
-        raise ValueError("Whole wave failed")
+        raise ValueError("Whole wave failed")  # spool releases the cache on every terminal path
     return None
 
 
 def pause(folder_name, name):
     """A soak yields to a primary request: clear its RAM cache once, keep its ledger."""
-    from manage import play
     root = POOL / "jobs" / folder_name
     if not (root / "context").is_file() or (root / "paused").exists():
         return 0
-    spec, _ = approved(name)
-    used = {w for f in root.glob("wave-*/plan") for w in read(f)["assignments"]}
-    left = cleanup(root, spec, bundle_path(name, spec), used, play)
+    left = release(folder_name)  # Needs no approved spec: a changed pin must not keep the cache.
     atomic(root / "paused", json.dumps(dict(utc=time.time(), unconfirmed_cleanup=left)))
     return left
 
 
 def complete(name, pin, spec, root, bundle, audit, waves, used, play):
-    unconfirmed = cleanup(root, spec, bundle, used, play)
+    unconfirmed = cleanup(root, spec["bundle"]["sha256"], bundle, used, play)
     after, healthy = audit(sorted(used))
     atomic(root / "after", str(after))
     for task in spec["tasks"]:

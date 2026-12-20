@@ -20,6 +20,7 @@ if "power_sample" not in globals():
     from power_window import power_ok, power_sample, power_tolerable
 
 MIB = 1 << 20
+RUN = Path("/run/user")
 KEYS = ("peak_ram_mib", "scratch_mib", "timeout_seconds", "output_mib", "min_available_mib")
 
 
@@ -114,6 +115,8 @@ def execute(work, spec, info):
     else:
         exe = (code / argv[0]).resolve()
         check(exe.is_relative_to(code.resolve()) and exe.is_file(), "Binary")
+        # Execute by absolute path inside the bundle. A bare name would be looked up on PATH.
+        argv = [str(exe)] + argv[1:]
     for path in code.rglob("*"):
         if path.is_file():
             path.chmod(0o700)
@@ -178,7 +181,7 @@ def main():
     os.umask(0o077)
     action, token, name, boot, digest, raw = sys.argv[1:]
     check(os.getuid() != 0 and platform.machine() == "aarch64" and platform.node() == name, "Worker identity")
-    lock = Path("/run/user") / str(os.getuid()) / "greybeard-batch.lock"
+    lock = RUN / str(os.getuid()) / "greybeard-batch.lock"
     with lock.open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if action == "cleanup":

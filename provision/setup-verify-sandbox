@@ -22,4 +22,10 @@ visudo -cf "$rule"
 install -o root -g root -m 0440 "$rule" /etc/sudoers.d/greybeard-verify
 rm -f "$rule"
 cmp "$here/verify_sandbox.py" /usr/local/libexec/greybeard-verify
+# Execute the installed copy through its own interpreter line, as sudo will. With no
+# arguments it must reach main() and refuse with its usage status 64; any other status
+# (2 is a Python option error) means the wrapper cannot run.
+rc=0
+/usr/local/libexec/greybeard-verify >/dev/null 2>&1 || rc=$?
+[ "$rc" = 64 ] || { echo "installed wrapper self-check failed with status $rc" >&2; exit 1; }
 echo "greybeard-verify installed for $user"

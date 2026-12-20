@@ -15,16 +15,45 @@ import tolerance
 from power_window import power_tolerable
 
 MARKED, PLAIN = "gb-" + "a" * 12, "gb-" + "b" * 12
-HISTORY = dict(flags="throttled=0x50000", power=dict(uptime=900.0, drops=3))  # No recovery evidence.
+# Recurring under-voltage: restored on this boot, but too recently for power_ok's five minutes.
+HISTORY = dict(flags="throttled=0x50000", power=dict(uptime=120.0, lost=30.0, restored=31.0, drops=3))
 
 
 class Floor(unittest.TestCase):
-    def test_only_historical_bits_are_tolerable(self):
-        for flags, ok in (("throttled=0x50000", True), ("throttled=0x10000", True), ("throttled=0xe0000", True),
-                          ("throttled=0x50005", False), ("throttled=0x1", False), ("throttled=0x4", False),
-                          ("throttled=0x80008", False), ("", False), ("throttled=zz", False)):
+    def test_only_under_voltage_history_is_tolerable(self):
+        restored = HISTORY["power"]
+        for flags, ok in (("throttled=0x50000", True), ("throttled=0x10000", True),
+                          # Temperature and frequency history are never relaxed.
+                          ("throttled=0x80000", False), ("throttled=0x20000", False),
+                          ("throttled=0xe0000", False), ("throttled=0xd0000", False),
+                          ("throttled=0x70000", False), ("throttled=0x30000", False),
+                          # Any active bit stops work.
+                          ("throttled=0x50005", False), ("throttled=0x10001", False), ("throttled=0x50002", False),
+                          ("throttled=0x50004", False), ("throttled=0x50008", False), ("throttled=0x1", False),
+                          ("throttled=0x0", False), ("", False), ("throttled=zz", False)):
             with self.subTest(flags):
-                self.assertEqual(power_tolerable(dict(flags=flags)), ok)
+                self.assertEqual(power_tolerable(dict(flags=flags, power=dict(restored))), ok)
+
+    def test_journal_last_voltage_event_must_be_a_restoration(self):
+        for power, ok in ((dict(uptime=120.0, lost=30.0, restored=31.0, drops=1), True),
+                          (dict(uptime=120.0, lost=40.0, restored=31.0, drops=2), False),  # dropped again
+                          (dict(uptime=120.0, lost=40.0, drops=1), False),                  # never restored
+                          (dict(uptime=120.0, drops=0), True),           # no voltage event this boot
+                          (dict(uptime=120.0, drops=2), False),          # count without a time
+                          (dict(uptime=120.0, lost=float("nan"), restored=31.0), False),
+                          (None, False)):
+            with self.subTest(power):
+                self.assertEqual(power_tolerable(dict(flags="throttled=0x50000", power=power)), ok)
+
+    def test_the_worker_journal_parser_feeds_the_floor(self):
+        from power_window import voltage_history
+        dropped = voltage_history("[   12.5] hwmon hwmon1: Undervoltage detected!\n"
+                                  "[   13.0] hwmon hwmon1: Voltage normalised\n"
+                                  "[   90.0] hwmon hwmon1: Undervoltage detected!\n")
+        self.assertFalse(power_tolerable(dict(flags="throttled=0x50000", power=dict(dropped, uptime=100.0))))
+        back = voltage_history("[   12.5] hwmon hwmon1: Undervoltage detected!\n"
+                               "[   13.0] hwmon hwmon1: Voltage normalised\n")
+        self.assertTrue(power_tolerable(dict(flags="throttled=0x50000", power=dict(back, uptime=100.0))))
 
 
 class Pool(unittest.TestCase):
@@ -43,15 +72,19 @@ class Pool(unittest.TestCase):
         log = self.root / "power-tolerate-events" / (name + ".jsonl")
         return log.read_text().splitlines() if log.is_file() else []
 
-    def test_admit_marked_board_and_log_once(self):
+    def test_admit_is_read_only_and_dispatch_logs_once(self):
         row = dict(HISTORY, boot="b1")
-        self.assertFalse(tolerance.admit(PLAIN, row, "state"))
-        self.assertTrue(tolerance.admit(MARKED, row, "state"))
-        self.assertTrue(tolerance.admit(MARKED, row, "state"))
+        self.assertFalse(tolerance.admit(PLAIN, row))
+        self.assertTrue(tolerance.admit(MARKED, row))
+        self.assertEqual(self.events(MARKED), [])
+        self.assertFalse((self.root / "power-tolerate-events").exists())
+        for _ in range(2):
+            tolerance.note({MARKED: ("ready", row), PLAIN: ("ready", row)}, "dispatch")
         self.assertEqual(len(self.events(MARKED)), 1)
-        self.assertFalse(tolerance.admit(MARKED, dict(row, flags="throttled=0x50005"), "state"))
+        self.assertEqual(self.events(PLAIN), [])
+        self.assertFalse(tolerance.admit(MARKED, dict(row, flags="throttled=0x50005")))
         (self.root / "power-tolerate" / MARKED).unlink()
-        self.assertFalse(tolerance.admit(MARKED, row, "state"))
+        self.assertFalse(tolerance.admit(MARKED, row))
 
     def test_symlink_or_bad_label_is_not_a_marker(self):
         (self.root / "power-tolerate" / PLAIN).symlink_to(self.root / "power-tolerate" / MARKED)
@@ -83,10 +116,26 @@ class Pool(unittest.TestCase):
         self.assertEqual(self.state(swap=256), {MARKED: "held", PLAIN: "held"})
         self.assertEqual(self.state(temp="76000"), {MARKED: "held", PLAIN: "held"})
 
-    def test_valid_uses_tolerance_for_power_only(self):
-        row = dict(HISTORY, boot="b1")
-        self.assertTrue(tolerance.admit(MARKED, row, "admission"))
-        self.assertIn('tolerance.admit(rec["name"], row, "admission")', Path(manage.__file__).read_text())
+    def test_state_and_valid_never_write_event_logs(self):
+        # status and the viewer call these; they stay read-only.
+        self.assertEqual(self.state(), {MARKED: "ready", PLAIN: "held"})
+        rec = dict(name=MARKED, mac="m")
+        row = dict(HISTORY, boot="b1", name=MARKED, mac="m", model="Raspberry Pi 4 Model B Rev 1.5",
+                   arch="aarch64", cpus=4, kib=900000, available=500000, swap=0, temp="50000")
+        manage.valid(rec, row, time.time())
+        self.assertFalse((self.root / "power-tolerate-events").exists())
+
+    def test_distributed_pilot_never_receives_a_tolerated_board(self):
+        members = {MARKED: ("ready", dict(HISTORY)), PLAIN: ("ready", dict(flags="throttled=0x0", power={}))}
+        seen = []
+
+        def audit(names):
+            seen.append(names)
+            raise RuntimeError("stop")
+        with patch.object(manage, "state", return_value=members), patch.object(manage, "audit", audit):
+            self.assertRaises(RuntimeError, manage.distributed_pilot, 1)
+            self.assertRaises(ValueError, manage.distributed_pilot, 2)  # only one board qualifies
+        self.assertEqual(seen, [[PLAIN]])
 
     def test_indicator_does_not_hold_marked_board(self):
         state = self.root / "admin-state"

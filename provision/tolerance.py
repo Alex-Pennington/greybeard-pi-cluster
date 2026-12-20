@@ -3,7 +3,9 @@
 An empty, operator-created file local/controller/power-tolerate/BOARD lets that
 board be scheduled despite historical or recurring under-voltage. Active firmware
 conditions still stop it (power_window.power_tolerable). Every tolerated power
-event is appended to local/controller/power-tolerate-events/BOARD.jsonl.
+event is appended to local/controller/power-tolerate-events/BOARD.jsonl by a
+write path (dispatch, admission, indicators). admit() and the status and viewer
+reads never write.
 """
 import json
 import re
@@ -38,11 +40,18 @@ def record(name, row, where):
         out.write(json.dumps(dict(entry, utc=time.time(), power=row.get("power")), sort_keys=True) + "\n")
 
 
-def admit(name, row, where, returning=False):
-    """power_ok, or for a marked board the active-condition floor, with the event recorded."""
-    if power_ok(row, returning):
-        return True
-    if tolerated(name) and power_tolerable(row):
-        record(name, row, where)
-        return True
-    return False
+def admit(name, row, returning=False):
+    """power_ok, or for a marked board the active-condition floor. Read-only."""
+    return power_ok(row, returning) or (tolerated(name) and power_tolerable(row))
+
+
+def by_tolerance(name, row):
+    """Admitted only because the board is marked, not on its own power evidence."""
+    return not power_ok(row) and tolerated(name) and power_tolerable(row)
+
+
+def note(state, where):
+    """Record each ready board that a write path is about to use only by tolerance."""
+    for name, (status, row) in state.items():
+        if status == "ready" and by_tolerance(name, row):
+            record(name, row, where)
