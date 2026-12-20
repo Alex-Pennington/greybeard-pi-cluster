@@ -47,7 +47,7 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet enqueue --issue 5` | Queue the [KG7HF 110A fixed-file replay](REPLAY.md) through Ansible. Two successive qualification pairs precede one assignment per enrolled board. |
 | `./fleet enqueue --issue 6` | Run one [submitted full historical matrix](MATRIX.md) with the existing Ansible inventory. Progress reports accepted base cases out of 792. |
 | `./fleet enqueue --workload PROJECT/JOB` | Queue one primary pass of a workload registered with the [general runner](#general-runner). |
-| `./fleet jobs` | Show up to ten recent requests and aggregate outcomes. Soak passes carry `soak`, the nominating `issue` and the `primary` request they follow. |
+| `./fleet jobs` | Show up to ten recent requests and aggregate outcomes. Soak passes carry `soak`, the nominating `issue`, the `primary` request they follow, `soak_pass`, the `stop` rule and `paused`. |
 | `./fleet result --job REQUEST_ID` | Check a specific request. Completed requests include the verified result. |
 | `./fleet verify` | Use Ansible to collect live evidence and compare identities and health. |
 | `./fleet apply` | Reapply the operator role to enrolled workers, excluding drains. Show changes and failures. |
@@ -80,7 +80,7 @@ The request pins a fingerprint over the controller policy, the manifest pin, the
 
 The project verifier runs on the controller through `/usr/local/libexec/greybeard-verify`, a root-owned copy of `provision/verify_sandbox.py`. It starts a transient systemd unit as a DynamicUser with no network, a read-only view of the bundle and one attempt, and the job file's time and memory limits. It never runs as the controller user. The controller refuses to verify when the installed copy differs from the checkout. Install or refresh it once with `sudo provision/setup-verify-sandbox CONTROLLER_USER`, which also creates `/var/lib/greybeard-verify/stage` and one sudoers rule for the wrapper.
 
-The [public feed](viewer/PUBLIC-FEED.md) has no kind for a general workload. The publisher refuses such a snapshot rather than mislabel it. Adding a kind needs the feed's own review.
+The [public feed](viewer/PUBLIC-FEED.md) has no kind for a general workload. The producer leaves general and soak requests out of `job` and `recent`, shows the most recent request of a supported kind instead (or null), and still counts every request in `queue`. Adding a kind needs a new contract version; `public_feed.public_kind` is the one place that maps a request to its kind, and the ledger already records the soak fields a later version can carry.
 
 ## Soaks
 
@@ -95,7 +95,7 @@ A soak runs only from an operator-edited `local/controller/soaks.json`. No file,
 
 `stop` is `"until-removed"`, `{"passes": N}` or `{"until": UNIX_SECONDS}`. An optional `primary` names the completed primary request the soak follows. Entries run in priority order, lowest number first. The manager skips an entry, with its reason in `local/controller/soak-status.json` and an appended line in `soak-log.jsonl`, when the workload is not registered, its manifest differs from the registry pin, its bundle is not staged, it has no completed primary request for the same manifest, its stop condition is reached, or one of its passes failed. A failed pass halts that entry until the operator edits or removes it. A policy release fails only the running soak ticket, as for any request, and does not halt the entry.
 
-Primary requests always run first, in FIFO order. A soak pass starts only when no primary is unfinished, always as a new request ID. A completed ticket is never run again. A primary that arrives during a soak takes the next wave boundary. The paused soak keeps its ledger and attempt count, and its workers' RAM cache is removed. Only general-runner workloads can soak. The issue 5 replay does not yield and the issue 6 matrix is a single primary pass.
+Primary requests always run first, in FIFO order. A soak pass starts only when no primary is unfinished, always as a new request ID. A completed ticket is never run again. A primary that arrives during a soak takes the next wave boundary. The paused soak keeps its ledger and attempt count, is marked `paused` in its request, and its workers' RAM cache is removed. The cache is also removed on every terminal path of a general request: a changed pin, the restart limit, an audit or play error, low controller disk and repeated invalid evidence. A wave left unchecked by a manager restart costs no attempt for a missing receipt; the wave plan records the controller run that dispatched it. The viewer shows the running primary, not the paused soak. Only general-runner workloads can soak. The issue 5 replay does not yield and the issue 6 matrix is a single primary pass.
 
 ## Controller installation and recovery
 
