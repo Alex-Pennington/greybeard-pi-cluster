@@ -717,11 +717,11 @@ def soak_block(row):
 
 
 def coherent_v3(doc, data):
-    """Like coherent, for the general ledger: a yielded soak is a second running ticket."""
+    """Like coherent, for the general ledger: a yielded soak waits for the boards, so it counts queued."""
     q, j = doc["queue"], doc["job"]
     yielded = data.get("yielded", 0)
-    integer(yielded, q["running"])
-    require(q["running"] <= 1 + yielded)
+    integer(yielded, q["queued"])
+    require(q["running"] <= 1)
     if j is None:
         require(not any(q.values()))
     else:
@@ -729,7 +729,8 @@ def coherent_v3(doc, data):
         if q["running"] or q["queued"]:
             require(j["status"] == ("running" if q["running"] else "queued"))
         require(j["status"] == "running" or j["assigned"] == 0)
-        require(j["status"] != "queued" or j["verified"] == 0)
+        shown_yield = j["soak"] is not None and j["soak"]["yielded"]
+        require(j["status"] != "queued" or j["verified"] == 0 or shown_yield)  # a yielded soak keeps its progress
         require(j["verified"] + j["assigned"] <= j["total"])
 
 

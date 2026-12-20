@@ -194,12 +194,13 @@ class ContractV3Test(unittest.TestCase):
         self.accepts(v3.FIXTURE.read_bytes(), v3.NOW)
 
     def test_producer_states(self):
-        yielded = v3.general_viewer(soak_info=v3.soak_info(yielded=True))
-        yielded["queue"].update(running=1)
+        yielded = v3.general_viewer(status="queued", soak_info=v3.soak_info(yielded=True))
+        yielded["job"].update(assigned=0, received=0)
+        yielded["queue"].update(running=0, queued=1)
         yielded["yielded"] = 1
         preempt = v3.legacy_viewer()
-        preempt["recent"].insert(1, v3.general_row(soak_info=v3.soak_info(yielded=True)))
-        preempt["queue"].update(running=2)
+        preempt["recent"].insert(1, v3.general_row(status="queued", soak_info=v3.soak_info(yielded=True)))
+        preempt["queue"].update(running=1, queued=1)
         preempt["yielded"] = 1
         completed = v2.completed_matrix()
         completed["yielded"] = 0

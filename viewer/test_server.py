@@ -167,13 +167,46 @@ class ViewerTests(unittest.TestCase):
         soak = f"{1:019d}-000000000000"
         put(self.pool / "requests" / soak / "job", dict(
             id=soak, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
-            status="running", started=100, paused=True))
+            status="running", started=100, paused=True, issue=7,
+            soak_pass=2, stop={"passes": 5}))
         put(self.pool / "jobs" / (soak + "-1") / "progress", dict(total=274, completed=0, wave=1))
         self.request_job(server.spool.SYNTHETIC, "running", 2)
         data = server.snapshot()
         self.assertEqual((data["job"]["title"], data["job"]["soak"]), ("Synthetic BPSK control", False))
-        self.assertEqual(data["queue"]["running"], 2)
-        self.assertEqual(data["general"], dict(queued=0, running=1, completed=0, failed=0))
+        self.assertEqual(data["queue"], dict(queued=1, running=1, completed=0, failed=0))
+        self.assertEqual(data["general"], dict(queued=1, running=0, completed=0, failed=0))
+        self.assertEqual(data["yielded"], 1)
+        row = next(r for r in data["recent"] if r["soak"])
+        self.assertEqual((row["status"], row["soak_info"]["yielded"]), ("queued", True))
+        self.assertEqual(data["job"]["status"], "running")  # the primary is unaffected
+        spool_item = server.spool.get(soak)
+        self.assertEqual((spool_item["status"], spool_item["paused"]), ("running", True))  # the spool is untouched
+        import public_feed
+        doc = public_feed.project_v3(data, data["generated_at"], lambda: True)
+        self.assertEqual(doc["queue"]["queued"], 1)
+        self.assertEqual([r["status"] for r in doc["recent"]], ["running", "queued"])
+        self.assertTrue(doc["recent"][1]["soak"]["yielded"])
+
+    def test_an_unpaused_soak_counts_as_running(self):
+        soak = f"{1:019d}-000000000000"
+        for paused in (False, None):
+            extra = {} if paused is None else dict(paused=paused)
+            put(self.pool / "requests" / soak / "job", dict(
+                id=soak, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+                status="running", started=100, **extra))
+            put(self.pool / "jobs" / (soak + "-1") / "progress", dict(total=274, completed=0, wave=1))
+            data = server.snapshot()
+            self.assertEqual(data["queue"], dict(queued=0, running=1, completed=0, failed=0))
+            self.assertEqual((data["yielded"], data["job"]["status"], data["job"]["soak_info"]["yielded"]),
+                             (0, "running", False))
+
+    def test_a_paused_soak_that_is_not_running_is_unchanged(self):
+        soak = f"{1:019d}-000000000000"
+        put(self.pool / "requests" / soak / "job", dict(
+            id=soak, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=0,
+            status="queued", started=100, paused=True))
+        data = server.snapshot()
+        self.assertEqual((data["queue"]["queued"], data["queue"]["running"], data["yielded"]), (1, 0, 0))
 
     def test_soak_fields_waves_and_yield_count_for_version_3(self):
         first, second = f"{1:019d}-000000000000", f"{2:019d}-000000000000"
@@ -201,7 +234,9 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual((job["issue"], job["unit"], job["declared_unit"]), (7, "units", "tasks"))
         self.assertEqual(job["soak_info"], {"pass": 3, "stop": {"passes": 5}, "repeats": 7, "yielded": True})
         self.assertEqual((job["total"], job["completed"], job["wave"], job["assigned"], job["received"],
-                          job["rejected"]), (96, 2, 3, 2, 1, 1))
+                          job["rejected"]), (96, 2, 3, 0, 0, 1))  # a yielded soak holds no board
+        self.assertEqual(job["status"], "queued")
+        self.assertEqual(data["queue"], dict(queued=1, running=0, completed=1, failed=0))
         self.assertEqual(data["waves"], [dict(wave=1, assigned=3, accepted=2, failed=1, seconds=None,
                                               peak_c=53.5)])  # the lost wave settled nothing
         self.assertEqual(data["yielded"], 1)

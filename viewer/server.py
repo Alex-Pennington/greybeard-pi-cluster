@@ -261,6 +261,16 @@ def general_waves(root, job, extra):
     return history[-48:]
 
 
+def yielded_soak(item):
+    """A soak that stepped aside for a primary. The spool keeps it "running"; no board is on it."""
+    return bool(item.get("soak")) and item.get("paused") is True and item["status"] == "running"
+
+
+def shown_status(item):
+    """The status a page shows. A yielded soak waits for the boards, so it reads "queued"."""
+    return "queued" if yielded_soak(item) else item["status"]
+
+
 def describe(item, detail=False):
     general = item.get("runner") == "general"
     shown_unit = "tasks"
@@ -332,6 +342,9 @@ def describe(item, detail=False):
                 if not isinstance(tasks, dict) or len(tasks) > EXPECTED:
                     raise ValueError
                 extra.update(assigned=len(tasks), received=receipts(phase, tasks))
+    job["status"] = shown_status(item)
+    if yielded_soak(item):
+        extra.update(assigned=0, received=0)  # A yielded soak holds no board.
     if detail:
         waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
         job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
@@ -376,11 +389,12 @@ def snapshot():
     jobs = [spool.get(key) for key in spool.ids()]
     yielded = 0
     for item in jobs:
-        queue[item["status"]] += 1
-        if item.get("soak") and item.get("paused") is True and item["status"] == "running":
-            yielded += 1  # A soak waiting for a primary request, still a running ticket.
+        shown = shown_status(item)
+        queue[shown] += 1
+        if yielded_soak(item):
+            yielded += 1  # Counted as queued: only the primary holds the boards. The spool is unchanged.
         if item.get("runner") == "general":
-            general[item["status"]] += 1  # The public feed counts these but cannot show them.
+            general[shown] += 1  # The public feed counts these but cannot show them.
     # A primary that preempts a soak runs while the paused soak is still "running".
     current = next((j for j in jobs if j["status"] == "running" and not j.get("soak")), None)
     current = current or next((j for j in jobs if j["status"] == "running"), None)
