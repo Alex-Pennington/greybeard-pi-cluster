@@ -10,6 +10,7 @@ None of these steps dispatches a wave.
                             only because they still check in to the old controller.
   --clean-original-cache    Remove the active ticket's RAM cache under its original token.
   --rollback                Restore the old known.json and pins while no wave has run since.
+                            A later --push sends the restored endpoints back.
 
 The re-pin applies only when known.json endpoints are the sole policy difference. Every other
 manage.POLICY input must keep its digest, ca and port must stay byte-identical, and each request
@@ -264,24 +265,41 @@ def moved():
     return journal
 
 
+def pushed_file():
+    """Forward after a completed move. Back after a rollback, to the restored endpoints."""
+    pool = manage.POOL
+    if (pool / JOURNAL).exists():
+        moved()
+        return "forward"
+    undone = sorted(pool.glob("controller-move-rolled-back-*.json"))
+    refuse(bool(undone), "Run --endpoints first")
+    journal = read(undone[-1])
+    refuse(journal.get("state") == "rolled-back" and
+           (pool / "known.json").read_bytes() == journal["old"].encode(),
+           "known.json is not the restored file")
+    return "back"
+
+
 def push():
     pool = manage.POOL
-    moved()
+    direction = pushed_file()
     refuse(read(pool / "release").get("policy") == manage.policy(),
-           "Activate the moved policy first: ./fleet activate")
+           "Activate the current policy first: ./fleet activate")
     with writer():
         reasons = classify()
         names = sorted(n for n, why in reasons.items() if why == "target")
         skipped = dict(collections.Counter(why for why in reasons.values() if why != "target"))
         if not names:
-            return dict(targets=0, skipped=skipped)
+            return dict(direction=direction, targets=0, skipped=skipped)
         folder = manage.new_dir("move-push")
         start = time.time()
         ok = manage.play("move", names, folder)
-        back = sorted(n for n in ok
-                      if read(pool / "seen" / (n + ".json")).get("checked_in", 0) >= start)
-        result = dict(targets=len(names), pushed=len(ok), checked_in=len(back),
-                      failed=len(names) - len(back), skipped=skipped)
+        # move.yml passes only after a check-in the endpoint accepted. Going forward, this
+        # controller must also have recorded it.
+        back = sorted(n for n in ok if direction == "back" or
+                      read(pool / "seen" / (n + ".json")).get("checked_in", 0) >= start)
+        result = dict(direction=direction, targets=len(names), pushed=len(ok),
+                      checked_in=len(back), failed=len(names) - len(back), skipped=skipped)
         atomic(folder / "summary", json.dumps(dict(result, workers=back)))
         return result
 
@@ -349,6 +367,8 @@ def rollback():
                     old_build=pin(job, new_policy), new_build=entry["old_build"]))
                 spool.save(job)
             refuse(job["build"] == pin(job, journal["old_policy"]), "Old pin not restored")
+        journal.update(state="rolled-back", rolled_back=time.time())
+        atomic(pool / JOURNAL, json.dumps(journal, indent=2))
         os.replace(pool / JOURNAL, pool / ("controller-move-rolled-back-%d.json" % time.time_ns()))
     return dict(rolled_back=True, tickets=len(journal["tickets"]))
 

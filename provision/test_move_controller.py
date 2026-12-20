@@ -68,6 +68,7 @@ class Move(unittest.TestCase):
         for target, name, kwargs in (
                 (matrix_job, "fingerprint", dict(side_effect=fingerprint)),
                 (mc, "manage_active", dict(return_value=False)),
+                (manage, "play", dict(side_effect=AssertionError("no Ansible in offline tests"))),
                 (mc, "this_controller", dict(return_value=[HERE_NAME, HERE_ADDR])),
                 (indicators, "confirmed", dict(side_effect=lambda rec, row: {
                     "mode": self.modes.get(rec["name"], "off")}))):
@@ -233,6 +234,21 @@ class Move(unittest.TestCase):
         self.assertEqual(spool.get(TICKET)["build"], fingerprint(self.old_policy))
         self.assertEqual(self.receipts(), before)
         self.assertFalse((self.pool / mc.JOURNAL).exists())
+
+    def test_push_back_after_rollback(self):
+        names = self.fleet()
+        self.move()
+        atomic(self.pool / "release", json.dumps(dict(policy=manage.policy())))
+        mc.rollback()
+        with patch.object(manage, "play") as play:
+            self.assertRaises(mc.Refused, mc.push)  # Restored policy not activated.
+        play.assert_not_called()
+        atomic(self.pool / "release", json.dumps(dict(policy=manage.policy())))
+        with patch.object(manage, "play", side_effect=lambda w, s, f, e=(): {n: 0 for n in s}) as play:
+            result = mc.push()
+        self.assertEqual(play.call_args.args[:2], ("move", [names["target"]]))
+        self.assertEqual((result["direction"], result["checked_in"], result["failed"]), ("back", 1, 0))
+        self.assertRaises(mc.Refused, mc.clean_cache)
 
     def test_rollback_refused_after_a_new_wave(self):
         self.move()
