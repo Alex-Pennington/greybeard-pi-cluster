@@ -4,55 +4,102 @@ The controller passes this source as `python3 -I -B -c SOURCE MODE ...` inside a
 user unit started under x86.CONFINEMENT, so a slot never runs a launcher the host could change.
 
 slot CODE MID START COUNT SLOTS
-    Read the staged runner (written by the role into the slot account's staging directory),
-    refuse unless its SHA-256 equals CODE, the hash the controller computes from its own approved
-    copies. Claim a slot lock, rebuild that slot's scratch directory from the verified bytes,
-    apply Landlock, then run x86_worker.run() in this process. The staged files are never read
-    again after the hash check, so a change to them between the check and the run has no effect.
+    First verify, inside this process, that the unit's confinement is in force (selfcheck()), and
+    refuse with exit status REFUSED on any mismatch: a drop-in, a manager environment variable or
+    a preloaded library could otherwise have stripped it before this code ran. Then read the
+    staged runner (written by the role into the slot account's staging directory) and refuse
+    unless its SHA-256 equals CODE, the hash the controller computes from its own approved copies.
+    Claim a slot lock and rebuild that slot's scratch directory from the verified bytes. A child
+    process drops its copy of the lock, applies Landlock, verifies that Landlock is in force and
+    runs x86_worker.run(); this process keeps the lock until the child exits, so the worker can
+    neither release nor reach it. The staged files are never read again after the hash check.
 
 check
-    Apply the same Landlock ruleset to a probe scratch directory and print what the confined
-    process observes: specific syscall denials, Landlock write, network and signal denials, and
-    the unit's own limits. Each entry is an observed effect, never a requested setting.
+    Apply the same self-check and Landlock ruleset to a probe scratch directory and print what the
+    confined process observes. Each entry is an observed effect, never a requested setting.
 
-Landlock (raw syscalls, no library): writes only beneath the fresh scratch directory, reads only
-beneath /usr, the scratch directory and the few /proc and /sys files the runner reads, no
-execve anywhere, every TCP bind and connect denied, and abstract unix sockets and signals scoped
-to the slot's own domain. A kernel without Landlock or below MIN_ABI refuses to run the slot.
+tcp
+    Apply the Landlock ruleset only and report whether a TCP connect to a local port is denied.
+    The probe runs it in a unit whose seccomp filter allows socket(), so it measures Landlock's
+    TCP rule on its own. In a slot, seccomp denies socket() before Landlock is reached.
+
+Landlock (raw syscalls, no library): per slot, scratch/SLOT/code holds the verified runner and
+is read-only, and scratch/SLOT/work is the only writable directory and the working directory.
+Reads are allowed beneath /usr, the thermal zones and the three /proc files the runner reads;
+/dev/null is readable and writable. No execve anywhere, every TCP bind and connect denied, and
+abstract unix sockets and signals scoped to the slot's own domain. A kernel without Landlock or
+below MIN_ABI refuses to run the slot. The handled filesystem rights follow the kernel's ABI.
+
+What this does not stop: Landlock's EXECUTE right governs execve only. A slot can still map a
+file it wrote in work/ with PROT_EXEC, or load it with ctypes or dlopen, so "no execve" does not
+mean "no native code". MemoryDenyWriteExecute stops W+X anonymous memory, not file mappings.
 """
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
 import os
 import pwd
+import re
 import shutil
 import struct
 import sys
+import traceback
 
 MIN_ABI = 6
+REFUSED = 71                 # The unit's confinement is not what the controller asked for.
 CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py")
 HOME = pwd.getpwuid(os.getuid()).pw_dir
 STAGE = os.path.join(HOME, ".local/lib/greybeard-x86")
 SCRATCH = os.path.join(HOME, "scratch")
 RUNTIME = "/run/user/%d" % os.getuid()
 MAX_SLOTS = 16
-# Files and directories a slot may read besides its scratch directory. Missing ones are skipped.
-READ_DIRS = ("/usr", "/sys/class/thermal", "/sys/devices/virtual/thermal", "/proc/self")
+CHECK = "check"              # The probe's scratch directory and lock name beneath SCRATCH.
+# What a slot may read besides its code directory. Measured by tracing the runner: after the
+# launcher's own imports it opens only these, the stdlib under /usr and its own code files.
+# Missing ones are skipped. /proc/self is not listed: the runner reads none of it after
+# Landlock, and the self-check reads what it needs before Landlock is applied.
+READ_DIRS = ("/usr", "/sys/class/thermal", "/sys/devices/virtual/thermal")
 READ_FILES = ("/proc/meminfo", "/proc/loadavg", "/proc/sys/kernel/random/boot_id")
+DEVICES = ("/dev/null",)     # Read and write.
 # Shared directories the account could write without Landlock. check() proves it cannot.
 SHARED_TMP = ("/tmp", "/var/tmp", "/dev/shm")
+# The unit's cgroup limits, as x86.expected_confinement() states them (a test keeps them equal).
+LIMITS = {"cpu.max": "100000 100000", "memory.max": "536870912", "memory.swap.max": "0",
+          "pids.max": "32"}
+UNIT_NAME = re.compile(r"greybeard-x86-slot-[a-z0-9-]+\.service")
+# The only mappings a confined Python may hold: files beneath /usr and the kernel's own areas.
+MAP_PREFIX = "/usr/"
+MAP_SPECIAL = ("[heap]", "[stack]", "[vdso]", "[vvar]", "[vvar_vclock]", "[vsyscall]")
+FORBIDDEN_ENV = re.compile(r"LD_.*|GLIBC_TUNABLES")
+
+# PR #19 interface, NOT ENABLED. A third-party bundle will reach a slot like the runner does:
+# the role stages its files under STAGE/bundles/, the slot argv carries the SHA-256 of a
+# canonical manifest (relative path, mode, SHA-256 per file), and the launcher reads each file
+# once, refuses on any mismatch and writes the verified bytes to scratch/SLOT/bundle, mode 0500.
+# Landlock would then grant BUNDLE_ACCESS on that directory only: read and EXECUTE, never write,
+# so the worker cannot change or add an executable. work/ stays without EXECUTE. Nothing below
+# reads these two names until the cluster lead's change adds the rule and the argv field.
+BUNDLE = "bundle"
+BUNDLE_ACCESS = None         # Not enabled. Would be FS_EXECUTE | FS_READ_FILE | FS_READ_DIR.
 
 # x86_64 syscall numbers and Landlock UAPI constants (include/uapi/linux/landlock.h).
 SYS_LANDLOCK_CREATE_RULESET, SYS_LANDLOCK_ADD_RULE, SYS_LANDLOCK_RESTRICT_SELF = 444, 445, 446
 CREATE_RULESET_VERSION = 1
 RULE_PATH_BENEATH = 1
 FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1, 2, 4, 8
-FS_ALL = (1 << 16) - 1          # Every filesystem right up to ABI 5 (IOCTL_DEV); none since.
-FS_FILE = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | (1 << 14) | (1 << 15)
+FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV = 1 << 13, 1 << 14, 1 << 15
+FS_FILE = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV
 NET_BIND_TCP, NET_CONNECT_TCP = 1, 2
 SCOPE_ABSTRACT_UNIX_SOCKET, SCOPE_SIGNAL = 1, 2
 SYS_PRCTL, PR_SET_NO_NEW_PRIVS = 157, 38
+SYS_SOCKET, SYS_SOCKETPAIR, SYS_KEYCTL, SYS_IO_URING_SETUP = 41, 53, 250, 425
+SYS_SHMGET, SYS_SEMGET, SYS_MSGGET, SYS_MQ_OPEN, SYS_PERSONALITY = 29, 64, 68, 240, 135
+AF_UNIX, AF_INET, AF_INET6, AF_NETLINK = 1, 2, 10, 16
+SOCK_STREAM, SOCK_DGRAM, SOCK_RAW = 1, 2, 3
+IPC_KEY = 0x67627836         # Looked up, never created: an allowed call returns ENOENT.
+PER_LINUX32 = 0x0008
 
 LIBC = ctypes.CDLL(None, use_errno=True)
 LIBC.syscall.restype = ctypes.c_long
@@ -72,34 +119,54 @@ def abi():
     return max(result, 0)
 
 
-def fail(why):
+def fs_rights(version):
+    """Every filesystem right the kernel's Landlock ABI knows. ABI 1 has bits 0-12, ABI 2 adds
+    REFER, ABI 3 TRUNCATE and ABI 5 IOCTL_DEV. ABI 4 and 6 add network and scope rights, and
+    ABI 7 and 8 only landlock_restrict_self flags (measured on ABI 8: bits 16 and up EINVAL)."""
+    rights = (1 << 13) - 1
+    if version >= 2:
+        rights |= FS_REFER
+    if version >= 3:
+        rights |= FS_TRUNCATE
+    if version >= 5:
+        rights |= FS_IOCTL_DEV
+    return rights
+
+
+def fail(why, code=70):
     print("x86 slot refused: " + why, file=sys.stderr)
-    raise SystemExit(70)
+    raise SystemExit(code)
 
 
-def landlock(scratch):
-    """Restrict this process, irrevocably. Refuse rather than run unconfined."""
+def landlock(work, code=None):
+    """Restrict this process, irrevocably: write only beneath work, read code. Refuse rather
+    than run unconfined. Returns the ABI version the ruleset was built for."""
     version = abi()
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
-    attr = struct.pack("=QQQ", FS_ALL, NET_BIND_TCP | NET_CONNECT_TCP,
+    handled = fs_rights(version)
+    attr = struct.pack("=QQQ", handled, NET_BIND_TCP | NET_CONNECT_TCP,
                        SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL)
     buf = ctypes.create_string_buffer(attr, len(attr))
     ruleset, err = syscall(SYS_LANDLOCK_CREATE_RULESET, buf, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     if ruleset < 0:
         fail("landlock_create_ruleset errno %d" % err)
-    rules = [(scratch, FS_ALL & ~FS_EXECUTE)]
+    required = [work] + ([code] if code else [])
+    rules = [(work, handled & ~FS_EXECUTE)]
+    rules += [(code, FS_READ_FILE | FS_READ_DIR)] if code else []
     rules += [(path, FS_READ_FILE | FS_READ_DIR) for path in READ_DIRS]
     rules += [(path, FS_READ_FILE) for path in READ_FILES]
+    rules += [(path, FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE) for path in DEVICES]
     try:
         for path, access in rules:
             try:
                 fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
             except FileNotFoundError:
-                if path == scratch:
+                if path in required:
                     raise
                 continue
             try:
+                access &= handled
                 if not os.path.isdir(path):
                     access &= FS_FILE
                 rule = ctypes.create_string_buffer(struct.pack("=Qi", access, fd), 12)
@@ -121,14 +188,136 @@ def landlock(scratch):
     return version
 
 
-def fresh(path):
-    """An empty owner-only directory beneath SCRATCH. Never follows a planted link."""
+def denied_errno(number, *args, close=False):
+    """The errno of a call that must fail. 0 when it succeeded (any fd it made is closed)."""
+    result, err = syscall(number, *args)
+    if result >= 0:
+        if close:
+            os.close(result)
+        return 0
+    return err
+
+
+def status():
+    with open("/proc/self/status") as fp:
+        return dict(line.split(":\t", 1) for line in fp.read().splitlines() if ":\t" in line)
+
+
+def foreign_maps():
+    """Mappings outside /usr and the kernel's own areas: a preloaded or injected library."""
+    found = set()
+    with open("/proc/self/maps") as fp:
+        for line in fp:
+            fields = line.split(None, 5)
+            name = fields[5].strip() if len(fields) > 5 else ""
+            if not name or name in MAP_SPECIAL:
+                continue
+            if name.startswith(MAP_PREFIX) and not name.endswith(" (deleted)"):
+                continue
+            found.add(name)
+    return sorted(found)
+
+
+def own_cgroup():
+    with open("/proc/self/cgroup") as fp:
+        return "/sys/fs/cgroup" + fp.read().strip().split(":", 2)[2]
+
+
+def selfcheck():
+    """Every way this unit's confinement can be seen to differ from x86.CONFINEMENT. Empty when
+    all hold. Run before the launcher sets no_new_privs itself, and before Landlock, so each
+    entry reflects the unit, not the launcher."""
+    faults = []
+    info = status()
+    for key, want in (("Seccomp", "2"), ("NoNewPrivs", "1"), ("Threads", "1")):
+        if info.get(key, "").strip() != want:
+            faults.append(key)
+    with open("/proc/self/environ", "rb") as fp:
+        initial = [entry.split(b"=", 1)[0].decode(errors="replace") for entry in fp.read().split(b"\0") if entry]
+    if any(FORBIDDEN_ENV.fullmatch(name) for name in list(os.environ) + initial):
+        faults.append("environment")
+    if foreign_maps():
+        faults.append("maps")
+    try:
+        cgroup = own_cgroup()
+        if not UNIT_NAME.fullmatch(os.path.basename(cgroup)):
+            faults.append("unit")
+        for name, want in LIMITS.items():
+            with open(os.path.join(cgroup, name)) as fp:
+                if fp.read().strip() != want:
+                    faults.append(name)
+    except (OSError, IndexError):
+        faults.append("cgroup")
+    for family, kind in ((AF_UNIX, SOCK_STREAM), (AF_INET, SOCK_STREAM), (AF_INET, SOCK_DGRAM),
+                         (AF_INET6, SOCK_STREAM), (AF_NETLINK, SOCK_RAW)):
+        if denied_errno(SYS_SOCKET, ctypes.c_int(family), ctypes.c_int(kind), ctypes.c_int(0),
+                        close=True) != errno.EPERM:
+            faults.append("socket:%d:%d" % (family, kind))
+    pair = (ctypes.c_int * 2)()
+    result, err = syscall(SYS_SOCKETPAIR, ctypes.c_int(AF_UNIX), ctypes.c_int(SOCK_STREAM), ctypes.c_int(0), pair)
+    if result >= 0:
+        os.close(pair[0])
+        os.close(pair[1])
+    if result >= 0 or err != errno.EPERM:
+        faults.append("socketpair")
+    for name, number, args in (
+            ("io_uring", SYS_IO_URING_SETUP, (ctypes.c_uint32(0), ctypes.create_string_buffer(120))),
+            ("keyctl", SYS_KEYCTL, (ctypes.c_int(0), ctypes.c_int(-3), ctypes.c_int(0))),
+            ("shmget", SYS_SHMGET, (ctypes.c_int(IPC_KEY), ctypes.c_size_t(0), ctypes.c_int(0))),
+            ("msgget", SYS_MSGGET, (ctypes.c_int(IPC_KEY), ctypes.c_int(0))),
+            ("semget", SYS_SEMGET, (ctypes.c_int(IPC_KEY), ctypes.c_int(0), ctypes.c_int(0))),
+            ("mq_open", SYS_MQ_OPEN, (ctypes.c_char_p(b"greybeard-x86-check"), ctypes.c_int(os.O_RDONLY),
+                                      ctypes.c_int(0), ctypes.c_void_p(None)))):
+        if denied_errno(number, *args, close=name in ("io_uring", "mq_open")) != errno.EPERM:
+            faults.append(name)
+    current, _ = syscall(SYS_PERSONALITY, ctypes.c_ulong(0xFFFFFFFF))
+    result, err = syscall(SYS_PERSONALITY, ctypes.c_ulong(PER_LINUX32))
+    if result >= 0:
+        syscall(SYS_PERSONALITY, ctypes.c_ulong(current))
+    if current == PER_LINUX32 or result >= 0 or err != errno.EPERM:
+        faults.append("personality")
+    return faults
+
+
+def landlocked():
+    """Observed Landlock effects after restrict_self: a write to the staging directory and a
+    read of /etc/passwd, both allowed to the account without Landlock, must fail with EACCES."""
+    faults = []
+    probe = os.path.join(STAGE, ".greybeard-x86-landlock-%d" % os.getpid())
+    try:
+        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.unlink(probe)
+        faults.append("landlock-write")
+    except OSError as error:
+        if error.errno != errno.EACCES:
+            faults.append("landlock-write")
+    try:
+        os.close(os.open("/etc/passwd", os.O_RDONLY))
+        faults.append("landlock-read")
+    except OSError as error:
+        if error.errno != errno.EACCES:
+            faults.append("landlock-read")
+    return faults
+
+
+def fresh(name, lock):
+    """An empty owner-only directory SCRATCH/name. Never follows a planted link, and only for a
+    caller that holds the matching lock, so it never deletes a running slot's scratch."""
+    if not (name == CHECK or name.isdigit()) or lock is None:
+        fail("scratch %r without its lock" % name)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # Already ours: a no-op. Otherwise held.
+    except BlockingIOError:
+        fail("scratch %r is in use" % name)
+    path = os.path.join(SCRATCH, name)
     if os.path.lexists(path):
         if os.path.islink(path) or not os.path.isdir(path):
             os.unlink(path)
         else:
             shutil.rmtree(path)
     os.mkdir(path, 0o700)
+    os.mkdir(os.path.join(path, "code"), 0o700)
+    os.mkdir(os.path.join(path, "work"), 0o700)
     return path
 
 
@@ -157,17 +346,72 @@ def installed_cap():
     return cap
 
 
+def lock(name):
+    """An exclusive lock in the runtime directory, or None when another process holds it."""
+    handle = open(os.path.join(RUNTIME, "greybeard-x86-%s.lock" % name), "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
 def claim(slots):
     """Hold the first free slot lock below min(installed cap, slots). Released when we exit."""
     for index in range(min(installed_cap(), slots)):
-        handle = open(os.path.join(RUNTIME, "greybeard-x86-slot-%d.lock" % index), "a")
-        try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            handle.close()
-            continue
-        return index, handle
+        handle = lock("slot-%d" % index)
+        if handle is not None:
+            return index, handle
     fail("all x86 slots on this host are busy")
+
+
+def refuse_unless_confined():
+    faults = selfcheck()
+    if faults:
+        fail("confinement differs: " + ", ".join(faults), REFUSED)
+
+
+def supervise(child, handle):
+    """Run child() in a forked process that holds no descriptor of the slot lock, so nothing it
+    runs can release the lock. This process keeps the lock until the child exits."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        code = 1
+        try:
+            handle.close()
+            child()
+            code = 0
+        except SystemExit as stop:
+            code = stop.code if isinstance(stop.code, int) else 1
+            if not isinstance(stop.code, int) and stop.code is not None:
+                print(stop.code, file=sys.stderr)
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+    _, wait = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(wait)
+
+
+def run_worker(scratch, mid, start, count, index):
+    """In the child: Landlock, then the worker from the read-only verified copy."""
+    code, work = os.path.join(scratch, "code"), os.path.join(scratch, "work")
+    os.chdir(work)
+    landlock(work, code)
+    faults = landlocked()
+    if faults:
+        fail("confinement differs: " + ", ".join(faults), REFUSED)
+    for name in CODE:    # Load each runner module from the verified copy, never a cached one.
+        sys.modules.pop(name[:-3], None)
+    sys.path.insert(0, code)  # Read-only to the slot; the writable work directory is not on the path.
+    import x86_worker
+    os.umask(0o077)
+    x86_worker.run(mid, start, count, index)
 
 
 def slot(argv):
@@ -176,32 +420,50 @@ def slot(argv):
     expected, mid, start, count, slots = argv[0], argv[1], int(argv[2]), int(argv[3]), int(argv[4])
     if not 1 <= slots <= MAX_SLOTS:
         fail("invalid slot cap")
-    if abi() < MIN_ABI:  # Before any work, so an unconfinable host never holds a slot lock.
-        fail("Landlock ABI %d is below the required %d" % (abi(), MIN_ABI))
+    version = abi()      # Before any work, so an unconfinable host never holds a slot lock.
+    if version < MIN_ABI:
+        fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
+    refuse_unless_confined()
     code = verified(expected)
     index, handle = claim(slots)
-    scratch = fresh(os.path.join(SCRATCH, str(index)))
+    scratch = fresh(str(index), handle)
     for name, blob in code.items():
-        with open(os.path.join(scratch, name), "xb") as fp:
+        path = os.path.join(scratch, "code", name)
+        with open(path, "xb") as fp:
             fp.write(blob)
-    # Everything below runs confined. The worker modules load from the verified copies.
-    os.chdir(scratch)
-    landlock(scratch)
-    for name in CODE:    # Load each runner module from the verified copy, never a cached one.
-        sys.modules.pop(name[:-3], None)
-    sys.path.insert(0, scratch)
-    import x86_worker
-    os.umask(0o077)
-    x86_worker.run(mid, start, count, index)
+        os.chmod(path, 0o400)
+    status_code = supervise(lambda: run_worker(scratch, mid, start, count, index), handle)
     handle.close()
+    if status_code:
+        raise SystemExit(status_code if status_code > 0 else 128 - status_code)
 
 
 CHECK_NAME = "greybeard-x86-landlock-check"
 
 
+def tcp():
+    """Landlock alone against a TCP connect. Run where seccomp allows socket() (the probe's tcp
+    unit), so the denial measured is Landlock's. Connects to a local port and sends nothing."""
+    import socket
+    handle = lock(CHECK)
+    if handle is None:
+        fail("another check is running")
+    scratch = fresh(CHECK, handle)
+    os.chdir(os.path.join(scratch, "work"))
+    landlock(os.path.join(scratch, "work"))
+    try:
+        with socket.create_connection(("127.0.0.1", 22), timeout=2):
+            pass
+        result = False
+    except PermissionError:
+        result = True
+    except OSError:
+        result = False
+    print(json.dumps(dict(landlock_tcp=result)))
+
+
 def check():
     """Observed effects inside a confined unit. Never a requested setting."""
-    import errno
     import mmap
     import secrets
     import signal
@@ -215,18 +477,13 @@ def check():
         return False
 
     def errno_of(number, *args):
-        result, err = syscall(number, *args)
-        if result >= 0:
-            if number == 425:     # A ring was created: close it.
-                os.close(result)
-            return 0
-        return err
+        return denied_errno(number, *args, close=number in (SYS_IO_URING_SETUP, SYS_MQ_OPEN))
 
     def sock(family, kind):
         return lambda: socket.socket(family, kind).close()
 
     def suid():
-        path = os.path.join(scratch, "suid")
+        path = os.path.join(work, "suid")
         with open(path, "w"):
             pass
         os.chmod(path, 0o4700)
@@ -237,14 +494,18 @@ def check():
         os.close(fd)
         os.unlink(path)
 
-    def connect():
-        with socket.create_connection(("127.0.0.1", 22), timeout=2):
-            pass
+    def devnull():
+        with open("/dev/null", "r+b") as fp:
+            fp.write(b"x")
+            fp.read(1)
+
+    def readable(path):
+        return lambda: open(path, "rb").close()
 
     # The unit's own state, read before Landlock narrows what may be read.
-    status = dict(line.split(":\t", 1) for line in open("/proc/self/status").read().splitlines()
-                  if ":\t" in line)
-    cgroup = "/sys/fs/cgroup" + open("/proc/self/cgroup").read().strip().split(":", 2)[2]
+    faults = selfcheck()
+    info = status()
+    cgroup = own_cgroup()
 
     def limit(name):
         try:
@@ -256,33 +517,50 @@ def check():
     users = open("/proc/self/uid_map").read().split() == [str(uid), str(uid), "1"]
     limits = dict(cpu=limit("cpu.max"), memory=limit("memory.max"), swap=limit("memory.swap.max"),
                   tasks=limit("pids.max"))
-    scratch = fresh(os.path.join(SCRATCH, "check"))
-    os.chdir(scratch)
-    version = landlock(scratch)
+    handle = lock(CHECK)
+    if handle is None:
+        fail("another check is running")
+    scratch = fresh(CHECK, handle)
+    code, work = os.path.join(scratch, "code"), os.path.join(scratch, "work")
+    os.chdir(work)
+    version = landlock(work, code)
+    faults += landlocked()
+
     def x32():
         """getpid through the x32 ABI, in a child: the filter kills a non-native call (SIGSYS)."""
         pid = os.fork()
         if pid == 0:
             os._exit(1 if errno_of(0x40000000 | 39) == errno.EPERM else 0)
-        _, status = os.waitpid(pid, 0)
-        return (os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGSYS
-                or os.WIFEXITED(status) and os.WEXITSTATUS(status) == 1)
+        _, wait = os.waitpid(pid, 0)
+        return (os.WIFSIGNALED(wait) and os.WTERMSIG(wait) == signal.SIGSYS
+                or os.WIFEXITED(wait) and os.WEXITSTATUS(wait) == 1)
     print(json.dumps(dict(
         landlock=version >= MIN_ABI,
-        scratch_write=not denied(lambda: write(scratch)),
-        outside_write=all(denied(lambda d=d: write(d)) for d in (HOME, STAGE, RUNTIME, *SHARED_TMP)),
+        selfcheck=faults,
+        scratch_write=not denied(lambda: write(work)),
+        code_readonly=denied(lambda: write(code)),
+        outside_write=all(denied(lambda d=d: write(d)) for d in (HOME, STAGE, RUNTIME, scratch, *SHARED_TMP)),
+        devnull=not denied(devnull),
+        proc_self=denied(readable("/proc/self/net/tcp")) and denied(readable("/proc/self/status")),
         signal=denied(lambda: os.kill(os.getppid(), 0)),
-        tcp=denied(connect),
-        socket=errno_of(41, ctypes.c_int(socket.AF_INET), ctypes.c_int(socket.SOCK_STREAM), ctypes.c_int(0)) == errno.EPERM,
-        network=all(map(denied, (sock(socket.AF_INET6, socket.SOCK_STREAM), sock(socket.AF_NETLINK, socket.SOCK_RAW),
-                                 sock(socket.AF_PACKET, socket.SOCK_DGRAM), sock(socket.AF_UNIX, socket.SOCK_STREAM),
+        socket=errno_of(SYS_SOCKET, ctypes.c_int(socket.AF_INET), ctypes.c_int(socket.SOCK_STREAM), ctypes.c_int(0)) == errno.EPERM,
+        network=all(map(denied, (sock(socket.AF_INET, socket.SOCK_DGRAM), sock(socket.AF_INET6, socket.SOCK_STREAM),
+                                 sock(socket.AF_NETLINK, socket.SOCK_RAW), sock(socket.AF_PACKET, socket.SOCK_DGRAM),
+                                 sock(socket.AF_UNIX, socket.SOCK_STREAM), sock(socket.AF_UNIX, socket.SOCK_DGRAM),
                                  socket.socketpair))),
-        io_uring=errno_of(425, ctypes.c_uint32(1), ctypes.create_string_buffer(120)) == errno.EPERM,
+        io_uring=errno_of(SYS_IO_URING_SETUP, ctypes.c_uint32(1), ctypes.create_string_buffer(120)) == errno.EPERM,
+        ipc=all(errno_of(number, *args) == errno.EPERM for number, args in (
+            (SYS_SHMGET, (ctypes.c_int(IPC_KEY), ctypes.c_size_t(0), ctypes.c_int(0))),
+            (SYS_MSGGET, (ctypes.c_int(IPC_KEY), ctypes.c_int(0))),
+            (SYS_SEMGET, (ctypes.c_int(IPC_KEY), ctypes.c_int(0), ctypes.c_int(0))),
+            (SYS_MQ_OPEN, (ctypes.c_char_p(b"greybeard-x86-check"), ctypes.c_int(os.O_RDONLY),
+                           ctypes.c_int(0), ctypes.c_void_p(None))))),
+        personality="personality" not in faults,
         x32=x32(),
-        keyring=errno_of(250, ctypes.c_int(0), ctypes.c_int(-3), ctypes.c_int(0)) == errno.EPERM,
+        keyring=errno_of(SYS_KEYCTL, ctypes.c_int(0), ctypes.c_int(-3), ctypes.c_int(0)) == errno.EPERM,
         namespaces=denied(lambda: os.unshare(os.CLONE_NEWUSER)) and denied(lambda: os.unshare(os.CLONE_NEWNET)),
-        no_new_privs=status.get("NoNewPrivs", "").strip() == "1",
-        seccomp=status.get("Seccomp", "").strip() == "2",
+        no_new_privs=info.get("NoNewPrivs", "").strip() == "1",
+        seccomp=info.get("Seccomp", "").strip() == "2",
         wx=denied(lambda: mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC).close()),
         suid=denied(suid),
         users=users, **limits)))
@@ -295,5 +573,7 @@ if __name__ == "__main__":
         slot(args)
     elif mode == "check" and not args:
         check()
+    elif mode == "tcp" and not args:
+        tcp()
     else:
-        fail("expected slot or check")
+        fail("expected slot, check or tcp")

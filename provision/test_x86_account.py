@@ -3,6 +3,8 @@
 Offline. SSH, systemd-run and Ansible are mocked. The launcher's Landlock and check are
 covered in test_x86_slot.py.
 """
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +22,10 @@ import x86_hosts  # noqa: E402
 import x86_probe  # noqa: E402
 import x86_synthetic  # noqa: E402
 from test_x86 import Pool, good_row  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("x86_slot", HERE / "x86_slot.py")
+slot = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(slot)
 
 # These need a mount or network namespace, or root. A user manager on a host that restricts
 # unprivileged user namespaces starts the unit without them in force.
@@ -69,6 +75,20 @@ class Confinement(unittest.TestCase):
         self.assertLess(x86.CONFINEMENT.index("SystemCallFilter=@system-service"),
                         x86.CONFINEMENT.index("SystemCallFilter=~io_uring_setup"))
 
+    def test_sysv_ipc_personality_and_loader_environment(self):
+        for prop in ("SystemCallFilter=~shmget", "SystemCallFilter=~msgget", "SystemCallFilter=~semget",
+                     "SystemCallFilter=~mq_open", "LockPersonality=yes", "UnsetEnvironment=LD_PRELOAD",
+                     "UnsetEnvironment=LD_LIBRARY_PATH", "UnsetEnvironment=LD_AUDIT",
+                     "UnsetEnvironment=GLIBC_TUNABLES"):
+            self.assertIn(prop, x86.CONFINEMENT)
+        self.assertLess(x86.CONFINEMENT.index("SystemCallFilter=@system-service"),
+                        x86.CONFINEMENT.index("SystemCallFilter=~shmget"))
+        self.assertEqual(len([p for p in x86.CONFINEMENT if p.startswith("UnsetEnvironment=")]), 4)
+
+    def test_refusal_status_matches_the_launcher(self):
+        self.assertEqual(x86.REFUSED, slot.REFUSED)
+        self.assertNotEqual(x86.REFUSED, 70)   # 70 is an ordinary refusal: no fault.
+
     def test_one_syscall_or_group_per_filter_property(self):
         for prop in x86.CONFINEMENT:
             if prop.startswith("SystemCallFilter="):
@@ -90,10 +110,15 @@ class Confinement(unittest.TestCase):
 
     def test_expected_observation_matches_the_limits(self):
         self.assertEqual(x86.expected_confinement(), dict(
-            landlock=True, scratch_write=True, outside_write=True, signal=True, tcp=True,
-            socket=True, network=True, io_uring=True, x32=True, keyring=True,
+            landlock=True, selfcheck=[], scratch_write=True, code_readonly=True, outside_write=True,
+            devnull=True, proc_self=True, signal=True, landlock_tcp=True, socket=True, network=True,
+            io_uring=True, ipc=True, personality=True, x32=True, keyring=True,
             namespaces=True, no_new_privs=True, seccomp=True, wx=True, suid=True,
             users=True, cpu="100000 100000", memory=str(512 << 20), swap="0", tasks="32"))
+        # The launcher checks the same limits from inside the unit.
+        expected = x86.expected_confinement()
+        self.assertEqual(slot.LIMITS, {"cpu.max": expected["cpu"], "memory.max": expected["memory"],
+                                       "memory.swap.max": expected["swap"], "pids.max": expected["tasks"]})
 
     def test_confinement_is_in_the_role_fingerprint(self):
         before = x86.role_fingerprint()
@@ -154,23 +179,41 @@ class Probe(unittest.TestCase):
             self.assertEqual(x86_probe.confinement("src", ("NoNewPrivileges=yes", "x y")), {})
         run.assert_not_called()
 
-    def test_probe_starts_one_confined_unit_and_reports_what_it_saw(self):
-        observed = dict(x86.expected_confinement())
+    def test_probe_starts_slot_named_units_and_reports_what_they_saw(self):
+        observed = {k: v for k, v in x86.expected_confinement().items() if k != "landlock_tcp"}
         calls = []
 
         def run(argv, **kw):
             calls.append((argv, kw))
-            return subprocess.CompletedProcess(argv, 0, "noise\n" + json.dumps(observed) + "\n", "")
-        with patch.object(subprocess, "run", run), patch.object(x86_probe.shutil, "rmtree") as rmtree:
-            self.assertEqual(x86_probe.confinement(x86.launcher(), x86.CONFINEMENT), observed)
-        rmtree.assert_called_once_with(x86_probe.CHECK_SCRATCH, ignore_errors=True)
-        argv, kw = calls[0]
+            body = observed if argv[-1] == "check" else dict(landlock_tcp=True)
+            return subprocess.CompletedProcess(argv, 0, "noise\n" + json.dumps(body) + "\n", "")
+        with patch.object(subprocess, "run", run), \
+                patch.object(x86_probe, "remove_check_scratch") as remove:
+            self.assertEqual(x86_probe.confinement(x86.launcher(), x86.CONFINEMENT), x86.expected_confinement())
+        remove.assert_called_once_with()
+        (argv, kw), (tcp, _) = calls
         self.assertEqual(argv[:6], ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect"])
-        self.assertTrue(argv[7].startswith("--unit=greybeard-x86-confcheck-"))
+        # The slot prefix: a drop-in planted for slots reaches the check unit too.
+        self.assertTrue(argv[7].startswith("--unit=greybeard-x86-slot-check-"))
         self.assertEqual([a[2:] for a in argv[:argv.index("--")] if a.startswith("-p")],
                          list(x86.CONFINEMENT))
         self.assertEqual(argv[argv.index("--") + 1:], ["/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "check"])
         self.assertEqual(kw["env"], dict(PATH="/usr/bin:/bin", XDG_RUNTIME_DIR="/run/user/%d" % os.getuid()))
+        # The tcp unit differs only in allowing socket(): Landlock's TCP rule is measured alone.
+        self.assertEqual(tcp[7], argv[7] + "-tcp")
+        tcp_props = [a[2:] for a in tcp[:tcp.index("--")] if a.startswith("-p")]
+        self.assertEqual(set(x86.CONFINEMENT) - set(tcp_props),
+                         {"SystemCallFilter=~@network-io", "RestrictAddressFamilies=AF_UNIX"})
+        self.assertEqual(set(tcp_props) - set(x86.CONFINEMENT), {"RestrictAddressFamilies=AF_INET"})
+        self.assertEqual(tcp[-1], "tcp")
+
+    def test_a_refused_tcp_unit_reports_landlock_tcp_false(self):
+        def run(argv, **kw):
+            if argv[-1] == "tcp":
+                return subprocess.CompletedProcess(argv, 70, "", "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(landlock=True)), "")
+        with patch.object(subprocess, "run", run), patch.object(x86_probe, "remove_check_scratch"):
+            self.assertEqual(x86_probe.confinement("src", x86.CONFINEMENT), dict(landlock=True, landlock_tcp=False))
 
     def test_failed_or_garbled_check_is_no_evidence(self):
         for proc in (subprocess.CompletedProcess([], 1, json.dumps(x86.expected_confinement()), ""),
@@ -178,10 +221,10 @@ class Probe(unittest.TestCase):
                      subprocess.CompletedProcess([], 0, "", ""),
                      subprocess.CompletedProcess([], 0, "[1]", "")):
             with self.subTest(proc.stdout), patch.object(subprocess, "run", return_value=proc), \
-                    patch.object(x86_probe.shutil, "rmtree"):
+                    patch.object(x86_probe, "remove_check_scratch"):
                 self.assertEqual(x86_probe.confinement("src", x86.CONFINEMENT), {})
         with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 15)), \
-                patch.object(x86_probe.shutil, "rmtree"):
+                patch.object(x86_probe, "remove_check_scratch"):
             self.assertEqual(x86_probe.confinement("src", x86.CONFINEMENT), {})
 
     def test_every_probe_program_is_absolute_with_a_fixed_environment(self):
@@ -225,12 +268,128 @@ class Probe(unittest.TestCase):
         def query(*args):
             queries.append(args)
             return ""
-        with patch.object(x86_probe, "query", query):
+        with patch.object(x86_probe, "query", query), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             row = x86_probe.probe()
         self.assertTrue(all(q[0].startswith("/usr/bin/") for q in queries))
         listing = next(q for q in queries if "list-units" in q)
         self.assertIn("--type=service,scope", listing)
         self.assertEqual(row["confinement"], {})
+
+
+class Hooks(unittest.TestCase):
+    """What an unconfined process of the slot account could leave behind, as the probe sees it."""
+
+    def setUp(self):
+        area = tempfile.TemporaryDirectory()
+        self.addCleanup(area.cleanup)
+        self.home = Path(area.name) / "home"
+        self.runtime = Path(area.name) / "run"
+        (self.home / ".config/systemd/user").mkdir(parents=True)
+        (self.runtime / "systemd/transient").mkdir(parents=True)
+        (self.runtime / "systemd/generator.late").mkdir(parents=True)
+        for name, value in (("HOME", self.home), ("RUNTIME", self.runtime), ("USER", "gbx86")):
+            override = patch.object(x86_probe, name, value)
+            override.start()
+            self.addCleanup(override.stop)
+        uid = os.getuid()
+        self.env = "\n".join(k + "=" + v.replace("{home}", str(self.home)).replace("{user}", "gbx86")
+                             .replace("{uid}", str(uid)) for k, v in x86.MANAGER_ENV.items())
+        self.dropin_paths = ""
+        self.units = "dbus.service loaded active running D-Bus\ndbus.socket loaded active running x\n"
+        self.cron = subprocess.CompletedProcess([], 1, "", "You (gbx86) are not allowed to use this program (crontab)\n")
+        self.calls = []
+
+    def fake_query(self, *args):
+        self.calls.append(args)
+        if "show-environment" in args:
+            return self.env
+        if "DropInPaths" in args:
+            return self.dropin_paths
+        if "list-units" in args:
+            return self.units
+        return ""
+
+    def fake_run(self, argv, **kw):
+        self.calls.append(tuple(argv))
+        if argv[0] == "/usr/bin/crontab":
+            return self.cron
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def hooks(self):
+        with patch.object(x86_probe, "query", self.fake_query), patch.object(subprocess, "run", self.fake_run), \
+                patch.object(x86_probe, "processes", return_value=[]):
+            return x86_probe.hooks()
+
+    def test_a_clean_account_matches_the_expectation(self):
+        self.assertEqual(self.hooks(), x86.expected_hooks())
+        helper = next(c for c in self.calls if c[0] == "/usr/bin/systemd-run")
+        unit = next(a for a in helper if a.startswith("--unit="))[len("--unit="):]
+        self.assertTrue(unit.startswith("greybeard-x86-slot-check-"))
+        self.assertIn("-pRemainAfterExit=yes", helper)
+        self.assertIn(("/usr/bin/systemctl", "--user", "show", "-p", "DropInPaths", "--value", unit), self.calls)
+        self.assertIn(("/usr/bin/systemctl", "--user", "stop", unit), self.calls)
+
+    def test_allowed_units_match_the_controller(self):
+        self.assertEqual(x86_probe.ALLOWED_UNITS, x86.USER_UNITS)
+
+    def test_each_planted_hook_is_reported(self):
+        self.dropin_paths = "/run/user/1/systemd/user/greybeard-x86-slot-.service.d/x.conf"
+        self.assertEqual(self.hooks()["dropins"], [self.dropin_paths])
+        self.dropin_paths = ""
+        (self.runtime / "systemd/user/greybeard-x86-slot-.service.d").mkdir(parents=True)
+        (self.runtime / "systemd/user.control").mkdir(parents=True)
+        (self.runtime / "systemd/user.control/x.service.d").mkdir()
+        (self.runtime / "systemd/transient/evil.timer").write_text("")
+        (self.runtime / "systemd/transient/greybeard-x86-slot-a-0-0.service").write_text("")
+        (self.runtime / "systemd/generator.late/service.d").mkdir()
+        (self.runtime / "systemd/generator.late/app-x@autostart.service").write_text("")
+        (self.home / ".config/systemd/user/pipewire.service").symlink_to("/dev/null")
+        (self.home / ".config/systemd/user/evil.service").write_text("")
+        self.env += "\nLD_PRELOAD=/x.so"
+        self.units += "pipewire.service loaded active running x\ngreybeard-x86-slot-a-0-0.service loaded active running x\n"
+        self.cron = subprocess.CompletedProcess([], 1, "", "no crontab for gbx86\n")
+        found = self.hooks()
+        self.assertEqual(found["runtime"], ["greybeard-x86-slot-.service.d"])
+        self.assertEqual(found["control"], ["x.service.d"])
+        self.assertEqual(found["transient"], ["evil.timer"])
+        self.assertEqual(found["dropins"], ["generator.late/service.d"])
+        self.assertEqual(found["user_config"], ["evil.service"])
+        self.assertEqual(found["environment"]["LD_PRELOAD"], "/x.so")
+        self.assertEqual(found["units"], ["pipewire.service"])
+        self.assertEqual(found["cron"], "empty")
+        for key in set(found) - {"processes"}:    # processes: its own test below.
+            self.assertNotEqual(found[key], x86.expected_hooks()[key], key)
+
+    def test_a_helper_that_cannot_start_is_not_a_pass(self):
+        def run(argv, **kw):
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        with patch.object(x86_probe, "query", self.fake_query), patch.object(subprocess, "run", run):
+            self.assertEqual(x86_probe.dropins(), ["<no helper unit>"])
+
+    def test_cron_states(self):
+        for proc, state in ((subprocess.CompletedProcess([], 0, "* * * * * x\n", ""), "present"),
+                            (subprocess.CompletedProcess([], 1, "", "no crontab for gbx86"), "empty"),
+                            (subprocess.CompletedProcess([], 1, "", "You (gbx86) are not allowed"), "denied"),
+                            (subprocess.CompletedProcess([], 1, "", "?"), "unknown")):
+            with self.subTest(state), patch.object(subprocess, "run", return_value=proc):
+                self.assertEqual(x86_probe.cron(), state)
+
+    def test_lingering_processes_outside_the_manager_are_reported(self):
+        uid = str(os.getuid())
+        manager = "0::/user.slice/user-%s.slice/user@%s.service/" % (uid, uid)
+        files = {"/proc/self/cgroup": "0::/user.slice/user-%s.slice/session-1.scope" % uid}
+        tables = {"1": manager + "init.scope", "2": manager + "session.slice/dbus.service",
+                  "3": manager + "app.slice/greybeard-x86-slot-a-0-0.service",
+                  "4": "0::/user.slice/user-%s.slice/session-1.scope" % uid,
+                  "5": "0::/user.slice/user-%s.slice/session-9.scope" % uid,
+                  "6": manager + "app.slice/pipewire.service", "7": "0::/system.slice/cron.service"}
+        for pid, group in tables.items():
+            files["/proc/%s/cgroup" % pid] = group
+            files["/proc/%s/status" % pid] = "Name:\tx\nUid:\t%s\t%s\t%s\t%s\n" % ((uid if pid != "7" else "0",) * 4)
+        with patch.object(x86_probe.os, "listdir", return_value=list(tables) + ["self", "net"]), \
+                patch.object(x86_probe, "read", lambda path: files.get(str(path), "")):
+            self.assertEqual(x86_probe.processes(), ["pipewire.service", "session-9.scope"])
 
 
 class Admission(Pool):
@@ -279,6 +438,56 @@ class Admission(Pool):
         x86_hosts.update("x86-munin", user="op")
         x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(receipt))
         self.assertEqual(x86.state()["x86-munin"][0], "pending")
+
+    def test_any_hook_holds_the_host(self):
+        expected = x86.expected_hooks()
+        broken = dict(dropins=["x.conf"], runtime=["x"], control=["x"], transient=["x"], user_config=["x"],
+                      environment=dict(expected["environment"], LD_PRELOAD="/x.so"), cron="empty",
+                      units=["pipewire.service"], processes=["session-9.scope"])
+        self.assertEqual(set(broken), set(expected))
+        for key, value in broken.items():
+            with self.subTest(key):
+                self.admit(hooks=dict(expected, **{key: value}))
+                status, _, _, found = x86.state()["x86-munin"]
+                self.assertEqual(status, "held")
+                self.assertIs(found["hooks"], False)
+        self.admit(hooks={})
+        self.assertEqual(x86.state()["x86-munin"][0], "held")
+
+    def test_a_refused_slot_holds_the_host_until_cleared(self):
+        self.admit()
+        # One slot, so the slices run one after another: only the first reaches the host.
+        rec = dict({r["name"]: r for r in x86_hosts.records()}["x86-munin"], slots=1)
+        calls = []
+
+        def run(rec, argv, timeout=60):
+            calls.append(argv)
+            return x86.REFUSED, b""
+        with tempfile.TemporaryDirectory() as root, patch.object(sys, "stderr", io.StringIO()) as err:
+            log = x86.dispatch(Path(root), "m" * 64, {"tasks": []}, {}, [rec], [0, 8, 16], 0, run)
+        self.assertEqual([ok for _, _, ok, _ in log], [False, False, False])
+        self.assertEqual(len(calls), 1)            # No further slices go to a refusing host.
+        self.assertIn("refused a slot", err.getvalue())
+        record = json.loads(x86.fault_path("x86-munin").read_text())
+        self.assertEqual(record["status"], x86.REFUSED)
+        status, _, _, found = x86.state()["x86-munin"]
+        self.assertEqual(status, "held")
+        self.assertIs(found["fault"], False)
+        with patch.object(sys, "stdout", io.StringIO()) as out:
+            x86.main(["clear", "x86-munin"])
+        self.assertEqual(json.loads(out.getvalue()), dict(cleared=True))
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        self.assertEqual(x86.clear("x86-munin"), dict(cleared=False))
+        with self.assertRaises(ValueError):
+            x86.clear("x86-nonesuch")
+
+    def test_an_ordinary_refusal_is_not_a_fault(self):
+        self.admit()
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        with tempfile.TemporaryDirectory() as root:
+            x86.dispatch(Path(root), "m" * 64, {"tasks": []}, {}, [rec], [0], 0, lambda *a, **k: (70, b""))
+        self.assertFalse(x86.fault_path("x86-munin").exists())
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
 
     def test_pids_controller_must_be_delegated(self):
         self.admit(delegated=["cpu", "memory"])
@@ -344,6 +553,8 @@ class Lifetime(Pool):
     def test_a_finished_slot_is_not_stopped(self):
         self.assertEqual(self.stops(self.dispatch(0)), [])
         self.assertEqual(self.stops(self.dispatch(70)), [])
+        with patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(self.stops(self.dispatch(x86.REFUSED)), [])
 
 
 class SyntheticDispatch(Pool):

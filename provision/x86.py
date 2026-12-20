@@ -58,14 +58,19 @@ SLOT_TASKS_MAX = 32
 # Only properties a confined process can be seen to obey are listed; x86_slot.check() observes
 # each one. On a host that restricts unprivileged user namespaces a user manager starts the unit
 # without PrivateNetwork, ProtectSystem or ProtectHome in force and ignores IPAddressDeny without
-# root, so they are left out. What they would give is supplied instead by seccomp and Landlock:
-# @network-io is removed, so socket() fails with EPERM for every address family; io_uring, which
-# has its own socket and connect operations the filter cannot see, is denied outright; Landlock
-# denies every TCP bind and connect, every write outside the slot's fresh scratch directory, and
-# signals and abstract unix sockets outside the slot's own domain. The Landlock syscalls are
-# allowed by name because @system-service lacks them. One syscall or group per property, so the
-# probe can validate each one. RuntimeMaxSec ends a slot the controller has lost (an SSH drop
-# leaves a --wait unit running); dispatch also stops the unit when its call fails or times out.
+# root, so they are left out. Network isolation is by seccomp alone: @network-io is removed, so
+# socket() and socketpair() fail with EPERM for every address family, which is what blocks UDP,
+# pathname unix sockets and netlink; Landlock has no rule for them. io_uring, which has its own
+# socket and connect operations the filter cannot see, is denied outright. Landlock adds a second
+# layer for TCP only (every bind and connect denied), denies every write outside the slot's
+# work directory, and scopes signals and abstract unix sockets to the slot's own domain. SysV IPC
+# and POSIX message queues, which could reach another process of the account, are denied. The
+# Landlock syscalls are allowed by name because @system-service lacks them. One syscall, group or
+# variable per property, so the probe can validate each one. A drop-in, a manager environment
+# variable or a preloaded library can still strip a property before the launcher runs, so the
+# launcher verifies them itself and refuses with x86_slot.REFUSED (x86_slot.selfcheck).
+# RuntimeMaxSec ends a slot the controller has lost (an SSH drop leaves a --wait unit running);
+# dispatch also stops the unit when its call fails or times out.
 SLOT_RUNTIME_MAX = 240
 SLOT_TIMEOUT = 300           # The controller's SSH wait for one slot. Longer than RuntimeMaxSec.
 CONFINEMENT = (
@@ -75,11 +80,18 @@ CONFINEMENT = (
     "SystemCallFilter=landlock_add_rule", "SystemCallFilter=landlock_restrict_self",
     "SystemCallFilter=~@network-io", "SystemCallFilter=~@keyring",
     "SystemCallFilter=~io_uring_setup", "SystemCallFilter=~io_uring_enter",
-    "SystemCallFilter=~io_uring_register", "SystemCallErrorNumber=EPERM",
+    "SystemCallFilter=~io_uring_register", "SystemCallFilter=~shmget",
+    "SystemCallFilter=~msgget", "SystemCallFilter=~semget", "SystemCallFilter=~mq_open",
+    "SystemCallErrorNumber=EPERM",
     "MemoryDenyWriteExecute=yes", "RestrictSUIDSGID=yes", "KeyringMode=private",
+    "LockPersonality=yes", "UnsetEnvironment=LD_PRELOAD", "UnsetEnvironment=LD_LIBRARY_PATH",
+    "UnsetEnvironment=LD_AUDIT", "UnsetEnvironment=GLIBC_TUNABLES",
     "CPUQuota=" + SLOT_CPU_QUOTA, "MemoryMax=" + SLOT_MEMORY_MAX, "MemorySwapMax=0",
     "TasksMax=" + str(SLOT_TASKS_MAX), "RuntimeMaxSec=" + str(SLOT_RUNTIME_MAX),
     "TimeoutStopSec=10")
+# The launcher's exit status when the unit's confinement differs from CONFINEMENT. A slot that
+# exits with it marks its host faulted: the host is held until `./fleet x86 clear NAME`.
+REFUSED = 71
 UNIT = ("/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir")
 # Every remote command runs under this prefix: an empty environment, a fixed PATH, and the
 # runtime directory systemctl --user and systemd-run need to find the user manager.
@@ -88,9 +100,27 @@ CLEAN_ENV = ('exec /usr/bin/env -i PATH=/usr/bin:/bin '
 # The home layout the probe must observe. "root": owned by root and not group or world
 # writable. "user": owned by the slot account. "absent": does not exist.
 HOME_LAYOUT = {".": "root", ".ssh": "root", ".ssh/authorized_keys": "root", ".ssh/rc": "absent",
-               ".config": "root", ".pam_environment": "root", ".local": "root",
+               ".config": "root", ".config/systemd": "root", ".config/systemd/user": "root",
+               ".pam_environment": "root", ".local": "root",
                ".local/share": "root", ".local/lib": "root", ".local/state": "root",
                ".cache": "root", ".local/lib/greybeard-x86": "user", "scratch": "user"}
+# The slot account's user manager environment, as `systemctl --user show-environment` reports it
+# on Munin after host setup. The probe writes the account's own home, name and uid as {home},
+# {user} and {uid}. Anything added (`systemctl --user set-environment`, an import from a desktop
+# service) holds the host: the manager's environment reaches every slot.
+MANAGER_ENV = {
+    "HOME": "{home}", "LANG": "en_US.UTF-8", "LOGNAME": "{user}", "USER": "{user}",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+            "/usr/local/games:/snap/bin:/snap/bin",
+    "SHELL": "/bin/sh", "XDG_RUNTIME_DIR": "/run/user/{uid}",
+    "GTK_MODULES": "gail:atk-bridge", "QT_ACCESSIBILITY": "1",
+    "XDG_DATA_DIRS": "/usr/local/share/:/usr/share/:/var/lib/snapd/desktop",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus",
+    "GSM_SKIP_SSH_AGENT_WORKAROUND": "true",
+    "SSH_AUTH_SOCK": "/run/user/{uid}/gnupg/S.gpg-agent.ssh"}
+# The only service, socket, path or timer units the slot account's manager may have active,
+# besides greybeard-x86-slot-* (counted as `running`). Host setup masks the desktop units.
+USER_UNITS = ("dbus.service", "dbus.socket")
 
 
 def require(ok, why):
@@ -127,11 +157,26 @@ def role_fingerprint():
 
 def expected_confinement():
     """What x86_slot.check() must observe inside a unit started under CONFINEMENT."""
-    return dict(landlock=True, scratch_write=True, outside_write=True, signal=True, tcp=True,
-                socket=True, network=True, io_uring=True, x32=True, keyring=True,
-                namespaces=True, no_new_privs=True, seccomp=True, wx=True,
+    # selfcheck lists what x86_slot.selfcheck() and landlocked() found differing: a slot refuses
+    # on any entry. landlock_tcp comes from a second unit whose filter allows socket(), so it is
+    # Landlock's own TCP denial; in a slot seccomp denies socket() first (`socket`).
+    return dict(landlock=True, selfcheck=[], scratch_write=True, code_readonly=True,
+                outside_write=True, devnull=True, proc_self=True, signal=True, landlock_tcp=True,
+                socket=True, network=True, io_uring=True, ipc=True, personality=True, x32=True,
+                keyring=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
                 suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
                 memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
+
+
+def expected_hooks():
+    """What the probe must find in the slot account's user manager: nothing an unconfined
+    process of the account could have left to strip a slot's confinement before it starts."""
+    return dict(dropins=[], runtime=[], control=[], transient=[], user_config=[],
+                environment=dict(MANAGER_ENV), cron="denied", units=[], processes=[])
+
+
+def fault_path(name):
+    return base() / "faults" / (name + ".json")
 
 
 def launcher():
@@ -254,6 +299,10 @@ def checks(rec, row, receipt, release, now):
         confined=test(lambda: row["confinement"] == expected_confinement()),
         # The slot account's home is root-owned where a write could persist or reach a login.
         home=test(lambda: row["home"] == HOME_LAYOUT),
+        # No drop-in, runtime unit, manager environment change, crontab or desktop service.
+        hooks=test(lambda: row["hooks"] == expected_hooks()),
+        # No slot on this host has refused its confinement since the operator last cleared it.
+        fault=test(lambda: not fault_path(rec["name"]).exists()),
     )
     result.update({key: "n/a" for key in NOT_APPLICABLE})
     return result
@@ -383,6 +432,27 @@ def slot_argv(mid, start, count, slots, unit):
             mid, str(start), str(count), str(slots)]
 
 
+def hold(rec, unit, root):
+    """A slot found its confinement stripped: a host fault. Hold the host and say so."""
+    path = fault_path(rec["name"])
+    if not path.exists():
+        atomic(path, json.dumps(dict(utc=time.time(), unit=unit, job=str(root), status=REFUSED,
+                                     reason="slot refused: confinement differs")))
+    print(f"x86: {rec['name']} refused a slot (confinement differs); host held until "
+          f"./fleet x86 clear {rec['name']}", file=sys.stderr)
+
+
+def clear(name):
+    """Release a host held by a slot refusal, after the operator has found and removed the cause.
+    The next probe must still pass every admission check."""
+    require(name in {rec["name"] for rec in records()}, "No such x86 host")
+    path = fault_path(name)
+    held = path.exists()
+    with contextlib.suppress(FileNotFoundError):
+        path.unlink()
+    return dict(cleared=held)
+
+
 def stop(run, rec, unit):
     """Stop a slot unit the controller lost. Best effort: RuntimeMaxSec is the backstop."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -446,6 +516,8 @@ def dispatch(root, mid, spec, roster, hosts, starts, attempt, run=None):
     def one(start):
         rec = tokens.get()
         try:
+            if fault_path(rec["name"]).exists():  # A host that refused once gets no more slices.
+                return start, rec["name"], False, []
             unit = f"greybeard-x86-slot-{tag}-{attempt}-{start}"
             try:
                 rc, out = run(rec, slot_argv(mid, start, SLICE, rec["slots"], unit), timeout=SLOT_TIMEOUT)
@@ -454,6 +526,9 @@ def dispatch(root, mid, spec, roster, hosts, starts, attempt, run=None):
                 return start, rec["name"], False, []
             if rc == 255:             # ssh's own failure: the unit may still be running.
                 stop(run, rec, unit)
+            if rc == REFUSED:
+                hold(rec, unit, root)
+                return start, rec["name"], False, []
         finally:
             tokens.put(rec)
         rows = []
@@ -568,6 +643,8 @@ def main(argv=None):
     sub.add_parser("activate", help="Approve the current x86 role fingerprint")
     sub.add_parser("apply", help="Install the approved x86 role and store per-boot receipts")
     sub.add_parser("pilot", help="Run and verify the 1,024-task synthetic control on x86 slots")
+    release = sub.add_parser("clear", help="Release a host held because a slot refused its confinement")
+    release.add_argument("name")
     args = parser.parse_args(argv)
     if args.action == "add":
         known = Path(args.from_known_hosts).expanduser() if args.from_known_hosts else None
@@ -592,6 +669,8 @@ def main(argv=None):
         result = activate()
     elif args.action == "apply":
         result = apply()
+    elif args.action == "clear":
+        result = clear(args.name)
     else:
         result = campaign()
     print(json.dumps(result, sort_keys=True))
