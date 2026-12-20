@@ -4,9 +4,15 @@ import os
 import re
 import subprocess
 import sys
+import time
 
 from inventory import POOL, atomic
 from manage import exclusive, new_dir, roster, state
+
+OWN = "Ansible maintenance\n"
+# A drain this route created for a swap-only hold. Release removes it like its own drain.
+SWAP = "Ansible maintenance: swap-only hold drained for reboot\n"
+CREATED = (OWN, SWAP)
 
 
 def inspected_holds(target, rec, status, row):
@@ -26,17 +32,77 @@ def inspected_holds(target, rec, status, row):
     return markers
 
 
+def swap_only(name, rec, status, row):
+    """Accept only a held board whose sole failing manage.state() hold test is swap in use."""
+    from indicators import confirmed
+    from manage import power_ok, policy, read, valid
+    if status != "held":
+        raise SystemExit("Not held (" + status + "). Use the ordinary maintenance operations.")
+    if (POOL/"power-hold"/name).exists():
+        raise SystemExit("Power hold in effect. Clear-swap never touches a power hold.")
+    if (POOL/"drain"/name).exists():
+        raise SystemExit("Drain already in effect.")
+    swap = row.get("swap")
+    if type(swap) is not int or swap <= 0:
+        raise SystemExit("Not held for swap.")
+    temp = row.get("temp", "")
+    if (not power_ok(row) or not isinstance(temp, str) or not temp.isdigit()
+            or not 0 < int(temp) < 75000 or row.get("available", 0) <= 131072):
+        raise SystemExit("Held for power, temperature or memory, not only swap.")
+    if confirmed(rec, row).get("mode") != "off":
+        raise SystemExit("Incomplete administrative proof for this boot.")
+    applied = read(POOL/"managed"/(name+".json"))
+    if (applied.get("boot") != row.get("boot") or applied.get("policy") != policy()
+            or not applied.get("smoke")):
+        raise SystemExit("Not admitted on this boot under the current policy, not only swap.")
+    if not valid(rec, dict(row, swap=0), time.time()):
+        raise SystemExit("Fails another admission field, not only swap.")
+    return swap
+
+
+def unfinished_wave(name):
+    """Name a running matrix request whose recorded, unreconciled wave assigns this board."""
+    import json
+    import matrix_job
+    import spool
+    for key in spool.ids():
+        job = spool.get(key)
+        if job["status"] != "running":
+            continue
+        if job["workload"] != matrix_job.WORKLOAD:
+            return key  # Only the matrix runner records per-wave plans. Wait for others.
+        # Same request folder spool.consume() resumes, and the wave numbering submit() writes.
+        root = POOL/"jobs"/(key + "-" + str(job["attempts"]))
+        progress = root/"progress"
+        progress = json.loads(progress.read_bytes()) if progress.is_file() else {}
+        current = "wave-%04d" % (int(progress.get("wave", 0)) - 1) if progress.get("assigned") else None
+        for plan in sorted(root.glob("*/plan")):
+            assigned = json.loads(plan.read_bytes()).get("assignments", {})
+            if name in assigned and (plan.parent.name == current or not (plan.parent/"checked").exists()):
+                return key
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target")
     parser.add_argument("operation", choices=("probe", "refresh", "install", "upgrade",
-                                              "restore-pv", "reboot", "release", "power-inspected"))
+                                              "restore-pv", "reboot", "release", "power-inspected",
+                                              "clear-swap"))
     parser.add_argument("packages", nargs="*")
     args = parser.parse_args()
     if (bool(args.packages) != (args.operation in ("install", "upgrade")) or
             any(not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+(?:=[A-Za-z0-9:.+~_-]+)?", p)
                 for p in args.packages)):
         parser.error("Supply explicit package names only for install or upgrade")
+    try:
+        locked(args)
+    except BlockingIOError:
+        raise SystemExit("Controller busy: a workload or configuration run holds the lock. "
+                         "Retry between waves.") from None
+
+
+def locked(args):
     with exclusive("configure"), exclusive("workload"):
         db = roster()
         candidates = [n for n, r in db.items() if args.target in (n, r["address"])]
@@ -45,12 +111,19 @@ def main():
         name, = candidates
         hold = POOL/"drain"/name
         st, row = state()[name]
-        own = "Ansible maintenance\n"
+        own = OWN
         inspected = args.operation == "power-inspected"
+        clear = args.operation == "clear-swap"
         if inspected:
             holds = inspected_holds(args.target, db[name], st, row)
+        elif clear:
+            swap = swap_only(name, db[name], st, row)
+            job = unfinished_wave(name)
+            if job:
+                raise SystemExit("Running request " + job + " may still use this board. Wait for its wave.")
+            own = SWAP
         else:
-            if hold.exists() and hold.read_text() != own:
+            if hold.exists() and hold.read_text() not in CREATED:
                 raise SystemExit("Other hold already in effect")
             if st not in ("ready", "drained") or (POOL/"power-hold"/name).exists():
                 raise SystemExit("Worker unavailable or held")
@@ -64,7 +137,6 @@ def main():
                 raise SystemExit("Health check failed. Drain retained.")
             # Run the ordinary, exactly targeted role before removing this hold.
             import json
-            import time
             folder = new_dir("return")
             before = row["boot"]
             manifest = smoke_manifest()
@@ -103,11 +175,17 @@ def main():
         if not hold.exists():
             atomic(hold, own)
         folder = new_dir("maintenance")
+        operation = "reboot" if clear else args.operation
+        if clear:
+            import json
+            atomic(folder/"clear-swap", json.dumps(dict(
+                drain_created=True, boot=row["boot"], swap_kib=swap,
+                available_kib=row["available"], utc=time.time())))
         args_list = ["sudo", "-n", "systemd-run", "--collect", "--quiet", "--wait", "--pipe",
                      "--uid=greybeard-admin", "--gid=greybeard-admin", "-p", "NoNewPrivileges=yes",
                      "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
                      "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
-                     name, args.operation, *args.packages]
+                     name, operation, *args.packages]
         with (folder/"log").open("wb") as log:
             proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
         atomic(POOL/"latest-maintenance", str(folder))
@@ -115,7 +193,7 @@ def main():
         recap = next((v for v in reversed(lines) if v.startswith(name+" ") and "changed=" in v), "")
         if proc.returncode or not recap or not re.search(r"unreachable=0\s+failed=0", recap):
             raise SystemExit("Maintenance failed. Private log saved. Drain retained.")
-        print("Ansible", args.operation, "passed.", " ".join(recap.split()[2:]),
+        print("Ansible", operation, "passed.", " ".join(recap.split()[2:]),
               "Worker stays drained until release.")
 
 

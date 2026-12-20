@@ -34,6 +34,13 @@ The maintenance commands drain exactly one healthy board. Specify the intended p
 
 A reboot is a separate operation. Wait for the new boot and administrative receipt before release. Release rechecks health and runs the four ordinary admission controls on the named, still-drained board. Failed checks leave the drain in place. Power holds are independent of maintenance drains. The controller keeps prior warnings by board label and rechecks held boards automatically. Do not use a shared UPS action to test one board.
 
+A board held only because its last snapshot shows swap in use has one route back. Only a reboot clears swap, and an ordinary reboot refuses a held board.
+
+    ./fleet maintain BOARD clear-swap
+    ./fleet maintain BOARD release
+
+`clear-swap` accepts one held board with no power hold and no drain. Every other hold and admission test must pass with swap counted as zero. That covers power, temperature, available memory, the full admission field list, an admission receipt for this boot under the current policy and the administrative proof for this boot. It refuses any board recorded in an unfinished wave of a running matrix request, and refuses while any other request is running. It then writes its own drain marker, records that it created that drain in the private maintenance folder and runs the same protected `reboot` operation. A failed reboot leaves the drain in place. Retry with `./fleet maintain BOARD reboot`. Wait for the new boot, a fresh check-in and the administrative receipt before `release`. Release applies the ordinary checks and removes only a drain the maintenance commands created. Power-hold markers are never read for release or changed. A busy controller is refused. Retry between waves.
+
 The previous ordinary Ansible role and synthetic queue still use the unprivileged worker account. Review the hard-coded package and Python versions before upgrading those components. A pending software change may need a revised acceptance baseline. See [recovery tests](ADVERSARIAL_REVIEW.md) for preconditions and independent checks.
 
 ## Return a flashing board to service
