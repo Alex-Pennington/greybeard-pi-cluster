@@ -1,5 +1,15 @@
-"""Schedule the expanded synthetic workload and reconcile private attempt records."""
+"""Schedule the expanded synthetic workload and reconcile private attempt records.
+
+The synthetic campaign is the one Pi workload that also uses x86 slots. Ready Pis run their
+slices through GNU Parallel as before. The x86 share lives in its own x86-class module, which
+x86_class() loads only for a campaign: Pi admission, issues 5 and 6 and the rest of the Pi
+code import this module without loading any x86 code. Each class keeps its own manifest, row
+checks and retries. An x86 fault never fails the campaign: its slices fall back to the Pis.
+Issues 5 and 6, the general runner, soaks and the 64-task pilot never reach the x86 path.
+"""
 from collections import Counter, defaultdict
+import concurrent.futures
+import contextlib
 import csv
 import json
 import math
@@ -12,6 +22,17 @@ import time
 
 from batch import dispatch, pilot, rehearse, spec_for
 from inventory import POOL, ROOT, atomic, records
+PI_CLASS, PI_ARCH = "pi4", "aarch64"
+X86_CLASS = "x86"
+
+
+def x86_class():
+    """The x86 share module, or None when it cannot load. Never imported at module level."""
+    try:
+        import x86_synthetic
+    except Exception:  # A broken x86 module must never break the Pi workload.
+        return None
+    return x86_synthetic
 
 
 def require(ok, why):
@@ -23,6 +44,8 @@ def check_row(row, task, digest, name, worker, tolerate=False):
     require(row["manifest"] == digest and pilot.canonical(row["task"]) == pilot.canonical(task),
             "Result input differs from the approved manifest")
     require(row["host"] == name and row["boot"] == worker["boot"], "Result host or boot mismatch")
+    require(row.get("hw_class") == PI_CLASS and row.get("arch") == PI_ARCH,
+            "Result hardware class mismatch")
     require(type(row["errors"]) is int and 0 <= row["errors"] <= task["bits"]
             and (task["eb_n0_db"] is not None or row["errors"] == 0)
             and 0 < row["seconds"] < 55 and 0 < row["rss_KiB"] <= 192 * 1024
@@ -100,32 +123,84 @@ def recover(root, spec, roster, hosts, failed):
     require(not remaining, "Two retries exhausted")
 
 
+def controls(accepted, specs):
+    """rehearse.validate for rows that may carry either class's manifest. specs: {class: (mid, spec)}."""
+    first = next(iter(specs.values()))[1]
+    require(all(spec["tasks"] == first["tasks"] for _, spec in specs.values()), "Class task tables differ")
+    expected = {f"{t['id']}.json" for t in first["tasks"]}
+    require({p.name for p in accepted.glob("*.json")} == expected, "missing or unexpected result")
+    seeds, totals = set(), [0] * 4
+    for t in first["tasks"]:
+        row = json.loads((accepted / f"{t['id']}.json").read_bytes())
+        require(row.get("hw_class") in specs and row["manifest"] == specs[row["hw_class"]][0]
+                and pilot.canonical(row["task"]) == pilot.canonical(t)
+                and type(row["errors"]) is int and 0 <= row["errors"] <= t["bits"], "invalid record")
+        totals[t["id"] % 4] += row["errors"]
+        seeds.update(t["streams"].values())
+    require(len(seeds) == 2048, "stream collision")
+    for t, e in zip(first["tasks"][:4], totals):
+        p, n = pilot.expected(t), t["bits"] * 256
+        require(abs(e - n * p) <= 6 * math.sqrt(n * p * (1 - p)), "synthetic control failed")
+    return dict(accepted=len(expected), streams=len(seeds), errors=totals)
+
+
+def class_summary(rows, arch, scheduled, attempts, slots=None):
+    used = Counter(r["host"] for r in rows)
+    temps = [r[p]["temp"] for r in rows for p in ("before", "after") if r[p]["temp"] is not None]
+    summary = dict(arch=arch, tasks=len(rows), workers=len(used), scheduled_workers=scheduled,
+                   batches=len(attempts), unsuccessful_batches=sum(a["failed"] for a in attempts),
+                   replays=sum(a["outcomes"].count("replayed") for a in attempts),
+                   peak_c=max(temps, default=0) / 1000,
+                   peak_kib=max((r["rss_KiB"] for r in rows), default=0),
+                   summed_task_seconds=round(sum(r["seconds"] for r in rows), 3))
+    if slots is not None:
+        summary["slots"] = slots
+    return summary
+
+
 def validate(root):
+    """Check every accepted row against its own class. Top-level worker counts stay Pi-only."""
     accepted = root / "accepted"
     spec = json.loads((accepted / "manifest").read_bytes())
-    require(spec == spec_for(spec["python"]), "Controller build differs from job")
+    require(spec == spec_for(spec["python"])
+            and (accepted / "manifest").read_bytes() == pilot.canonical(spec), "Controller build differs from job")
     roster = json.loads((root / "roster").read_bytes())
-    result = rehearse.validate(accepted, spec)
-    used, peak, memory, seconds = Counter(), 0, 0, 0.0
+    machines = json.loads((root / "x86-roster").read_bytes()) if (root / "x86-roster").is_file() else {}
+    mid = pilot.digest(pilot.canonical(spec))
+    specs = {PI_CLASS: (mid, spec)}
+    module = x86_class() if machines else None
+    if machines:
+        require(module is not None, "x86 module unavailable at validation")
+        x86_mid, x86_check = module.checker(root)
+        specs[X86_CLASS] = (x86_mid, spec)  # Same task table; controls() checks the digest only.
+    result = controls(accepted, specs)
+    rows = {PI_CLASS: [], X86_CLASS: []}
     for task in spec["tasks"]:
         row = json.loads((accepted / f"{task['id']}.json").read_bytes())
-        name = row["host"]
-        check_row(row, task, result["manifest"], name, roster[name])
-        used[name] += 1
-        peak = max(peak, row["before"]["temp"], row["after"]["temp"])
-        memory = max(memory, row["rss_KiB"])
-        seconds += row["seconds"]
+        if row["hw_class"] == PI_CLASS:
+            check_row(row, task, mid, row["host"], roster[row["host"]])
+        else:
+            x86_check(row, task)
+        rows[row["hw_class"]].append(row)
     attempts = [entry for folder in sorted(root.glob("attempt-*"))
                 for entry in json.loads((folder / "decisions").read_bytes())]
-    wins = Counter(r["start"] + i for r in attempts
+    remote = module.decisions(root) if machines else []
+    wins = Counter(r["start"] + i for r in attempts + remote
                    for i, decision in enumerate(r["outcomes"]) if decision == "accepted")
     require(wins == Counter(range(1024)), "Scheduler accounting did not reconcile")
-    result.update(workers=len(used), scheduled_workers=len(roster), batches=len(attempts),
-                  unsuccessful_batches=sum(r["failed"] for r in attempts),
-                  replays=sum(r["outcomes"].count("replayed") for r in attempts),
-                  missing=0, bits=102400000, peak_c=peak/1000, peak_kib=memory,
-                  summed_task_seconds=round(seconds, 3), smallest_share=min(used.values()),
-                  largest_share=max(used.values()))
+    pi = class_summary(rows[PI_CLASS], PI_ARCH, len(roster), attempts)
+    used = Counter(r["host"] for r in rows[PI_CLASS])
+    result.update(manifest=mid, workers=pi["workers"], scheduled_workers=len(roster),
+                  batches=pi["batches"], unsuccessful_batches=pi["unsuccessful_batches"],
+                  replays=pi["replays"], missing=0, bits=102400000, peak_c=pi["peak_c"],
+                  peak_kib=pi["peak_kib"], summed_task_seconds=pi["summed_task_seconds"],
+                  smallest_share=min(used.values(), default=0), largest_share=max(used.values(), default=0),
+                  classes={PI_CLASS: pi})
+    if machines:
+        result["x86_manifest"] = x86_mid
+        result["classes"][X86_CLASS] = class_summary(
+            rows[X86_CLASS], "x86_64", len(machines), remote,
+            slots=sum(v["slots"] for v in machines.values()))
     return result
 
 
@@ -142,6 +217,11 @@ def compare(before, after, names):
 
 
 def submit(state, audit, recovery=False, folder_name=None):
+    with contextlib.ExitStack() as stack:
+        return campaign(state, audit, stack, recovery, folder_name)
+
+
+def campaign(state, audit, stack, recovery=False, folder_name=None):
     names = sorted(k for k, (s, _) in state.items() if s == "ready")
     require(len(names) >= 2, "At least two ready Pi workers required")
     before, admitted = audit(names)
@@ -151,6 +231,9 @@ def submit(state, audit, recovery=False, folder_name=None):
     versions = {state[k][1]["python"] for k in names}
     require(len(versions) == 1, "Python versions differ")
     spec = spec_for(versions.pop())
+    module = x86_class()
+    hosts, x86_before, x86_python, excluded = (module.select(stack) if module else
+                                               ([], {}, None, {"*": "x86 module unavailable"}))
     folder = POOL / "jobs"
     folder.mkdir(mode=0o700, exist_ok=True)
     if folder_name is None:
@@ -165,11 +248,24 @@ def submit(state, audit, recovery=False, folder_name=None):
     accepted = root / "accepted"
     accepted.mkdir(mode=0o700)
     (accepted / "manifest").write_bytes(pilot.canonical(spec))
+    machines, x86_spec = {}, None
+    if hosts:
+        try:
+            x86_spec = module.spec_for(x86_python)
+            machines = module.roster(hosts, x86_before)
+            atomic(root / "x86-manifest", pilot.canonical(x86_spec).decode())
+            atomic(root / "x86-roster", json.dumps(machines))  # Last: its presence means x86 ran.
+        except Exception as error:  # An x86 fault never fails the Pi workload.
+            (root / "x86-roster").unlink(missing_ok=True)
+            hosts, machines = [], {}
+            excluded["*"] = "x86 setup fault: " + type(error).__name__
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     begin = time.time()
     atomic(root / "context", json.dumps(dict(revision=sha, recovery=recovery, before=str(before),
-                                             started=begin, controller="GNU Parallel")))
+                                             started=begin, controller="GNU Parallel",
+                                             x86=dict(hosts=sorted(machines), excluded=excluded))))
     size = 8
+    require(module is None or module.SLICE == size, "x86 and Pi slice sizes differ")
     if recovery:
         log = attempt(root, spec, roster, names[:1], [0], size, interrupt=True)
         require(log[0]["failed"] and log[0]["outcomes"] == ["accepted"],
@@ -186,9 +282,42 @@ def submit(state, audit, recovery=False, folder_name=None):
         else:
             raise ValueError("Contradictory result was not rejected")
     starts = list(range(size if recovery else 0, 1024, size))
-    log = attempt(root, spec, roster, names, starts, size)
-    recover(root, spec, roster, names, [r for r in log if r["failed"]])
+    elsewhere = []
+    if machines:
+        try:
+            starts, elsewhere = module.share(starts, len(names), sum(v["slots"] for v in machines.values()))
+        except Exception as error:
+            elsewhere = []
+            excluded["*"] = "x86 share fault: " + type(error).__name__
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as side:
+        remote = (side.submit(module.run, root, module.digest(x86_spec), x86_spec, machines, hosts,
+                              elsewhere) if elsewhere else None)
+        log = attempt(root, spec, roster, names, starts, size)
+        recover(root, spec, roster, names, [r for r in log if r["failed"]])
+        outcome = remote.result() if remote else dict(fallback=[], reasons=[], replays=0)
+    if machines:
+        # An x86 fault never fails the campaign. Its slices, and every row from a host that
+        # rebooted, move back to the Pis and are recorded there honestly as pi4.
+        try:
+            post = module.post_check(hosts, machines)
+            rebooted = {machines[n]["host"] for n, v in post.items() if v == "rebooted"}
+            reasons = outcome["reasons"] + (["x86 host rebooted during campaign"] if rebooted else [])
+            fallback = module.drop(root, outcome["fallback"], rebooted)
+        except Exception as error:  # Drop the whole x86 share back to the Pis.
+            post = {}
+            reasons = outcome["reasons"] + ["x86 post-run fault: " + type(error).__name__]
+            fallback = module.drop(root, elsewhere)
+        outcome.update(reasons=reasons, fallback_all=fallback)
+        if fallback:
+            log = attempt(root, spec, roster, names, fallback, size)
+            recover(root, spec, roster, names, [r for r in log if r["failed"]])
+        atomic(root / "x86-outcome", json.dumps(dict(outcome, post_check=post)))
     result = validate(root)
+    if machines:
+        try:
+            result["classes"][X86_CLASS].update(module.summary_extra(root, machines, outcome, post))
+        except Exception as error:
+            result["classes"][X86_CLASS]["summary_fault"] = type(error).__name__
     result["elapsed_s"] = round(time.time()-begin, 3)
     result["conflict_rejected"] = (root / "conflict-test").is_file()
     after, admitted = audit(names)
@@ -198,4 +327,5 @@ def submit(state, audit, recovery=False, folder_name=None):
     atomic(root / "after", str(after))
     atomic(root / "summary", json.dumps(result, indent=2))
     result.pop("manifest")
+    result.pop("x86_manifest", None)
     return result

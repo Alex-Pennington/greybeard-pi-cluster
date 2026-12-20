@@ -44,6 +44,8 @@ def verify(folder):
         ends.append(rec["samples"][-1]["utc"])
         for index, (i, row) in enumerate(zip(ids, rec["rows"])):
             task = tasks[i]
+            demand(row.get("hw_class") == "pi4" and row.get("arch") == "aarch64",
+                   "Result hardware class mismatch")
             demand(row["host"] == name and seen["name"] == name
                    and seen["boot"] == row["boot"] and row["model"] == seen["model"]
                    and row["flags"] == [s["flags"] for s in rec["samples"][index:index+2]], "Host or health mismatch")
@@ -70,7 +72,9 @@ def verify(folder):
                   bits=sum(t["bits"] for t in tasks), errors=[totals[k] for k in (None, 0, 3, 6)],
                   peak_c=max(temps)/1000, peak_kib=max(row["rss_KiB"] for row in receipts.values()),
                   worker_window_s=round(max(ends)-min(starts), 3),
-                  dispatch_elapsed_s=round(elapsed, 3), verified=True)
+                  dispatch_elapsed_s=round(elapsed, 3), verified=True,
+                  # Grouped by class like the synthetic campaign. The 64-task pilot is Pi-only.
+                  classes={"pi4": dict(arch="aarch64", workers=len(selected), tasks=len(receipts))})
     (folder / "summary").write_text(json.dumps(result, indent=2))
     return result
 

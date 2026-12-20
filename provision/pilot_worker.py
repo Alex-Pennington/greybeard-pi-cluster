@@ -14,6 +14,9 @@ import time
 if "power_sample" not in globals():
     from power_window import power_ok, power_sample, power_tolerable
 
+HW_CLASS = "pi4"   # Every task record names its hardware class, as x86 records do.
+ARCH = "aarch64"
+
 
 def health(tolerate=False):
     mem = {line.split(":")[0]: int(line.split()[1])
@@ -32,7 +35,7 @@ def health(tolerate=False):
 def main():
     name, expected, rank, size = sys.argv[1:]
     selected = list(range(int(rank), 64, int(size)))
-    if not selected or platform.node() != name or platform.machine() != "aarch64":
+    if not selected or platform.node() != name or platform.machine() != ARCH:
         raise ValueError("Worker identity or assignment mismatch")
     root = Path.home() / "greybeard"
     payload = b"".join((root / p).read_bytes() for p in ("pilot.py", "audit.py"))
@@ -51,7 +54,7 @@ def main():
         rows = []
         for i in selected:
             pilot.main(["run", dest, str(i)])
-            rows.append(json.loads((dest / f"{i}.json").read_bytes()))
+            rows.append(dict(json.loads((dest / f"{i}.json").read_bytes()), hw_class=HW_CLASS, arch=ARCH))
             samples.append(health())
         print(json.dumps(dict(manifest=manifest, rows=rows, samples=samples)))
 

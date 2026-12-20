@@ -2,6 +2,22 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-20 · Mixed Pi and x86 synthetic campaign, hw_class on Pi records
+
+- Issues 15 and 16, released together as one Pi policy change after issue 6 completed. The ledger has no queued or running request, so no pin change strands a ticket.
+- `./fleet submit`, `./fleet recovery` and the synthetic `./fleet enqueue` add enabled, ready x86 hosts that pass a live pinned preflight. They take a slot-weighted share of the slices alongside the Pis, and the Pis always keep at least one slice. Two ready Pis are still required. A disabled, stale, unadmitted or busy x86 host is never selected. `./fleet pilot`, issues 5 and 6, the general runner and soaks stay Pi-only. The coordinator confirmed the `./fleet pilot` scope. See [which commands use x86 slots](MANAGEMENT.md#which-commands-use-x86-slots).
+- An x86 fault never fails the Pi workload, by the coordinator's ruling after adversarial review. Exhausted x86 retries, a controller replay mismatch, a dispatch fault or a host that reboots during the run sends the affected slices back to the Pis, which record them as `pi4`. The run records why. A post-run probe that cannot read the boot ID is `probe failed`, not a reboot.
+- The x86 share lives in `provision/x86_synthetic.py`, which `campaign.py` loads only for a campaign. Pi admission (`manage.smoke_receipt`) and the issue 5 and 6 adapters import `campaign.py` without loading any x86 code. `x86_hosts.pin_file` now replaces the pin atomically, and only when it changes.
+- Pi task records from `batch_worker.py` and `pilot_worker.py` now carry `hw_class: pi4` and `arch: aarch64`, and the Pi checks require them. The synthetic summary and the 64-task pilot summary group results by class under `classes`. Top-level worker counts keep their Pi-only meaning. The public feed reads only `accepted` and `missing`. The viewer's description of every request in the current ledger hashes identically on `origin/main` and on this branch.
+- Pin effects: `batch_worker.py` and `pilot_worker.py` change `manage.policy()`, so `./fleet activate` re-reconciles every board, and the issue 5, issue 6, general and synthetic pins change with it. `spool.py` also changes the general pin. The synthetic pin also reads `campaign.py` and now `x86_synthetic.py`, `x86.py`, `x86_hosts.py` and `x86_worker.py`. `x86_hosts.py` is in `x86.ROLE`, so the x86 role fingerprint changes too, and `./fleet x86 activate` and `./fleet x86 apply` are needed before an x86 host is ready again.
+- Offline tests only: a `./fleet submit` run through `manage.main` verifies with tasks on both classes. Recording stand-ins replace the Ansible verify play, GNU Parallel and the pinned x86 route. Mutation evidence:
+  - Against the pre-change code, 18 of the 33 new or changed tests fail. The other 15 include the exclusion tests, which hold vacuously on Pi-only code.
+  - 31 targeted mutants of the new code were applied one at a time, each against the tests named for it. All 31 were caught, one only after an assertion was added to the `./fleet submit` test.
+  - After re-review, 8 more mutants covered the four fixes, and all were caught. The fixes: every x86 row of a slice shared with a rebooted host moves (with a two-host test), validate's x86 row check catches a row that slipped past dispatch, a held host beside a ready one is never selected, and faults in x86 setup, the slice split, the x86 record write, the post-run check and the summary drop x86 instead of failing the run. The first 31 mutants were not re-run after these fixes.
+  - The mutants cover the controller replay, reboot and probe-failure checks, the probe retry count, the `verify_batch` class demand and grouping, the x86 Python-version guard, the Pi slice floor, the fallback paths, row dropping, lock timing, the missing-python and unreadable-release exclusions, lazy loading, the `x86_manifest` pops, the pin-file writes, Pi row class fields, host selection, the two-Pi floor, the `./fleet pilot` exclusion and the pin input sets.
+- No fleet, host, service or controller state was touched.
+- Open: the x86 share is a static split by slot count, not by measured throughput. No mixed run has executed on the production controller.
+
 ## 2026-12-20 · General runner, soak scheduler and power tolerance
 
 - Operator ruling relayed by the cluster coordinator: build a general runner and a soak scheduler, and let two named low-voltage boards run after issue 6. Independent review shaped the design.
