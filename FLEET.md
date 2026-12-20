@@ -1,5 +1,7 @@
 # Greybeard hardware and network plan
 
+**Deployment on hold.** See [the recovery plan](RECOVERY_PLAN.md) for the distinction between a verified copy, a registered worker and an administrable board. The steps below describe the intended hardware qualification.
+
 Follow [the 16-port duplicator procedure](CLONING.md) for a common image, automatic first-boot identity and staged admission. Keep the original test card available for rollback.
 
 ## Reported delivery · 2026-12-19

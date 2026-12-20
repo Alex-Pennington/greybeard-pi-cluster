@@ -2,23 +2,35 @@
 
 Follow the [mission](MISSION.md). Check a box only for the scope supported by evidence. Record decisions in the [log](ENGINEERING_LOG.md) and update [readiness](READINESS.md). Milestones 1 and 2 are open. Milestones 3–9 are planned.
 
+## Recovery decision · 2026-12-20
+
+The [recovery plan](RECOVERY_PLAN.md) and [adversarial review](ADVERSARIAL_REVIEW.md) document a hold. No media or live work has been resumed by this review.
+
+- [x] Recheck the sealed regular image files, local controller status and previous workload evidence. Separate ordinary SSH from administrative access.
+- [ ] Establish an authorized, nonphysical administration path for an existing worker. Stop if it is absent.
+- [ ] Verify dedicated root access, separation from ordinary jobs, recovery, role-based maintenance, actual installation, upgrade and rollback on one designated Pi.
+- [ ] Prove a headless reboot, stable identity, renewed management, rejection of unauthorized root access and post-update workload evidence.
+- [ ] Resolve the release, enrollment, power hold, targeting and media handoff defects in the plan before expansion.
+
 ## 1. Infrastructure acceptance
 
 - [x] Inventory one Pi 4 and verify ARM64, memory, Ethernet, clock, thermal and throttle telemetry.
-- [x] Verify one-node headless management, persistent service configuration and short guarded trials.
+- [x] Verify one-node headless user access, persistent service configuration and short guarded trials.
 - [x] Verify on-demand controller health summaries and private append-only reporting for the pilot.
 - [x] Record the operator-reported delivery of 80 Pi 4 boards, 1 GB per board, on 100 Mb/s switches.
 - [x] Exercise 16 simultaneous file outputs and screen the saved OS images offline. See [cloning procedure](CLONING.md).
 - [x] Capture the physical development pilot, sanitize the image and shrink with auto-expansion enabled.
 - [x] Verify the entire image on all 16 physical destination cards after a single dcfldd write.
 - [x] Demonstrate distinct headless boots, expansion and four installed updates on 14 identical copies.
-- [x] Establish [Ansible management](MANAGEMENT.md), strict SSH pins, checked-in worker health and repeat application with zero changes across 14 boards.
+- [x] Establish [user-level Ansible configuration](MANAGEMENT.md), strict SSH pins, checked-in worker health and repeat application with zero changes across 14 boards.
 - [x] Automatically validate four reference results per configured boot before admitting workers. Exercise 14 live boards with zero additional configuration changes.
 - [x] Complete the first 16-card batch with the managed seed. Confirm all 32 cards across two trays independently of the worker count.
 - [x] Verify tray 3 using guarded write, sync, full readback, partition checks and ejection. Total 48 of 80.
 - [ ] Finish the remaining 32 destination cards.
-- [x] Verify automatic first boot, SSH registration and Ansible management on a 16-card tray. Confirm 30 boards enrolled and 29 workload-tested.
-- [ ] Inspect the one recorded undervoltage event and readmit only after a clean boot and new workload checks.
+- [x] Verify automatic first boot, SSH registration and user-level Ansible configuration on a 16-card tray. Confirm 30 boards enrolled and 29 workload-tested.
+- [x] Confirm 45 distinct ordinary SSH logins and four admission conditions on 42 workers.
+- [ ] Reconcile the three written-card gaps through trusted inventory evidence.
+- [ ] Review the three historical undervoltage and throttling events. Verify the supply path, clean boot and loaded interval before readmission.
 - [ ] Verify the GPIO 21 button, UPS shutdown and restored power on isolated hardware.
 - [ ] Reconcile 80 unique physical boards with the private inventory. Check pilot membership, image, kernel, RAM, boot, power, cooling and clock.
 - [ ] Record switch ports, uplink paths and negotiated speed and duplex. Measure synchronized result bursts and idle/load drop counters per switch group. See [fleet plan](FLEET.md).
@@ -31,6 +43,8 @@ Follow the [mission](MISSION.md). Check a box only for the scope supported by ev
 Exit when the fleet reliably sustains the measured load. Use the [rollout gates](reference/Plan.md) for escalation and rollback.
 
 ## 2. Distributed validation
+
+- [x] Reconcile a 42-board pilot and a 42-board expanded run with 1,024 accepted tasks, 2,048 streams, no missing results and no observed endpoint counter growth.
 
 - [x] Exercise a local FIFO, one through four workers, checked collection and service restart recovery.
 - [x] Validate 64 synthetic tasks, 128 distinct streams per run, theoretical error controls and duplicate replay on one board. Test conflicting publication locally.

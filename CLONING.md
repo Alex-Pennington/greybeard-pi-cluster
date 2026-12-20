@@ -1,5 +1,7 @@
 # Clone the physical pilot onto 16 cards
 
+**Do not continue with either existing image.** Both were verified to deny direct root SSH. The following records the earlier process. The [recovery plan](RECOVERY_PLAN.md) governs any future release. There is no authority to move cards or start tray 4.
+
 Follow [Kennesaw State’s microSD duplicator procedure](https://campus.kennesaw.edu/colleges-departments/ccse/outreach/raspberry-pi/resources/duplicate-sd.php). The source is the **actual development Pi's card** in the separate reader. The workstation stores the image. The 16 hub cards are disposable destinations. Do not back them up. Never use an emulator, alternative OS build or preboot file as the source for this rollout.
 
 ## 1. Capture the pilot

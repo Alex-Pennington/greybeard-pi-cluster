@@ -100,3 +100,9 @@ Verified 30 successful SSH logins with the Ansible ping module, including the he
 ## 2026-12-20 UTC · Tray 3 verified
 
 The guarded single-pass write ran from 03:40:04 to 04:00:33 UTC including sync. Full independent readback ran from 04:00:44 to 04:25:51. All 16 lengths, hashes and partition bounds matched and all ejections succeeded. The private ledger reconciled 48 distinct delivery cards. Live worker admission remains a separate check.
+
+## 2026-12-20 UTC · Deployment stopped and reviewed
+
+Confirmed 45 ordinary SSH logins and 42 active synthetic workers from saved evidence. Three boards had historical power flags. The [42-worker runs](READINESS.md) passed both controls. One live administrative check failed before the stop. Both sealed files matched their hashes and explicitly disabled root SSH.
+
+An independent agent rejected the first proposal. The [revised plan](RECOVERY_PLAN.md) and [failure checks](ADVERSARIAL_REVIEW.md) retain the stop. No new card writes, SSH probes, workload runs or service changes were made during planning.

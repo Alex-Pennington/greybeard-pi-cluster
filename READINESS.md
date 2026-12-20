@@ -1,8 +1,26 @@
 # Readiness review · updated 2026-12-20 UTC
 
-**Decision. Short distributed synthetic jobs can run on the healthy enrolled subset.** The [80-board rollout](FLEET.md) remains in progress. The development Pi and the delivered workers have separate evidence. Both [infrastructure and distributed milestones](ROADMAP.md) remain open. Historical measurements include the single-node scheduler at f5ad62e and the mars-suite handoff at 60c8935.
+**The operator stopped deployment.** The [recovery plan](RECOVERY_PLAN.md) and [adversarial review](ADVERSARIAL_REVIEW.md) describe the missing administration path. Both images are on hold. The development Pi and the delivered workers have separate evidence. Both [infrastructure and distributed milestones](ROADMAP.md) remain open. Historical measurements include the single-node scheduler at f5ad62e and the mars-suite handoff at 60c8935.
 
 ## Headless fleet · 2026-12-20 UTC
+
+**Controller snapshot at 09:28 UTC.** This review used existing receipts. No new remote probes, card handling or workloads were performed for the plan.
+
+| Evidence | Result |
+|---|---|
+| Media | 48 distinct delivery records through tray 3. All 48 copies previously passed full readback and ejection. No tray 4 write receipt. |
+| Identity | 45 checked in. Unique board serials, wired MACs, cards, boot IDs, names and machine IDs. 14 original lease registrations and 31 image registrations. |
+| Access | 45 pinned Ansible pongs under the ordinary account. One earlier direct root login was refused and its noninteractive elevation test failed. Zero proven root-managed workers. |
+| Runtime | All 45 report Pi 4 Model B Rev 1.1, four ARM64 cores, 927,316 KiB visible memory, expanded roots, four bundled package versions and the GPIO 21 overlay. No memory controller in the reported cgroup set. |
+| Network and startup | 45 synchronized clocks and 100 Mb/s full-duplex links. All 45 reported the known cloud-init module warning. The last group added 15 registrations over 115.7 seconds. |
+| Workload | 42 admitted, three held with historical undervoltage and throttling. All three previously returned `0x50000` over pinned SSH. No active flag at that check. |
+| Outstanding | 35 of the 80 boards have no matched registration. There are 32 unwritten cards and a three-card gap among the 48 written. The three power holds are separate, registered machines. |
+
+The private controller records include the most recent SSH receipts, per-boot admission results, pilot summary, detached request, accepted results and before/after counters. The controller's `ready` field is synthetic workload eligibility. No proof of administrative access, physical slot mapping or stable operation over 24 hours follows from it.
+
+Both sealed files matched their release digests. Both include `PermitRootLogin no`, disable root in cloud-init and contain no root authorized-keys file. The first derivative lacks the automatic check-in client. The second adds it. The [one-time installer](cluster/clone_firstboot.py) performed the four local updates. The [Ansible role](provision/apply.yml) operates without elevation. The previous release tests did not prove ongoing maintenance.
+
+### Earlier group of 30 workers
 
 **30 physical Pis enrolled. 29 passed workload admission. One held for a power event.** The first fully managed tray booted on wired Ethernet. All 16 new boards announced themselves and completed pinned SSH registration within a 152-second window from first to last registration. No manual hostname or lease assignment was needed for this group. The first two trays account for 32 verified cards. Two original first-tray worker identities remain unconfirmed.
 
@@ -115,13 +133,18 @@ All noisy totals passed the pilot's six-standard-deviation check against 0.5 erf
 
 ## Distributed execution · 2026-12-20 UTC
 
-The [Ansible role](provision/apply.yml) maintains the private worker pool. The workstation hosts authoritative manifests, independent receipts and atomic acceptance. The original [Slurm reference](reference/submit.sh) was not used. The controller and ARM Python patch versions differ. Validation reran the original checker on the Pi runtime, including strict four-host mode. The four-, fourteen- and twenty-nine-host pilots used identical tasks and produced exactly the error counts in the control table above.
+The [Ansible role](provision/apply.yml) maintains the private worker pool. The workstation hosts authoritative manifests, independent receipts and atomic acceptance. The original [Slurm reference](reference/submit.sh) was not used. The controller and ARM Python patch versions differ. Validation reran the original checker on the Pi runtime, including strict four-host mode. The four-, fourteen-, twenty-nine- and forty-two-host pilots used identical tasks and produced exactly the error counts in the control table above.
 
 | Workers | Distinct tasks per run | Streams | Bits | Observed worker window | Dispatch through collection | Peak °C |
 |---:|---:|---:|---:|---:|---:|---:|
 | 4 | 64 | 128 | 6,400,000 | 4.168 s | 7.703 s | 36.998 |
 | 14 | 64 | 128 | 6,400,000 | 1.602 s | 5.631 s | 36.511 |
 | 29 | 64 | 128 | 6,400,000 | 2.931 s | 9.607 s | 46.738 |
+| 42 | 64 | 128 | 6,400,000 | 4.274 s | 10.860 s | 45.764 |
+
+The later detached run on 42 scheduled workers produced accepted results from all 42, with 24–32 tasks per worker. The controller replayed the ledger validation from the saved files and matched the published receipt and per-boot counters. There were 128 successful slices, 1,024 distinct accepted results, 2,048 streams, no retries, no missing results and no increases in endpoint RX or TX drops, errors or collisions. The four error totals were 0, 2,013,622, 585,448 and 60,891. Dispatch through acceptance took 13.756 seconds. Submission through publication took 47.869 seconds. Peak recorded temperature was 46.738 °C and maximum task RSS was 21,292 KiB.
+
+### Earlier interruption and recovery trials
 
 GNU Parallel then dispatched the [expanded synthetic manifest](cluster/rehearse.py) in eight-task slices. An isolated process was deliberately terminated after returning one valid record. The controller reissued the same slice on a different Pi, preserved the original result, accepted the other seven, and rejected an injected conflicting retry. Revalidation confirmed 129 slice attempts including the planned failure, 1,024 accepted task IDs, 2,048 distinct streams, 102,400,000 bits and zero missing tasks. Every worker contributed 72–80 accepted tasks. The four error totals matched the workstation rehearsal below. The campaign took 33.826 s including recovery and ledger verification, excluding preflight and final health collection. Peak temperature was 38.459 °C and maximum reported process RSS was 21,288 KiB. No observed increase in RX/TX drops, RX/TX errors or collisions occurred between endpoint checks. Accepted task records occupied 680,342 bytes.
 

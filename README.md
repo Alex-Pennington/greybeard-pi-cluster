@@ -1,5 +1,7 @@
 # Greybeard Pi Cluster
 
+**Rollout paused.** Read the [recovery plan](RECOVERY_PLAN.md) and [independent review](ADVERSARIAL_REVIEW.md) first. There are 48 verified cards, 45 verified SSH logins and 42 synthetic workers in the last reviewed group. Neither released image provides verified root management. The commands below document existing tools. The operator stopped deployment and the pilot soak.
+
 [Mission](MISSION.md) · [Submit a workload](workloads/README.md) · [80-board fleet](FLEET.md) · [16-port cloning](CLONING.md) · [Roadmap and checklist](ROADMAP.md) · [Readiness report](READINESS.md) · [Engineering log](ENGINEERING_LOG.md)
 
 The fleet comprises 80 reported Raspberry Pi 4s with 1 GB each on 100 Mb/s switches. Read [headless management](MANAGEMENT.md) for the live control path and [readiness](READINESS.md) for measured evidence. The separate gigabit development Pi provides the physical source card and retains its [single-node queue](#single-node-queue).
