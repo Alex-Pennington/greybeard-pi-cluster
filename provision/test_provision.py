@@ -103,6 +103,32 @@ class Enrollment(unittest.TestCase):
             ssh.assert_called_once()
 
 
+    def test_warming_node_reverified(self):
+        with tempfile.TemporaryDirectory() as private, patch.object(enroll, "POOL", Path(private)), \
+                patch.object(enroll, "command", return_value=[dict(lladdr=MAC)]), \
+                patch.object(enroll, "verify_ssh", return_value={
+                    "boot": BOOT, "machine": "sample", "card": "sample", "serial": "sample",
+                    "cloud": "incomplete", "synced": "no", "checkin": "active"}) as ssh:
+            for folder in ("enrolled", "snapshots", "seen"):
+                (Path(private)/folder).mkdir()
+            cfg = dict(config(), dev="example")
+            enroll.process(cfg, LAN+"5", json.dumps(message()))
+            enroll.process(cfg, LAN+"5", json.dumps(dict(message(), invitation="")))
+            self.assertEqual(ssh.call_count, 2)
+
+    def test_rotating_pending_batches(self):
+        names = [f"node-{i}" for i in range(18)]
+        with tempfile.TemporaryDirectory() as private, patch.object(manage, "POOL", Path(private)), \
+                patch.object(manage, "read", return_value={"policy": "released"}), \
+                patch.object(manage, "policy", return_value="released"), \
+                patch.object(manage, "state", return_value={k: ("pending", {}) for k in names}), \
+                patch.object(manage, "apply", return_value={"configured": 0}) as apply:
+            manage.reconcile()
+            manage.reconcile()
+            self.assertEqual(len(apply.call_args_list[0].args[0]), 16)
+            self.assertEqual(apply.call_args_list[1].args[0][:2], names[-2:])
+
+
 class Boot(unittest.TestCase):
     def test_common_seed(self):
         cfg = dict(users=[dict(name="worker")], runcmd=[

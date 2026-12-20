@@ -108,7 +108,10 @@ def process(cfg, peer, raw):
         old = authorize(cfg, dev, data["invitation"], list(records(POOL / "enrolled")))
     # A heartbeat alone cannot refresh the verified health window.
     if old and old["address"] == peer and audit.exists() and time.time() - audit.stat().st_mtime < 600:
-        if json.loads(audit.read_bytes())["boot"] == data["boot"]:
+        prior = json.loads(audit.read_bytes())
+        if (prior["boot"] == data["boot"] and prior.get("synced") == "yes"
+                and prior.get("cloud") in ("done", "degraded-netplan-module")
+                and prior.get("checkin") == "active"):
             atomic(seen, json.dumps(dict(checked_in=time.time(), boot=data["boot"])))
             return
     row = verify_ssh(dev, data["boot"])

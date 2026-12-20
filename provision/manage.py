@@ -185,6 +185,9 @@ def audit(names):
         if valid(current[name], row, time.time()) and all(
                 anchor.get(k) == row[k] for k in ("boot", "serial", "card", "machine")):
             qualified.append(name)
+            # A verified fresh preflight can promote a just-booted worker immediately.
+            if row["now"] >= anchor.get("now", 0):
+                atomic(POOL / "snapshots" / (name + ".json"), json.dumps(row))
     atomic(POOL / "latest-health", str(folder))
     return folder, sorted(qualified)
 
@@ -211,7 +214,21 @@ def reconcile():
     if read(POOL / "release").get("policy") != policy():
         return {"policy_update_required": True}
     pending = [n for n, (s, _) in state().items() if s == "pending"]
-    return apply(pending[:16])
+    # Give joining groups a turn even when an earlier board needs manual hardware repair.
+    def priority(name):
+        marker = POOL / "last-attempt" / name
+        return marker.stat().st_mtime if marker.exists() else 0
+    batch = sorted(pending, key=priority)[:16]
+    if not batch:
+        return apply([])
+    (POOL / "last-attempt").mkdir(mode=0o700, exist_ok=True)
+    for name in batch:
+        (POOL / "last-attempt" / name).touch()
+    result = apply(batch)
+    if result["configured"]:
+        _, qualified = audit(batch)
+        result["qualified"] = len(qualified)
+    return result
 
 
 def main():

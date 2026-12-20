@@ -96,6 +96,8 @@ The [Ansible role](provision/apply.yml) maintains the private worker pool. The w
 
 GNU Parallel then dispatched the [expanded synthetic manifest](cluster/rehearse.py) in eight-task slices. An isolated process was deliberately terminated after returning one valid record. The controller reissued the same slice on a different Pi, preserved the original result, accepted the other seven, and rejected an injected conflicting retry. Revalidation confirmed 129 slice attempts including the planned failure, 1,024 accepted task IDs, 2,048 distinct streams, 102,400,000 bits and zero missing tasks. Every worker contributed 72–80 accepted tasks. The four error totals matched the workstation rehearsal below. The campaign took 33.826 s including recovery and ledger verification, excluding preflight and final health collection. Peak temperature was 38.459 °C and maximum reported process RSS was 21,288 KiB. No observed increase in RX/TX drops, RX/TX errors or collisions occurred between endpoint checks. Accepted task records occupied 680,342 bytes.
 
+An independent normal submission through `./fleet submit` completed 128 batches with 1,024 accepted results in 29.836 s. It needed no retries, matched the same totals and showed no network counter increases. The normal job and the recovery job used the same experiment IDs. Count 1,024 distinct experiments across those executions.
+
 Remaining work includes physical worker and switch mapping, cold boot and UPS verification, controller backup and recovery, enforced aggregate memory limits, failure of an entire node, sustained-load acceptance and the planned Slurm partition. These results characterize synthetic tasks only.
 
 ## Reproduction
