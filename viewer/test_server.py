@@ -1,4 +1,6 @@
 """Synthetic controller state and an ephemeral loopback listener only."""
+import contextlib
+import io
 import http.client
 import json
 from pathlib import Path
@@ -240,6 +242,17 @@ class ViewerTests(unittest.TestCase):
                     fetch("/api/status", 405, method)
             finally:
                 httpd.shutdown()
+
+
+    def test_named_hosts_and_bind_guard(self):
+        with server.Viewer(port=0, names=("saga.internal",)) as httpd:
+            port = httpd.server_port
+            self.assertIn(f"saga.internal:{port}", httpd.hosts)
+            self.assertIn(f"127.0.0.1:{port}", httpd.hosts)
+            self.assertNotIn(f"other:{port}", httpd.hosts)
+        for bad in ("0.0.0.0", "8.8.8.8", "::1"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                server.main(["--bind", bad])
 
 
 if __name__ == "__main__":

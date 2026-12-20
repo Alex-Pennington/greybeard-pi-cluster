@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Read-only local dashboard. Only explicit aggregate fields may leave this module."""
+import argparse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
 import json
 from pathlib import Path
 import re
@@ -266,9 +268,12 @@ class Cache:
 
 
 class Viewer(ThreadingHTTPServer):
-    def __init__(self, port=8787):
+    def __init__(self, port=8787, bind="127.0.0.1", names=()):
         self.cache = Cache()
-        super().__init__(("127.0.0.1", port), Handler)
+        super().__init__((bind, port), Handler)
+        port = self.server_port
+        self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"{bind}:{port}"}
+        self.hosts.update(f"{name}:{port}" for name in names)
 
     def handle_error(self, request, client_address):
         pass  # Avoid logging client addresses and request data.
@@ -303,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         # Let a link in another app open the static page. Data still requires a local request.
         navigation = (self.path == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate"
                       and self.headers.get("Sec-Fetch-Dest") == "document")
-        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}")
+        if (host not in self.server.hosts
                 or len(self.headers.get_all("Host", [])) != 1
                 or self.headers.get_all("Origin", []) not in ([], ["http://" + host])
                 or (not navigation and self.headers.get("Sec-Fetch-Site", "none")
@@ -328,6 +333,27 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Read-only cluster viewer.")
+    parser.add_argument("--bind", default="127.0.0.1", type=ipaddress.ip_address,
+                        help="address to listen on (default loopback); one LAN address at most")
+    parser.add_argument("--port", default=8787, type=int)
+    parser.add_argument("--name", action="append", default=[], metavar="HOST",
+                        help="extra host name accepted in the Host header, e.g. the server's LAN name")
+    args = parser.parse_args(argv)
+    if args.bind.is_unspecified or args.bind.version != 4:
+        parser.error("--bind takes one IPv4 address, never 0.0.0.0")
+    if not args.bind.is_private:
+        parser.error("--bind takes a loopback or private LAN address only")
+    with Viewer(args.port, names=args.name) as local:
+        if args.bind.is_loopback:
+            local.serve_forever()
+            return
+        # The loopback listener stays: the snapshot producer reads it.
+        with Viewer(args.port, str(args.bind), args.name) as lan:
+            threading.Thread(target=lan.serve_forever, daemon=True).start()
+            local.serve_forever()
+
+
 if __name__ == "__main__":
-    with Viewer() as server:
-        server.serve_forever()
+    main()
