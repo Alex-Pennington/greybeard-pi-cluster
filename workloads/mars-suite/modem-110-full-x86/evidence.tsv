@@ -1,4 +1,4 @@
-# Gangleri shakedown, mARScom-modem origin/conformance/full-records (modem 0b815b7, runner 3ca1b7b), 6 rows at a time on one 6-core x86_64 host.
+# Gangleri shakedown, mARScom-modem origin/conformance/full-records (modem 0b815b7, runner 3ca1b7b), three rows at a time (the ledger shows 3 running for 6.5 h and 4 for 0.5 h; the memory budget, not the 6 CPUs, set it) on one 6-core x86_64 host.
 # row	wall_s	peak_mib	result
 110A-1200L-2f-2ms-1hz	3372.358	5914.9	pass
 110A-150L-2f-5ms-5hz	3323.936	5692.8	fail

@@ -11,7 +11,7 @@ Estimate, per row (signal_s = duration + 11 s of lead and tail silence, as in th
           serial row; the serial tools are the same for 110A, 110B and 110D)
           fit: serial 300 + 1.75 s, Appendix C 100 + 0.65 s, Appendix D 90 + 0.65 s (MiB; the runner's MB is MiB)
   runtime est_wall_s: serial = longest measured wall of the same mode and channel in any edition (the
-          shakedown ran six rows at a time on one host, so it includes contention);
+          shakedown ran three rows at a time (never more than four, for 0.5 h) on one 6-core host, memory-limited, so it includes contention);
           Appendix D = 10 + 0.20 s (fit; measured 0.09 to 0.13 s per signal s);
           Appendix C AWGN rows = 10 + 0.20 s (fit 0.15; rx time grew 2.7x for 2x signal between the 300 s and
           600 s points, so 0.20); every other Appendix C row (Poor, Doppler shift and sweep) = 10 + 0.85 s

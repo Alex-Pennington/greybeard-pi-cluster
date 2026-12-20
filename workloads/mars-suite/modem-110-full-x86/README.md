@@ -33,7 +33,7 @@ Estimate per row: signal seconds s = duration + 11. Memory (MiB; the runner's MB
 Declared limit = estimate times margin, then capped:
 
 - **memory: x 1.20**, rounded up to 64 MiB, at most 13,312 MiB (13 GiB);
-- **runtime: x 2.00**, rounded up to 60 s, at least 120 s, at most 21,600 s (6 h). A run that hits it is killed and costs a rerun of hours, so the margin is wide; the shakedown ran six rows at once on one host, and the worker CPU is not that host's;
+- **runtime: x 2.00**, rounded up to 60 s, at least 120 s, at most 21,600 s (6 h). A run that hits it is killed and costs a rerun of hours, so the margin is wide; the shakedown ran three rows at once on one 6-core host, and the worker CPU is not that host's;
 - **scratch: x 1.5** of the on-disk peak in `conformance/cluster.md` (serial 115 KB, Appendix C and D 40 KB per signal second).
 
 | Group | Rows | Peak RAM est / declared (MiB) | Runtime est / declared (s) | Scratch (MiB) |
