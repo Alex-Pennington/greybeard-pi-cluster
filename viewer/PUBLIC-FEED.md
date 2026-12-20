@@ -38,6 +38,30 @@ The producer validates the whole snapshot before publishing a file, serializes c
 
 The feed excludes raw evidence, board and request identifiers, site credentials, private names, job titles, issue numbers, logs and receiver scores. Checked work is a measure of processing progress. Any formal modem verdict requires a separately qualified procedure.
 
+## Version 2
+
+Version 2 carries everything the local viewer shows: job titles and issue numbers, UTC start and finish times, the exact-deliveries outcome panel, memory and swap, historical warnings, up to 18 checked waves, failed attempts and up to 5 recent jobs. It adds one required field, `dispatch`, and the body cap is 8,192 bytes. The contract is the site's `docs/cluster-feed.md`. [The synthetic example](public-v2.json.example) is a fixed test vector. Version 1 stays the default and its output does not change.
+
+```sh
+python3 -I -B viewer/public_feed.py --version 2 --outbox local/cluster-watch   # writes cluster-watch-v2.json
+python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch-v2.json
+python3 -I -B viewer/publish_feed.py --url URL --outbox local/cluster-watch/cluster-watch-v2.json
+```
+
+The v2 file has its own name, and the publisher keeps its sent and rejected sequences in `publish-state-v2.json` beside it, so the two versions never settle each other's sequence. The publisher picks the validator from the version the file claims. The unit templates still publish version 1. `--check` accepts either version.
+
+The validator enforces every rule of the contract: exact keys, counts as integers, bounds, sums, enums, two decimal places on the numbers version 2 adds, the 80-character title set, times no later than `utc`, `last_wave` equal to the last row of `waves`, the first `recent` row equal to `job`, and the cap. A failed check keeps the last good file.
+
+`dispatch` says whether the dispatcher is handing out work, apart from the ticket's status. No file records it, so the producer asks the user service manager, read-only and with a 5 second timeout, `systemctl --user is-active greybeard-manage.service`.
+
+| Value | Rule |
+| --- | --- |
+| `active` | A request is running or queued and the manager service is active. |
+| `paused` | A request is running or queued and the manager service is not active (stopped, failed or restarting). |
+| `idle` | No request is running or queued. The manager is not consulted. |
+
+If the service manager cannot be asked, or answers with anything unexpected, the export fails and the last good file stays. A running manager can still be waiting on boards, so `active` means the dispatcher is up, not that boards are being assigned this minute. Truncation follows the contract's list bounds: the newest 18 waves and the 5 recent rows the viewer already sends. The largest realistic body is about 3.4 KB compact.
+
 ## Publication boundary
 
 The receiving site and publisher are separate from this producer. A publisher needs only the validated file and its own site-issued, publish-only credential. Keep controller credentials on the controller. Keep the local viewer on loopback.
@@ -75,4 +99,5 @@ python3 -I -B viewer/publish_feed.py --url URL [--outbox FILE] [--token-file FIL
 ```sh
 python3 -B -m unittest discover -s viewer
 python3 -I -B viewer/public_feed.py --check < viewer/public-v1.json.example
+python3 -I -B viewer/public_feed.py --check < viewer/public-v2.json.example
 ```

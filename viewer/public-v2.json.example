@@ -1,0 +1,95 @@
+{
+  "version": 2,
+  "seq": 1767225600,
+  "utc": "2026-01-01T00:00:00Z",
+  "dispatch": "active",
+  "fleet": {
+    "expected": 80,
+    "enrolled": 80,
+    "ready": 76,
+    "held": 3,
+    "offline": 1,
+    "pending": 0,
+    "drained": 0,
+    "oldest_sample_s": 84,
+    "peak_c": 54.2,
+    "history_warnings": 2,
+    "holds": {
+      "power": 1,
+      "temperature": 0,
+      "swap": 2,
+      "memory": 0,
+      "other": 0
+    },
+    "min_available_mib": 1203.5,
+    "swap_mib": 12.25
+  },
+  "queue": {
+    "running": 1,
+    "queued": 0,
+    "completed": 5,
+    "failed": 0
+  },
+  "job": {
+    "status": "running",
+    "total": 792,
+    "assigned": 60,
+    "received": 7,
+    "waveforms": 480,
+    "records": 960,
+    "issue": 6,
+    "title": "KG7HF 110A full matrix",
+    "rejected": 1,
+    "kind": "matrix",
+    "verified": 80,
+    "last_wave": {
+      "accepted": 40,
+      "seconds": 238.5,
+      "peak_c": 55.5
+    },
+    "started": "2025-12-31T23:20:00Z",
+    "finished": null,
+    "wave": 3,
+    "outcome": null
+  },
+  "waves": [
+    {
+      "wave": 1,
+      "assigned": 40,
+      "accepted": 40,
+      "failed": 0,
+      "seconds": 241.84,
+      "peak_c": 54.9
+    },
+    {
+      "wave": 2,
+      "assigned": 41,
+      "accepted": 40,
+      "failed": 1,
+      "seconds": 238.5,
+      "peak_c": 55.5
+    }
+  ],
+  "recent": [
+    {
+      "issue": 6,
+      "title": "KG7HF 110A full matrix",
+      "kind": "matrix",
+      "status": "running",
+      "verified": 80,
+      "total": 792,
+      "started": "2025-12-31T23:20:00Z",
+      "finished": null
+    },
+    {
+      "issue": 5,
+      "title": "KG7HF 110A fixed-file replay",
+      "kind": "replay",
+      "status": "completed",
+      "verified": 8,
+      "total": 8,
+      "started": "2025-12-31T22:00:00Z",
+      "finished": "2025-12-31T22:03:10Z"
+    }
+  ]
+}

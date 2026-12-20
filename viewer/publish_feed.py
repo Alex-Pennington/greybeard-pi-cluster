@@ -26,6 +26,7 @@ OK, UNDELIVERED, REFUSED, REJECTED, TOKEN = 0, 1, 2, 3, 4
 DEFAULT_OUTBOX = HERE.parent / "local" / "cluster-watch" / "cluster-watch.json"
 DEFAULT_TOKEN = Path("~/.config/marscom-cluster/token")
 STATE_NAME = "publish-state.json"
+STATE_NAME_V2 = "publish-state-v2.json"  # v2 has its own state, so its seqs never settle v1's
 DELAYS = (15, 30, 60)
 TIMEOUT = 10
 REASON_MAX = 120
@@ -66,9 +67,18 @@ def read_snapshot(path, now):
     """The file's exact bytes and the decoded snapshot, or None when absent or invalid."""
     try:
         with open(path, "rb") as stream:
-            body = stream.read(feed.MAX_BYTES + 1)
-        return body, feed.decode(body, now)
+            body = stream.read(feed.MAX_BYTES_V2 + 1)
+        return body, feed.decode_any(body, now)  # v1 or v2, by the version the file claims
     except (OSError, ValueError):
+        return None
+
+
+def claimed_version(path):
+    """The version a snapshot file claims, or None. Only picks the default state file."""
+    try:
+        with open(path, "rb") as stream:
+            return feed.version_of(stream.read(feed.MAX_BYTES_V2 + 1))
+    except OSError:
         return None
 
 
@@ -155,7 +165,7 @@ def check_url(url):
 def run(url, outbox, token_path, state_path=None, sleep=time.sleep, clock=time.time, timeout=TIMEOUT):
     """Send once, with the contract's retries. Returns the exit code."""
     outbox = Path(outbox)
-    state = State(state_path or outbox.parent / STATE_NAME)
+    state = State(state_path or outbox.parent / (STATE_NAME_V2 if claimed_version(outbox) == 2 else STATE_NAME))
     try:
         where = check_url(url)
         if state.stop.exists():
@@ -211,9 +221,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--url", required=True, help="full endpoint URL; there is no default")
     parser.add_argument("--outbox", type=Path, default=DEFAULT_OUTBOX, metavar="FILE",
-                        help="snapshot file (default local/cluster-watch/cluster-watch.json)")
+                        help="snapshot file, version 1 or 2 (default local/cluster-watch/cluster-watch.json; "
+                             "the version 2 file is cluster-watch-v2.json in the same directory)")
     parser.add_argument("--token-file", type=Path, default=DEFAULT_TOKEN)
-    parser.add_argument("--state", type=Path, default=None, help="state file (default beside the outbox directory)")
+    parser.add_argument("--state", type=Path, default=None,
+                        help="state file (default beside the snapshot: publish-state.json, "
+                             "or publish-state-v2.json for version 2)")
     args = parser.parse_args(argv)
     sys.exit(run(args.url, args.outbox, args.token_file, args.state))
 
