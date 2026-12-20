@@ -1,0 +1,38 @@
+# Review manifest, never a shell script. One task = one table row, one group, one seed pair.
+schema_version: 1
+project: mars-suite
+job_name: modem-110-short
+source:
+  repository: https://github.com/Alex-Pennington/mARScom-modem
+  git_commit: a7594169f354b167c62ca47d1b573ba5b1f1f08b
+  working_directory: .
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+    - git
+    - python3 (3.11 or later)
+    - python3-numpy
+    - python3-scipy
+    - cmake, g++ and make (build only; or cross-compile and copy the seven binaries, see README)
+task:
+  id: "<group>/<row-id>/d<data-seed>c<chan-seed>  (groups: smoke, zero, knownbad, short; rows in rows.txt)"
+  deterministic_seed: "data seed and channel seed are given per task (default 1 and 1); no seed comes from the worker, retry or clock"
+  inputs: []  # none: every task generates its own known data from the seeds
+  build_command: "JOBS=1 sh build.sh build"
+  run_command: "see README 'Run one task': python3 -I conformance/run_line.py ROW --build build --out OUT --work WORK --max-rss-mb 600 [--precheck zero|known-bad] [--seconds S] --data-seed D --chan-seed C"
+  verify_command: "python3 -I verify_task.py GROUP OUT/*.json EXIT_CODE  (this directory)"
+  expected_result: "smoke: 96000 bits, 0 errors, exit 0. zero: exit 0 (0 errors) on all 91 rows. knownbad: exit 0 (row failed as required) on all 91 rows. short: exit 0 or 1 with a valid record; never 2"
+resources:
+  cpus: 1
+  peak_ram_mib: 450
+  scratch_mib: 250
+  expected_seconds: 900
+  timeout_seconds: 3600
+  output_mib: 1
+outputs:
+  - "<row>__<kind>__d<D>c<C>.json  (one JSON record per task, a few kB)"
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
