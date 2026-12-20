@@ -11,5 +11,5 @@ NoNewPrivileges=true
 TimeoutStartSec=300
 ExecStartPre=/bin/mkdir -p @ROOT@/local/cluster-watch
 # A failed export keeps the last good file. The publisher still runs to settle an earlier retry.
-ExecStartPre=-/usr/bin/python3 -I -B @ROOT@/viewer/public_feed.py --version 4 --outbox @ROOT@/local/cluster-watch
-ExecStart=/usr/bin/python3 -I -B @ROOT@/viewer/publish_feed.py --url @URL@ --outbox @ROOT@/local/cluster-watch/cluster-watch-v4.json
+ExecStartPre=-/usr/bin/python3 -I -B @ROOT@/viewer/public_feed.py --version 5 --outbox @ROOT@/local/cluster-watch
+ExecStart=/usr/bin/python3 -I -B @ROOT@/viewer/publish_feed.py --url @URL@ --outbox @ROOT@/local/cluster-watch/cluster-watch-v5.json
