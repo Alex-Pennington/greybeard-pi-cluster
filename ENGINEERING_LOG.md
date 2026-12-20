@@ -130,3 +130,7 @@ All 16 fresh registrations passed direct operator root SSH, ordinary Ansible pin
 ## 2026-12-20 UTC · First application handoff reviewed
 
 The [review of workload 1](workloads/reviews/1-modem-110-short.md) found terminal formatting in every row ID, false acceptances in the record checker and mismatched memory limits. Reviewed the pinned table keys and tested only small offline checker fixtures. The application remains off the live queue.
+
+## 2026-12-20 UTC · New tray 2 released
+
+The fresh burn reached 32 of 80 cards. Tray 2 completed writing and sync at 10:42:12 UTC. All 16 ejected successfully. No destination reads were used to verify the write. Boot evidence is counted independently.

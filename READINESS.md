@@ -9,6 +9,7 @@ All counts in this table require a successful 16-output write, sync and 16 safe 
 | Tray | Ejected | Start UTC | Synced UTC | Write duration | Throughput | Cumulative |
 |---|---:|---|---|---:|---:|---:|
 | 1 | 16 | 09:45:52 | 10:06:22 | 1,229.9 s | 44.60 MB/s | 16/80 |
+| 2 | 16 | 10:21:44 | 10:42:12 | 1,227.4 s | 44.69 MB/s | 32/80 |
 
 ### First 16 new boots · 10:36 UTC
 
