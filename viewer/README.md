@@ -47,4 +47,4 @@ These commands leave the manager and running jobs alone.
 
 ## Public deployment
 
-Keep this viewer on loopback. A future public site should receive only exported aggregate snapshots with reviewed fields. Serve those snapshots from a separate host with no access to controller files, credentials, raw logs or management services. Never expose the controller through a reverse proxy or port forward.
+Keep this viewer on loopback. The [snapshot producer](PUBLIC-FEED.md) writes an allowlisted aggregate file for a separate publisher. It makes no public network request. Serve those snapshots from a separate host with no access to controller files, credentials, raw logs or management services. Never expose the controller through a reverse proxy or port forward.

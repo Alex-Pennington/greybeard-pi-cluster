@@ -216,3 +216,9 @@ The [third intake review](workloads/reviews/1-modem-110-short.md) reproduced bot
 [Cluster watch](viewer/README.md) reads the existing queue, wave checks and worker observations through a loopback-only user service. The read-only interface separates returned files, verified bases, failed attempts and completed requests. It groups holds by cause and shows the oldest available online sample. The service does not dispatch workloads or address boards. The controller and running ticket retained the same executable fingerprint.
 
 Checked read-only access, response privacy, failure recovery, chart selection and phone layouts. Keep a future public site separate from the controller and export only reviewed aggregates.
+
+## 2026-12-20 UTC · Public snapshot handoff
+
+Added the [version 1 producer](viewer/PUBLIC-FEED.md) for a future public Cluster watch page. The command reads the loopback viewer, validates aggregate counts and replaces one owner-readable file atomically. It refuses stale local readings and keeps provisional returns separate from verified results. The site contract uses a sequence derived from the source clock. Feed transport, credentials and public hosting remain separate.
+
+The synthetic example matched the receiving project's documented fixture. Eighteen local tests passed. Eight concurrent writers submitted 181 out-of-order versions while a reader validated successive files. The latest version won and all reads returned complete documents. A local sample from the active matrix also passed. No live export was transmitted or scheduled.
