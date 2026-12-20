@@ -56,3 +56,7 @@ Recovered one missing microSD slot by reattaching the idle reader's driver. All 
 Followed the [Kennesaw State sequence](CLONING.md) with the operator's development card. Verified its public identity and complete installed package inventory. Captured the full source, corrected the FAT shutdown flag on the copy and checked both filesystems. Prepared the common first boot, wired DHCP, shutdown input and four local ARM64 packages. Shrunk the capture with automatic expansion enabled.
 
 Found six old SSH key payloads in free blocks after shrinking. Cleared unallocated ext4 blocks and verified the remaining signature against the byte-identical cloud-init example from the original OS image. Added a release check for this failure mode. Safely ejected the source reader. Started one 16-output dcfldd process, including the previously interrupted card. No destination backups were retained.
+
+## 2026-12-20 UTC · First 16-card tray verified
+
+Wrote one physical-pilot master to the full tray from 00:34:22 through sync at 00:54:47 UTC. Read back 54,853,771,264 bytes between 00:55:04 and 01:20:10 UTC. All 16 complete lengths, SHA-256 digests and partition layouts matched. Safely ejected all 16. Preserved the private master and receipts outside Git. [Measured throughput and remaining boot checks](READINESS.md) are recorded separately.

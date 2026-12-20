@@ -10,6 +10,17 @@ The actual development card matched the trusted pilot host key, partition sizes,
 
 Captured 31,914,983,424 bytes with a 4 KiB block size. Applied the [physical master procedure](CLONING.md). PiShrink v26.12.18 enabled systemd expansion. Cleared residual key data from six unused blocks and confirmed all 185,693 unallocated ext4 blocks contain zeroes. The 3,428,360,704-byte master passed FAT, ext4, raw key, identity, firmware and boot reference checks. The 100 Mb/s test profile is available. Four verified ARM64 updates are included for local installation on first boot. Their installation, expansion, DHCP, independent host identity, UPS behavior and GPIO 21 shutdown await physical boot evidence.
 
+### First physical tray · 2026-12-20 UTC
+
+**16 of 16 cards matched.** The pilot reader had been safely ejected before the one 16-output dcfldd run. The verified set includes the interrupted destination from the earlier attempt. Each card has the expected partition boundaries and a matching SHA-256 over exactly 3,428,360,704 bytes. All 16 were released after readback. The private ledger retains per-port results. No destination backups were made for this batch.
+
+| Operation | Quantity | Elapsed time | Aggregate throughput |
+|---|---:|---:|---:|
+| Write and sync 16 cards | 54,853,771,264 bytes | 20 min 25 s | 44.79 MB/s |
+| Flush buffers and read back four at a time | 54,853,771,264 bytes | 25 min 06 s | 36.42 MB/s |
+
+The tray took 45 min 47 s from write start through verification, excluding capture, preparation, physical handling and ejection. These measurements apply to this hub and card set. The next hardware evidence is a headless boot with the wired DHCP profile, full filesystem expansion, verified package installation and GPIO 21 shutdown. A card readback does not establish a worker count.
+
 ### Duplicator and image review · 2026-12-19
 
 The controller enumerated 16 USB card readers sharing a 480 Mb/s upstream path. They reported the same serial value. Match physical USB paths and logical units for each operation. A private dcfldd 1.9.1 file-only test produced 16 identical outputs, including a partial final block. Physical write speed and readback were unmeasured at that point. With a 3,120,562,176-byte image, a full write and readback for 16 cards would carry about 99.9 GB across that path. Its ideal lower bound is 27 minutes 44 seconds before overhead.
