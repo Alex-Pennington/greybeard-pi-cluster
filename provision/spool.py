@@ -1,4 +1,4 @@
-"""Persistent, controller-local FIFO for the approved synthetic campaign only."""
+"""Persistent, controller-local FIFO for the reviewed campaigns."""
 import hashlib
 import json
 import os
@@ -8,10 +8,12 @@ import secrets
 import time
 
 from inventory import POOL, atomic
+import kg7hf
 
 HERE = Path(__file__).resolve().parent
 REQUEST = re.compile(r"\d{19}-[a-f0-9]{12}")
 DONE = {"completed", "failed"}
+SYNTHETIC = "synthetic-BPSK-AWGN-1024-v1"
 
 
 def build(policy):
@@ -46,7 +48,7 @@ def save(job):
 
 def report(identifier):
     job = get(identifier)
-    public = {field: job[field] for field in ("id", "status", "attempts", "created")}
+    public = {field: job[field] for field in ("id", "status", "attempts", "created", "workload")}
     if job.get("failure"):
         public["failure"] = job["failure"]
     if job["status"] == "completed":
@@ -56,13 +58,19 @@ def report(identifier):
     return public
 
 
-def enqueue(policy):
+def enqueue(policy, issue=None):
+    if issue is None:
+        workload, pin = SYNTHETIC, build(policy)
+    elif issue == 5:
+        workload, pin = kg7hf.WORKLOAD, kg7hf.fingerprint(policy)
+    else:
+        raise ValueError("No reviewed runner for issue")
     parent = POOL / "requests"
     parent.mkdir(mode=0o700, exist_ok=True)
     identifier = str(time.time_ns()) + "-" + secrets.token_hex(6)
     path(identifier).mkdir(mode=0o700)
-    save(dict(id=identifier, status="queued", created=time.time(), build=build(policy),
-              attempts=0, workload="synthetic-BPSK-AWGN-1024-v1"))
+    save(dict(id=identifier, status="queued", created=time.time(), build=pin,
+              attempts=0, workload=workload))
     return report(identifier)
 
 
@@ -79,8 +87,10 @@ def publish(job, folder):
     result = path(job["id"]) / "result"
     source = folder / "summary"
     summary = json.loads(source.read_bytes())
-    if (summary["accepted"] != 1024 or summary["streams"] != 2048
-            or summary["missing"] or summary["scheduled_workers"] < 2):
+    if job["workload"] == kg7hf.WORKLOAD:
+        kg7hf.validate(summary)
+    elif (job["workload"] != SYNTHETIC or summary["accepted"] != 1024
+          or summary["streams"] != 2048 or summary["missing"] or summary["scheduled_workers"] < 2):
         raise ValueError("Insufficient acceptance evidence")
     try:
         os.link(source, result)
@@ -103,7 +113,12 @@ def consume(policy, state, audit, run):
         if (prior / "summary").is_file():
             publish(job, prior)
             return
-    if job["build"] != build(policy) or job["workload"] != "synthetic-BPSK-AWGN-1024-v1":
+    replay = job["workload"] == kg7hf.WORKLOAD
+    try:
+        pin = kg7hf.fingerprint(policy) if replay else build(policy)
+    except (OSError, ValueError):
+        pin = None
+    if not pin or job["build"] != pin or job["workload"] not in (SYNTHETIC, kg7hf.WORKLOAD):
         job.update(status="failed", failure="reviewed build changed")
         save(job)
         return
@@ -111,7 +126,12 @@ def consume(policy, state, audit, run):
         job.update(status="failed", failure="controller restart limit")
         save(job)
         return
-    if sum(s == "ready" for s, _ in state.values()) < 2:
+    ready = sum(s == "ready" for s, _ in state.values())
+    if replay:
+        if ready < 8 or ready != len(state):
+            return
+        run = kg7hf.submit
+    elif ready < 2:
         return
     job.update(status="running", attempts=job["attempts"]+1, started=time.time())
     save(job)

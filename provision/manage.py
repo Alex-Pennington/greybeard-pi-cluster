@@ -192,7 +192,8 @@ def play(what, names, folder, extra=()):
     (folder / "start").write_text(str(start))
     with (folder / "log").open("wb") as log:
         child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
-                               timeout=360 + 20 * len(names))
+                               timeout=(360 + 20 * len(names) +
+                                        (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0)))
     (folder / "finish").write_text(str(time.time()))
     result = {}
     for line in (folder / "log").read_text(errors="replace").splitlines():
@@ -402,7 +403,10 @@ def main():
                                            "watch", "reconcile", "submit", "recovery"))
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--job", help="Queued campaign ID")
+    parser.add_argument("--issue", type=int, choices=(5,), help="Reviewed workload for enqueue")
     args = parser.parse_args()
+    if args.issue is not None and args.action != "enqueue":
+        parser.error("--issue applies to enqueue only")
     if args.action == "watch":
         while True:
             try:
@@ -420,7 +424,7 @@ def main():
     if args.action == "status":
         result = status()
     elif args.action == "enqueue":
-        result = spool.enqueue(policy())
+        result = spool.enqueue(policy(), args.issue)
     elif args.action == "jobs":
         result = {"jobs": [spool.report(key) for key in spool.ids()[-10:]]}
     elif args.action == "result":
