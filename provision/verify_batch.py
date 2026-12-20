@@ -44,6 +44,8 @@ def verify(folder):
         ends.append(rec["samples"][-1]["utc"])
         for index, (i, row) in enumerate(zip(ids, rec["rows"])):
             task = tasks[i]
+            demand(row.get("hw_class") == "pi4" and row.get("arch") == "aarch64",
+                   "Result hardware class mismatch")
             demand(row["host"] == name and seen["name"] == name
                    and seen["boot"] == row["boot"] and row["model"] == seen["model"]
                    and row["flags"] == [s["flags"] for s in rec["samples"][index:index+2]], "Host or health mismatch")
