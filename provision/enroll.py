@@ -83,8 +83,8 @@ def verify_ssh(device, boot):
             "-oGlobalKnownHostsFile=/dev/null", "-oUpdateHostKeys=no", "-oConnectTimeout=6",
             "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oControlMaster=no",
             "-oControlPath=none", account + "@" + device["address"], "/usr/bin/python3 -I -B -"]
-        result = subprocess.run(cmd, input=(HERE / "worker_health.py").read_bytes(),
-                                capture_output=True, timeout=25, check=True)
+        probe = b"\n".join((HERE / f).read_bytes() for f in ("power_window.py", "worker_health.py"))
+        result = subprocess.run(cmd, input=probe, capture_output=True, timeout=25, check=True)
     require(len(result.stdout) < 16384)
     row = json.loads(result.stdout)
     code = hashlib.sha256(b"".join((HERE.parent / "reference" / p).read_bytes()
@@ -110,7 +110,7 @@ def process(cfg, peer, raw):
     with LOCK:
         old = authorize(cfg, dev, data["invitation"], list(records(POOL / "enrolled")))
     # A heartbeat alone cannot refresh the verified health window.
-    if old and old["address"] == peer and audit.exists() and time.time() - audit.stat().st_mtime < 600:
+    if old and old["address"] == peer and audit.exists() and time.time() - audit.stat().st_mtime < 85:
         prior = json.loads(audit.read_bytes())
         if (prior["boot"] == data["boot"] and prior.get("synced") == "yes"
                 and prior.get("cloud") in ("done", "degraded-netplan-module")

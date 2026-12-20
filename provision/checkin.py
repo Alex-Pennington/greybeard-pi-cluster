@@ -40,7 +40,7 @@ def main():
             ok = False
         if "--once" in sys.argv:
             raise SystemExit(0 if ok else 1)
-        delay = 180 if ok else min(60, delay * 2)
+        delay = 90 if ok else min(60, delay * 2)
         time.sleep(delay + random.random() * 10)
 
 

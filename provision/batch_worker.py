@@ -28,7 +28,8 @@ def run(mid, start, count, interrupt=False):
     os.sched_setaffinity(0, {cores[start // count % len(cores)]})
     spec = rehearse.manifest()
     spec["batch"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    spec["guard"] = hashlib.sha256((HERE / "pilot_worker.py").read_bytes()).hexdigest()
+    spec["guard"] = hashlib.sha256(
+        (HERE / "pilot_worker.py").read_bytes() + (HERE / "power_window.py").read_bytes()).hexdigest()
     if pilot.digest(pilot.canonical(spec)) != mid:
         raise ValueError("Build or Python version mismatch")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()

@@ -6,6 +6,10 @@ import re
 import subprocess
 import sys
 
+# Streamed scripts receive the identical helper as a preamble.
+if "power_sample" not in globals():
+    from power_window import power_ok, power_sample
+
 
 def read(path):
     return Path(path).read_text().strip("\0\n ")
@@ -49,14 +53,17 @@ def main(boot, serial, card, wanted):
     if not re.fullmatch(r"throttled=0x[0-9a-fA-F]+", flags):
         raise RuntimeError("Invalid firmware response")
     mask = int(flags.split("=")[1], 16)
-    mode = "flash" if mask & 0x50005 or wanted == "flash" else "on" if mask else wanted
+    sample = dict(flags=flags, power=power_sample(flags))
+    mode = wanted
+    if not power_ok(sample):
+        mode = "flash" if mask & 0x50005 or wanted == "flash" else "on"
     led = Path("/sys/class/leds/PWR")
     try:
         display(led, mode)
     except Exception:
         (led / "trigger").write_text("default-on\n")
         raise
-    print(json.dumps(dict(uid=os.geteuid(), boot=boot, mode=mode, flags=flags,
+    print(json.dumps(dict(uid=os.geteuid(), boot=boot, mode=mode, **sample,
                           serial=serial, card=card, verified=True)))
 
 

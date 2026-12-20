@@ -16,7 +16,9 @@
           - "{{ code_sha }}"
           - "{{ (ansible_play_hosts_all | sort).index(inventory_hostname) | string }}"
           - "{{ ansible_play_hosts_all | length | string }}"
-        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/pilot_worker.py') }}"
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}
+          {{ lookup('ansible.builtin.file', playbook_dir + '/pilot_worker.py') }}
       changed_when: false
       register: result
       no_log: true

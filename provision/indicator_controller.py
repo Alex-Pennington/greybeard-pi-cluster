@@ -124,6 +124,7 @@ def apply(rows, key):
             require(result["mode"] in ("flash", "off", "on"))
             require(re.fullmatch(r"throttled=0x[0-9a-fA-F]+", result["flags"]))
             proof = {k: result[k] for k in ("boot", "serial", "card", "uid", "verified", "mode", "flags")}
+            proof["power"] = result.get("power")
             proof.update(digest=r["digest"], address=r["address"], utc=time.time())
             pin = PINS / (n+".known_hosts")
             pin.write_text(n+" "+r["ssh"]+"\n")

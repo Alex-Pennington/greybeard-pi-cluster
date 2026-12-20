@@ -47,6 +47,7 @@
       loop:
         - batch_worker.py
         - pilot_worker.py
+        - power_window.py
         - ../cluster/rehearse.py
 
     - name: Start the worker address check-in service

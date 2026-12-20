@@ -3,6 +3,8 @@ from collections import Counter, defaultdict
 import csv
 import json
 import math
+
+from power_window import power_ok
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,7 +29,7 @@ def check_row(row, task, digest, name, worker):
             and type(row["cpu"]) is int and 0 <= row["cpu"] < 4, "Invalid task measurements")
     for point in ("before", "after"):
         sample = row[point]
-        require(sample["flags"] == "throttled=0x0" and 0 < sample["temp"] < 75000
+        require(power_ok(sample) and 0 < sample["temp"] < 75000
                 and sample["available"] > 131072 and math.isfinite(sample["utc"]),
                 "Worker guard failed")
 

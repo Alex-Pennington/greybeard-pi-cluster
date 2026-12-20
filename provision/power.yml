@@ -15,7 +15,9 @@
           - "{{ verified_serial }}"
           - "{{ verified_card }}"
           - "{{ indicator }}"
-        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/power_led.py') }}"
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}
+          {{ lookup('ansible.builtin.file', playbook_dir + '/power_led.py') }}
       register: led
       no_log: true
     - name: Retain the root and LED readback on the controller

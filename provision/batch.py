@@ -18,7 +18,8 @@ def spec_for(version):
     spec = rehearse.manifest()
     spec["python"] = version
     spec["batch"] = hashlib.sha256((HERE / "batch_worker.py").read_bytes()).hexdigest()
-    spec["guard"] = hashlib.sha256((HERE / "pilot_worker.py").read_bytes()).hexdigest()
+    spec["guard"] = hashlib.sha256(
+        (HERE / "pilot_worker.py").read_bytes() + (HERE / "power_window.py").read_bytes()).hexdigest()
     return spec
 
 

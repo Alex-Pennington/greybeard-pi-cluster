@@ -8,7 +8,7 @@ import time
 from inventory import atomic
 
 IDENTITY = ("serial", "machine", "card")
-METRICS = ("now", "boot", "flags", "temp", "available", "swap", "synced", "carrier",
+METRICS = ("now", "boot", "flags", "power", "temp", "available", "swap", "synced", "carrier",
            "speed", "duplex", "counters", "cloud", "checkin", "free")
 
 

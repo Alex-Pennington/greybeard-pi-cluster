@@ -9,6 +9,10 @@ import socket
 import subprocess
 import time
 
+# Streamed scripts receive the identical helper as a preamble.
+if "power_sample" not in globals():
+    from power_window import power_sample
+
 
 def read(file):
     try:
@@ -51,6 +55,7 @@ def probe():
     sources = [pilot / name for name in ("pilot.py", "audit.py")]
     info = {line.split(":")[0]: int(line.split()[1])
             for line in read("/proc/meminfo").splitlines() if line.endswith("kB")}
+    flags = query("vcgencmd", "get_throttled")
     packages = ("bluez", "libbluetooth3", "libtalloc2", "libwbclient0")
     return dict(
         name=socket.gethostname(), model=read("/proc/device-tree/model"),
@@ -65,7 +70,7 @@ def probe():
         carrier=read(net / "carrier"), counters={
             key: read(net / "statistics" / key)
             for key in ("rx_errors", "tx_errors", "rx_dropped", "tx_dropped", "collisions")},
-        temp=read("/sys/class/thermal/thermal_zone0/temp"), flags=query("vcgencmd", "get_throttled"),
+        temp=read("/sys/class/thermal/thermal_zone0/temp"), flags=flags, power=power_sample(flags),
         root=shutil.disk_usage("/").total, free=shutil.disk_usage("/").free,
         card=read("/sys/block/mmcblk0/device/cid"),
         controllers=read("/sys/fs/cgroup/cgroup.controllers"),

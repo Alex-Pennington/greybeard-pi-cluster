@@ -11,28 +11,19 @@ from manage import exclusive, new_dir, roster, state
 
 def inspected_holds(target, rec, status, row):
     """Accept only a named, physically inspected board on a clean boot."""
-    from indicators import confirmed, display_mode, read
+    from indicators import confirmed
     name = rec["name"]
-    power, drain = POOL/"power-hold"/name, POOL/"drain"/name
+    power = POOL/"power-hold"/name
     proof = confirmed(rec, row)
     clean = "throttled=0x0"
     if (target != name or status != "held" or not power.is_file()
             or row.get("flags") != clean or proof.get("flags") != clean or proof.get("mode") != "flash"):
         raise SystemExit("Require a named board with a power hold and a clean, verified boot.")
-    reason = power.read_text()
-    if reason == "Prior firmware warning retained across reimaging\n":
-        old = POOL/"previous-commission"
-        past = read(old/"snapshots"/(name+".json"))
-        if (display_mode(past, False) != "flash" or past.get("serial") != row["serial"]
-                or (old/"drain"/name).exists() or not past.get("boot") or past["boot"] == row["boot"]):
-            raise SystemExit("Cannot confirm original power hold.")
-        if drain.is_file() and drain.read_text() == "Previous power or maintenance hold. Retest after inspection.\n":
-            return [drain, power]
-    elif reason != "Power warning requiring inspection\n":
-        raise SystemExit("Unrecognized power hold.")
-    if drain.exists():
-        raise SystemExit("Other hold already in effect")
-    return [power]
+    from indicators import release_markers
+    markers = release_markers(name, row)
+    if not markers:
+        raise SystemExit("Unrecognized or unrelated hold.")
+    return markers
 
 
 def main():

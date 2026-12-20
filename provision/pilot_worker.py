@@ -10,16 +10,21 @@ import sys
 import tempfile
 import time
 
+# Streamed scripts receive the identical helper as a preamble.
+if "power_sample" not in globals():
+    from power_window import power_ok, power_sample
+
 
 def health():
     mem = {line.split(":")[0]: int(line.split()[1])
            for line in Path("/proc/meminfo").read_text().splitlines() if line.endswith("kB")}
     temp = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text())
     flags = subprocess.check_output(["vcgencmd", "get_throttled"], text=True, timeout=5).strip()
-    if (not 0 < temp < 75000 or flags != "throttled=0x0" or mem["MemAvailable"] <= 131072
+    point = dict(flags=flags, power=power_sample(flags))
+    if (not 0 < temp < 75000 or not power_ok(point) or mem["MemAvailable"] <= 131072
             or mem["SwapTotal"] != mem["SwapFree"]):
         raise ValueError("Worker outside operating limits")
-    return dict(temp=temp, available=mem["MemAvailable"], flags=flags, utc=time.time())
+    return dict(temp=temp, available=mem["MemAvailable"], utc=time.time(), **point)
 
 
 def main():

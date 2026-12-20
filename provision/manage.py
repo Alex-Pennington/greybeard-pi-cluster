@@ -17,6 +17,7 @@ import time
 
 import spool
 import indicators
+from power_window import GOOD_SECONDS, power_ok
 
 from inventory import POOL, ROOT, atomic, records
 from observations import alerts, observe
@@ -25,7 +26,7 @@ from verify_batch import pilot
 
 HERE = Path(__file__).resolve().parent
 POLICY = ("apply.yml", "ansible.cfg", "inventory.py", "greybeard-checkin.service",
-          "checkin.py", "batch_worker.py", "pilot_worker.py", "../cluster/rehearse.py")
+          "checkin.py", "power_window.py", "batch_worker.py", "pilot_worker.py", "../cluster/rehearse.py")
 PACKAGES = {
     "bluez": "5.82-1.1+rpt3",
     "libbluetooth3": "5.82-1.1+rpt3",
@@ -54,7 +55,7 @@ def valid(rec, row, now):
             row["name"] == rec["name"] and row["mac"] == rec["mac"] and row["boot"]
             and row["model"].startswith("Raspberry Pi 4 Model B") and row["arch"] == "aarch64"
             and row["cpus"] == 4 and row["kib"] >= 800000 and row["available"] > 131072
-            and row["swap"] == 0 and row["flags"] == "throttled=0x0"
+            and row["swap"] == 0 and power_ok(row)
             and 0 < int(row["temp"]) < 75000 and row["synced"] == "yes"
             and row["speed"] == "100" and row["duplex"] == "full" and row["carrier"] == "1"
             and row["worker"] == "inactive" and row["checkin"] == "active"
@@ -87,7 +88,7 @@ def state():
             status = "held"
         elif (POOL / "drain" / name).exists():
             status = "drained"
-        elif (facts.get("flags") != "throttled=0x0" or not facts.get("temp", "").isdigit()
+        elif (not power_ok(facts) or not facts.get("temp", "").isdigit()
               or not 0 < int(facts["temp"]) < 75000 or facts.get("swap") != 0
               or facts.get("available", 0) <= 131072):
             status = "held"
@@ -228,10 +229,47 @@ def smoke_receipt(file, name, boot, spec):
                 peak_c=max(r["after"]["temp"] for r in rows)/1000)
 
 
-def apply(names):
+def power_candidates(members):
+    """Refresh held nodes when their boot-relative recovery can be due."""
+    db = roster()
+    now = time.time()
+    candidates = []
+    for name, (stage, row) in members.items():
+        if stage != "held" or not indicators.release_markers(name, row):
+            continue
+        if indicators.confirmed(db[name], row).get("mode") != "flash":
+            continue
+        # This estimate only schedules a probe. Live probes before and after
+        # load must both prove the interval with the Pi's own monotonic clock.
+        detail = row.get("power") or {}
+        last = detail.get("restored", 0)
+        wait = max(0, GOOD_SECONDS - (detail.get("uptime", GOOD_SECONDS) - last))
+        if not power_ok(row, returning=True) and row.get("now", 0) + wait > now:
+            continue
+        candidates.append(name)
+    return sorted(candidates, key=lambda n: members[n][1].get("now", 0))[:16]
+
+
+def returnable(name, db, members):
+    stage, row = members[name]
+    if (stage != "held" or not power_ok(row, returning=True)
+            or indicators.confirmed(db[name], row).get("mode") != "flash"):
+        return []
+    return indicators.release_markers(name, row)
+
+
+def apply(names, *, recovering=False):
     if not names:
         return dict(configured=0, changed=0, failed=0)
     with exclusive("configure"), exclusive("workload"):
+        if recovering:
+            db = roster()
+            _, eligible = audit(names)
+            initial = state()
+            holds = {n: returnable(n, db, initial) for n in eligible}
+            names = [n for n in eligible if holds[n]]
+            if not names:
+                return dict(configured=0, changed=0, failed=0, recovered=0)
         folder = new_dir("apply")
         before = {n: read(POOL / "seen" / (n + ".json")).get("boot") for n in names}
         version = policy()
@@ -255,6 +293,30 @@ def apply(names):
                 confirmed[name] = changes
         result = dict(configured=len(confirmed), changed=sum(confirmed.values()),
                       failed=len(names) - len(confirmed))
+        if recovering and confirmed:
+            _, eligible = audit(list(confirmed))
+            final = state()
+            current = roster()
+            if policy() != version or read(POOL/"release").get("policy") != version:
+                raise ValueError("Unreleased policy during power recovery")
+            recovered = []
+            for name in eligible:
+                row = final[name][1]
+                if (current.get(name) != db[name] or before[name] != row["boot"]
+                        or initial[name][1]["boot"] != row["boot"]
+                        or returnable(name, db, final) != holds[name]
+                        or not valid(db[name], row, time.time())):
+                    continue
+                receipt = dict(utc=time.time(), boot=row["boot"], seconds=GOOD_SECONDS,
+                               flags=row["flags"], power=row["power"], controls=4)
+                atomic(folder/(name+".recovery"), json.dumps(receipt))
+                # Remove the actual power hold last. A current, protected
+                # PWR-off receipt is still required before scheduling.
+                for marker in holds[name]:
+                    marker.rename(folder/(name+"."+marker.parent.name))
+                recovered.append(name)
+            result["recovered"] = len(recovered)
+            indicators.send()
         atomic(folder / "summary", json.dumps(result))
         atomic(POOL / "latest-apply", str(folder))
         return result
@@ -290,7 +352,8 @@ def audit(names):
 
 
 def distributed_pilot(count):
-    names = sorted(k for k, (s, _) in state().items() if s == "ready")[:count]
+    names = sorted(k for k, (s, row) in state().items() if s == "ready"
+                   and (count != 4 or row["flags"] == "throttled=0x0"))[:count]
     if len(names) != count or not 1 <= count <= 64:
         raise ValueError("Insufficient healthy workers or more than 64 workers requested")
     with exclusive("workload"):
@@ -311,14 +374,17 @@ def reconcile():
     indicators.send()
     if read(POOL / "release").get("policy") != policy():
         return {"policy_update_required": True}
-    pending = [n for n, (s, _) in state().items() if s == "pending"]
+    members = state()
+    pending = [n for n, (s, _) in members.items() if s == "pending"]
+    due = power_candidates(members) if (POOL / "power-hold").is_dir() else []
+    recovery = apply(due, recovering=True) if due else None
     # Give joining groups a turn even when an earlier board needs manual hardware repair.
     def priority(name):
         marker = POOL / "last-attempt" / name
         return marker.stat().st_mtime if marker.exists() else 0
     batch = sorted(pending, key=priority)[:16]
     if not batch:
-        return apply([])
+        return recovery or apply([])
     (POOL / "last-attempt").mkdir(mode=0o700, exist_ok=True)
     for name in batch:
         (POOL / "last-attempt" / name).touch()

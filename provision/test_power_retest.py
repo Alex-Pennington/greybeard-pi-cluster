@@ -122,3 +122,80 @@ class PowerRecovery(unittest.TestCase):
         self.invoke(action="release")
         self.assertFalse(self.drain.exists())
         self.assertEqual(manage.state()["board"][0], "ready")
+
+    def set_snapshot(self, *, uptime=800, recovered=500, lost=495, flags="throttled=0x50000", boot="new"):
+        stamp = time.time()
+        self.row.update(boot=boot, flags=flags, now=stamp,
+                        power=dict(uptime=uptime, lost=lost, restored=recovered))
+        (self.root/"snapshots/board.json").write_text(json.dumps(self.row))
+        self.proof.update(boot=boot, flags="throttled=0x50005", utc=stamp-310)
+        (self.root/"verified/board.json").write_text(json.dumps(self.proof))
+
+    def test_clocked_recovery_archives_hold_after_controls(self):
+        self.set_snapshot()
+        result = manage.reconcile()
+        self.assertEqual(self.audit.call_count, 2)
+        self.assertEqual(result["recovered"], 1)
+        self.assertEqual(self.play.call_args.args[1], ["board"])
+        self.assertFalse(self.power.exists())
+        receipt, = self.root.glob("apply-*/board.recovery")
+        data = json.loads(receipt.read_text())
+        self.assertEqual(data["seconds"], 300)
+        self.assertEqual(data["flags"], "throttled=0x50000")
+        self.assertTrue(receipt.with_suffix(".power-hold").is_file())
+        self.assertEqual(manage.state()["board"][0], "awaiting_admin")
+        self.assertEqual(indicators.read(self.root/"incoming/board.json")["mode"], "off")
+        (self.root/"verified/board.json").write_text(json.dumps(dict(
+            self.proof, mode="off", flags=self.row["flags"], power=self.row["power"])))
+        self.assertEqual(manage.state()["board"][0], "ready")
+        self.set_snapshot(uptime=810, lost=805, recovered=809)
+        indicators.send()
+        self.assertTrue(self.power.exists())
+        self.assertEqual(manage.state()["board"][0], "held")
+
+    def test_before_deadline_and_manual_hold(self):
+        self.set_snapshot(uptime=789)
+        manage.reconcile()
+        self.assertTrue(self.power.exists())
+        self.play.assert_not_called()
+        self.set_snapshot()
+        self.drain.write_text("Ansible maintenance\n")
+        manage.reconcile()
+        self.assertEqual(self.drain.read_text(), "Ansible maintenance\n")
+        self.assertTrue(self.power.exists())
+        self.play.assert_not_called()
+
+    def test_dip_during_load_or_stale_retest_survives(self):
+        for change in (dict(uptime=820,lost=810,recovered=818), dict(flags="throttled=0x50005"),
+                       dict(boot="changed"),dict(flags="throttled=0x0", uptime=20)):
+            self.set_snapshot()
+            def after_smoke(*args):
+                self.set_snapshot(**change)
+                return dict(conditions=4)
+            self.smoke.side_effect = after_smoke
+            manage.reconcile()
+            self.assertTrue(self.power.exists())
+            self.assertFalse(list(self.root.glob("apply-*/board.recovery")))
+
+    def test_verifier_failure_never_releases(self):
+        self.set_snapshot()
+        self.smoke.side_effect = ValueError("wrong result")
+        result = manage.reconcile()
+        self.assertEqual(result["failed"], 1)
+        self.assertTrue(self.power.exists())
+        self.assertFalse(list(self.root.glob("apply-*/board.recovery")))
+
+    def test_exact_inherited_drain_returns_after_clean_boot_window(self):
+        self.power.write_text("Prior firmware warning retained across reimaging\n")
+        self.drain.write_text("Previous power or maintenance hold. Retest after inspection.\n")
+        old = self.root/"previous-commission/snapshots/board.json"
+        old.write_text(json.dumps(dict(flags="throttled=0x50000", serial="one", boot="old")))
+        self.set_snapshot(flags="throttled=0x0", uptime=299)
+        manage.reconcile()
+        self.assertTrue(self.drain.exists())
+        self.set_snapshot(flags="throttled=0x0", uptime=300)
+        result = manage.reconcile()
+        self.assertEqual(result["recovered"], 1)
+        self.assertFalse(self.power.exists())
+        self.assertFalse(self.drain.exists())
+        self.assertTrue(list(self.root.glob("apply-*/board.drain")))

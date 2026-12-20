@@ -2,6 +2,8 @@
 from collections import Counter
 import json
 import math
+
+from power_window import power_ok
 from pathlib import Path
 import sys
 
@@ -35,16 +37,16 @@ def verify(folder):
         demand(len(rec["rows"]) == len(ids) and len(rec["samples"]) == len(ids) + 1,
                "Incomplete task assignment or telemetry")
         for sample in rec["samples"]:
-            demand(sample["flags"] == "throttled=0x0" and 0 < sample["temp"] < 75000
+            demand(power_ok(sample) and 0 < sample["temp"] < 75000
                    and sample["available"] > 131072, "Health check failed")
             temps.append(sample["temp"])
         starts.append(rec["samples"][0]["utc"])
         ends.append(rec["samples"][-1]["utc"])
-        for i, row in zip(ids, rec["rows"]):
+        for index, (i, row) in enumerate(zip(ids, rec["rows"])):
             task = tasks[i]
             demand(row["host"] == name and seen["name"] == name
                    and seen["boot"] == row["boot"] and row["model"] == seen["model"]
-                   and row["flags"] == ["throttled=0x0"] * 2, "Host or health mismatch")
+                   and row["flags"] == [s["flags"] for s in rec["samples"][index:index+2]], "Host or health mismatch")
             demand(pilot.canonical(row["task"]) == pilot.canonical(task)
                    and row["manifest"] == digest and type(row["errors"]) is int
                    and 0 <= row["errors"] <= task["bits"] and 0 < row["seconds"] < 125

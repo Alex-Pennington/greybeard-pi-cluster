@@ -6,6 +6,7 @@ import re
 import tempfile
 import time
 
+from power_window import power_ok
 from inventory import POOL, atomic, records
 
 STATE = Path("/var/lib/greybeard-admin")
@@ -21,6 +22,8 @@ def read(path):
 def display_mode(row, prior):
     if prior:
         return "flash"
+    if power_ok(row):
+        return "off"
     flags = row.get("flags", "")
     if not re.fullmatch(r"throttled=0x[0-9a-fA-F]+", flags):
         return "on"
@@ -59,9 +62,11 @@ def send():
                 time.time() - seen.get("checked_in", 0) > 450):
             continue
         proof = confirmed(rec, row)
-        # A retained warning makes even a clean boot flash until inspection.
+        # A newer adverse LED reading can catch a dip after a healthy probe.
+        # An old warning must not recreate a successfully retested hold.
         if display_mode(row, False) == "flash" or (
-                proof.get("mode") == "flash" and proof.get("flags") != "throttled=0x0"):
+                proof.get("mode") == "flash" and not power_ok(proof)
+                and proof.get("utc", float("inf")) >= row.get("now", 0)):
             hold = POOL / "power-hold" / name
             if not hold.exists():
                 hold.parent.mkdir(exist_ok=True, mode=0o700)
@@ -76,3 +81,24 @@ def send():
             json.dump(req, out)
             os.fchmod(out.fileno(), 0o640)
         os.replace(out.name, target)
+
+
+def release_markers(name, row):
+    """Only the power hold and its exact inherited drain may be archived."""
+    power, drain = POOL/"power-hold"/name, POOL/"drain"/name
+    if not power.is_file():
+        return []
+    reason = power.read_text()
+    if reason == "Prior firmware warning retained across reimaging\n":
+        old = POOL/"previous-commission"
+        past = read(old/"snapshots"/(name+".json"))
+        if (display_mode(past, False) != "flash" or past.get("serial") != row["serial"]
+                or (old/"drain"/name).exists() or not past.get("boot") or past["boot"] == row["boot"]):
+            return []
+        if drain.is_file() and drain.read_text() == "Previous power or maintenance hold. Retest after inspection.\n":
+            return [drain, power]
+    elif reason != "Power warning requiring inspection\n":
+        return []
+    if drain.exists():
+        return []
+    return [power]
