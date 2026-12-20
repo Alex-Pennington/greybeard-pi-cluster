@@ -43,7 +43,7 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 |---|---|
 | `./fleet status` | Aggregate counts for the 80-board delivery. `workload_verified` counts ready boards with current per-boot synthetic evidence. No network operations. A separate `x86` key reports the [x86 worker class](#x86-worker-class). Every other field keeps its meaning and counts Pi boards only. |
 | `./fleet inventory` | Refresh the owner-only operator roster in `local/controller/workers.csv` with labels, leases, health and admission counts. |
-| `./fleet enqueue` | Queue a detached 1,024-task synthetic campaign and return its request ID. |
+| `./fleet enqueue` | Queue a detached 1,024-task synthetic campaign and return its request ID. It runs like `./fleet submit`, on Pi and [x86 slots](#which-commands-use-x86-slots). |
 | `./fleet enqueue --issue 5` | Queue the [KG7HF 110A fixed-file replay](REPLAY.md) through Ansible. Two successive qualification pairs precede one assignment per enrolled board. |
 | `./fleet enqueue --issue 6` | Run one [submitted full historical matrix](MATRIX.md) with the existing Ansible inventory. Progress reports accepted base cases out of 792. |
 | `./fleet enqueue --workload PROJECT/JOB` | Queue one primary pass of a workload registered with the [general runner](#general-runner). |
@@ -53,17 +53,17 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet apply` | Reapply the operator role to enrolled workers, excluding drains. Show changes and failures. |
 | `./fleet activate` | Approve the current role fingerprint on this trusted controller. The management service then reconciles new boots under this version. |
 | `./fleet reconcile` | Process a pending group immediately. The running service already does this. |
-| `./fleet pilot` | Run and check the original 64 synthetic experiments on four ready Pi boards. |
+| `./fleet pilot` | Run and check the original 64 synthetic experiments on four ready Pi boards. Pi-only. |
 | `./fleet pilot --workers 14` | Run the same 64 tasks across 14 ready workers. Valid counts are 1 through 64. |
-| `./fleet submit` | Submit 1,024 distinct BPSK/AWGN tasks to all ready workers. Return an aggregate result after verification. |
-| `./fleet recovery` | Run the same large campaign with a deliberate interruption of one test process, migration, identical replay and conflict injection. |
+| `./fleet submit` | Submit 1,024 distinct BPSK/AWGN tasks to all ready Pi boards and all admitted [x86 slots](#which-commands-use-x86-slots). Return an aggregate result after verification, with per-class results under `classes`. |
+| `./fleet recovery` | Run the same large campaign with a deliberate interruption of one test process on a Pi, migration, identical replay and conflict injection. x86 slots join the main pass. |
 | `./fleet x86 add NAME --host HOST --slots N --enabled\|--disabled --from-known-hosts\|--key KEY` | Write one private x86 host record with a pinned ed25519 key. It never accepts a new key on first use. |
 | `./fleet x86 set NAME [--slots N] [--enable\|--disable]` | Change a record's slot cap or enabled flag. The host and its pin stay as recorded. |
 | `./fleet x86 probe` | Refresh the stored facts of enabled x86 hosts over pinned SSH. Read-only on the host. |
 | `./fleet x86 status` | The same report as the `x86` key of `./fleet status`. No network operations. |
 | `./fleet x86 activate` | Approve the current x86 role fingerprint. It is separate from the Pi role. |
 | `./fleet x86 apply` | Install the approved x86 role on enabled hosts and store a per-boot receipt after a verified four-condition smoke test. |
-| `./fleet x86 pilot` | Run and verify the 1,024-task synthetic control on admitted x86 slots only. |
+| `./fleet x86 pilot` | Run and verify the 1,024-task synthetic control on admitted x86 slots only. Use it to qualify the x86 class before it joins `./fleet submit`. |
 
 The original [development queue](README.md#single-node-queue) has a separate configuration and lifecycle. Do not send a fleet action to the standalone development station. The physical pilot card is preserved.
 
@@ -106,7 +106,22 @@ Primary requests always run first, in FIFO order. A soak pass starts only when n
 
 ## x86 worker class
 
-x86 hosts are a second hardware class beside the 80 Pi 4 boards. They are not enrolled, have no image, invitation or check-in client and never appear in `enrolled/`. So `./fleet status` Pi counts, `./fleet submit`, `./fleet enqueue`, `./fleet pilot`, the [issue 5](REPLAY.md) and [issue 6](MATRIX.md) adapters, the [general runner](#general-runner), [soaks](#soaks) and power tolerance cannot select them. Power tolerance applies only to `gb-` board labels. Issues 5 and 6 stay on the Pi4 class.
+x86 hosts are a second hardware class beside the 80 Pi 4 boards. They are not enrolled, have no image, invitation or check-in client and never appear in `enrolled/` or `manage.state()`. So the `./fleet status` Pi counts, `./fleet pilot`, the [issue 5](REPLAY.md) and [issue 6](MATRIX.md) adapters, the [general runner](#general-runner), [soaks](#soaks) and power tolerance cannot select them. Power tolerance applies only to `gb-` board labels. Issues 5 and 6 stay on the Pi4 class. Only the synthetic campaign reads the x86 records itself.
+
+### Which commands use x86 slots
+
+| Command | Pi boards | x86 slots |
+|---|---|---|
+| `./fleet submit`, `./fleet recovery` | yes, at least two ready | yes, each admitted host up to its slot cap |
+| `./fleet enqueue` (synthetic, no flag) | yes, at least two ready | yes, as `./fleet submit` |
+| `./fleet x86 pilot` | no | yes, x86 only |
+| `./fleet pilot` (64-task fixed pilot) | yes | no |
+| `./fleet enqueue --issue 5`, `--issue 6` | yes | no |
+| `./fleet enqueue --workload`, soaks | yes | no |
+
+**Mixed synthetic campaign.** [`campaign.py`](provision/campaign.py) first runs the Pi preflight as before. It then takes the x86 lock and picks each enabled host in state `ready`. It probes the host live over its pinned route and keeps it only if every admission check passes again. A disabled, stale, offline, pending or held host is never selected. When the x86 lock is busy, a record is unreadable, a preflight fails or the x86 Python versions differ, the host is dropped and `context` records why. The Pi campaign then runs on its own. x86 capacity never counts toward the two-Pi minimum, so a synthetic request still waits until two Pis are ready. The x86 hosts take the tail of the slice list, weighted by slot count against one slot per Pi, and run it through `x86.dispatch` while GNU Parallel runs the Pi share. A slice never moves between classes. Pi slices retry on other Pis as before. x86 slices retry twice on x86, and the campaign fails if they still fail. Each class keeps its own manifest (`accepted/manifest` and `x86-manifest`), roster (`roster` and `x86-roster`) and row checks. The controller replays the first and last x86 task exactly. Validation checks every accepted row against the manifest of the class it names, then applies the usual statistical bounds to all 1,024 tasks. An x86 host that reboots during the run fails the campaign.
+
+**Reports.** Every task record carries `hw_class` and `arch`: `pi4`/`aarch64` from `batch_worker.py` and `pilot_worker.py`, and `x86`/`x86_64` from the x86 runner. The Pi checks refuse a Pi row without them. The synthetic summary adds `classes`, with one entry per class used, holding `arch`, `tasks`, `workers`, `scheduled_workers`, batches, replays, peak temperature and memory, and summed task seconds. The x86 entry adds `slots` and `controller_replays`. The top-level `workers`, `scheduled_workers`, shares, batches, peaks and task seconds keep their Pi-only meaning, and `accepted`, `streams`, `errors` and `bits` cover the whole campaign. The public feed reads only `accepted` and `missing`, so its output is unchanged.
 
 **Designation.** The operator designates each host with `./fleet x86 add`. It writes one owner-only record under `local/controller/x86/hosts/`. A record holds a label (`x86-NAME`), the host name the controller resolves, the operator's existing account and key, the pinned ed25519 host key and its fingerprint, a slot cap and an `enabled` flag. The key comes from `--key` or from the one ed25519 entry already in a trusted `known_hosts` file. The command refuses an absent, ambiguous or revoked entry and refuses to replace an existing pin. Every connection uses `-F /dev/null`, `StrictHostKeyChecking=yes`, `UpdateHostKeys=no` and a per-host pin file. Ansible gets the same options in `ansible_ssh_args`, and `play` forces `ANSIBLE_HOST_KEY_CHECKING=True` over the caller's environment. A role run that exceeds 600 s is killed with its process group and reports an error. `add` refuses a repeated host name or key before it writes. [`provision/x86-hosts.example`](provision/x86-hosts.example) shows the shape. A disabled record is never probed, never in the x86 inventory and never scheduled.
 
@@ -122,7 +137,7 @@ x86 hosts are a second hardware class beside the 80 Pi 4 boards. They are not en
 
 Power, GPIO, LED and SD card are reported as `n/a`, never as passing. Swap is recorded and not admitted on, and no Pi power policy applies. Other states are `pending` (role or receipt missing for this boot), `held`, `stale`, `offline` and `disabled`.
 
-**Role.** [`x86_role.yml`](provision/x86_role.yml) installs the runner and its synthetic sources under `~/.local/lib/greybeard-x86/` as the operator, without privilege or a service. It then runs four conditions in one capped slot. The controller compares them exactly against its own replay before it writes a receipt. `x86.ROLE` lists the fingerprinted files. Approve a change with `./fleet x86 activate`. The Pi role, `manage.POLICY`, the synthetic build pin and the issue 5, issue 6 and general-runner request pins do not include any x86 file. [`test_x86.py`](provision/test_x86.py) records the files each pin reads on the current tree and fails if any is an x86-class file, if a Pi module names one, or if a module defines a pin the test does not cover.
+**Role.** [`x86_role.yml`](provision/x86_role.yml) installs the runner and its synthetic sources under `~/.local/lib/greybeard-x86/` as the operator, without privilege or a service. It then runs four conditions in one capped slot. The controller compares them exactly against its own replay before it writes a receipt. `x86.ROLE` lists the fingerprinted files. Approve a change with `./fleet x86 activate`. The Pi role, `manage.POLICY` and the issue 5, issue 6 and general-runner request pins do not include any x86 file. The synthetic request pin (`spool.build`) reads exactly `x86.py`, `x86_hosts.py` and `x86_worker.py`, because that campaign runs on x86 slots, so an x86 change fails a queued synthetic request and nothing else. [`test_x86.py`](provision/test_x86.py) records the files each pin reads on the current tree. It fails if any other pin reads an x86-class file, if the synthetic pin reads a different set, if a module other than `campaign.py` names the class, if `spool.py` names it outside `build`, or if a module defines a pin the test does not cover.
 
 **Slots.** Each slot runs as the operator's account under `systemd-run --user --scope` with `CPUQuota=100%`, `MemoryMax=512M` and `MemorySwapMax=0`. It also has a 512 MiB address limit, a CPU time limit, single-core affinity and a host-side slot lock. The role installs the record's slot cap in a file on the host, and the runner takes the lower of that file and its argument and refuses to run when the file is missing, so no more slots run than the record allows. A host is admitted only with no slots running, and a changed cap needs `./fleet x86 apply` again. The controller never has more slices in flight per host than its cap. Every x86 task record carries `hw_class` and `arch`. The x86 synthetic control uses the same 1,024-task manifest with the x86 runner digest. It is verified by the same statistical bounds, an exact controller replay of eight tasks and a reboot check, and it keeps its evidence under `local/controller/x86/jobs/`. It uses its own lock, never the Pi workload lock.
 
