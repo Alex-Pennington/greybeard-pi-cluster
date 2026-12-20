@@ -51,12 +51,14 @@ def assemble(archive, build, design, wheel, dest):
     for name in ("base-cases.csv", "rules.json", "rules.sha256"):
         require(files["design/" + name] == (design / name).read_bytes(), "design mismatch")
     rows = list(csv.DictReader(io.StringIO(files["design/base-cases.csv"].decode())))
-    tasks = [(r["base"], int(r["seed"])) for r in rows]
-    require(len(tasks) == len({k for k, _ in tasks}) == 792, "task count")
+    bases = [(r["base"], int(r["seed"])) for r in rows]
+    require(len(bases) == len({k for k, _ in bases}) == 792, "base count")
     cases = list(csv.DictReader(io.StringIO(files["cases.csv"].decode())))
-    expected = {f"{base}.{tx}.{sim}" for base, _ in tasks
-                for tx in ("kg7hf", "greybeard") for sim in ("hfchansim", "pathsim", "signal_lab")}
-    require(len(cases) == 4752 and {r["replay_id"] for r in cases} == expected, "replay IDs")
+    tasks = [(f"{base}.{tx}.{sim}", seed) for base, seed in bases
+             for tx in ("kg7hf", "greybeard") for sim in ("pathsim", "signal_lab", "hfchansim")]
+    require(len(cases) == 4752 and {(r["replay_id"], int(r["seed"])) for r in cases} == set(tasks)
+            and all(r["replay_id"] == ".".join((r["base"], r["tx"], r["sim"])) for r in cases),
+            "replay IDs or seeds")
     for key in {r["payload_sha256"] for r in rows}:
         payload = (design / "payloads" / (key + ".bin")).read_bytes()
         require(sha(payload) == key, "payload mismatch")
@@ -74,6 +76,10 @@ def assemble(archive, build, design, wheel, dest):
             "build identity")
     require(len(info["sha256"]) == 6 and set(lab["sha256"]) == {"signal_lab_render"},
             "build manifests must describe six tools plus Signal Lab")
+    patch = "signal-lab-spool.patch"
+    files[patch] = (HERE / patch).read_bytes()
+    require(lab["spool_patch"]["file"] == patch and lab["spool_patch"]["sha256"] == sha(files[patch]),
+            "wrong Signal Lab spool patch")
     wave = build / "src/waveform-generator"
     for name in ("COPYRIGHT", "THIRD_PARTY_NOTICES.md",
                  "patches/pathsim-b5fa9ae-gcc14-cli-hilbert-onset-seed-paths-truth.notice.md",
@@ -103,4 +109,4 @@ if __name__ == "__main__":
     require(tasks == [(t["id"], t["seed"]) for t in spec["tasks"]], "task list")
     require(binaries == spec["build"]["binaries"] and digest == spec["bundle"]["sha256"],
             "build differs from review pins")
-    print(len(tasks), "bases,", len(binaries), "executables, SHA-256", digest)
+    print(len(tasks), "replay IDs,", len(binaries), "executables, SHA-256", digest)

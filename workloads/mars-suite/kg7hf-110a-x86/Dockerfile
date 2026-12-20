@@ -14,6 +14,8 @@ RUN python3 -B ../kg7hf-110a-matrix/build.py "$ROOT" --root /build --fetch --job
 RUN python3 -B "$ROOT/reproduce/build_signal_lab.py" --root /build --fetch --jobs 3
 RUN --network=none python3 -I -B "$ROOT/reproduce/matrix.py" plan --tools /build/bin \
     --campaign /build/src/modem-workspace/tests/campaign --design "$ROOT/reproduce/base-cases.csv" --out /design
+COPY workloads/mars-suite/kg7hf-110a-x86/build_spool.py workloads/mars-suite/kg7hf-110a-x86/signal-lab-spool.patch ./
+RUN --network=none python3 -B build_spool.py /build
 COPY workloads/mars-suite/kg7hf-110a-x86/bundle.py workloads/mars-suite/kg7hf-110a-x86/replay.py workloads/mars-suite/kg7hf-110a-x86/job.yaml ./
 RUN --network=none python3 -B bundle.py /matrix.zip /build /design /wheels/numpy-*.whl /kg7hf-110a-x86.zip
 

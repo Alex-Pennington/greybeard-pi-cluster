@@ -16,7 +16,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 packet = runpy.run_path(str(ROOT / "packet.py"))
 require = packet["require"]
-SMOKE = "B-2400S-poor-+16-70000"
+SMOKE = "B-2400S-poor-+16-70000.greybeard.signal_lab"
 CHANNELS = {"signal_lab": "signal_lab_render", "hfchansim": "hfchansim", "pathsim": "pathsim_chain"}
 CORE = "base stratum label mode rate interleave condition delay_ms spread_hz target_snr_db seed tx sim payload_sha256"
 NUMPY = json.loads((ROOT / "numpy.json").read_text())
@@ -46,11 +46,11 @@ def load_runtime(scratch):
                 python_version=platform.python_version(), cpu_model=models.pop())
 
 
-def references(base, seed):
+def reference(task, seed):
     with (ROOT / "cases.csv").open() as f:
-        rows = [r for r in csv.DictReader(f) if r["base"] == base]
-    require(len(rows) == 6 and all(r["seed"] == seed for r in rows), "unknown base or wrong seed")
-    return {r["replay_id"]: r for r in rows}
+        rows = [r for r in csv.DictReader(f) if r["replay_id"] == task]
+    require(len(rows) == 1 and rows[0]["seed"] == seed, "unknown replay or wrong seed")
+    return rows[0]
 
 
 def check_log(log, row, payload):
@@ -75,32 +75,36 @@ def check_log(log, row, payload):
                     and s[mode + "_hash"] == packet["receiver_hash"](payload), "Greybeard payload")
 
 
-def verify(out, refs):
-    rows = [json.loads(line) for line in (out / "records.jsonl").read_text().splitlines()]
-    require(len(rows) == 6 and {r["replay_id"] for r in rows} == set(refs), "missing or duplicate arm")
-    cpu, python = rows[0]["cpu_model"], rows[0]["python_version"]
+def single_record(folder, ref):
+    rows = (folder / "records.jsonl").read_text().splitlines()
+    require(len(rows) == 1, "expected exactly one record")
+    row = json.loads(rows[0])
+    require(row["replay_id"] == ref["replay_id"], "wrong replay ID")
+    return row
+
+
+def verify(out, ref):
+    r = single_record(out, ref)
+    cpu = r["cpu_model"]
     require(re.fullmatch(r"[ -~]{1,192}", cpu) and cpu.strip()
-            and re.fullmatch(r"3\.12\.\d+", python), "invalid worker runtime")
-    for r in rows:
-        key = r["replay_id"]
-        ref = refs[key]
-        require(r["cpu_model"] == cpu and r["python_version"] == python
-                and all(r[k] == v for k, v in NUMPY.items()), "worker runtime mismatch")
-        require(ref.keys() <= r.keys() and "runner_error" not in r
-                and all(r[k] == "ok" for k in ("render_status", "paul_status", "alex_status"))
-                and all(str(r[k] if r[k] is not None else "") == ref[k] for k in CORE.split()),
-                "invalid record " + key)
-        payload = (ROOT / "design/payloads" / (ref["payload_sha256"] + ".bin")).read_bytes()
-        require(hashlib.sha256(payload).hexdigest() == ref["payload_sha256"], "payload digest")
-        for field in ("clean16_sha256", "render_sha256"):
-            require(re.fullmatch("[0-9a-f]{64}", r[field]), "invalid digest")
-        check_log((out / (key + ".log")).read_text(), r, payload)
-        if ref["base"] == SMOKE:
-            require((r["paul_exact"], r["alex_whole_exact"], r["alex_stream_exact"]) == (1, 0, 0),
-                    "smoke verdict")
+            and re.fullmatch(r"3\.12\.\d+", r["python_version"])
+            and all(r[k] == v for k, v in NUMPY.items()), "invalid worker runtime")
+    key = ref["replay_id"]
+    require(ref.keys() <= r.keys() and "runner_error" not in r
+            and all(r[k] == "ok" for k in ("render_status", "paul_status", "alex_status"))
+            and all(str(r[k] if r[k] is not None else "") == ref[k] for k in CORE.split()),
+            "invalid record " + key)
+    payload = (ROOT / "design/payloads" / (ref["payload_sha256"] + ".bin")).read_bytes()
+    require(hashlib.sha256(payload).hexdigest() == ref["payload_sha256"], "payload digest")
+    for field in ("clean16_sha256", "render_sha256"):
+        require(re.fullmatch("[0-9a-f]{64}", r[field]), "invalid digest")
+    check_log((out / (key + ".log")).read_text(), r, payload)
+    if key == SMOKE:
+        require((r["paul_exact"], r["alex_whole_exact"], r["alex_stream_exact"]) == (1, 0, 0),
+                "smoke verdict")
 
 
-def run(base, out, scratch, refs):
+def run(ref, out, scratch):
     runtime = load_runtime(scratch)
     work = scratch / "run"
     shutil.copytree(ROOT / "design", work)
@@ -110,36 +114,33 @@ def run(base, out, scratch, refs):
     original = sys.argv
     try:
         sys.argv = [str(ROOT / "matrix.py"), "run", "--tools", str(ROOT / "bin"),
-                    "--out", str(work), "--select", base, "--jobs", "1"]
+                    "--out", str(work), "--select", ref["base"], "--arms", ref["tx"] + "." + ref["sim"],
+                    "--jobs", "1"]
         runpy.run_path(sys.argv[0], run_name="__main__")
     finally:
         sys.argv = original
-    rows = [json.loads(s) for s in (work / "records.jsonl").read_text().splitlines()]
-    for r in rows:
-        key = r["replay_id"]
-        require(key in refs and r["payload_sha256"] == refs[key]["payload_sha256"], "wrong case")
-        case = work / "cases" / key
-        if (case / "tools.log").is_file():
-            shutil.copyfile(case / "tools.log", out / (key + ".log"))
-        require(r.get("render_status") == "ok" and "runner_error" not in r,
-                f"{key}: {r.get('runner_error') or r.get('render_error') or 'invalid render'}")
-        clean = r["tx"] + "-" + r["mode"] + "-" + r["payload_sha256"][:16]
-        require(r["clean_key"] == clean and r["tx"] == refs[key]["tx"] and r["mode"] == refs[key]["mode"],
-                "wrong clean key")
-        for path, field in ((case / "rx.wav", "render_sha256"), (case / "payload.bin", "payload_sha256"),
-                            (work / "clean" / clean / "clean16.wav", "clean16_sha256")):
-            require(packet["digest"](path) == r[field], "input hash mismatch")
+    r = single_record(work, ref)
+    key = ref["replay_id"]
+    case = work / "cases" / key
+    if (case / "tools.log").is_file():
+        shutil.copyfile(case / "tools.log", out / (key + ".log"))
+    require(r.get("render_status") == "ok" and "runner_error" not in r,
+            f"{key}: {r.get('runner_error') or r.get('render_error') or 'invalid render'}")
+    clean = ref["tx"] + "-" + ref["mode"] + "-" + ref["payload_sha256"][:16]
+    require(r["clean_key"] == clean and r["payload_sha256"] == ref["payload_sha256"], "wrong input")
+    for path, field in ((case / "rx.wav", "render_sha256"), (case / "payload.bin", "payload_sha256"),
+                        (work / "clean" / clean / "clean16.wav", "clean16_sha256")):
+        require(packet["digest"](path) == r[field], "input hash mismatch")
     with (out / "records.jsonl").open("x") as records:
-        for row in rows:
-            print(json.dumps(row | runtime), file=records)
-    verify(out, refs)
+        print(json.dumps(r | runtime), file=records)
+    verify(out, ref)
 
 
 if __name__ == "__main__":
-    action, base, seed, dest, arg = sys.argv[1:]
-    refs = references(base, seed)
+    action, task, seed, dest, arg = sys.argv[1:]
+    ref = reference(task, seed)
     if action == "run":
-        run(base, Path(dest), Path(arg), refs)
+        run(ref, Path(dest), Path(arg))
     else:
         require(action == "verify" and arg == "0", "worker exit")
-        verify(Path(dest), refs)
+        verify(Path(dest), ref)
