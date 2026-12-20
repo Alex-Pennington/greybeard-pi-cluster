@@ -1,0 +1,13 @@
+# Template. Not installed or enabled. A run starts 5 min after the last one began, plus up to
+# 45 s of jitter, so a probe is never older than about 10 min against the 1,000 s stale limit.
+[Unit]
+Description=Greybeard x86 probe refresh: every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=45
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

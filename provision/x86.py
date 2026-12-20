@@ -48,6 +48,7 @@ NOT_APPLICABLE = ("power", "gpio", "led", "sd_card")
 ROLE_CHECKS = ("boot", "role", "code", "smoke")
 SLICE = 8
 PLAY_SECONDS = 600
+REFRESH_SECONDS = 200       # No new probe starts after this. Each probe is capped at 40 s.
 REPLAYED = (0, 1, 2, 3, 1020, 1021, 1022, 1023)
 
 
@@ -111,8 +112,12 @@ def remote(rec, argv, stdin=b"", timeout=60):
     return proc.returncode, proc.stdout
 
 
-def probe(rec):
-    """Collect and store one host's facts. Store a failed probe too: negative evidence is kept."""
+def probe(rec, keep_evidence=False):
+    """Collect and store one host's facts. Store a failed probe too: negative evidence is kept.
+
+    keep_evidence (the scheduled refresh) records a failure in the history only and leaves a
+    good last snapshot in place, so status ages it to stale instead of overwriting it.
+    """
     require(rec["enabled"], "A disabled x86 host is never probed")
     try:
         rc, out = remote(rec, ["/usr/bin/python3", "-I", "-B", "-"],
@@ -122,13 +127,41 @@ def probe(rec):
             row = {}
     except (OSError, ValueError, subprocess.SubprocessError):
         row = {}
+    failed = not row
     row = row or dict(now=time.time(), error="probe failed")
-    atomic(base() / "snapshots" / (rec["name"] + ".json"), json.dumps(row))
+    if not (failed and keep_evidence and read(base() / "snapshots" / (rec["name"] + ".json")).get("boot")):
+        atomic(base() / "snapshots" / (rec["name"] + ".json"), json.dumps(row))
     history = base() / "history"
     history.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (history / (rec["name"] + ".jsonl")).open("a") as fp:
         fp.write(json.dumps(dict(row, probed=time.time())) + "\n")
     return row
+
+
+def refresh(now=time.monotonic, probe_fn=None):
+    """Scheduled probe of enabled hosts only. Skips cleanly while another x86 job holds the lock.
+
+    Never touches a disabled host, never prints an address, key or error text, and stops
+    starting new probes once REFRESH_SECONDS have passed. A failed probe keeps the last evidence.
+    """
+    probe_fn = probe_fn or probe
+    try:
+        with exclusive():
+            deadline = now() + REFRESH_SECONDS
+            outcome = {}
+            for rec in x86_hosts.enabled():
+                if now() >= deadline:
+                    outcome[rec["name"]] = "deferred"
+                    continue
+                try:
+                    row = probe_fn(rec, keep_evidence=True)
+                    outcome[rec["name"]] = "probed" if row.get("boot") else "failed"
+                except Exception as error:  # One host never stops the rest. Name the class only.
+                    outcome[rec["name"]] = "failed"
+                    print("x86 refresh: " + rec["name"] + ": " + type(error).__name__, file=sys.stderr)
+    except BlockingIOError:
+        return dict(skipped="another x86 job holds the lock", probed={})
+    return dict(probed=outcome, failed=sum(v != "probed" for v in outcome.values()))
 
 
 def checks(rec, row, receipt, release, now):
@@ -452,6 +485,7 @@ def main(argv=None):
     toggle.add_argument("--disable", dest="enable", action="store_false")
     sub.add_parser("list", help="Show designated hosts without key material")
     sub.add_parser("probe", help="Refresh stored facts for enabled hosts over pinned SSH")
+    sub.add_parser("refresh", help="Scheduled probe of enabled hosts. Skips while an x86 job runs")
     sub.add_parser("status", help="Admission state from stored evidence. No network operations")
     sub.add_parser("activate", help="Approve the current x86 role fingerprint")
     sub.add_parser("apply", help="Install the approved x86 role and store per-boot receipts")
@@ -471,6 +505,8 @@ def main(argv=None):
             row = probe(rec)
             result[rec["name"]] = "probed" if row.get("boot") else "failed"
         result = dict(probed=result, x86=status())
+    elif args.action == "refresh":
+        result = refresh()
     elif args.action == "status":
         result = status()
     elif args.action == "activate":
