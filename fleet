@@ -14,4 +14,11 @@ if [ "${1-}" = maintain ]; then
     shift
     exec /usr/bin/python3 -B provision/maintenance_cli.py "$@"
 fi
+if [ "${1-}" = x86 ]; then
+    shift
+    exec /usr/bin/python3 -B provision/x86.py "$@"
+fi
+if [ "${1-}" = status ] && [ "$#" -eq 1 ]; then
+    exec /usr/bin/python3 -B provision/fleet_status.py
+fi
 exec /usr/bin/python3 -B provision/manage.py "$@"
