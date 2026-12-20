@@ -99,7 +99,7 @@ FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV = 1 << 13, 1 << 14, 1 << 15
 FS_FILE = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV
 NET_BIND_TCP, NET_CONNECT_TCP = 1, 2
 SCOPE_ABSTRACT_UNIX_SOCKET, SCOPE_SIGNAL = 1, 2
-SYS_PRCTL, PR_SET_NO_NEW_PRIVS = 157, 38
+SYS_PRCTL, PR_SET_NO_NEW_PRIVS, PR_SET_DUMPABLE = 157, 38, 4
 SYS_SOCKET, SYS_SOCKETPAIR, SYS_KEYCTL, SYS_IO_URING_SETUP = 41, 53, 250, 425
 SYS_SHMGET, SYS_SEMGET, SYS_MSGGET, SYS_MQ_OPEN, SYS_PERSONALITY = 29, 64, 68, 240, 135
 SYS_UNSHARE, SYS_PTRACE, SYS_MOUNT, SYS_BPF, SYS_USERFAULTFD = 272, 101, 165, 321, 323
@@ -312,9 +312,14 @@ def suid_refused():
 
 def x32_refused():
     """getpid through the x32 ABI, in a child: SystemCallArchitectures=native kills it (SIGSYS)
-    or the filter returns EPERM. Anything else, and a getpid that works, is a fault."""
-    status = in_child(lambda: 1 if denied_errno(X32_GETPID) == errno.EPERM else 0)
-    return status in (1, -31)
+    or the filter returns EPERM. Anything else, and a getpid that works, is a fault. The child
+    makes itself non-dumpable first, so the kill writes no core: on Ubuntu a SIGSYS core goes to
+    apport, which took 1.1 s and left a crash report in /var/crash (measured on Munin)."""
+    def call():
+        syscall(SYS_PRCTL, ctypes.c_int(PR_SET_DUMPABLE), ctypes.c_ulong(0), ctypes.c_ulong(0),
+                ctypes.c_ulong(0), ctypes.c_ulong(0))
+        return 1 if denied_errno(X32_GETPID) == errno.EPERM else 0
+    return in_child(call) in (1, -31)
 
 
 def selfcheck(unit):

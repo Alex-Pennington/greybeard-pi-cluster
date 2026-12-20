@@ -76,13 +76,13 @@ def bus_path(unit):
 
 def exec_lines(unit):
     """Each Exec* property as [path, argv, ignore_errors] entries, or None when unreadable."""
+    lines = run("/usr/bin/busctl", "--user", "--json=short", "get-property", "org.freedesktop.systemd1",
+                bus_path(unit), "org.freedesktop.systemd1.Service", *EXEC).splitlines()
     found = {}
-    for prop in EXEC:
-        text = run("/usr/bin/busctl", "--user", "--json=short", "get-property", "org.freedesktop.systemd1",
-                   bus_path(unit), "org.freedesktop.systemd1.Service", prop)
+    for index, prop in enumerate(EXEC):     # One JSON line per property, in the order asked.
         try:
-            found[prop] = [entry[:3] for entry in json.loads(text)["data"]]
-        except (ValueError, KeyError, TypeError):
+            found[prop] = [entry[:3] for entry in json.loads(lines[index])["data"]]
+        except (ValueError, KeyError, TypeError, IndexError):
             found[prop] = None
     return found
 
