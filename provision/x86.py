@@ -27,7 +27,7 @@ from x86_hosts import HW_CLASS, SLOT_CPU_QUOTA, SLOT_MEMORY_MAX, records
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-sys.path[:0] = [str(ROOT / "cluster"), str(ROOT / "reference")]
+sys.path += [str(ROOT / "cluster"), str(ROOT / "reference")]
 import rehearse  # noqa: E402
 import pilot  # noqa: E402
 
