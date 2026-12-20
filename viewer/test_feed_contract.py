@@ -21,14 +21,18 @@ sys.path.insert(0, str(HERE))
 import public_feed as feed
 import test_public_feed as helpers
 import test_public_feed_v2 as v2
+import test_public_feed_v3 as v3
 
 SITE = Path.home() / "greybeard-marscomap"
 REFS = ("origin/feat/cluster-watch", "feat/cluster-watch")
 CACHE = HERE.parent / "local" / "contract"
 
 
-def load_receiver(refs=REFS, name="site_cluster.py"):
-    """Import alphaapp.cluster from a git archive of the site's alphaapp package at ref."""
+def load_receiver(refs=REFS, name="site_cluster.py", marker=None):
+    """Import alphaapp.cluster from a git archive of the site's alphaapp package at ref.
+
+    With a marker, a ref whose cluster.py lacks the marker is passed over for the next ref.
+    """
     if not (SITE / ".git").exists():
         return None, "the site repository is not present"
     for ref in refs:
@@ -45,7 +49,10 @@ def load_receiver(refs=REFS, name="site_cluster.py"):
                 archive.extractall(root, filter="data")
             except TypeError:  # Python before 3.12 has no filter argument
                 archive.extractall(root)
-        (CACHE / name).write_bytes((root / "alphaapp" / "cluster.py").read_bytes())
+        source = (root / "alphaapp" / "cluster.py").read_bytes()
+        if marker is not None and marker.encode() not in source:
+            continue
+        (CACHE / name).write_bytes(source)
         for key in [k for k in sys.modules if k == "alphaapp" or k.startswith("alphaapp.")]:
             del sys.modules[key]
         sys.path.insert(0, str(root))
@@ -66,6 +73,10 @@ REFS_V2 = ("origin/feat/cluster-watch-v2", "feat/cluster-watch-v2")
 SITE_V2, WHY_V2 = load_receiver(REFS_V2, "site_cluster_v2.py")
 if SITE_V2 is not None and "dispatch" not in Path(CACHE / "site_cluster_v2.py").read_text():
     SITE_V2, WHY_V2 = None, "the site's cluster.py on %s has no version 2 yet" % " or ".join(REFS_V2)
+REFS_V3 = ("origin/feat/cluster-watch-v3", "feat/cluster-watch-v3")
+SITE_V3, WHY_V3 = load_receiver(REFS_V3, "site_cluster_v3.py", "soak")
+if SITE_V3 is None and not WHY_V3.startswith(("the site repository", "the receiver")):
+    WHY_V3 = "the site's cluster.py on %s has no version 3 yet" % " or ".join(REFS_V3)
 
 
 @unittest.skipIf(SITE_MODULE is None, WHY)
@@ -125,6 +136,87 @@ class ContractV2Test(unittest.TestCase):
         for data, running in ((v2.viewer(), True), (v2.viewer(), False), (completed, True), (empty, True)):
             doc = feed.project_v2(data, v2.NOW, lambda: running)
             self.accepts(v2.body_of(doc), v2.NOW)
+
+
+@unittest.skipIf(SITE_V3 is None, WHY_V3)
+class ContractV3Test(unittest.TestCase):
+    """Version 3 bodies through the site's own validator, once its branch carries version 3."""
+
+    def accepts(self, body, now):
+        site = SITE_V3
+        site.validate(site.parse(body), now)
+        db = sqlite3.connect(":memory:")
+        site.ensure(db)
+        self.assertEqual(site.ingest(db, body, now), (True, json.loads(body)["seq"]))
+
+    def rejects(self, body, now):
+        with self.assertRaises(Exception):
+            SITE_V3.validate(SITE_V3.parse(body), now)
+
+    def test_fixture(self):
+        self.accepts(v3.FIXTURE.read_bytes(), v3.NOW)
+
+    def test_producer_states(self):
+        yielded = v3.general_viewer(soak_info=v3.soak_info(yielded=True))
+        yielded["queue"].update(running=1)
+        yielded["yielded"] = 1
+        preempt = v3.legacy_viewer()
+        preempt["recent"].insert(1, v3.general_row(soak_info=v3.soak_info(yielded=True)))
+        preempt["queue"].update(running=2)
+        preempt["yielded"] = 1
+        completed = v2.completed_matrix()
+        completed["yielded"] = 0
+        empty = v3.legacy_viewer()
+        empty.update(job=None, waves=[], recent=[], queue=dict(queued=0, running=0, completed=0, failed=0))
+        stops = [v3.general_viewer(soak_info=v3.soak_info(stop=stop))
+                 for stop in ({"passes": 3}, {"until": v3.NOW + 86400}, {"until": v3.NOW - 86400})]
+        cases = [(v3.general_viewer(), True), (v3.general_viewer(soak=False), True), (yielded, True),
+                 (preempt, True), (v3.legacy_viewer(), False), (completed, True), (empty, True)]
+        for data, running in cases + [(d, True) for d in stops]:
+            doc = feed.project_v3(data, v3.NOW, lambda: running)
+            self.accepts(v3.body_of(doc), v3.NOW)
+
+    def test_the_sites_rules_refuse_what_ours_refuses(self):
+        def mutate(change):
+            doc = v3.sample()
+            change(doc)
+            return json.dumps(doc).encode()
+
+        def rows(doc):
+            return (doc["job"], doc["recent"][0])
+
+        def yielded(doc):
+            for row in rows(doc):
+                row["soak"]["yielded"] = True
+
+        def over_passes(doc):
+            for row in rows(doc):
+                row["soak"].update({"pass": 4, "stop": {"rule": "passes", "passes": 3}})
+
+        def far_deadline(doc):
+            for row in rows(doc):
+                row["soak"]["stop"] = {"rule": "deadline", "deadline": "2027-01-02T00:00:01Z"}
+
+        def finished_yield(doc):
+            for row in rows(doc):
+                row.update(status="completed", verified=96, finished="2026-01-01T00:00:00Z")
+                row["soak"]["yielded"] = True
+            doc.update(dispatch="idle")
+            doc["queue"].update(running=0, completed=6)
+            doc["job"].update(assigned=0, received=0)
+
+        def drift(doc):
+            doc["recent"][0]["soak"]["pass"] = 2
+
+        def legacy_unit(doc):
+            doc["recent"][1]["unit"] = "tasks"
+
+        for change in (yielded, over_passes, far_deadline, finished_yield, drift, legacy_unit):
+            with self.subTest(change=change.__name__):
+                body = mutate(change)
+                with self.assertRaises(ValueError):
+                    feed.decode_v3(body, v3.NOW)
+                self.rejects(body, v3.NOW)
 
 
 if __name__ == "__main__":
