@@ -6,14 +6,15 @@ project: mars-suite
 job_name: modem-110-short
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: 0b815b7f7cd5ca82fa38e40ed5570984657f7009
+  git_commit: c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
   working_directory: .
 bundle:
-  sha256: 33e59bef9cf04dbcc89ca4cc5b1312bfa06db84b6eab67448d804a1e261eaef2
+  sha256: 9af900d72904e75f58603a3dc918480753deee48a3e3c11c0707069b6cadca64
 build:
   architecture: arm64
   command: cross-compiled on x86-64 from git_commit with g++-aarch64-linux-gnu 13, Release, per conformance/cluster.md;
-    see README 'Build the bundle'
+    the bundle also carries the pinned NumPy 2.1.3 cp313 aarch64 wheel under pylib/; see README 'Build
+    the bundle'
   binaries:
     build/bM/bin/modem_tx_wav: 4d50212f73d3c2c80decb4717f30505fc808d0e7977836241987a9241fc90d2f
     build/bM/bin/m110a_rx: 80f681eafb7b89c2ef2e13f947b48d98b49bb9ed364ad213945c238ffa20e7e2
@@ -26,9 +27,9 @@ target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
   dependencies:
-  - python3 (3.11 or later)
-  - 'python3-numpy (1.26 or later; install prerequisite on the cluster side: apt install python3-numpy)'
-  - 'python3-scipy (1.11 or later; install prerequisite on the cluster side: apt install python3-scipy)'
+  - python3 (3.13, the Trixie system interpreter, run as python3 -I)
+  - NumPy 2.1.3 is bundled under pylib/ (hash-pinned wheel); no python3-numpy or python3-scipy package
+    is needed
 tasks:
 - id: smoke/110B-C-3200VL-awgn/d1c1
   group: smoke
@@ -1779,11 +1780,14 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '512'
+    - '448'
     - --data-seed
     - '{seed}'
     - --chan-seed
     - '{param.chan_seed}'
+    - --modem-commit
+    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - --no-git-metadata
     - --precheck
     - zero
     - --seconds
@@ -1803,11 +1807,14 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '512'
+    - '448'
     - --data-seed
     - '{seed}'
     - --chan-seed
     - '{param.chan_seed}'
+    - --modem-commit
+    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - --no-git-metadata
     - --precheck
     - zero
     - --seconds
@@ -1827,11 +1834,14 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '512'
+    - '448'
     - --data-seed
     - '{seed}'
     - --chan-seed
     - '{param.chan_seed}'
+    - --modem-commit
+    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - --no-git-metadata
     - --precheck
     - known-bad
     - --seconds
@@ -1852,11 +1862,14 @@ commands:
     - --work
     - '{work_dir}/work'
     - --max-rss-mb
-    - '512'
+    - '448'
     - --data-seed
     - '{seed}'
     - --chan-seed
     - '{param.chan_seed}'
+    - --modem-commit
+    - c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2
+    - --no-git-metadata
     - --seconds
     - '{param.seconds}'
     exit_codes:
@@ -1881,18 +1894,19 @@ verifier:
   - '{param.chan_seed}'
   - --attempt-dir
   - '{attempt_dir}'
-  - --no-git-metadata
+  - --max-rss-mb
+  - '448'
   accept_exit:
   - 0
   timeout_seconds: 60
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 512
-  scratch_mib: 250
+  peak_ram_mib: 448
+  scratch_mib: 64
   timeout_seconds: 3600
   output_mib: 1
-  min_available_mib: 675
+  min_available_mib: 660
   expected_seconds: 900
 outputs:
 - records/<row>__<record class>__d1c1.json  (exactly one JSON record per attempt, a few kB; record class

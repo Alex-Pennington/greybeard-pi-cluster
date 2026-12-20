@@ -182,13 +182,18 @@ class Cases(unittest.TestCase):
         self.reject(a, "earlier attempt", expect_bit_errors=3)
 
     # ---- identity
-    def test_bundle_run_records_an_empty_commit(self):
-        r = good("short"); r["modem"]["commit"] = ""
-        a = Attempt(self.tmp, "short", r)
-        self.reject(a, "modem.commit")                                   # strict default: the pin is required
-        self.assertTrue(self.run_v(a, no_git_metadata=True).startswith("accept"))
-        r["modem"]["commit"] = "0" * 40                                  # another commit is never accepted
-        self.reject(Attempt(self.tmp, "short", r), "modem.commit", no_git_metadata=True)
+    def test_bundle_run_needs_exactly_the_pinned_commit(self):
+        # a bundle run names the pin with --modem-commit and skips git: the record carries exactly that commit
+        r = good("short")
+        self.assertTrue(self.run_v(Attempt(self.tmp, "short", r)).startswith("accept"))
+        for bad in ("", "0" * 40, V.PINNED_COMMIT.upper(), V.PINNED_COMMIT[:12]):
+            r["modem"]["commit"] = bad
+            self.reject(Attempt(self.tmp, "short", r), "modem.commit")       # empty and another commit are rejected
+
+    def test_no_git_metadata_flag_is_gone(self):
+        with self.assertRaises(SystemExit):
+            V.main(["--group", "short", "--row", "110A-2400L-1fixed", "--data-seed", "1", "--chan-seed", "1",
+                    "--attempt-dir", str(self.tmp), "--no-git-metadata"])
 
     def test_wrong_commit(self):
         r = good("zero"); r["modem"]["commit"] = "0" * 40
@@ -258,6 +263,34 @@ class Cases(unittest.TestCase):
     def test_error_count_above_bits(self):
         r = good("short"); r["bit_errors"] = r["bits_sent"] + 8
         self.reject(Attempt(self.tmp, "short", r), "bit_errors")
+
+    def test_failing_short_row_with_inserted_bits_is_accepted(self):
+        # runner_lib.py counts wrong + missing + extra bits, so a failed row can have more errors than bits_sent
+        r = good("short"); b = r["bits_sent"]
+        r["result"] = "fail"; r["bit_errors"] = b + 500
+        r["alignment"].update(delivered_bits=b + 900, missing_bits=0, extra_bits=900)
+        self.assertTrue(self.run_v(Attempt(self.tmp, "short", r, 1)).startswith("accept"))
+        r["bit_errors"] = b + 901                      # above bits_sent plus the extra bits
+        self.reject(Attempt(self.tmp, "short", r, 1), "above bits_sent")
+
+    def test_selfcheck_group(self):
+        d = Path(self.tmp) / "selfcheck-ok"; d.mkdir(exist_ok=True)
+        (d / "exit").write_text("0\n"); (d / "runner.log").write_text("PASS pcg64\nselfcheck OK numpy 2.1.3 aarch64\n")
+        self.assertTrue(V.verify("selfcheck", "selfcheck", 1, 1, d).startswith("accept"))
+        for exit_, log, frag in (("1\n", "FAIL pcg64\nselfcheck FAILED x\n", "exit status 1"),
+                                 ("0\n", "PASS a\nFAIL b\nselfcheck OK x\n", "FAIL line"),
+                                 ("0\n", "PASS a\n", "selfcheck OK"),
+                                 ("x\n", "selfcheck OK x\n", "not an exit status")):
+            (d / "exit").write_text(exit_); (d / "runner.log").write_text(log)
+            with self.assertRaises(V.Reject) as cm:
+                V.verify("selfcheck", "selfcheck", 1, 1, d)
+            self.assertIn(frag, str(cm.exception))
+        (d / "exit").write_text("0\n"); (d / "runner.log").write_text("selfcheck OK x\n")
+        with self.assertRaises(V.Reject):
+            V.verify("selfcheck", "110A-2400L-1fixed", 1, 1, d)
+        (d / "records").mkdir(); (d / "records" / "x.json").write_text("{}")
+        with self.assertRaises(V.Reject):
+            V.verify("selfcheck", "selfcheck", 1, 1, d)
 
     def test_error_count_float_or_bool(self):
         for v in (1.5, True, "0"):

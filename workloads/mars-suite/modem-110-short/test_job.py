@@ -43,8 +43,25 @@ class Job(unittest.TestCase):
         for g, c in s["commands"].items():
             a = c["argv"]
             self.assertEqual(a[a.index("--max-rss-mb") + 1], str(V.MAX_RSS_MB), g)
-        # the admission floor sits above the task limit and the address-space allowance fits a 750 MiB board
-        self.assertGreater(s["resources"]["min_available_mib"], s["resources"]["peak_ram_mib"])
+        v = s["verifier"]["argv"]
+        self.assertEqual(v[v.index("--max-rss-mb") + 1], str(V.MAX_RSS_MB))
+        # the admission floor covers the RAM the attempt holds in /dev/shm (bundle ZIP, unpacked bundle, scratch)
+        # plus the task limit plus the worker's own 128 MiB stop, and a surveyed board (734 MiB) clears it
+        r = s["resources"]
+        self.assertGreaterEqual(r["min_available_mib"], 13 + 41 + 17 + r["peak_ram_mib"] + 128)
+        self.assertLessEqual(r["min_available_mib"], 734)
+        self.assertLessEqual(r["peak_ram_mib"], 640)
+
+    def test_every_task_names_the_pinned_commit_and_skips_git(self):
+        for g, c in self.spec["commands"].items():
+            a = c["argv"]
+            self.assertEqual(a[a.index("--modem-commit") + 1], V.PINNED_COMMIT, g)
+            self.assertIn("--no-git-metadata", a)
+
+    def test_bundle_carries_numpy_not_scipy(self):
+        deps = " ".join(self.spec["target"]["dependencies"])
+        self.assertIn("NumPy 2.1.3 is bundled", deps)
+        self.assertNotIn("python3-scipy (", deps)
 
     def test_pin_is_the_checkers_pin(self):
         self.assertEqual(self.spec["source"]["git_commit"], V.PINNED_COMMIT)
@@ -59,7 +76,7 @@ class Job(unittest.TestCase):
         self.assertEqual(self.spec["smoke"]["expect_exit"], 0)
         v = self.spec["verifier"]
         self.assertEqual(v["accept_exit"], [0])
-        self.assertIn("--no-git-metadata", v["argv"])
+        self.assertNotIn("--no-git-metadata", v["argv"])      # the verifier requires the exact commit in the record
         self.assertEqual(v["argv"][:3], ["/usr/bin/python3", "-I", "verify_task.py"])
 
     def test_commands_write_only_to_attempt_and_work_dirs(self):

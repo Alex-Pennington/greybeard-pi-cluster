@@ -2,7 +2,7 @@
 """Accept or reject one finished modem-110-short attempt. Standard library only.
 
   verify_task.py --group GROUP --row ROW --data-seed D --chan-seed C --attempt-dir DIR
-                 [--commit SHA] [--max-rss-mb MB] [--expect-received-sha256 HEX] [--expect-bit-errors N] [--legacy-reference] [--no-git-metadata]
+                 [--commit SHA] [--max-rss-mb MB] [--expect-received-sha256 HEX] [--expect-bit-errors N] [--legacy-reference]
 
 The caller states the task it dispatched; the record has to say the same. DIR is one attempt's own
 directory: DIR/records/ holds the runner's --out output and DIR/exit holds the process exit status.
@@ -12,7 +12,9 @@ it was not asked about.
 The verifier only reads: it opens no file for writing, makes no temp file and uses no network, so it runs
 as `/usr/bin/python3 -I verify_task.py ...` in the controller's read-only sandbox. Only its exit status counts.
 
-Groups: smoke, zero, knownbad, short (see README "Run one task").
+Groups: smoke, zero, knownbad, short (see README "Run one task"), and selfcheck (modem-110-peak only: the runner's
+stored-vector numerics check, `conformance/selfcheck.py`, which writes no record: exit 0 and a log ending
+"selfcheck OK").
 --legacy-reference accepts the records committed in mARScom-modem conformance/records, which were
 written before the memory guard existed: it makes run_time.memory optional (checked when present).
 Pass the revision those records carry with --commit.
@@ -22,8 +24,8 @@ from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PINNED_COMMIT = "0b815b7f7cd5ca82fa38e40ed5570984657f7009"
-MAX_RSS_MB = 512          # the one memory figure: job.yaml peak_ram_mib, run_line.py --max-rss-mb
+PINNED_COMMIT = "c2ba4e16a9952eba8af83f41f15be6d0f5fa3bf2"
+MAX_RSS_MB = 448          # the default memory figure: job.yaml peak_ram_mib, run_line.py --max-rss-mb (--max-rss-mb overrides)
 SCHEMA = "mARScom-conformance-record/1"
 REPO = "Alex-Pennington/mARScom-modem"
 SMOKE_ROW = "110B-C-3200VL-awgn"
@@ -85,7 +87,7 @@ def known_bad_steps(snr_row, kind):
     return [snr_row - o for o in BAD_OFFSETS_DB]
 
 
-def check_known_bad_steps(pc, tkind, tmax_ber, tsnr, bits, errs, rslt, legacy_reference):
+def check_known_bad_steps(pc, tkind, tmax_ber, tsnr, bits, errs, rslt, legacy_reference, ext=0):
     """Bind the stepped known-bad block to the table: every step at the row SNR less its offset, the
     steps the runner's ladder gives in order and stopping at the first failing step, each verdict derived
     from the step's bit errors against the row's BER limit, satisfied exactly when the last step fails."""
@@ -106,7 +108,8 @@ def check_known_bad_steps(pc, tkind, tmax_ber, tsnr, bits, errs, rslt, legacy_re
         need(st["offset_db"] == tsnr - want[i],
              f"step {i} offset {st['offset_db']} is not the row SNR {tsnr} less step SNR {want[i]}, {tsnr - want[i]}")
         e = st.get("bit_errors")
-        need(is_int(e) and 0 <= e <= bits, f"step {i} bit_errors {e!r} is not an integer in 0..{bits}")
+        top = bits + ext if i == len(steps) - 1 else bits     # the last step is the record: errors may include extra bits
+        need(is_int(e) and 0 <= e <= top, f"step {i} bit_errors {e!r} is not an integer in 0..{top}")
         need(st.get("result") in ("pass", "fail"), f"step {i} result {st.get('result')!r}")
         if maxe is not None:
             derived = "pass" if e <= maxe else "fail"
@@ -158,9 +161,35 @@ def read_attempt(attempt_dir, group, row, data_seed, chan_seed):
     return rd / name, code
 
 
+SELFCHECK_ROW = "selfcheck"
+
+
+def verify_selfcheck(row, attempt_dir):
+    """conformance/selfcheck.py takes no arguments and writes nothing: the attempt is its exit status (0 only when
+    every stored-vector check passed) and runner.log, whose last line is `selfcheck OK ...`."""
+    need(row == SELFCHECK_ROW, f"the selfcheck task's row is {SELFCHECK_ROW!r}")
+    d = Path(attempt_dir)
+    need(d.is_dir(), f"attempt directory {d} is missing")
+    ex = d / "exit"
+    need(ex.is_file(), "no exit file: the task is incomplete")
+    txt = ex.read_text().strip()
+    need(re.fullmatch(r"[0-9]+", txt) is not None, f"exit file holds {txt!r}, not an exit status")
+    need(int(txt) == 0, f"selfcheck exit status {txt}: a stored-vector check failed or could not run")
+    rd = d / "records"
+    need(not rd.exists() or (rd.is_dir() and not any(rd.iterdir())), "selfcheck wrote a record")
+    log = d / "runner.log"
+    need(log.is_file(), "no runner.log: the selfcheck verdict is missing")
+    lines = [l for l in log.read_text(errors="replace").splitlines() if l.strip()]
+    need(lines and lines[-1].startswith("selfcheck OK"), "runner.log does not end with 'selfcheck OK'")
+    need(not any(l.startswith("FAIL") for l in lines), "runner.log holds a FAIL line")
+    return f"accept: selfcheck exit=0 {lines[-1][:120]}"
+
+
 def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, max_rss_mb=MAX_RSS_MB,
-           expect_received_sha256=None, legacy_reference=False, expect_bit_errors=None, no_git_metadata=False):
+           expect_received_sha256=None, legacy_reference=False, expect_bit_errors=None):
     """Return a one-line summary, or raise Reject."""
+    if group == "selfcheck":
+        return verify_selfcheck(row, attempt_dir)
     need(group in RECORD_CLASS, f"unknown group {group!r}")
     need(ROWRE.match(row) is not None, f"row {row!r} is not a plain row name")
     rows = (HERE / "rows.txt").read_text().split("\n")
@@ -181,10 +210,9 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
     m = r.get("modem")
     need(isinstance(m, dict), "record lacks modem")
     need(m.get("repository") == REPO, f"modem.repository {m.get('repository')!r}")
-    # A worker bundle carries no .git, so the runner records an empty commit there: the pin is then held by
-    # the bundle and binary hashes in job.yaml. A record that names a different commit is always rejected.
-    ok_commits = (commit, "") if no_git_metadata else (commit,)
-    need(m.get("commit") in ok_commits, f"modem.commit {m.get('commit')!r} is not the pinned {commit}")
+    # A worker bundle has no .git. The task argv names the pin (--modem-commit) and skips git (--no-git-metadata),
+    # so the runner writes exactly that commit and tree_dirty false. Any other commit, or none, is rejected.
+    need(m.get("commit") == commit, f"modem.commit {m.get('commit')!r} is not the pinned {commit}")
     need(m.get("tree_dirty") is False, "modem.tree_dirty is not false")
     need(r.get("row_id") == row, f"row_id {r.get('row_id')!r} is not {row}")
     need(r.get("record_class") == RECORD_CLASS[group],
@@ -209,7 +237,7 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
     bits, errs = r.get("bits_sent"), r.get("bit_errors")
     need(is_int(bits) and bits > 0, f"bits_sent {bits!r} is not a positive integer")
     need(bits == want_bits, f"bits_sent {bits} is not {want_bits} ({secs} s at {rate} bps)")
-    need(is_int(errs) and 0 <= errs <= bits, f"bit_errors {errs!r} is not an integer in 0..{bits}")
+    need(is_int(errs) and errs >= 0, f"bit_errors {errs!r} is not a non-negative integer")
     dur, data = r.get("duration"), r.get("data")
     need(isinstance(dur, dict) and isinstance(data, dict), "record lacks duration or data")
     allowed = {f"--seconds {secs}.0", f"--seconds {secs}"}
@@ -234,6 +262,8 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
     need(mis == max(0, bits - dlv) and ext == max(0, dlv - bits),
          f"alignment disagrees with the counts: delivered {dlv}, sent {bits}, missing {mis}, extra {ext}")
     need(errs >= mis + ext, "bit_errors is below missing plus extra bits")
+    # the runner counts wrong + missing + extra bits (runner_lib.py L257): at most bits_sent plus the extra bits
+    need(errs <= bits + ext, f"bit_errors {errs} is above bits_sent {bits} plus extra bits {ext}")
     if expect_bit_errors is not None:
         need(errs == expect_bit_errors, f"bit_errors {errs} differs from the earlier attempt's {expect_bit_errors}")
     # memory guard
@@ -267,7 +297,7 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
         need(isinstance(pc.get("satisfied"), bool), "precheck.satisfied missing")
         need(pc["satisfied"] == (r["result"] == exp), "precheck.satisfied disagrees with result")
         if kind == "known-bad":
-            check_known_bad_steps(pc, tkind, tmax_ber, tsnr, bits, errs, r["result"], legacy_reference)
+            check_known_bad_steps(pc, tkind, tmax_ber, tsnr, bits, errs, r["result"], legacy_reference, ext)
         need(pc["satisfied"] is True, f"precheck not satisfied (result {r['result']})")
         need(code == 0, f"exit {code} but the pre-check is satisfied: exit 0 required")
         snr_row, snr_used = pc.get("snr_row_db"), pc.get("snr_used_db")
@@ -300,7 +330,7 @@ def verify(group, row, data_seed, chan_seed, attempt_dir, commit=PINNED_COMMIT, 
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--group", required=True, choices=sorted(RECORD_CLASS))
+    p.add_argument("--group", required=True, choices=sorted(RECORD_CLASS) + ["selfcheck"])
     p.add_argument("--row", required=True)
     p.add_argument("--data-seed", required=True, type=int)
     p.add_argument("--chan-seed", required=True, type=int)
@@ -310,12 +340,10 @@ def main(argv=None):
     p.add_argument("--expect-received-sha256")
     p.add_argument("--expect-bit-errors", type=int)
     p.add_argument("--legacy-reference", action="store_true")
-    p.add_argument("--no-git-metadata", action="store_true",
-                   help="the run came from a bundle without .git: modem.commit may be empty (never another commit)")
     a = p.parse_args(argv)
     try:
         print(verify(a.group, a.row, a.data_seed, a.chan_seed, a.attempt_dir, a.commit, a.max_rss_mb,
-                     a.expect_received_sha256, a.legacy_reference, a.expect_bit_errors, a.no_git_metadata))
+                     a.expect_received_sha256, a.legacy_reference, a.expect_bit_errors))
     except Reject as e:
         print(f"reject: {a.group} {a.row}: {e}", file=sys.stderr)
         return 1
