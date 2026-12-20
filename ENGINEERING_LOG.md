@@ -286,3 +286,11 @@ Follow-ups, after issue 6 completes and its pin no longer constrains `manage.py`
 - Let `./fleet submit`, `./fleet enqueue` and `./fleet pilot` place synthetic work on admitted x86 slots. Today only `./fleet x86 pilot` uses them.
 - Add `hw_class` and `arch` to Pi task records. `batch_worker.py` is in the Pi role fingerprint, so this needs an activation and a fleet reconcile.
 - Refresh x86 probes on a schedule. Today `./fleet x86 probe` and `./fleet x86 pilot` refresh them, and status marks a probe older than 1,000 s as `stale`.
+
+## 2026-12-20 UTC · x86 class merged with the general runner and soaks
+
+Merged main's general runner, soak scheduler, power tolerance and Cluster watch v3 into the x86 branch. The net change against main is still only x86-class files, `fleet`, `provision/fleet_status.py` and documentation. No pin input changed.
+
+The pin tests no longer compare against the branch's base commit, which main had moved past. `test_x86.py` now records the files each Pi pin reads on the current tree: the role policy, the synthetic build, issue 5, issue 6 and the general runner. It asserts that none is an x86-class file and that no Pi module names one. It fails when a module defines a pin the test does not cover. Patching an x86 file into `manage.POLICY` or `general_job.CODE` makes it fail.
+
+The general runner, soaks and power tolerance select from `manage.state()`, which never contains an x86 host. New tests cover each route with a ready Munin record present. A general request and a soak pass wait when Munin and one Pi are ready, and run only on Pis when two are. A tolerance marker named for an x86 label is ignored, and `manage.play` refuses an x86 label. Injecting an x86 row into `spool.consume` or `general_job.submit` makes these tests fail. `./fleet status` returns `manage.status()` unchanged plus the `x86` key. Offline tests only. Nothing ran against the fleet or Munin.

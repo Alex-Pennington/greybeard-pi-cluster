@@ -1,39 +1,44 @@
 """Offline tests of the x86 worker class. No network, no SSH, no Ansible."""
 import base64
+import hashlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
-import subprocess
-import tarfile
 import tempfile
 import threading
 import time
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import fleet_status
+import general_job
 import kg7hf
 import manage
 import matrix_job
 import spool
+import test_general_job as staged_job
+import tolerance
 import x86
 import x86_hosts
 import x86_probe
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-MAIN = "26e11d2"
-# Inputs of the four pins an activation or an in-flight request depends on.
-PIN_INPUTS = sorted({*manage.POLICY,
-                     "campaign.py", "transport.py", "remote.py", "batch.py",
-                     "../reference/pilot.py", "../reference/audit.py",
-                     "kg7hf.py", "kg7hf.yml", "kg7hf_worker.py", "manage.py", "spool.py",
-                     "verify.yml", "worker_health.py",
-                     "matrix_job.py", "matrix_worker.py", "matrix.yml", "power_window.py"})
+# Modules that define a Pi pin: the role policy, the synthetic build and each request pin.
+PIN_MODULES = {"manage", "spool", "kg7hf", "matrix_job", "general_job"}
+PIN_DEFINITION = re.compile(r"^def (?:policy\(\)|(?:fingerprint|build)\(policy\b)", re.M)
+X86_REFERENCE = re.compile(r"\bx86\w*\.(?:py|yml)\b|\b(?:import|from)\s+x86\w*|\bfleet_status\b")
+
+
+def x86_class_files():
+    """Every file the x86 class adds or changes. None may be an input to a Pi pin."""
+    return ({path.resolve() for path in HERE.glob("x86*")}
+            | {HERE / "fleet_status.py", HERE / "test_x86.py", ROOT / "fleet"})
 
 
 def key():
@@ -80,67 +85,86 @@ class Pool(unittest.TestCase):
         return row
 
 
-class PinsUnchanged(unittest.TestCase):
-    """The Pi role fingerprint and the request pins are byte-identical to main."""
+class PinsExcludeX86(Pool):
+    """No x86-class file is an input to the Pi role policy or to any request pin.
 
-    @classmethod
-    def setUpClass(cls):
-        if shutil.which("git") is None:
-            raise unittest.SkipTest("git unavailable")
-        scratch = tempfile.TemporaryDirectory()
-        cls.scratch = scratch
-        archive = subprocess.run(["git", "-C", str(ROOT), "archive", MAIN], capture_output=True)
-        if archive.returncode:
-            raise unittest.SkipTest("Base commit unavailable")
-        with tarfile.open(fileobj=io.BytesIO(archive.stdout)) as tar:
-            tar.extractall(scratch.name, filter="data")
-        cls.main = Path(scratch.name) / "provision"
+    Structural: the tests record the files each pin reads on this tree, so they hold on any
+    main and fail if an x86 module ever joins a Pi pin input set.
+    """
 
-    @classmethod
-    def tearDownClass(cls):
-        cls.scratch.cleanup()
+    def reads(self):
+        """Compute every Pi pin and return {pin: resolved paths it read}."""
+        original, found = Path.read_bytes, {}
+        spec = dict(bundle=dict(sha256="b" * 64))
 
-    def both(self, module, compute):
-        values = []
-        for here in (HERE, self.main):
-            with patch.object(module, "HERE", here):
-                values.append(compute())
-        return values
-
-    def test_no_pin_input_differs_from_main(self):
-        paths = [str((Path("provision") / name)) for name in PIN_INPUTS]
-        diff = subprocess.run(["git", "-C", str(ROOT), "diff", "--name-only", MAIN, "--", *paths],
-                              capture_output=True, text=True, check=True)
-        self.assertEqual(diff.stdout, "")
-
-    def test_pi_role_fingerprint(self):
-        with tempfile.TemporaryDirectory() as pool:
-            (Path(pool) / "known.json").write_text('{"endpoints": []}')
-            with patch.object(manage, "POOL", Path(pool)):
-                branch, base = self.both(manage, manage.policy)
-        self.assertEqual(branch, base)
-
-    def test_synthetic_build_pin(self):
-        branch, base = self.both(spool, lambda: spool.build("policy"))
-        self.assertEqual(branch, base)
-
-    def test_issue_5_pin(self):
-        with patch.object(kg7hf, "packet", return_value=None), \
-                patch.object(kg7hf, "artifact", return_value=("bundle", None)):
-            branch, base = self.both(kg7hf, lambda: kg7hf.fingerprint("policy"))
-        self.assertEqual(branch, base)
-
-    def test_issue_6_pin(self):
         def staged(path):
             return matrix_job.BUNDLE if path.name == "matrix.zip" else matrix_job.REFERENCE
-        with patch.object(matrix_job, "digest", side_effect=staged):
-            branch, base = self.both(matrix_job, lambda: matrix_job.fingerprint("policy"))
-        self.assertEqual(branch, base)
+        pins = dict(
+            policy=manage.policy,
+            synthetic=lambda: spool.build("policy"),
+            issue_5=lambda: kg7hf.fingerprint("policy"),
+            issue_6=lambda: matrix_job.fingerprint("policy"),
+            general=lambda: general_job.fingerprint("policy", "project/job"))
+        with patch.object(kg7hf, "packet", return_value=None), \
+                patch.object(kg7hf, "artifact", return_value=("bundle", None)), \
+                patch.object(matrix_job, "digest", side_effect=staged), \
+                patch.object(general_job, "approved", return_value=(spec, "p" * 64)), \
+                patch.object(general_job, "digest", return_value="b" * 64):
+            for label, compute in pins.items():
+                seen = set()
+
+                def recording(path, seen=seen):
+                    seen.add(Path(path).resolve())
+                    return original(path)
+                with patch.object(Path, "read_bytes", recording):
+                    compute()
+                found[label] = seen
+        return found
+
+    def test_every_pin_module_is_covered(self):
+        defined = {path.stem for path in HERE.glob("*.py")
+                   if not path.name.startswith(("test_", "x86")) and path.name != "fleet_status.py"
+                   and PIN_DEFINITION.search(path.read_text())}
+        self.assertEqual(defined - PIN_MODULES, set(),
+                         "A new Pi pin exists; add it to PinsExcludeX86.reads")
+
+    def test_recorder_sees_each_pin_input(self):
+        found = self.reads()
+        expected = dict(policy=("apply.yml", "batch_worker.py"),
+                        synthetic=("campaign.py", "../reference/pilot.py"),
+                        issue_5=("kg7hf.py", "manage.py"), issue_6=("matrix_job.py", "manage.py"),
+                        general=("general_job.py", "spool.py"))
+        for label, names in expected.items():
+            with self.subTest(label):
+                for name in names:
+                    self.assertIn((HERE / name).resolve(), found[label])
+
+    def test_no_x86_file_is_a_pin_input(self):
+        ours = x86_class_files()
+        self.assertIn((HERE / "x86.py").resolve(), ours)
+        for label, inputs in self.reads().items():
+            with self.subTest(label):
+                self.assertEqual(inputs & ours, set())
+
+    def test_adding_x86_to_a_pin_is_caught(self):
+        with patch.object(manage, "POLICY", manage.POLICY + ("x86.py",)):
+            self.assertTrue(self.reads()["policy"] & x86_class_files())
+        with patch.object(general_job, "CODE", general_job.CODE + ("x86_worker.py",)):
+            self.assertTrue(self.reads()["general"] & x86_class_files())
+
+    def test_no_pi_module_names_the_x86_class(self):
+        for path in sorted(HERE.glob("*.py")) + sorted(HERE.glob("*.yml")):
+            if path.name.startswith(("test_", "x86")) or path.name == "fleet_status.py":
+                continue
+            with self.subTest(path.name):
+                self.assertIsNone(X86_REFERENCE.search(path.read_text()))
+        self.assertIsNotNone(X86_REFERENCE.search("import x86_hosts"))
 
     def test_x86_role_is_separate(self):
-        x86_files = {name for name in x86.ROLE if Path(name).name.startswith("x86")}
-        self.assertTrue(x86_files)
-        self.assertFalse(x86_files & set(PIN_INPUTS))
+        role = {(HERE / name).resolve() for name in x86.ROLE if Path(name).name.startswith("x86")}
+        self.assertTrue(role)
+        self.assertLessEqual(role, x86_class_files())
+        self.assertFalse({Path(name).name for name in manage.POLICY} & {p.name for p in role})
 
 
 class Records(Pool):
@@ -308,11 +332,151 @@ class PiOnlyIssues(Pool):
             spool.consume("policy", manage.state(), None, self.fail)
         self.assertEqual(spool.report(key)["status"], "queued")
 
+    def test_play_refuses_an_x86_label(self):
+        with self.assertRaisesRegex(ValueError, "enrolled"):
+            manage.play("general", ["x86-munin"], self.pool)
+
     def test_issue_5_never_selects_x86(self):
         pis = {f"gb-{i:012x}": ("ready", {}) for i in range(7)}
         with patch.object(kg7hf, "packet"), patch.object(kg7hf, "artifact", return_value=("s", None)), \
                 self.assertRaisesRegex(ValueError, "full ready inventory"):
             kg7hf.submit({**manage.state(), **pis}, None, "t5")
+
+
+class MainRoutesNeverSelectX86(Pool):
+    """The general runner, soaks and power tolerance select from manage.state(), never x86."""
+
+    def setUp(self):
+        super().setUp()
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        bundle = self.pool / "bundle.zip"
+        with zipfile.ZipFile(bundle, "w") as z:
+            z.writestr("build/m110_tx", staged_job.BINARY)
+            z.writestr("verify_task.py", "raise SystemExit(0)\n")
+            z.writestr("conformance/run_line.py", "print('ok')\n")
+        spec = staged_job.issue1_shaped()
+        spec["tasks"] = spec["tasks"][:8]  # Enough for a wave of four: it would reach any ready host.
+        spec["commands"] = {g: spec["commands"][g] for g in ("smoke", "zero")}
+        spec["bundle"]["sha256"] = general_job.digest(bundle)
+        raw = staged_job.dump(spec)
+        folder = self.pool / "workloads" / staged_job.NAME
+        folder.mkdir(parents=True)
+        (folder / "job.yaml").write_bytes(raw)
+        self.pin = hashlib.sha256(raw).hexdigest()
+        stage = self.pool / "stage"
+        stage.mkdir()
+        for override in (patch.object(general_job, "POOL", self.pool),
+                         patch.object(general_job, "WORKLOADS", self.pool / "workloads"),
+                         patch.object(general_job, "STORE", self.pool / "store"),
+                         patch.object(general_job, "REGISTRY", {staged_job.NAME: self.pin}),
+                         patch.object(general_job, "STAGE", stage),
+                         patch.object(general_job, "sandbox", return_value=0),
+                         patch.object(tolerance, "POOL", self.pool),
+                         patch.object(manage, "play", self.fake_play),
+                         patch("subprocess.check_output", return_value="rev")):
+            override.start()
+            self.addCleanup(override.stop)
+        general_job.stage(staged_job.NAME, bundle)
+        general_job.staged_bundle.cache_clear()
+        self.addCleanup(general_job.staged_bundle.cache_clear)
+        self.plays, self.audited = [], []
+        # Two Pis: a request runs with both, and one Pi alone is below the dispatch floor, so an
+        # x86 row that leaked into the selection would be dispatched or would unblock a wait.
+        self.pis = {f"gb-{i:012x}": ("ready", dict(boot=f"boot-{i}", available=800000)) for i in range(2)}
+        self.one = dict(list(self.pis.items())[:1])
+
+    fake_play = staged_job.Waves.fake_play
+
+    def audit(self, names):
+        self.audited.extend(names)
+        return self.pool, sorted(names)
+
+    def consume(self, state):
+        spool.consume("policy", state, self.audit, None)
+
+    def dispatched(self):
+        return {name for names in self.plays for name in names} | set(self.audited)
+
+    def run_until(self, key, state):
+        for _ in range(12):
+            self.consume(state)
+            if spool.get(key)["status"] == "completed":
+                return
+        self.fail(spool.report(key))
+
+    def approve_soak(self):
+        (self.pool / "soaks.json").write_text(json.dumps(dict(soaks=[dict(
+            workload=staged_job.NAME, manifest=self.pin, priority=1, issue=1,
+            stop=dict(passes=1))])))
+
+    def test_general_runner_waits_when_only_x86_is_ready(self):
+        key = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.consume(manage.state())
+        self.consume({**manage.state(), **self.one})
+        self.assertEqual(spool.report(key)["status"], "queued")
+        self.assertEqual(self.dispatched(), set())
+
+    def test_general_runner_never_selects_x86(self):
+        key = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.run_until(key, {**manage.state(), **self.pis})
+        self.assertTrue(self.dispatched())
+        self.assertLessEqual(self.dispatched(), set(self.pis))
+
+    def test_general_submit_alone_never_selects_x86(self):
+        chosen = []
+
+        def audit(names):
+            chosen.extend(names)
+            raise RuntimeError("stop after selection")
+        with self.assertRaises(RuntimeError):
+            general_job.submit({**manage.state(), **self.pis}, audit, "direct", name=staged_job.NAME)
+        self.assertTrue(chosen)
+        self.assertLessEqual(set(chosen), set(self.pis))
+
+    def test_soak_waits_when_only_x86_is_ready(self):
+        primary = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.run_until(primary, self.pis)
+        self.plays, self.audited = [], []
+        self.approve_soak()
+        self.consume(manage.state())
+        self.consume({**manage.state(), **self.one})
+        soak = spool.next_job()
+        self.assertTrue(soak and soak["soak"])
+        self.assertEqual(soak["status"], "queued")
+        self.assertEqual(self.dispatched(), set())
+
+    def test_soak_never_selects_x86(self):
+        primary = spool.enqueue("policy", workload=staged_job.NAME)["id"]
+        self.run_until(primary, self.pis)
+        self.plays, self.audited = [], []
+        self.approve_soak()
+        state = {**manage.state(), **self.pis}
+        self.consume(state)
+        soak = spool.next_job()
+        self.assertTrue(soak and soak["soak"])
+        self.run_until(soak["id"], state)
+        self.assertTrue(self.dispatched())
+        self.assertLessEqual(self.dispatched(), set(self.pis))
+
+    def test_power_tolerance_never_applies_to_x86(self):
+        folder = self.pool / "power-tolerate"
+        folder.mkdir()
+        pi = next(iter(self.pis))
+        for name in ("x86-munin", "x86-saga", pi):
+            (folder / name).touch()
+        history = dict(flags="throttled=0x50000", power=dict(lost=None, restored=None))
+        self.assertTrue(tolerance.tolerated(pi))
+        self.assertTrue(tolerance.admit(pi, history))
+        self.assertEqual(tolerance.marked(), frozenset({pi}))
+        for name in ("x86-munin", "x86-saga"):
+            with self.subTest(name):
+                self.assertFalse(tolerance.tolerated(name))
+                self.assertFalse(tolerance.admit(name, history))
+                self.assertFalse(tolerance.by_tolerance(name, history))
+        tolerance.note({"x86-munin": ("ready", history)}, "dispatch")
+        self.assertFalse((self.pool / "power-tolerate-events").exists())
+        self.assertNotIn("x86-munin", manage.state())
 
 
 class Campaign(Pool):
@@ -465,6 +629,15 @@ class Status(Pool):
         self.assertEqual((result["expected"], result["ready"]), (80, 0))
         self.assertEqual(result["x86"]["ready"], 1)
         self.assertEqual(result["x86"]["hosts"]["x86-munin"]["state"], "ready")
+
+    def test_status_against_manage_status(self):
+        self.admit()
+        pi = manage.status()
+        result = fleet_status.status()
+        self.assertNotIn("x86", pi)
+        self.assertEqual({k: v for k, v in result.items() if k != "x86"}, pi)
+        self.assertEqual((result["enrolled"], result["ready"], result["expected"]), (0, 0, 80))
+        self.assertEqual(result["x86"]["ready"], 1)
 
     def test_bad_x86_record_never_hides_the_pi_report(self):
         (self.pool / "x86" / "hosts" / "x86-munin.json").write_text("{}")
