@@ -18,6 +18,22 @@ slot UNIT GATE CODE MID START COUNT SLOTS
     runs x86_worker.run(); this process keeps the lock until the child exits, so the worker can
     neither release nor reach it. The staged files are never read again after the hash check.
 
+bundle UNIT GATE CODE BUNDLE SLOTS ASSIGNMENT
+    A general-runner task (x86_general.py). The gate, the self-check, the runner hash and the
+    slot lock are as for `slot`. Then read the canonical bundle manifest staged by the role as
+    STAGE/bundles/BUNDLE.json and refuse unless its SHA-256 is BUNDLE (the controller computes it
+    from the registry-pinned ZIP), list STAGE/bundles/BUNDLE/ without following a link, and refuse
+    on a symlink, a special file, an extra or a missing file, a traversal or an oversize file.
+    Each file is read once, through descriptors opened component by component with O_NOFOLLOW,
+    and refused unless it hashes to its manifest entry; the verified bytes go to
+    scratch/SLOT/bundle with the manifest's mode (0500 or 0400) and the directories become 0500.
+    A child drops the lock, applies Landlock with BUNDLE_ACCESS on scratch/SLOT/bundle and
+    EXECUTE on the ELF interpreter file only, verifies it, closes every inherited descriptor
+    beyond stdin, stdout and stderr, and only then imports x86_task from the verified code and
+    runs ASSIGNMENT (JSON the controller wrote; the gate compared it as part of the argv). The
+    task's receipt ZIP is the slot's stdout. The parent removes the scratch directory after the
+    child exits.
+
 check UNIT
     Apply the same self-check and Landlock ruleset to a probe scratch directory and print what the
     confined process observes. Each entry is an observed effect, never a requested setting.
@@ -54,7 +70,7 @@ import traceback
 
 MIN_ABI = 6
 REFUSED = 71                 # The unit's confinement is not what the controller asked for.
-CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py")
+CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py", "x86_task.py")
 HOME = pwd.getpwuid(os.getuid()).pw_dir
 STAGE = os.path.join(HOME, ".local/lib/greybeard-x86")
 SCRATCH = os.path.join(HOME, "scratch")
@@ -80,21 +96,31 @@ MAP_PREFIX = "/usr/"
 MAP_SPECIAL = ("[heap]", "[stack]", "[vdso]", "[vvar]", "[vvar_vclock]", "[vsyscall]")
 FORBIDDEN_ENV = re.compile(r"LD_.*|GLIBC_TUNABLES")
 
-# PR #19 interface, NOT ENABLED. A third-party bundle will reach a slot like the runner does:
-# the role stages its files under STAGE/bundles/, the slot argv carries the SHA-256 of a
-# canonical manifest (relative path, mode, SHA-256 per file), and the launcher reads each file
-# once, refuses on any mismatch and writes the verified bytes to scratch/SLOT/bundle, mode 0500.
-# Landlock would then grant BUNDLE_ACCESS on that directory only: read and EXECUTE, never write,
-# so the worker cannot change or add an executable. work/ stays without EXECUTE. Nothing below
-# reads these two names until the cluster lead's change adds the rule and the argv field.
+# The PR #19 bundle interface (`bundle` mode). A registered third-party bundle reaches a slot
+# like the runner does: the role stages its files under BUNDLES/SHA/ and the canonical manifest
+# as BUNDLES/SHA.json, both untrusted storage. The launcher verifies every byte against the
+# manifest whose SHA-256 the argv carries and writes the verified copy to scratch/SLOT/bundle.
+# Landlock grants BUNDLE_ACCESS on that directory only: read and EXECUTE, never a write right,
+# so the task cannot change or add an executable. work/ keeps no EXECUTE. The one other EXECUTE
+# rule is the ELF interpreter file (INTERPRETER, resolved), which the kernel opens as an exec
+# for a dynamically linked bundle binary. A bundle run may also read BUNDLE_READ_FILES.
 BUNDLE = "bundle"
-BUNDLE_ACCESS = None         # Not enabled. Would be FS_EXECUTE | FS_READ_FILE | FS_READ_DIR.
+FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1, 2, 4, 8
+BUNDLE_ACCESS = FS_EXECUTE | FS_READ_FILE | FS_READ_DIR
+INTERPRETER = "/lib64/ld-linux-x86-64.so.2"
+BUNDLE_READ_FILES = ("/proc/cpuinfo",)
+BUNDLES = os.path.join(STAGE, "bundles")
+BUNDLE_MODES = (0o500, 0o400)   # Pinned binaries 0500, every other file 0400.
+BUNDLE_FILE_MAX = 128 << 20     # Bytes per file; one file is held in memory at a time.
+BUNDLE_TOTAL_MAX = 512 << 20    # Bytes per bundle, as general_job.stage() allows.
+BUNDLE_FILES_MAX = 20000
+MANIFEST_MAX = 4 << 20
+PART = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,159}")
 
 # x86_64 syscall numbers and Landlock UAPI constants (include/uapi/linux/landlock.h).
 SYS_LANDLOCK_CREATE_RULESET, SYS_LANDLOCK_ADD_RULE, SYS_LANDLOCK_RESTRICT_SELF = 444, 445, 446
 CREATE_RULESET_VERSION = 1
 RULE_PATH_BENEATH = 1
-FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1, 2, 4, 8
 FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV = 1 << 13, 1 << 14, 1 << 15
 FS_FILE = FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV
 NET_BIND_TCP, NET_CONNECT_TCP = 1, 2
@@ -155,9 +181,26 @@ def fail(why, code=70):
     raise SystemExit(code)
 
 
-def landlock(work, code=None):
-    """Restrict this process, irrevocably: write only beneath work, read code. Refuse rather
-    than run unconfined. Returns the ABI version the ruleset was built for."""
+def rules_for(work, code=None, bundle=None):
+    """The Landlock rules as (path, access) before masking by the kernel's handled rights.
+    work: every right but EXECUTE. code: read. bundle (a bundle run only): BUNDLE_ACCESS, plus
+    EXECUTE on the ELF interpreter file and a read of BUNDLE_READ_FILES. Nothing else is
+    executable: no other rule carries FS_EXECUTE."""
+    rules = [(work, ~FS_EXECUTE)]
+    rules += [(code, FS_READ_FILE | FS_READ_DIR)] if code else []
+    if bundle:
+        rules += [(bundle, BUNDLE_ACCESS), (INTERPRETER, FS_EXECUTE)]
+        rules += [(path, FS_READ_FILE) for path in BUNDLE_READ_FILES]
+    rules += [(path, FS_READ_FILE | FS_READ_DIR) for path in READ_DIRS]
+    rules += [(path, FS_READ_FILE) for path in READ_FILES]
+    rules += [(path, FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE) for path in DEVICES]
+    return rules
+
+
+def landlock(work, code=None, bundle=None):
+    """Restrict this process, irrevocably: write only beneath work, read code, and for a bundle
+    run read and execute the verified bundle. Refuse rather than run unconfined. Returns the ABI
+    version the ruleset was built for."""
     version = abi()
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
@@ -168,12 +211,8 @@ def landlock(work, code=None):
     ruleset, err = syscall(SYS_LANDLOCK_CREATE_RULESET, buf, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     if ruleset < 0:
         fail("landlock_create_ruleset errno %d" % err)
-    required = [work] + ([code] if code else [])
-    rules = [(work, handled & ~FS_EXECUTE)]
-    rules += [(code, FS_READ_FILE | FS_READ_DIR)] if code else []
-    rules += [(path, FS_READ_FILE | FS_READ_DIR) for path in READ_DIRS]
-    rules += [(path, FS_READ_FILE) for path in READ_FILES]
-    rules += [(path, FS_READ_FILE | FS_WRITE_FILE | FS_TRUNCATE) for path in DEVICES]
+    required = [p for p in (work, code, bundle) if p]
+    rules = rules_for(work, code, bundle)
     try:
         for path, access in rules:
             try:
@@ -404,18 +443,21 @@ def selfcheck(unit):
     return faults
 
 
-def landlocked():
+def landlocked(bundle=None):
     """Observed Landlock effects after restrict_self: a write to the staging directory and a
-    read of /etc/passwd, both allowed to the account without Landlock, must fail with EACCES."""
+    read of /etc/passwd, both allowed to the account without Landlock, must fail with EACCES.
+    In a bundle run a write into the verified bundle must fail with EACCES too."""
     faults = []
-    probe = os.path.join(STAGE, ".greybeard-x86-landlock-%d" % os.getpid())
-    try:
-        os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-        os.unlink(probe)
-        faults.append("landlock-write")
-    except OSError as error:
-        if error.errno != errno.EACCES:
-            faults.append("landlock-write")
+    probes = [("landlock-write", STAGE)] + ([("landlock-bundle", bundle)] if bundle else [])
+    for name, directory in probes:
+        probe = os.path.join(directory, ".greybeard-x86-landlock-%d" % os.getpid())
+        try:
+            os.close(os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            os.unlink(probe)
+            faults.append(name)
+        except OSError as error:
+            if error.errno != errno.EACCES:
+                faults.append(name)
     try:
         os.close(os.open("/etc/passwd", os.O_RDONLY))
         faults.append("landlock-read")
@@ -439,7 +481,7 @@ def fresh(name, lock):
         if os.path.islink(path) or not os.path.isdir(path):
             os.unlink(path)
         else:
-            shutil.rmtree(path)
+            remove_scratch(path)   # A killed bundle slot leaves read-only directories behind.
     os.mkdir(path, 0o700)
     os.mkdir(os.path.join(path, "code"), 0o700)
     os.mkdir(os.path.join(path, "work"), 0o700)
@@ -588,6 +630,279 @@ def slot(argv):
         raise SystemExit(status_code if status_code > 0 else 128 - status_code)
 
 
+def canonical(data):
+    """The one byte form of a bundle manifest. x86_general.canonical() writes the same."""
+    return json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def bundle_path_ok(path):
+    """A relative path of plain components: no empty, ".", ".." or hidden part, no leading or
+    trailing slash, nothing outside PART's characters."""
+    return (type(path) is str and 0 < len(path) <= 160
+            and all(PART.fullmatch(part) for part in path.split("/")))
+
+
+def read_bounded(fd, limit, why):
+    """Read fd to its end, refusing past limit bytes."""
+    chunks, size = [], 0
+    while True:
+        chunk = os.read(fd, 1 << 20)
+        if not chunk:
+            return b"".join(chunks)
+        size += len(chunk)
+        if size > limit:
+            fail(why)
+        chunks.append(chunk)
+
+
+def open_beneath(root_fd, path, directory=False):
+    """A descriptor on root/path, opened one component at a time, never through a link."""
+    parts = path.split("/")
+    fd = os.dup(root_fd)
+    try:
+        for part in parts[:-1]:
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | (os.O_DIRECTORY if directory else 0)
+        return os.open(parts[-1], flags, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def bundle_manifest(digest):
+    """The staged canonical manifest, refused unless it hashes to digest and is well formed:
+    [{path, mode, sha256}] sorted by path, unique, no file inside another file's path."""
+    if not DIGEST.fullmatch(digest):
+        fail("invalid bundle digest")
+    try:
+        root = os.open(BUNDLES, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            fd = os.open(digest + ".json", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+        finally:
+            os.close(root)
+    except OSError:
+        fail("bundle manifest not staged")
+    try:
+        raw = read_bounded(fd, MANIFEST_MAX, "bundle manifest oversize")
+    finally:
+        os.close(fd)
+    if not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), digest):
+        fail("bundle manifest differs from the approved digest")
+    try:
+        data = json.loads(raw)
+        files = data["files"]
+        ok = (set(data) == {"files"} and type(files) is list and 0 < len(files) <= BUNDLE_FILES_MAX
+              and canonical(data) == raw)
+    except (ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        fail("bundle manifest malformed")
+    paths = []
+    for entry in files:
+        if not (isinstance(entry, dict) and set(entry) == {"path", "mode", "sha256"}
+                and bundle_path_ok(entry["path"]) and type(entry["mode"]) is int
+                and type(entry["sha256"]) is str and DIGEST.fullmatch(entry["sha256"])):
+            fail("bundle manifest entry malformed")
+        if entry["mode"] not in BUNDLE_MODES:
+            fail("bundle mode not allowed: " + entry["path"])
+        paths.append(entry["path"])
+    if paths != sorted(set(paths)):
+        fail("bundle manifest not sorted or not unique")
+    names = set(paths)
+    for path in paths:
+        parts = path.split("/")
+        if any("/".join(parts[:i]) in names for i in range(1, len(parts))):
+            fail("bundle file inside another file: " + path)
+    return files
+
+
+def bundle_listing(digest):
+    """{relative path: size} of every regular file under BUNDLES/digest, read without following
+    a link. A symlink or a special file anywhere refuses the slot."""
+    try:
+        root = os.open(BUNDLES, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            top = os.open(digest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+        finally:
+            os.close(root)
+    except OSError:
+        fail("bundle not staged")
+    found = {}
+    try:
+        for where, dirs, names, dfd in os.fwalk(".", follow_symlinks=False, dir_fd=top):
+            for name in dirs + names:
+                info = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                rel = os.path.normpath(os.path.join(where, name))
+                if stat_islink(info.st_mode):
+                    fail("bundle symlink: " + rel)
+                if name in dirs:
+                    continue
+                if not stat_isreg(info.st_mode):
+                    fail("bundle special file: " + rel)
+                if len(found) >= BUNDLE_FILES_MAX:
+                    fail("bundle has too many files")
+                found[rel] = info.st_size
+    finally:
+        os.close(top)
+    return found
+
+
+def stat_islink(mode):
+    return (mode & 0o170000) == 0o120000
+
+
+def stat_isreg(mode):
+    return (mode & 0o170000) == 0o100000
+
+
+def staged_bundle(digest):
+    """Check the staged bundle's shape before a slot is claimed: the manifest, then the listing
+    against it. Returns the manifest's entries. Contents are checked by copy_bundle()."""
+    files = bundle_manifest(digest)
+    listing = bundle_listing(digest)
+    wanted = {entry["path"] for entry in files}
+    extra, missing = sorted(set(listing) - wanted), sorted(wanted - set(listing))
+    if extra:
+        fail("bundle has a file the manifest does not list: " + extra[0])
+    if missing:
+        fail("bundle file missing: " + missing[0])
+    if any(size > BUNDLE_FILE_MAX for size in listing.values()):
+        fail("bundle file oversize")
+    if sum(listing.values()) > BUNDLE_TOTAL_MAX:
+        fail("bundle oversize")
+    return files
+
+
+def copy_bundle(digest, files, dest):
+    """Read each staged file once, refuse unless it hashes to its entry, and write the verified
+    bytes beneath dest with the entry's mode. Directories end read-only (0500). A refusal leaves
+    the partial copy in scratch, where nothing runs it and fresh() removes it."""
+    root = os.open(os.path.join(BUNDLES, digest), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    total, made = 0, [dest]
+    os.mkdir(dest, 0o700)
+    try:
+        for entry in files:
+            try:
+                fd = open_beneath(root, entry["path"])
+            except OSError:
+                fail("bundle file unreadable or linked: " + entry["path"])
+            try:
+                if not stat_isreg(os.fstat(fd).st_mode):
+                    fail("bundle special file: " + entry["path"])
+                blob = read_bounded(fd, BUNDLE_FILE_MAX, "bundle file oversize: " + entry["path"])
+            finally:
+                os.close(fd)
+            total += len(blob)
+            if total > BUNDLE_TOTAL_MAX:
+                fail("bundle oversize")
+            if not hmac.compare_digest(hashlib.sha256(blob).hexdigest(), entry["sha256"]):
+                fail("bundle file differs from the manifest: " + entry["path"])
+            parent = dest
+            for part in entry["path"].split("/")[:-1]:
+                parent = os.path.join(parent, part)
+                if not os.path.isdir(parent):
+                    os.mkdir(parent, 0o700)
+                    made.append(parent)
+            target = os.path.join(dest, entry["path"])
+            out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                view = memoryview(blob)
+                while view:
+                    view = view[os.write(out, view):]
+                os.fchmod(out, entry["mode"])
+            finally:
+                os.close(out)
+    finally:
+        os.close(root)
+    for directory in reversed(made):
+        os.chmod(directory, 0o500)
+
+
+def remove_scratch(scratch):
+    """Remove a finished bundle slot's scratch: make its read-only directories writable first.
+    Called by the parent, which holds the slot lock, after the child has exited."""
+    for where, dirs, names in os.walk(scratch):
+        for name in dirs:
+            path = os.path.join(where, name)
+            if not os.path.islink(path):
+                os.chmod(path, 0o700)
+    shutil.rmtree(scratch, ignore_errors=True)
+
+
+def close_inherited():
+    """Close every descriptor but stdin, stdout and stderr, before any bundle byte runs."""
+    os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+
+
+def run_bundle(scratch, assignment, index, task_module=None):
+    """In the child: Landlock with the bundle rules, its observed effects and the unit's limits,
+    then close every inherited descriptor, and only then load x86_task from the verified code
+    and hand it the assignment. The bundle is not touched before this point."""
+    code, work, bundle = (os.path.join(scratch, name) for name in ("code", "work", BUNDLE))
+    os.chdir(work)
+    watch = open_watch(own_cgroup())
+    landlock(work, code, bundle)
+    faults = landlocked(bundle) + watch_faults(watch, [os.getppid(), os.getpid()])
+    close_watch(watch)
+    if faults:
+        fail("confinement differs: " + ", ".join(faults), REFUSED)
+    close_inherited()
+    if task_module is None:
+        for name in CODE:
+            sys.modules.pop(name[:-3], None)
+        sys.path.insert(0, code)
+        try:
+            import x86_task as task_module
+        finally:
+            sys.path.remove(code)
+            sys.modules.pop("x86_task", None)   # The bundle gets no handle on the runner module.
+    os.umask(0o077)
+    return task_module.run(assignment, bundle, work, index)
+
+
+def bundle_slot(argv):
+    """argv is UNIT CODE BUNDLE SLOTS ASSIGNMENT; the gate has already been released."""
+    if (len(argv) != 5 or not UNIT_NAME.fullmatch(argv[0]) or not DIGEST.fullmatch(argv[1])
+            or not DIGEST.fullmatch(argv[2]) or not argv[3].isdigit()):
+        fail("expected UNIT GATE CODE BUNDLE SLOTS ASSIGNMENT")
+    unit, expected, digest, slots = argv[0], argv[1], argv[2], int(argv[3])
+    try:
+        assignment = json.loads(argv[4])
+    except ValueError:
+        assignment = None
+    if not isinstance(assignment, dict):
+        fail("invalid assignment")
+    if not 1 <= slots <= MAX_SLOTS:
+        fail("invalid slot cap")
+    version = abi()
+    if version < MIN_ABI:
+        fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
+    refuse_unless_confined(unit)
+    code = verified(expected)
+    files = staged_bundle(digest)
+    index, handle = claim(slots)
+    scratch = fresh(str(index), handle)
+    try:
+        for name, blob in code.items():
+            path = os.path.join(scratch, "code", name)
+            with open(path, "xb") as fp:
+                fp.write(blob)
+            os.chmod(path, 0o400)
+        copy_bundle(digest, files, os.path.join(scratch, BUNDLE))
+        watch = open_watch(own_cgroup())
+        status_code = supervise(lambda: run_bundle(scratch, assignment, index), handle)
+        faults = watch_faults(watch, [os.getpid()])
+        close_watch(watch)
+    finally:
+        remove_scratch(scratch)
+        handle.close()
+    if faults:
+        fail("confinement differs after the run: " + ", ".join(faults), REFUSED)
+    if status_code:
+        raise SystemExit(status_code if status_code > 0 else 128 - status_code)
+
+
 CHECK_NAME = "greybeard-x86-landlock-check"
 
 
@@ -708,12 +1023,14 @@ def check(unit):
 
 if __name__ == "__main__":
     mode, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
-    if mode == "slot":
+    if mode in ("slot", "bundle"):
         gate(args[1] if len(args) > 1 else "")   # Before anything else.
         args = args[:1] + args[2:]
     os.umask(0o077)
     if mode == "slot":
         slot(args)
+    elif mode == "bundle":
+        bundle_slot(args)
     elif mode == "check" and len(args) == 1 and UNIT_NAME.fullmatch(args[0]):
         check(args[0])
     elif mode == "tcp" and not args:

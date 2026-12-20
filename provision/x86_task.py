@@ -1,0 +1,246 @@
+"""One general-runner task in an x86 slot. Staged by the x86 role and verified with the runner.
+
+The launcher (x86_slot.py, `bundle` mode) imports this module from the verified scratch copy only
+after the child has applied Landlock, checked it, and closed every inherited descriptor beyond
+stdin, stdout and stderr. run() executes the controller's assignment against the verified bundle
+in scratch/SLOT/bundle and writes the receipt ZIP to stdout, the slot's only channel. The
+controller's general_job.verify() then checks it exactly like a Pi receipt.
+
+The task argv follows the general-runner rules: `/usr/bin/python3 -I SCRIPT ...` with a bundle
+script, or a pinned bundle binary by relative path, never a shell. A Python task runs in a forked
+child of this already isolated interpreter (`python3 -I -B`) through runpy, with fresh globals,
+run name "__main__", sys.argv as the task argv and the bundle root as the working directory, so
+the slot needs no EXECUTE right on /usr/bin/python3. A binary task is exec'd by its absolute path
+inside the bundle; Landlock lets only the bundle and the ELF interpreter be exec'd.
+"""
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import resource
+import runpy
+import signal
+import sys
+import time
+import traceback
+import zipfile
+
+MIB = 1 << 20
+ARCH = "x86_64"
+PYTHON = "/usr/bin/python3"
+KEYS = ("peak_ram_mib", "scratch_mib", "timeout_seconds", "output_mib", "min_available_mib")
+TEMP_LIMIT = 75000
+HOST_RESERVE_KIB = 4 << 20   # x86.HOST_RESERVE_KIB: the host keeps 4 GiB for its own services.
+POLL = .15
+
+
+def check(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def temperature():
+    values = []
+    for zone in Path("/sys/class/thermal").glob("thermal_zone*/temp"):
+        try:
+            value = int(zone.read_text().strip())
+        except (OSError, ValueError):
+            continue
+        if value > 0:
+            values.append(value)
+    return max(values) if values else None
+
+
+def health():
+    info = {}
+    for line in Path("/proc/meminfo").read_text().splitlines():
+        if line.endswith("kB"):
+            info[line.split(":")[0]] = int(line.split()[1])
+    return dict(utc=time.time(), temp=temperature(), available=info["MemAvailable"],
+                load=float(Path("/proc/loadavg").read_text().split()[0]))
+
+
+def healthy(point):
+    """The x86 operating limits: temperature below 75 °C when a sensor exists, and the host's
+    reserve left free. There is no swap, carrier or power policy for the x86 class."""
+    return ((point["temp"] is None or 0 < point["temp"] < TEMP_LIMIT)
+            and point["available"] > HOST_RESERVE_KIB)
+
+
+def used(path):
+    total = 0
+    for root, dirs, files in os.walk(path):
+        for name in files:
+            info = os.lstat(os.path.join(root, name))
+            if not os.path.islink(os.path.join(root, name)):
+                total += info.st_size
+    return total
+
+
+def command(argv, bundle):
+    """(kind, target): ("python", script) or ("binary", absolute path inside the bundle)."""
+    check(type(argv) is list and argv and all(type(w) is str and "\x00" not in w for w in argv), "Command")
+    root = os.path.realpath(bundle)
+    if argv[0] == PYTHON:
+        check(len(argv) >= 3 and argv[1] == "-I", "Script")
+        script = os.path.realpath(os.path.join(root, argv[2]))
+        check(script.startswith(root + os.sep) and os.path.isfile(script), "Script")
+        return "python", argv[2]
+    exe = os.path.realpath(os.path.join(root, argv[0]))
+    check(not os.path.isabs(argv[0]) and exe.startswith(root + os.sep) and os.path.isfile(exe)
+          and os.access(exe, os.X_OK), "Binary")
+    return "binary", exe
+
+
+def environment(work):
+    scratch = os.path.join(work, "scratch")
+    return dict(PATH="/usr/bin:/bin", LANG="C.UTF-8", HOME=scratch, TMPDIR=scratch,
+                OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", MALLOC_ARENA_MAX="2")
+
+
+def child(kind, target, argv, bundle, work, limits, log_fd):
+    """In the task process. Never returns."""
+    code = 1
+    try:
+        os.setsid()
+        space = (limits["peak_ram_mib"] + 256) * MIB
+        seconds = limits["timeout_seconds"]
+        resource.setrlimit(resource.RLIMIT_AS, (space, space))
+        resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 20))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limits["scratch_mib"] * MIB, limits["scratch_mib"] * MIB))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        os.dup2(log_fd, 1)
+        os.dup2(log_fd, 2)
+        os.close(log_fd)
+        null = os.open("/dev/null", os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+        os.chdir(bundle)
+        env = environment(work)
+        if kind == "binary":
+            os.execve(target, [target] + argv[1:], env)
+        os.environ.clear()
+        os.environ.update(env)
+        sys.argv = [target] + argv[3:]
+        sys.path[:] = [p for p in sys.path if p.startswith("/usr/")]
+        sys.stdout = io.TextIOWrapper(io.FileIO(1, "w", closefd=False), line_buffering=True)
+        sys.stderr = io.TextIOWrapper(io.FileIO(2, "w", closefd=False), line_buffering=True)
+        try:
+            runpy.run_path(target, run_name="__main__")
+            code = 0
+        except SystemExit as stop:
+            code = stop.code if isinstance(stop.code, int) else (0 if stop.code is None else 1)
+            if stop.code is not None and not isinstance(stop.code, int):
+                print(stop.code, file=sys.stderr)
+        except BaseException:
+            traceback.print_exc()
+            code = 1
+    except BaseException:
+        traceback.print_exc()
+    finally:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            os._exit(code & 0xFF)
+
+
+def execute(work, bundle, spec, info):
+    limits = spec["limits"]
+
+    def probe():
+        point = health()
+        info["samples"].append(point)
+        check(healthy(point), "Health")
+    probe()
+    kind, target = command(spec["argv"], bundle)
+    attempt, scratch = os.path.join(work, "attempt"), os.path.join(work, "scratch")
+    os.mkdir(attempt)
+    os.mkdir(scratch)
+    info["affinity"] = sorted(os.sched_getaffinity(0))
+    log_fd = os.open(os.path.join(work, "runner.log"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    seconds = limits["timeout_seconds"]
+    polls, start, before = 0, time.monotonic(), os.times()
+    info["started"] = time.time()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid == 0:
+        child(kind, target, spec["argv"], bundle, work, limits, log_fd)
+    os.close(log_fd)
+    status, usage = None, None
+    try:
+        while True:
+            done, status, usage = os.wait4(pid, os.WNOHANG)
+            if done:
+                break
+            polls += 1
+            check(time.monotonic() - start < seconds, "Timeout")
+            if polls % 30 == 0:
+                probe()
+                check(used(scratch) + used(attempt) <= limits["scratch_mib"] * MIB, "Scratch")
+            time.sleep(POLL)
+    finally:
+        if usage is None:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            _, status, usage = os.wait4(pid, 0)
+    after = os.times()
+    exit_code = os.waitstatus_to_exitcode(status)
+    info.update(wall=time.monotonic() - start, finished=time.time(), exit=exit_code,
+                rss_kib=usage.ru_maxrss, polls=polls,
+                cpu_seconds=after.children_user + after.children_system
+                - before.children_user - before.children_system)
+    with open(os.path.join(attempt, "exit"), "w") as fp:
+        fp.write(str(exit_code) + "\n")
+    probe()
+    check(info["rss_kib"] <= limits["peak_ram_mib"] * 1024, "Resident memory")
+    check(exit_code in spec["exit_codes"], "Exit status outside the declared codes")
+
+
+def pack(work, row, limit):
+    """The receipt as ZIP bytes, in the Pi receipt's layout."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        items = [Path(work) / "runner.log"] + sorted((Path(work) / "attempt").rglob("*"))
+        for item in items:
+            if item.is_file() and not item.is_symlink():
+                name = "attempt/runner.log" if item.name == "runner.log" and item.parent == Path(work) \
+                    else str(item.relative_to(work))
+                if sum(i.file_size for i in z.infolist()) + item.stat().st_size > limit:
+                    row.setdefault("failure", "Output limit")
+                    break
+                z.write(item, name)
+        row["output_bytes"] = sum(i.file_size for i in z.infolist())
+        z.writestr("metrics.json", json.dumps(row, allow_nan=False))
+    return buffer.getvalue()
+
+
+def emit(blob):
+    view = memoryview(blob)
+    while view:
+        view = view[os.write(1, view):]
+
+
+def run(spec, bundle, work, slot):
+    """Execute one assignment and write its receipt ZIP to stdout. Exit 2 on a failed attempt,
+    as the Pi worker does; the receipt still records why."""
+    check(platform.machine() == ARCH, "Worker architecture")
+    check(isinstance(spec, dict) and set(KEYS) <= set(spec.get("limits", {})), "Assignment")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    row = dict(name=spec["name"], boot=boot, task=spec["task"], key=spec["key"], argv=spec["argv"],
+               bundle=spec["bundle"], arch=platform.machine(), python=platform.python_version(),
+               kernel=platform.release(), samples=[], tolerate_power=False, slot=slot)
+    cores = sorted(os.sched_getaffinity(0))
+    os.sched_setaffinity(0, {cores[slot % len(cores)]})
+    try:
+        check(boot == spec["boot"], "Boot changed")
+        execute(work, bundle, spec, row)
+    except Exception as error:
+        row.update(failure=type(error).__name__, reason=str(error)[:250])
+    emit(pack(work, row, spec["limits"]["output_mib"] * MIB))
+    if "failure" in row:
+        raise SystemExit(2)

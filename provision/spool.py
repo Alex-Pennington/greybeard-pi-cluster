@@ -305,17 +305,22 @@ def consume(policy, state, audit, run):
         # Other workloads never see a marked board that is admitted only by tolerance.
         state = {n: v for n, v in state.items() if not tolerance.tolerated(n) or power_ok(v[1])}
     ready = sum(s == "ready" for s, _ in state.values())
+    # A general workload whose manifest targets another architecture runs only on that class's
+    # slots, which its route admits itself; Pi readiness and power tolerance do not apply.
+    pis = not general or general_job.on_pis(job["workload"])
     if replay:
         if ready < 8 or ready != len(state):
             return
         run = kg7hf.submit
-    elif ready < 2:
+    elif pis and ready < 2:
         return
     if matrix:
         run = matrix_job.submit
-    if general:
+    if general and pis:
         tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
         run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
+    elif general:
+        run = functools.partial(general_job.submit, name=job["workload"])
     waves = matrix or general
     if not waves or job["status"] != "running":
         job.update(status="running", attempts=job["attempts"]+1, started=time.time())

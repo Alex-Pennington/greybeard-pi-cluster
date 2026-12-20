@@ -43,7 +43,8 @@ PIN_DEFINITION = re.compile(r"^def (?:policy\(\)|(?:fingerprint|build)\(policy\b
 SYNTHETIC_X86_INPUTS = {"x86_synthetic.py", "x86.py", "x86_hosts.py", "x86_worker.py"}
 # The only places a Pi module may name the x86 class: the synthetic pin's file list and the
 # function that lazily loads the x86 share. Never a module-level import.
-SCOPED = {"spool.py": "def build(policy):", "campaign.py": "def x86_class():"}
+SCOPED = {"spool.py": "def build(policy):", "campaign.py": "def x86_class():",
+          "general_job.py": "def x86_class():"}
 
 
 def unscoped(path):
@@ -810,7 +811,7 @@ class Apply(Pool):
                                      after=sample, slot=0, rss_KiB=1, cpu=0, hw_class="x86",
                                      arch="x86_64")) for t in spec["tasks"][start:start + count]]
             return 0, ("\n".join(lines) + "\n").encode()
-        with patch.object(x86, "play", side_effect=lambda names, folder: list(names)), \
+        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(): list(names)), \
                 patch.object(x86, "probe", return_value=row), \
                 patch.object(x86.pilot, "simulate", side_effect=lambda t: 0 if t["eb_n0_db"] is None else 7):
             self.assertEqual(x86.apply(run=run), dict(configured=1, failed=0))
@@ -825,7 +826,7 @@ class Apply(Pool):
         x86.activate()
         row = good_row()
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
-        with patch.object(x86, "play", side_effect=lambda names, folder: list(names)), \
+        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(): list(names)), \
                 patch.object(x86, "probe", return_value=row), patch("sys.stderr"):
             self.assertEqual(x86.apply(run=lambda rec, argv, timeout=60, token=None: (x86.GATED, b"[]")),
                              dict(configured=0, failed=1))

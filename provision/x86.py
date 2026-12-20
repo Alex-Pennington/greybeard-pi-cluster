@@ -40,11 +40,12 @@ ARCH = "x86_64"
 WORKLOAD = "synthetic-BPSK-AWGN-1024-v1/x86"
 # Every file that shapes what an x86 host runs or how it is reached. `x86 activate` approves it.
 ROLE = ("x86_role.yml", "x86_worker.py", "x86_probe.py", "x86_slot.py", "x86_gate.py", "x86_hosts.py",
-        "x86_inventory.py",
+        "x86_inventory.py", "x86_task.py", "x86_general.py",
         "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
 # Staged on the host by the role, hashed there by x86_probe.code() and, before every slot, by
 # x86_slot.verified() against code_hash(). Same order on both sides.
-CODE = ("x86_worker.py", "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
+CODE = ("x86_worker.py", "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py",
+        "x86_task.py")
 TEMP_LIMIT = 75000          # The Pi limit, applied only when the host exposes a sensor.
 MIN_MBPS = 100
 FRESH_SECONDS = 1000
@@ -565,12 +566,22 @@ def new_dir(label):
     return Path(tempfile.mkdtemp(prefix=label + "-", dir=parent))
 
 
-def play(names, folder):
+def bundles():
+    """The registered x86 general-runner bundles staged on this controller, verified and
+    extracted (x86_general.staged). Loaded lazily: the synthetic campaign never needs it."""
+    import x86_general
+    return x86_general.staged()
+
+
+def play(names, folder, staged=()):
     """Run the x86 role on the named enabled hosts. Returns the hosts Ansible reports clean.
     The role stages files only; the smoke slot runs afterwards, from the controller, behind the
-    gate like every slot (apply)."""
+    gate like every slot (apply). staged lists the general-runner bundles the role copies to
+    the staging directory's bundles/ (untrusted storage, reverified by every bundle slot)."""
     selected = folder / "selected"
     selected.write_text("\n".join(sorted(names)) + "\n")
+    extra = folder / "bundles.json"
+    extra.write_text(json.dumps(dict(x86_bundles=list(staged))))
     pool = x86_hosts.POOL
     env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"),
                ANSIBLE_HOME=str(pool / "ansible-home"),
@@ -579,7 +590,7 @@ def play(names, folder):
                ANSIBLE_HOST_KEY_CHECKING="True")  # Overrides whatever the caller exported.
     env["PATH"] = str(pool / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(pool / "venv/bin/ansible-playbook"), "-i", str(HERE / "x86_inventory.py"),
-           str(HERE / "x86_role.yml"), "--limit", "@" + str(selected),
+           str(HERE / "x86_role.yml"), "--limit", "@" + str(selected), "-e", "@" + str(extra),
            "--forks", str(len(names))]
     with (folder / "log").open("wb") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
@@ -704,11 +715,12 @@ def apply(run=None):
         for name in names:
             groups[members[name][2]["python"]].append(name)
         confirmed = []
+        staged = bundles()
         for python, group in groups.items():
             spec = spec_for(python)
             mid = pilot.digest(pilot.canonical(spec))
             folder = new_dir("apply")
-            for name in play(group, folder):
+            for name in play(group, folder, staged):
                 rec, before = members[name][1], members[name][2]
                 try:
                     out = smoke(rec, mid, before["boot"], folder, run)
@@ -726,7 +738,7 @@ def apply(run=None):
                     continue
                 atomic(base() / "managed" / (name + ".json"), json.dumps(dict(
                     boot=before["boot"], role=release["role"], slots=rec["slots"], user=rec["user"],
-                    utc=time.time(), evidence=str(folder),
+                    utc=time.time(), evidence=str(folder), bundles=[b["sha"] for b in staged],
                     smoke=dict(conditions=4, bits=400000, source=mid))))
                 confirmed.append(name)
         return dict(configured=len(confirmed), failed=len(names) - len(confirmed))

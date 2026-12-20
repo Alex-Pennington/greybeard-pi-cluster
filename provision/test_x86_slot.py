@@ -48,13 +48,15 @@ class Area(unittest.TestCase):
         for path in (self.stage, self.scratch, self.runtime):
             path.mkdir(parents=True)
         self.files = {"x86_worker.py": FAKE_WORKER, "rehearse.py": b"import pilot\n",
-                      "pilot.py": b"import audit\n", "audit.py": b"import json\n"}
+                      "pilot.py": b"import audit\n", "audit.py": b"import json\n",
+                      "x86_task.py": b"import json\n"}
         for name, blob in self.files.items():
             (self.stage / name).write_bytes(blob)
         (self.stage / "slots").write_text("2\n")
         self.code = hashlib.sha256(b"".join(self.files[n] for n in slot.CODE)).hexdigest()
         for name, value in (("HOME", str(self.home)), ("STAGE", str(self.stage)),
-                            ("SCRATCH", str(self.scratch)), ("RUNTIME", str(self.runtime))):
+                            ("SCRATCH", str(self.scratch)), ("RUNTIME", str(self.runtime)),
+                            ("BUNDLES", str(self.stage / "bundles"))):
             override = patch.object(slot, name, value)
             override.start()
             self.addCleanup(override.stop)
@@ -394,11 +396,13 @@ class SelfCheck(unittest.TestCase):
 class Ruleset(Area):
     """The Landlock ruleset, from the recorded syscalls. Nothing is restricted for real."""
 
-    def record(self, version=8):
+    def record(self, version=8, bundle=False):
         calls, rules = [], {}
         real_close = os.close
         (self.scratch / "0" / "code").mkdir(parents=True, exist_ok=True)
         (self.scratch / "0" / "work").mkdir(exist_ok=True)
+        (self.scratch / "0" / "bundle").mkdir(exist_ok=True)
+        extra = (str(self.scratch / "0" / "bundle"),) if bundle else ()
 
         def syscall(number, *args):
             calls.append((number, args))
@@ -412,8 +416,8 @@ class Ruleset(Area):
                 real_close(fd)
         with patch.object(slot, "abi", return_value=version), patch.object(slot, "syscall", syscall), \
                 patch.object(slot.os, "close", close):
-            self.assertEqual(slot.landlock(str(self.scratch / "0" / "work"), str(self.scratch / "0" / "code")),
-                             version)
+            self.assertEqual(slot.landlock(str(self.scratch / "0" / "work"), str(self.scratch / "0" / "code"),
+                                           *extra), version)
         return calls, rules
 
     def test_handled_rights_follow_the_abi(self):
@@ -449,8 +453,36 @@ class Ruleset(Area):
         self.assertEqual(slot.DEVICES, ("/dev/null",))
         self.assertEqual(slot.MIN_ABI, 6)
 
-    def test_the_bundle_rule_is_not_enabled(self):
-        self.assertIsNone(slot.BUNDLE_ACCESS)
+    def test_bundle_access_is_read_and_execute_only(self):
+        self.assertEqual(slot.BUNDLE_ACCESS, slot.FS_EXECUTE | slot.FS_READ_FILE | slot.FS_READ_DIR)
+        self.assertEqual(slot.BUNDLE_READ_FILES, ("/proc/cpuinfo",))
+        self.assertEqual(slot.INTERPRETER, "/lib64/ld-linux-x86-64.so.2")
+
+    def test_bundle_run_executes_only_the_bundle_and_the_interpreter_file(self):
+        _, rules = self.record(bundle=True)
+        work, code = str(self.scratch / "0" / "work"), str(self.scratch / "0" / "code")
+        bundle = str(self.scratch / "0" / "bundle")
+        executable = {path for path, access in rules.items() if access & slot.FS_EXECUTE}
+        expected = {bundle}
+        if os.path.exists(slot.INTERPRETER):    # Resolved: the one file, never its directory.
+            expected.add(os.path.realpath(slot.INTERPRETER))
+            self.assertEqual(rules[os.path.realpath(slot.INTERPRETER)], slot.FS_EXECUTE)
+            self.assertTrue(os.path.isfile(os.path.realpath(slot.INTERPRETER)))
+        self.assertEqual(executable, expected)
+        self.assertEqual(rules[bundle], slot.FS_EXECUTE | slot.FS_READ_FILE | slot.FS_READ_DIR)
+        self.assertEqual(rules[work], slot.fs_rights(8) & ~slot.FS_EXECUTE)
+        self.assertEqual(rules[code], slot.FS_READ_FILE | slot.FS_READ_DIR)
+        writers = {path for path, access in rules.items() if access & ~(slot.FS_READ_FILE | slot.FS_READ_DIR
+                                                                         | slot.FS_EXECUTE)}
+        self.assertEqual(writers, {work, "/dev/null"})
+        if os.path.exists("/proc/cpuinfo"):
+            self.assertEqual(rules["/proc/cpuinfo"], slot.FS_READ_FILE)
+        self.assertFalse(any(path.startswith("/proc/self") for path in rules))
+
+    def test_a_synthetic_slot_gains_nothing_from_the_bundle_interface(self):
+        _, rules = self.record(bundle=False)
+        self.assertNotIn("/proc/cpuinfo", rules)
+        self.assertFalse(any(access & slot.FS_EXECUTE for access in rules.values()))
 
     def test_a_failed_rule_refuses(self):
         def syscall(number, *args):

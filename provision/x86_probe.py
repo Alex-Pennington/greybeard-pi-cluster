@@ -61,7 +61,7 @@ ALLOWED_UNITS = ("dbus.service", "dbus.socket")
 # user.control (which must be absent or empty) and transient (slots only).
 GENERATED = ("generator", "generator.early", "generator.late")
 # Order matters: the controller hashes the same files in the same order.
-CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py")
+CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py", "x86_task.py")
 # One systemd property per argument, and one syscall or syscall group per SystemCallFilter=.
 PROPERTY = re.compile(r"[A-Z][A-Za-z]+=[~@A-Za-z0-9_%.-]+")
 LAYOUT = (".", ".ssh", ".ssh/authorized_keys", ".ssh/rc", ".config", ".config/systemd",
