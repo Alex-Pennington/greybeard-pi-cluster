@@ -13,6 +13,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "provision"))
+import general_job
 import manage
 import spool
 
@@ -176,18 +177,99 @@ def outcome(result):
                 cpu_seconds=number(result.get("cpu_seconds"), 365 * 86400 * EXPECTED))
 
 
+UNITS = ("base_cases", "fixed_cases", "tasks")
+
+
+def listed_issue(value):
+    return value if type(value) is int and not isinstance(value, bool) and 1 <= value <= 100000 else None
+
+
+def request_issue(identifier):
+    """The public issue of a request, or None when it has none or cannot be read."""
+    try:
+        item = spool.get(identifier)
+        if item.get("runner") == "general":
+            return listed_issue(item.get("issue"))
+        return listed_issue(JOBS[item["workload"]][0])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def declared(workload):
+    """(task count, unit) the registered job file declares. (0, "tasks") when it cannot be read.
+
+    The job file schema declares no unit today, so the unit is "tasks" until it does.
+    """
+    try:
+        spec, _ = general_job.approved(workload)
+        unit = spec.get("unit")
+        return len(spec["tasks"]), unit if unit in UNITS else "tasks"
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0, "tasks"
+
+
+def general_waves(root, job, extra):
+    """The checked waves of a general-runner pass. A wave's units are those the check settled."""
+    history = []
+    plans = sorted(p for p in root.glob("wave-????") if re.fullmatch("wave-[0-9]{4}", p.name)
+                   and not p.is_symlink() and (p / "plan").is_file())
+    for folder in plans:
+        wave = int(folder.name[-4:]) + 1
+        assignments = read(folder / "plan")["assignments"]
+        if not isinstance(assignments, dict) or not 1 <= len(assignments) <= EXPECTED:
+            raise ValueError
+        extra["wave"] = wave
+        if not (folder / "checked").exists():
+            if job["status"] == "running" and folder == plans[-1]:
+                extra.update(assigned=len(assignments), received=receipts(folder, assignments))
+            continue
+        checked = read(folder / "checked")
+        passed, failed = checked["accepted"], checked["failed"]
+        if not isinstance(passed, list) or not isinstance(failed, dict) or not failed.keys() <= assignments.keys():
+            raise ValueError
+        extra["rejected"] += len(failed)
+        settled = len(passed) + len(failed)  # a wave lost to a restart settles nothing
+        if settled:
+            history.append(dict(wave=wave, assigned=settled, accepted=len(passed), failed=len(failed),
+                                seconds=elapsed(folder),
+                                peak_c=number(checked["peaks"].get("temperature_c"), 120, 1)))
+    return history[-48:]
+
+
 def describe(item, detail=False):
-    issue, title, total, unit = JOBS[item["workload"]]
+    general = item.get("runner") == "general"
+    shown_unit = "tasks"
+    if general:
+        # A registered general-runner workload. Its unit "units" has no kind in versions 1 and 2
+        # (public_feed.supported); version 3 shows it as kind "general".
+        issue, title, total, unit = None, str(item["workload"])[:80], 0, "units"
+        total, shown_unit = declared(item["workload"])
+    else:
+        issue, title, total, unit = JOBS[item["workload"]]
     status = item["status"]
     job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
-               completed=0)
+               completed=0, soak=bool(item.get("soak")))
+    if general:
+        job["declared_unit"] = shown_unit  # Only general-runner rows carry the extra fields.
+        job["soak_info"] = None
+        job["issue"] = listed_issue(item.get("issue"))  # a soak records the issue it was approved for
+    if item.get("soak"):
+        job["soak_info"] = {"pass": item.get("soak_pass"), "stop": item.get("stop"),
+                            "repeats": request_issue(item.get("primary")),  # null when the primary has no cluster issue (site contract)
+                            "yielded": item.get("paused") is True}
     extra = dict(wave=None, assigned=0, received=0, rejected=0, outcome=None)
     waves = []
     attempt = item["attempts"]
     if type(attempt) is not int or not 0 <= attempt <= 3:
         raise ValueError
-    if status == "completed":
+    if status == "completed" and general:
+        result = read(spool.path(item["id"]) / "result")
+        total = result["tasks"]
+        if type(total) is not int or result["accepted"] != total or result["missing"] != 0:
+            raise ValueError
+        job.update(total=total, completed=total)
+    elif status == "completed":
         result = read(spool.path(item["id"]) / "result")
         if result["accepted"] != total * (6 if issue == 6 else 1) or result["missing"] != 0:
             raise ValueError
@@ -201,6 +283,16 @@ def describe(item, detail=False):
             raise ValueError
         if issue == 6:
             waves = matrix(root, job, extra)
+        elif general and status != "completed":
+            progress = read(root / "progress") if (root / "progress").is_file() else {}
+            job["total"] = number(progress.get("total"), 100000, 0) or job["total"]
+            job["completed"] = sum(p.is_file() and not p.is_symlink() for p in (root / "accepted").glob("*.zip"))
+            if job["completed"] > 100000:
+                raise ValueError
+            if detail:
+                waves = general_waves(root, job, extra)
+        elif general and detail:
+            waves = general_waves(root, job, extra)
         elif status != "completed":
             pattern = "*.zip" if issue == 5 else "*.json"
             accepted = root / "accepted"
@@ -223,24 +315,33 @@ def describe(item, detail=False):
 
 def snapshot():
     queue = dict.fromkeys(("queued", "running", "completed", "failed"), 0)
+    general = dict(queue)
     jobs = [spool.get(key) for key in spool.ids()]
+    yielded = 0
     for item in jobs:
         queue[item["status"]] += 1
-    current = next((j for j in jobs if j["status"] == "running"), None)
+        if item.get("soak") and item.get("paused") is True and item["status"] == "running":
+            yielded += 1  # A soak waiting for a primary request, still a running ticket.
+        if item.get("runner") == "general":
+            general[item["status"]] += 1  # The public feed counts these but cannot show them.
+    # A primary that preempts a soak runs while the paused soak is still "running".
+    current = next((j for j in jobs if j["status"] == "running" and not j.get("soak")), None)
+    current = current or next((j for j in jobs if j["status"] == "running"), None)
     current = current or next((j for j in jobs if j["status"] == "queued"), None)
     current = current or (jobs[-1] if jobs else None)
     job, waves = describe(current, True) if current else (None, [])
     recent = []
     if current:
         recent.append({key: job[key] for key in ("issue", "title", "status", "started", "finished",
-                                                  "completed", "total", "unit")})
+                                                  "completed", "total", "unit", "soak")})
+        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info") if key in job})
         for item in reversed(jobs):
             if item is not current:
                 recent.append(describe(item)[0])
             if len(recent) == 5:
                 break
     return dict(version=1, generated_at=int(time.time()), stale=False, fleet=fleet(),
-                queue=queue, job=job, waves=waves, recent=recent)
+                queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent)
 
 
 class Cache:

@@ -29,7 +29,7 @@ The producer validates the whole snapshot before publishing a file, serializes c
 | `fleet.holds` | One reason per held board. Power, temperature, swap, memory and other must sum to held. |
 | `fleet.peak_c`, `fleet.oldest_sample_s` | Peak temperature and oldest available online health sample age at collection. Missing readings are null. |
 | `queue` | Counts of running, queued, completed and failed requests. |
-| `job` | The running request, first waiting request or most recent finished request. Null for an empty ledger. |
+| `job` | The running request, first waiting request or most recent finished request. Null for an empty ledger. General-runner and soak requests have no kind in either version: the producer shows the most recent request of a supported kind instead, or null, and leaves them out of `recent`. `queue` still counts every request. |
 | `job.kind`, `job.status` | Fixed workload family and request state. The page supplies its own labels. |
 | `job.verified`, `job.total` | Units the controller has accepted and units planned. |
 | `job.assigned`, `job.received` | Current assignments and provisional returns. Never add returns to the verified total. |
@@ -61,6 +61,36 @@ The validator enforces every rule of the contract: exact keys, counts as integer
 | `idle` | No request is running or queued. The manager is not consulted. |
 
 If the service manager cannot be asked, or answers with anything unexpected, the export fails and the last good file stays. A running manager can still be waiting on boards, so `active` means the dispatcher is up, not that boards are being assigned this minute. Truncation follows the contract's list bounds: the newest 18 waves and the 5 recent rows the viewer already sends. The largest realistic body is about 3.4 KB compact.
+
+## Version 3
+
+Version 3 is version 2 plus general jobs and soaks, on the operator's ruling that the public page reports soaks. It adds kind `general`, a `unit` on the job and every recent row (`base_cases`, `fixed_cases` or `tasks`) and a nullable `soak` block on both. The contract is the site's `docs/cluster-feed.md` at d92d263. [The synthetic example](public-v3.json.example) is a fixed test vector: a soak running its third pass. The cap stays 8,192 bytes. Versions 1 and 2 stay as they were, and their output is byte-identical. Version 1 stays the default.
+
+```sh
+python3 -I -B viewer/public_feed.py --version 3 --outbox local/cluster-watch   # writes cluster-watch-v3.json
+python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch-v3.json
+python3 -I -B viewer/publish_feed.py --url URL --outbox local/cluster-watch/cluster-watch-v3.json
+```
+
+The v3 file has its own name, and the publisher keeps its sequences in `publish-state-v3.json`. The publisher picks the validator from the version the file claims, and `--check` accepts all three. The unit templates still publish version 1.
+
+In version 3 general and soak jobs are shown, not hidden, and the queue counts them. The job is the running primary, else the running soak, else the first queued request, else the latest. Version 2 still hides general requests, so `public_kind()` takes the version: kind `general` exists only for 3.
+
+| Field | Source |
+| --- | --- |
+| `job.kind`, `unit` | `general` for a general-runner request. Its unit is the job file's declared unit when it declares one, else `tasks`. The job file schema declares none today. Matrix, replay and synthetic keep their own unit. |
+| `job.total` | Progress file, else the registered job file's task count. |
+| `job.waveforms`, `records`, `outcome` | Null for a general job. |
+| `waves[]`, `last_wave` | The general runner's checked waves. A wave counts the units its check settled, so a wave lost to a controller restart is left out. `seconds` is null, because the runner records no wave duration. |
+| `job.issue` | The issue the soak was approved for. A general primary has none. |
+| `soak.pass` | The ledger's `soak_pass`. |
+| `soak.stop` | The ledger's `until-removed`, `{passes: N}` or `{until: EPOCH}`, as `{"rule": "until-removed"}`, `{"rule": "passes", "passes": N}` or `{"rule": "deadline", "deadline": T}`. An unreadable stop, or a deadline more than 366 days past `utc`, refuses the export. |
+| `soak.repeats` | The public issue of the soak's primary request, or null when that request has none. |
+| `soak.yielded` | The ledger's `paused` marker, true only while the pass is running or queued. |
+
+A yielded soak shown as the job makes `dispatch` `paused`. A yielded soak behind a running primary is a second running ticket, and the producer allows it only as far as the viewer counts yielded soaks. There is no `soak` dispatch value.
+
+The validator enforces the whole contract: each version 2 rule, a unit that matches the kind for matrix, replay and synthetic, any of the three for general, the soak block's keys and bounds, `pass` at most `passes`, a deadline at most 366 days after `utc`, `yielded` only on a running or queued row, `dispatch` `paused` for a yielded job, waves only for matrix and general jobs, and the first `recent` row equal to `job` including `unit` and `soak`. The largest realistic body is about 4.4 KB compact.
 
 ## Publication boundary
 
@@ -100,4 +130,5 @@ python3 -I -B viewer/publish_feed.py --url URL [--outbox FILE] [--token-file FIL
 python3 -B -m unittest discover -s viewer
 python3 -I -B viewer/public_feed.py --check < viewer/public-v1.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v2.json.example
+python3 -I -B viewer/public_feed.py --check < viewer/public-v3.json.example
 ```

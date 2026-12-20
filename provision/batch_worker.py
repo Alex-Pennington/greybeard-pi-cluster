@@ -18,7 +18,7 @@ import rehearse  # noqa: E402
 from pilot_worker import health  # noqa: E402
 
 
-def run(mid, start, count, interrupt=False):
+def run(mid, start, count, interrupt=False, tolerate=False):
     if (platform.machine() != "aarch64" or not 0 <= start < 1024
             or not 1 <= count <= 16 or start + count > 1024):
         raise ValueError("Invalid ARM batch")
@@ -33,13 +33,13 @@ def run(mid, start, count, interrupt=False):
     if pilot.digest(pilot.canonical(spec)) != mid:
         raise ValueError("Build or Python version mismatch")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    before = health()
+    before = health(tolerate)
     for i in range(start, start + count):
         task = spec["tasks"][i]
         begin = time.monotonic()
         errors = pilot.simulate(task)
         elapsed = time.monotonic() - begin
-        after = health()
+        after = health(tolerate)
         row = dict(manifest=mid, task=task, errors=errors, host=platform.node(),
                    boot=boot, seconds=elapsed, before=before, after=after,
                    rss_KiB=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
@@ -56,4 +56,8 @@ if __name__ == "__main__":
     lock = Path("/run/user") / str(os.getuid()) / "greybeard-batch.lock"
     with lock.open("a") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4:] == ["--interrupt-test"])
+        flags = sys.argv[4:]
+        if not set(flags) <= {"--interrupt-test", "--tolerate-power"}:
+            raise ValueError("Unknown option")
+        run(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), "--interrupt-test" in flags,
+            "--tolerate-power" in flags)

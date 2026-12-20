@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-20 · General runner, soak scheduler and power tolerance
+
+- Operator ruling relayed by the cluster coordinator: build a general runner and a soak scheduler, and let two named low-voltage boards run after issue 6. Independent review shaped the design.
+- Added `provision/general_job.py`, one reviewed adapter for schema_version 2 job files, with a hash-pinned registry, bundle and binary pins, a fingerprint rechecked before each wave, a smoke qualification phase, ramped waves, three attempts per task on distinct boards and first-receipt hard links. The project verifier runs through a root-owned systemd-run wrapper as a DynamicUser with no network. Its one-time install needs sudo (`provision/setup-verify-sandbox`). A fixture in #1's shape passes the contract. #1 itself is not converted and nothing is registered.
+- Added soaks to the existing manager from an operator-edited private file, with priority order, pass, deadline or until-removed stops, a link to a completed primary, and logged skips for unregistered entries. Primaries preempt at a wave boundary. Each pass is a new request.
+- Added an operator marker for power tolerance on named boards. Active firmware conditions, swap and temperature still stop work. No marker was created.
+- Fixed independent review findings the same day. The verifier wrapper's interpreter line passed `-I -B` as one argument and exited 2 every time; it now reads `-IB`, the installer executes the installed copy as a self-check, `argv.json` is opened without following links and capped, and the unit adds RestrictNamespaces, SystemCallFilter=@system-service and ProtectProc=invisible. The smoke task must exit with `smoke.expect_exit`. The public feed producer no longer stops on a general or soak job (contract gap for a later version). clear-swap understands general-runner waves and paused soaks, and `release` hands clear-swap's own drain to power recovery when a later power warning holds the board. Worker RAM caches are released on every terminal path and on pause. Tolerance covers only the `0x10000` and `0x50000` under-voltage history with a restored journal. Pinned binaries run by absolute path. Restart-lost waves cost no attempt. Tolerance checks in `state()` and `valid()` are read-only, and the distributed pilot excludes tolerated boards. `verify_sandbox.py` changed, so rerun `sudo provision/setup-verify-sandbox` after review; the controller refuses to verify until the installed copy matches.
+- Offline tests only. No fleet, service or controller state was touched. Changed `power_window.py`, `apply.yml`, `batch_worker.py`, `pilot_worker.py` and `campaign.py` alter the released policy and the synthetic manifest, so the role needs review and `./fleet activate` before the manager uses them.
+
 ## 2026-12-18 · Pilot history and readiness review
 
 - Reviewed mars-suite branch codex/pi-lab-handoff at 60c8935. Its x86 rehearsal and planning documents predate hardware measurements.
@@ -258,6 +267,12 @@ Nine boards were held only because their snapshots showed swap in use. The amoun
 It accepts one board whose only failing hold test is swap. It refuses a power hold, an existing drain, any other health or admission failure, a missing receipt or proof for this boot, and a board in an unfinished wave of a running matrix request. It also refuses while any other request is running. It writes its own drain marker and runs the existing protected reboot. The existing `release` returns the board after the ordinary health recheck and four admission controls. It removes only a drain the maintenance commands created. Release is a separate step because it needs the new boot's check-in and administrative receipt, which arrive asynchronously. Waiting for them inside the command would hold the workload lock and stall the running matrix between waves.
 
 Only `maintenance_cli.py` and its documentation changed. No fingerprinted or policy file changed. A held lock now gives a clear refusal for every maintenance operation. Offline tests cover the accepted path through release, the failed-reboot retry, refusal of power-held, otherwise health-held, unadmitted, ready, offline, drained and in-wave boards, and the busy lock. Power-hold markers stay byte-identical. The isolated checkout passed 116 provisioning and 75 viewer tests. Nothing ran against the fleet.
+
+## 2026-12-20 UTC · Cluster watch schema version 3
+
+Added a version 3 export to the [Cluster watch producer](viewer/PUBLIC-FEED.md#version-3) on the operator's ruling that the public page reports soaks. `public_feed.py --version 3` shows general-runner jobs and soaks as kind `general`, with a unit and a nullable `soak` block (pass, stop rule, the primary's issue, yielded) on the job and on each recent row. A yielded soak shown as the job makes `dispatch` `paused`. The viewer now also reports each general job's wave history, soak fields and a count of yielded soaks. A validator enforces every rule of the site's contract at d92d263 before anything is written or sent, and the publisher sends version 3 from its own file with its own state. Versions 1 and 2 are unchanged, the unit templates still publish version 1, and nothing is installed or sent.
+
+Gaps the producer reports rather than fills: the job file schema declares no unit, so general jobs show `tasks`. The general runner records no wave duration, so wave `seconds` is null. A general primary request records no issue, so `soak.repeats` is null until it does. The contract tests pass the producer's states, and the refusals above, through the site's version 3 receiver.
 
 ## 2026-12-20 UTC · x86 worker class
 

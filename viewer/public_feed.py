@@ -17,8 +17,11 @@ import time
 
 MAX_BYTES = 4096  # Version 1. Version 2 has its own cap below.
 MAX_BYTES_V2 = 8192
+MAX_BYTES_V3 = 8192  # Version 3 keeps the version 2 cap.
 V1_FILE = "cluster-watch.json"
 V2_FILE = "cluster-watch-v2.json"
+V3_FILE = "cluster-watch-v3.json"
+FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE}
 MANAGER = "greybeard-manage.service"
 DISPATCH = ("active", "paused", "idle")
 MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
@@ -82,12 +85,12 @@ def check_queue(q):
         integer(q[state], 100000)
 
 
-def check_job(j, expected, extra=(), two_places=False):
+def check_job(j, expected, extra=(), two_places=False, kinds=WAVS):
     exact(j, ("kind", "status", "verified", "total", "assigned", "received",
               "waveforms", "records", "last_wave", *extra))
-    require(type(j["kind"]) is str and j["kind"] in WAVS)
+    require(type(j["kind"]) is str and j["kind"] in kinds)
     require(type(j["status"]) is str and j["status"] in QUEUE)
-    multiplier = WAVS[j["kind"]]
+    multiplier = kinds[j["kind"]]
     integer(j["total"], 100000, 1)
     integer(j["verified"], j["total"])
     integer(j["assigned"], expected)
@@ -252,6 +255,115 @@ def validate_v2(doc, now):
     require(all(recent[0][key] == j[key] for key in V2_ROW))
 
 
+# ---- Schema version 3 (contract: greybeard-marscomap docs/cluster-feed.md at d92d263) ----
+# Version 3 is version 2 plus kind "general", a unit on the job and every recent row, and a
+# nullable soak block on both. Every version 2 rule holds except where this section says so.
+UNITS = ("base_cases", "fixed_cases", "tasks")
+KIND_UNIT = {"matrix": "base_cases", "replay": "fixed_cases", "synthetic": "tasks"}
+KINDS_V3 = dict(WAVS, general=None)  # kind -> waveforms per verified unit; None counts none
+V3_JOB = (*V2_JOB, "unit", "soak")
+V3_ROW = (*V2_ROW, "unit", "soak")
+V3_SOAK = ("pass", "stop", "repeats", "yielded")
+STOP_KEYS = {"until-removed": ("rule",), "passes": ("rule", "passes"), "deadline": ("rule", "deadline")}
+DEADLINE_SPAN = 366 * 86400
+
+
+def check_unit(row):
+    require(type(row["unit"]) is str and row["unit"] in UNITS)
+    if row["kind"] != "general":
+        require(row["unit"] == KIND_UNIT[row["kind"]])
+
+
+def check_soak(soak, row, utc):
+    """The soak block of a job or a recent row. None is a job that is not a soak."""
+    if soak is None:
+        return
+    exact(soak, V3_SOAK)
+    integer(soak["pass"], 100000, 1)
+    stop = soak["stop"]
+    require(type(stop) is dict and type(stop.get("rule")) is str and stop["rule"] in STOP_KEYS)
+    exact(stop, STOP_KEYS[stop["rule"]])
+    if stop["rule"] == "passes":
+        integer(stop["passes"], 100000, 1)
+        require(soak["pass"] <= stop["passes"])
+    elif stop["rule"] == "deadline":
+        require(moment(stop["deadline"]) <= utc + DEADLINE_SPAN)
+    if soak["repeats"] is not None:
+        integer(soak["repeats"], 100000, 1)
+    require(type(soak["yielded"]) is bool)
+    require(not soak["yielded"] or row["status"] in ("running", "queued"))
+
+
+def validate_v3(doc, now):
+    """Check every rule of the version 3 contract before a snapshot is written or sent."""
+    exact(doc, V2_TOP)
+    integer(doc["version"], 3, 3)
+    integer(doc["seq"], 2**53 - 1, 1)
+    require(doc["seq"] <= now + MAX_FUTURE)
+    utc = moment(doc["utc"])
+    require(utc <= now + MAX_FUTURE)
+    require(type(doc["dispatch"]) is str and doc["dispatch"] in DISPATCH)
+    f, q, j = doc["fleet"], doc["queue"], doc["job"]
+    check_fleet(f, V2_FLEET)
+    if f["min_available_mib"] is not None:
+        places(f["min_available_mib"], 16384)
+    if f["swap_mib"] is not None:
+        places(f["swap_mib"], 16384000)
+    integer(f["history_warnings"], f["enrolled"] - f["offline"])
+    check_queue(q)
+    waves, recent = doc["waves"], doc["recent"]
+    require(type(waves) is list and len(waves) <= MAX_WAVES)
+    require(type(recent) is list and len(recent) <= MAX_RECENT)
+    unfinished = j is not None and type(j) is dict and j.get("status") in ("running", "queued")
+    require((doc["dispatch"] != "idle") == unfinished)
+    if j is None:
+        require(not waves and not recent)
+        return
+    check_job(j, f["expected"], V3_JOB, two_places=True, kinds=KINDS_V3)
+    check_identity(j, utc)
+    check_unit(j)
+    check_soak(j["soak"], j, utc)
+    require(j["soak"] is None or not j["soak"]["yielded"] or doc["dispatch"] == "paused")
+    if j["wave"] is not None:
+        integer(j["wave"], 10000, 1)
+    integer(j["rejected"], 100000)
+    if j["outcome"] is not None:
+        require(j["kind"] == "matrix" and j["status"] == "completed")
+        check_outcome(j["outcome"], j["waveforms"], f["expected"])
+    last = 0
+    for row in waves:
+        exact(row, V2_WAVE)
+        integer(row["wave"], 10000, last + 1)
+        last = row["wave"]
+        integer(row["assigned"], f["expected"], 1)
+        integer(row["accepted"], row["assigned"])
+        integer(row["failed"], row["assigned"])
+        require(row["accepted"] + row["failed"] == row["assigned"])
+        if row["seconds"] is not None:
+            places(row["seconds"], 604800)
+            require(row["seconds"] > 0)
+        if row["peak_c"] is not None:
+            places(row["peak_c"], 120, 1)
+    if waves:
+        require(j["kind"] in ("matrix", "general"))
+        require(j["wave"] is not None and j["wave"] >= last)
+    tail = None if not waves else {k: waves[-1][k] for k in ("accepted", "seconds", "peak_c")}
+    require(j["last_wave"] == tail)
+    require(1 <= len(recent) <= sum(q.values()))
+    for row in recent:
+        exact(row, V3_ROW)
+        require(type(row["kind"]) is str and row["kind"] in KINDS_V3)
+        require(type(row["status"]) is str and row["status"] in QUEUE)
+        integer(row["total"], 100000, 1)
+        integer(row["verified"], row["total"])
+        require(row["status"] != "completed" or row["verified"] == row["total"])
+        check_identity(row, utc)
+        check_unit(row)
+        check_soak(row["soak"], row, utc)
+    require(all(recent[0][key] == j[key] for key in V3_ROW))
+    recent_within_counts(doc, q)
+
+
 def decode(body, now):
     """Validate the wire format, including duplicate keys and the byte limit."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES)
@@ -278,6 +390,17 @@ def decode_v2(body, now):
         raise ValueError("Invalid Cluster watch snapshot") from None
 
 
+def decode_v3(body, now):
+    """Validate a version 3 body: the wire format, duplicate keys and the 8192 byte cap."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V3)
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
+        validate_v3(doc, now)
+        return doc
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Cluster watch snapshot") from None
+
+
 def version_of(body):
     """The schema version a body claims, or None. Only a hint: a validator still checks it."""
     try:
@@ -288,18 +411,84 @@ def version_of(body):
 
 
 def decode_any(body, now):
-    """Validate a v1 or v2 body, by the version it claims."""
-    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V2)
-    return decode_v2(body, now) if version_of(body) == 2 else decode(body, now)
+    """Validate a v1, v2 or v3 body, by the version it claims."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V3)
+    version = version_of(body)
+    if version == 3:
+        return decode_v3(body, now)
+    return decode_v2(body, now) if version == 2 else decode(body, now)
 
 
 def select(row, keys):
     return {key: row[key] for key in keys}
 
 
-def coherent(doc):
-    """The local controller has one FIFO. Refuse mixed snapshots during a transition."""
-    q, j = doc["queue"], doc["job"]
+def public_kind(row, version=2):
+    """The one mapping from a viewer request row to its public kind, or None.
+
+    Versions 1 and 2 have kinds matrix, replay and synthetic. General-runner requests
+    (primary or soak, unit "units") have none there. Version 3 adds kind "general" for
+    them, and reads the soak fields the ledger records (see soak_block).
+    """
+    require(type(row) is dict)
+    if version >= 3 and row.get("unit") == "units":
+        return "general"
+    return KINDS.get((row.get("issue"), row.get("unit")))
+
+
+def supported(row):
+    return public_kind(row) is not None
+
+
+def shown_counts(data):
+    """Queue counts less the general-runner requests the contract cannot show.
+
+    The public queue still counts every request. This is the part the job and recent
+    rows can account for, and the coherence and recent-row checks use it.
+    """
+    q = select(data["queue"], QUEUE)
+    check_queue(q)
+    hidden = data.get("general")
+    hidden = dict.fromkeys(QUEUE, 0) if hidden is None else select(hidden, QUEUE)
+    for state in QUEUE:
+        integer(hidden[state], q[state])
+    return {state: q[state] - hidden[state] for state in QUEUE}
+
+
+def visible(data, rows=True):
+    """The job, waves and recent rows the contract can carry. Never fails on a general job.
+
+    When the current request is a general-runner job (a soak, or a primary run through the
+    general runner), the job shown is the most recent request of a supported kind, as the
+    viewer listed it, or null if there is none. General rows are left out of recent[].
+    """
+    job, waves = data["job"], data["waves"]
+    general = job is not None and not supported(job)
+    # Version 1 never reads recent[] unless it needs the fallback job.
+    recent = [row for row in data["recent"] if supported(row)] if rows or general else []
+    if general:
+        job, waves = None, []
+        if recent:
+            row = recent[0]
+            multiplier = WAVS[public_kind(row)]
+            wavs = None if multiplier is None else row["completed"] * multiplier
+            job = dict(row, assigned=0, received=0, rejected=0, wave=None, outcome=None,
+                       waveforms=wavs, records=None if wavs is None else wavs * 2)
+    return job, waves, recent
+
+
+def recent_within_counts(doc, counts):
+    """No status appears in recent[] more often than the queue counts it."""
+    for state in QUEUE:
+        require(sum(row["status"] == state for row in doc.get("recent", ())) <= counts[state])
+
+
+def coherent(doc, counts=None):
+    """The local controller has one FIFO. Refuse mixed snapshots during a transition.
+
+    counts: the queue counts the job can account for (shown_counts), default the queue.
+    """
+    q, j = (doc["queue"] if counts is None else counts), doc["job"]
     require(q["running"] <= 1)
     if j is None:
         require(not any(q.values()))
@@ -324,17 +513,18 @@ def project(data, now):
     public["peak_c"] = fleet["peak_c"]
     doc = dict(version=1, seq=epoch, utc=time.strftime(STAMP, time.gmtime(epoch)),
                fleet=public, queue=select(data["queue"], QUEUE), job=None)
-    job = data["job"]
+    counts = shown_counts(data)
+    job, waves, _ = visible(data, rows=False)
     if job is not None:
         require(job["issue"] is None or type(job["issue"]) is int)
-        kind = KINDS[(job["issue"], job["unit"])]
+        kind = public_kind(job)
         out = select(job, ("status", "total", "assigned", "received", "waveforms", "records"))
         out.update(kind=kind, verified=job["completed"], last_wave=None)
-        if kind == "matrix" and data["waves"]:
-            out["last_wave"] = select(data["waves"][-1], ("accepted", "seconds", "peak_c"))
+        if kind == "matrix" and waves:
+            out["last_wave"] = select(waves[-1], ("accepted", "seconds", "peak_c"))
         doc["job"] = out
     validate(doc, now)
-    coherent(doc)
+    coherent(doc, counts)
     return doc
 
 
@@ -385,10 +575,11 @@ def project_v2(data, now, running=manager_running):
     public["swap_mib"] = places2(fleet["swap_mib"])
     doc = dict(version=2, seq=epoch, utc=stamp_of(epoch), dispatch="idle", fleet=public,
                queue=select(data["queue"], QUEUE), job=None, waves=[], recent=[])
-    job = data["job"]
+    counts = shown_counts(data)
+    job, waves, recent = visible(data)
     if job is not None:
         require(job["issue"] is None or type(job["issue"]) is int)
-        kind = KINDS[(job["issue"], job["unit"])]
+        kind = public_kind(job)
         out = select(job, ("status", "total", "assigned", "received", "waveforms", "records",
                            "issue", "title", "rejected"))
         out.update(kind=kind, verified=job["completed"], last_wave=None,
@@ -400,7 +591,7 @@ def project_v2(data, now, running=manager_running):
         out["wave"] = wave if type(wave) is int else None
         if kind == "matrix":
             rows = []
-            for row in data["waves"][-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
+            for row in waves[-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
                 seconds = places2(row["seconds"])
                 rows.append(dict(select(row, ("wave", "assigned", "accepted", "failed")),
                                  seconds=seconds if seconds is not None and seconds > 0 else None,
@@ -417,15 +608,137 @@ def project_v2(data, now, running=manager_running):
                     shown["peak_mib"] = None  # rounds to nothing; the contract wants above 0
                 out["outcome"] = shown
         doc["job"] = out
-        doc["recent"] = [select(dict(item, kind=KINDS[(item["issue"], item["unit"])],
+        doc["recent"] = [select(dict(item, kind=public_kind(item),
                                      verified=item["completed"],
                                      started=stamp_of(item["started"]),
                                      finished=stamp_of(item["finished"])), V2_ROW)
-                         for item in data["recent"]]
+                         for item in recent]
         if out["status"] in ("running", "queued"):
             doc["dispatch"] = "active" if running() else "paused"
     validate_v2(doc, now)
-    coherent(doc)
+    coherent(doc, counts)
+    recent_within_counts(doc, counts)
+    return doc
+
+
+def title_of(value):
+    """A viewer title as the contract's title: at most 80 characters, ending in a letter or digit."""
+    require(type(value) is str)
+    return value[:80].rstrip(" -/,+(")
+
+
+def unit_of(row, kind):
+    if kind != "general":
+        return KIND_UNIT[kind]
+    unit = row.get("declared_unit")  # the job file's declared unit; none is declared today
+    return unit if type(unit) is str and unit in UNITS else "tasks"
+
+
+def stop_rule(raw):
+    """The ledger's stop (spool.soak_decision) as the contract's tagged object."""
+    if raw == "until-removed":
+        return {"rule": "until-removed"}
+    require(type(raw) is dict and len(raw) == 1)
+    if "passes" in raw:
+        integer(raw["passes"], 100000, 1)
+        return {"rule": "passes", "passes": raw["passes"]}
+    require("until" in raw)
+    numeric(raw["until"], 2**40)
+    return {"rule": "deadline", "deadline": stamp_of(raw["until"])}
+
+
+def soak_block(row):
+    """The soak block of a viewer row, or None. A soak row without its fields is refused."""
+    if not row.get("soak"):
+        return None
+    info = row["soak_info"]
+    require(type(info) is dict and type(info["yielded"]) is bool)
+    open_job = row["status"] in ("running", "queued")
+    return {"pass": info["pass"], "stop": stop_rule(info["stop"]), "repeats": info["repeats"],
+            "yielded": info["yielded"] and open_job}
+
+
+def coherent_v3(doc, data):
+    """Like coherent, for the general ledger: a yielded soak is a second running ticket."""
+    q, j = doc["queue"], doc["job"]
+    yielded = data.get("yielded", 0)
+    integer(yielded, q["running"])
+    require(q["running"] <= 1 + yielded)
+    if j is None:
+        require(not any(q.values()))
+    else:
+        require(q[j["status"]] > 0)
+        if q["running"] or q["queued"]:
+            require(j["status"] == ("running" if q["running"] else "queued"))
+        require(j["status"] == "running" or j["assigned"] == 0)
+        require(j["status"] != "queued" or j["verified"] == 0)
+        require(j["verified"] + j["assigned"] <= j["total"])
+
+
+def row_v3(item):
+    """The identity keys every version 3 job and recent row carries."""
+    kind = public_kind(item, 3)
+    require(kind is not None)
+    require(item["issue"] is None or type(item["issue"]) is int)
+    return dict(kind=kind, unit=unit_of(item, kind), status=item["status"], issue=item["issue"],
+                title=title_of(item["title"]), total=item["total"], verified=item["completed"],
+                started=stamp_of(item["started"]), finished=stamp_of(item["finished"]),
+                soak=soak_block(item))
+
+
+def project_v3(data, now, running=manager_running):
+    """Version 3 body from the viewer's /api/status. General jobs and soaks are shown.
+
+    The viewer's job is the contract's choice: a running primary, else a running soak, else the
+    first queued, else the latest. A yielded soak as the job means dispatch is "paused".
+    """
+    integer(data["version"], 1, 1)
+    require(data["stale"] is False)
+    epoch = data["generated_at"]
+    integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
+    fleet = data["fleet"]
+    public = select(fleet, ("expected", "enrolled", *STATES, "oldest_sample_s", "peak_c", "history_warnings"))
+    public["holds"] = select(fleet["holds"], HOLDS)
+    public["min_available_mib"] = places2(fleet["min_available_mib"])
+    public["swap_mib"] = places2(fleet["swap_mib"])
+    doc = dict(version=3, seq=epoch, utc=stamp_of(epoch), dispatch="idle", fleet=public,
+               queue=select(data["queue"], QUEUE), job=None, waves=[], recent=[])
+    check_queue(doc["queue"])
+    job = data["job"]
+    if job is not None:
+        out = select(job, ("assigned", "received", "waveforms", "records", "rejected"))
+        out.update(row_v3(job), last_wave=None, wave=None, outcome=None)
+        if out["kind"] == "general":
+            out.update(waveforms=None, records=None)
+        wave = job["wave"]  # an int, or a float from a progress file
+        if type(wave) is float and wave.is_integer():
+            wave = int(wave)
+        out["wave"] = wave if type(wave) is int else None
+        if out["kind"] in ("matrix", "general"):
+            rows = []
+            for row in data["waves"][-MAX_WAVES:]:  # the viewer keeps 48, a page draws 18
+                seconds = places2(row["seconds"])
+                rows.append(dict(select(row, ("wave", "assigned", "accepted", "failed")),
+                                 seconds=seconds if seconds is not None and seconds > 0 else None,
+                                 peak_c=places2(row["peak_c"])))
+            doc["waves"] = rows
+            if rows:
+                out["last_wave"] = select(rows[-1], ("accepted", "seconds", "peak_c"))
+            raw = job["outcome"]
+            if out["kind"] == "matrix" and raw is not None and job["status"] == "completed":
+                shown = select(raw, V2_OUTCOME)
+                for key in ("peak_c", "peak_mib", "cpu_seconds"):
+                    shown[key] = places2(shown[key])
+                if shown["peak_mib"] is not None and shown["peak_mib"] <= 0:
+                    shown["peak_mib"] = None  # rounds to nothing; the contract wants above 0
+                out["outcome"] = shown
+        doc["job"] = out
+        doc["recent"] = [row_v3(item) for item in data["recent"]]
+        if out["status"] in ("running", "queued"):
+            paused = out["soak"] is not None and out["soak"]["yielded"]
+            doc["dispatch"] = "active" if not paused and running() else "paused"
+    validate_v3(doc, now)
+    coherent_v3(doc, data)
     return doc
 
 
@@ -442,7 +755,9 @@ def export(now=None, version=1, running=manager_running):
         client.close()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     now = int(time.time()) if now is None else now
-    if version == 2:
+    if version == 3:
+        public = project_v3(data, now, running)
+    elif version == 2:
         public = project_v2(data, now, running)
     else:
         public = project(data, now)
@@ -466,7 +781,7 @@ def save(body, folder, name=V1_FILE):
         if target.exists():
             require(target.is_file())
             with target.open("rb") as stream:
-                old = decode_any(stream.read(MAX_BYTES_V2 + 1), now)
+                old = decode_any(stream.read(MAX_BYTES_V3 + 1), now)
             if old == doc:
                 return
             require(old["seq"] < doc["seq"] and old["utc"] < doc["utc"])
@@ -485,25 +800,26 @@ def save(body, folder, name=V1_FILE):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", type=int, choices=(1, 2), default=1,
+    parser.add_argument("--version", type=int, choices=(1, 2, 3), default=1,
                         help="schema version to write (default 1)")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--outbox", type=Path, metavar="DIR",
                          help="atomically replace DIR/cluster-watch.json (DIR/cluster-watch-v2.json "
-                              "for --version 2) on a successful export")
+                              "for --version 2, DIR/cluster-watch-v3.json for --version 3) on a "
+                              "successful export")
     actions.add_argument("--check", action="store_true",
                          help="check a snapshot on standard input without contacting the viewer")
     args = parser.parse_args()
     try:
         if args.check:
-            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V2 + 1), int(time.time()))
+            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V3 + 1), int(time.time()))
             print("Valid Cluster watch v%d snapshot." % doc["version"])
             return
         body = export(version=args.version)
         if args.outbox is None:
             sys.stdout.buffer.write(body)
         else:
-            save(body, args.outbox, V2_FILE if args.version == 2 else V1_FILE)
+            save(body, args.outbox, FILES[args.version])
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError,
             OverflowError, RecursionError, IndexError, subprocess.SubprocessError):
         sys.exit("Cluster watch export unavailable. Keep the last valid snapshot.")

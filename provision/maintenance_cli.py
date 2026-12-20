@@ -62,7 +62,14 @@ def swap_only(name, rec, status, row):
 
 
 def unfinished_wave(name):
-    """Name a running matrix request whose recorded, unreconciled wave assigns this board."""
+    """Name a running wave request whose recorded, unreconciled wave assigns this board.
+
+    The matrix runner and the general runner (primary requests and soaks) record per-wave
+    plans and a progress file, so they block only a board in an unchecked wave or in the
+    wave being dispatched. A paused soak has no wave in flight: its cache was cleared when
+    it yielded, so only an unchecked wave left by a controller restart still blocks.
+    Any other running request blocks every board.
+    """
     import json
     import matrix_job
     import spool
@@ -70,18 +77,48 @@ def unfinished_wave(name):
         job = spool.get(key)
         if job["status"] != "running":
             continue
-        if job["workload"] != matrix_job.WORKLOAD:
-            return key  # Only the matrix runner records per-wave plans. Wait for others.
+        general = job.get("runner") == "general"
+        if not general and job["workload"] != matrix_job.WORKLOAD:
+            return key  # Only the matrix and general runners record per-wave plans. Wait for others.
         # Same request folder spool.consume() resumes, and the wave numbering submit() writes.
         root = POOL/"jobs"/(key + "-" + str(job["attempts"]))
         progress = root/"progress"
         progress = json.loads(progress.read_bytes()) if progress.is_file() else {}
-        current = "wave-%04d" % (int(progress.get("wave", 0)) - 1) if progress.get("assigned") else None
-        for plan in sorted(root.glob("*/plan")):
+        paused = general and (root/"paused").is_file()
+        current = ("wave-%04d" % (int(progress.get("wave", 0)) - 1)
+                   if progress.get("assigned") and not paused else None)
+        # The general runner also writes cleanup-*/plan folders; those are not waves.
+        for plan in sorted(root.glob("wave-*/plan" if general else "*/plan")):
             assigned = json.loads(plan.read_bytes()).get("assignments", {})
             if name in assigned and (plan.parent.name == current or not (plan.parent/"checked").exists()):
                 return key
     return None
+
+
+def power_held_swap_drain(name):
+    """Clear-swap's own drain on a board a later power warning has held.
+
+    After clear-swap's reboot a boot-time under-voltage can write a power hold. Release
+    refuses a power-held board and automatic power recovery skips a drained one, so
+    neither would move. Only the exact SWAP drain qualifies; the power hold is never touched.
+    """
+    drain, power = POOL/"drain"/name, POOL/"power-hold"/name
+    return (power.is_file() and drain.is_file() and not drain.is_symlink()
+            and drain.read_text() == SWAP)
+
+
+def hand_over_to_power_recovery(name):
+    """Archive only clear-swap's drain, record why, and leave the power hold to recovery."""
+    import json
+    folder = new_dir("maintenance")
+    drain = POOL/"drain"/name
+    atomic(folder/"swap-drain-handover", json.dumps(dict(
+        board=name, utc=time.time(), drain=SWAP, power_hold=(POOL/"power-hold"/name).read_text(),
+        reason="power hold written after clear-swap; the power hold stays for automatic recovery")))
+    drain.rename(folder/"drain")
+    atomic(POOL/"latest-maintenance", str(folder))
+    print("Removed clear-swap's own drain. The power hold stays; automatic power recovery "
+          "readmits the board after five minutes of good power and verified controls.")
 
 
 def main():
@@ -123,6 +160,9 @@ def locked(args):
             if job:
                 raise SystemExit("Running request " + job + " may still use this board. Wait for its wave.")
             own = SWAP
+        elif args.operation == "release" and power_held_swap_drain(name):
+            hand_over_to_power_recovery(name)
+            return
         else:
             if hold.exists() and hold.read_text() not in CREATED:
                 raise SystemExit("Other hold already in effect")

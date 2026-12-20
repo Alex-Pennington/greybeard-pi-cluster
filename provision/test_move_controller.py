@@ -379,6 +379,18 @@ class Move(unittest.TestCase):
         self.assertEqual(self.markers(), markers)
         self.assertEqual(spool.get(TICKET)["status"], "running")
 
+    def test_power_tolerance_never_makes_a_clean_target(self):
+        # A marked board admitted by manage.state() only through tolerance stays "held" here.
+        import tolerance
+        names = self.fleet()
+        marked = names["held2"]
+        with patch.object(tolerance, "POOL", self.pool):
+            (self.pool / "power-tolerate").mkdir()
+            (self.pool / "power-tolerate" / marked).touch()
+            self.assertTrue(tolerance.tolerated(marked) or not tolerance.LABEL.fullmatch(marked))
+            reasons = mc.classify()
+        self.assertEqual((reasons[marked], reasons[names["target"]]), ("held", "target"))
+
     def test_canary_failure_pushes_nothing_else(self):
         self.move()
         names = self.fleet()

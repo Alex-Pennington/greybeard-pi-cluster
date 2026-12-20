@@ -129,7 +129,7 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(data["job"], dict(issue=6, title="KG7HF 110A full matrix", status="running",
                                          started=123, finished=None, wave=1, assigned=2, received=1,
                                          completed=0, total=792, unit="bases", waveforms=0,
-                                         records=0, rejected=0, outcome=None))
+                                         records=0, rejected=0, outcome=None, soak=False))
         put(folder / "start", 100)
         put(folder / "finish", 110.25)
         put(folder / "checked", dict(accepted=["a"], failed={"b": ["PRIVATE"]},
@@ -148,6 +148,82 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(data["job"]["records"], 24)
         self.assertEqual(data["job"]["rejected"], 1)
         self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_general_and_soak_jobs_are_marked(self):
+        self.request_job(server.spool.SYNTHETIC, "completed")
+        key = f"{2:019d}-000000000000"
+        put(self.pool / "requests" / key / "job", dict(
+            id=key, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=123, issue=1, primary="PRIVATE"))
+        put(self.pool / "jobs" / (key + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        put(self.pool / "jobs" / (key + "-1") / "accepted" / "x.zip", "")
+        data = server.snapshot()
+        self.assertTrue(data["job"]["soak"])
+        self.assertEqual((data["job"]["completed"], data["job"]["total"], data["job"]["unit"]), (1, 274, "units"))
+        self.assertEqual([j["soak"] for j in data["recent"]], [True, False])
+        self.assertNotIn("PRIVATE", json.dumps(data))
+
+    def test_primary_preempting_a_soak_is_the_current_job(self):
+        soak = f"{1:019d}-000000000000"
+        put(self.pool / "requests" / soak / "job", dict(
+            id=soak, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=100, paused=True))
+        put(self.pool / "jobs" / (soak + "-1") / "progress", dict(total=274, completed=0, wave=1))
+        self.request_job(server.spool.SYNTHETIC, "running", 2)
+        data = server.snapshot()
+        self.assertEqual((data["job"]["title"], data["job"]["soak"]), ("Synthetic BPSK control", False))
+        self.assertEqual(data["queue"]["running"], 2)
+        self.assertEqual(data["general"], dict(queued=0, running=1, completed=0, failed=0))
+
+    def test_soak_fields_waves_and_yield_count_for_version_3(self):
+        first, second = f"{1:019d}-000000000000", f"{2:019d}-000000000000"
+        put(self.pool / "requests" / first / "job", dict(
+            id=first, workload="mars-suite/modem-110-short", runner="general", attempts=1,
+            status="completed", started=100, finished=200, issue=7))
+        put(self.pool / "requests" / first / "result", dict(tasks=96, accepted=96, missing=0))
+        put(self.pool / "requests" / second / "job", dict(
+            id=second, workload="mars-suite/modem-110-short", runner="general", soak=True, attempts=1,
+            status="running", started=300, issue=7, primary=first, soak_pass=3, stop={"passes": 5},
+            paused=True))
+        root = self.pool / "jobs" / (second + "-1")
+        put(root / "progress", dict(total=96, completed=40, wave=3, assigned=0))
+        for name in ("a", "b"):
+            put(root / "accepted" / (name + ".zip"), "")
+        put(root / "wave-0000" / "plan", dict(assignments=dict(w1={}, w2={}, w3={})))
+        put(root / "wave-0000" / "checked", dict(accepted=["k1", "k2"], failed=dict(w3=["X", ""]), lost=[],
+                                                 peaks=dict(temperature_c=53.5)))
+        put(root / "wave-0001" / "plan", dict(assignments=dict(w1={}, w2={})))
+        put(root / "wave-0001" / "checked", dict(accepted=[], failed={}, lost=["w1", "w2"], peaks={}))
+        put(root / "wave-0002" / "plan", dict(assignments=dict(w1={}, w2={})))
+        put(root / "wave-0002" / "w1.zip", "")
+        data = server.snapshot()
+        job = data["job"]
+        self.assertEqual((job["issue"], job["unit"], job["declared_unit"]), (7, "units", "tasks"))
+        self.assertEqual(job["soak_info"], {"pass": 3, "stop": {"passes": 5}, "repeats": 7, "yielded": True})
+        self.assertEqual((job["total"], job["completed"], job["wave"], job["assigned"], job["received"],
+                          job["rejected"]), (96, 2, 3, 2, 1, 1))
+        self.assertEqual(data["waves"], [dict(wave=1, assigned=3, accepted=2, failed=1, seconds=None,
+                                              peak_c=53.5)])  # the lost wave settled nothing
+        self.assertEqual(data["yielded"], 1)
+        self.assertEqual(data["recent"][0]["soak_info"], job["soak_info"])
+        self.assertEqual(data["recent"][1]["soak_info"], None)
+        self.assertEqual(data["recent"][1]["total"], 96)
+        import public_feed
+        doc = public_feed.project_v3(data, data["generated_at"], lambda: True)  # the real viewer shape
+        self.assertEqual((doc["dispatch"], doc["job"]["kind"], doc["job"]["soak"]["repeats"]), ("paused", "general", 7))
+        self.assertEqual(doc["job"]["soak"]["stop"], {"rule": "passes", "passes": 5})
+
+    def test_general_total_falls_back_to_the_job_file(self):
+        key = f"{1:019d}-000000000000"
+        put(self.pool / "requests" / key / "job", dict(
+            id=key, workload="mars-suite/modem-110-short", runner="general", attempts=0, status="queued"))
+        spec = dict(tasks=[{}, {}, {}], unit="fixed_cases")
+        with patch.object(server.general_job, "approved", return_value=(spec, "pin")):
+            job = server.snapshot()["job"]
+        self.assertEqual((job["total"], job["declared_unit"], job["issue"], job["soak_info"]),
+                         (3, "fixed_cases", None, None))
+        job = server.snapshot()["job"]  # no registered job file
+        self.assertEqual((job["total"], job["declared_unit"]), (0, "tasks"))
 
     def test_queue_and_fixed_titles(self):
         self.request_job(server.spool.SYNTHETIC, "completed")

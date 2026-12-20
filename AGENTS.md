@@ -12,7 +12,7 @@ Read [MANAGEMENT.md](MANAGEMENT.md) and run `./fleet status` before fleet work. 
 
 ### Active controller handoff
 
-Read the [unattended handoff](MANAGEMENT.md#unattended-handoff) and check the existing ledger before starting any job or moving services. The production controller owner accepted the original issue 6 ticket at the [wave 9 handoff](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/8). Leave the desktop services disabled and the old ledger intact for rollback. Use only the authoritative controller. Never resubmit this ticket from a fresh checkout. Keep the public feed disabled pending the operator's review.
+Read the [unattended handoff](MANAGEMENT.md#unattended-handoff) and check the existing ledger before starting any job or moving services. The production controller owner accepted the original issue 6 ticket at the [wave 9 handoff](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/8). Leave the desktop services disabled and the old ledger intact for rollback. Use only the authoritative controller. Never resubmit this ticket from a fresh checkout. Alex approved the public feed on 2026-12-20 (greybeard-marscomap#4), and Saga publishes it.
 
 ## Headless operation
 

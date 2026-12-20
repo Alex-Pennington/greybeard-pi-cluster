@@ -61,3 +61,27 @@ def power_ok(row, returning=False):
     lost, restored = detail.get("lost"), detail.get("restored")
     return (all(type(t) in (float, int) and math.isfinite(t) for t in (lost, restored))
             and 0 <= lost < restored and up - restored >= GOOD_SECONDS)
+
+
+def power_tolerable(row):
+    """Floor for an operator-tolerated board: under-voltage history only, never an active bit.
+
+    Only the two under-voltage history readings in VOLTAGE_HISTORY qualify. Any active bit
+    (0x1-0x8), soft temperature limit occurred (0x80000) and frequency capped (0x20000)
+    stop work, tolerated or not. If this boot's kernel journal recorded a voltage event,
+    the last one must be a restoration ("voltage normalised").
+    """
+    if row.get("flags") not in VOLTAGE_HISTORY:
+        return False
+    detail = row.get("power")
+    if not isinstance(detail, dict):
+        return False
+    lost, restored = detail.get("lost"), detail.get("restored")
+    finite = [t for t in (lost, restored) if t is not None]
+    if not all(type(t) in (float, int) and math.isfinite(t) and t >= 0 for t in finite):
+        return False
+    if lost is None:
+        # No drop recorded on this boot: only the firmware history bit remains. A drop
+        # count without the time of the last drop is inconsistent evidence.
+        return restored is None and not detail.get("drops")
+    return restored is not None and lost < restored

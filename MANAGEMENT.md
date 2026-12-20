@@ -46,7 +46,8 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet enqueue` | Queue a detached 1,024-task synthetic campaign and return its request ID. |
 | `./fleet enqueue --issue 5` | Queue the [KG7HF 110A fixed-file replay](REPLAY.md) through Ansible. Two successive qualification pairs precede one assignment per enrolled board. |
 | `./fleet enqueue --issue 6` | Run one [submitted full historical matrix](MATRIX.md) with the existing Ansible inventory. Progress reports accepted base cases out of 792. |
-| `./fleet jobs` | Show up to ten recent requests and aggregate outcomes. |
+| `./fleet enqueue --workload PROJECT/JOB` | Queue one primary pass of a workload registered with the [general runner](#general-runner). |
+| `./fleet jobs` | Show up to ten recent requests and aggregate outcomes. Soak passes carry `soak`, the nominating `issue`, the `primary` request they follow, `soak_pass`, the `stop` rule and `paused`. |
 | `./fleet result --job REQUEST_ID` | Check a specific request. Completed requests include the verified result. |
 | `./fleet verify` | Use Ansible to collect live evidence and compare identities and health. |
 | `./fleet apply` | Reapply the operator role to enrolled workers, excluding drains. Show changes and failures. |
@@ -77,6 +78,31 @@ The original [development queue](README.md#single-node-queue) has a separate con
 7. **Acceptance**. The controller reconciles the job log with the task assignment and return stream, including incomplete slices. It retries unsuccessful batches up to twice on an alternate worker, checks the inputs and boot, and publishes via an atomic hard link. Equal retries preserve the first receipt. A conflict fails the campaign. The report separately checks the 1,024 IDs, 2,048 streams, six-sigma synthetic bounds, workload participation and network deltas. A nonzero network delta requires review regardless of the synthetic result.
 
 The controller serializes provisioning and campaigns. For work that must outlive the terminal, use `./fleet enqueue`. The management service reads the local FIFO in submission order. It checks the workload and approved build. The synthetic control waits for at least two healthy boards and uses GNU Parallel. Issue 5 waits for the enrolled roster to be ready and executes the full experiment with Ansible. Both run without a connected client. An interrupted controller process leaves the request on disk. On service startup the controller finalizes an existing verified report or reruns an incomplete campaign in a separate attempt directory. It allows up to three controller attempts and links exactly one final report to the request. A changed workload build requires a fresh submission. An ordinary validation failure remains failed. This is distinct from retrying one slice during a running job. The foreground commands require the caller to stay connected. The [workload handoff](workloads/README.md) is a review interface. The named adapters cover [issue 5](REPLAY.md) and [issue 6](MATRIX.md). Issue 6 keeps a per-base receipt ledger across controller iterations. A new wave uses the current eligible roster and leaves verified cases alone. For soak policy see [submitter nominations](workloads/README.md#primary-runs-and-soak-nominations). A private staged bundle is required. Requests cannot pass commands, source URLs, credentials or target lists.
+
+## General runner
+
+`provision/general_job.py` is one reviewed named adapter for any workload whose `job.yaml` meets the schema_version 2 contract in [the template](workloads/_template/job.yaml). The job file declares; only reviewed runner code executes. A workload runs only when its `job.yaml` hashes to its entry in `REGISTRY` in `general_job.py`, so adding a workload is a reviewed code change. Check a file and get its pin with `python3 -B provision/general_job.py check workloads/PROJECT/JOB/job.yaml`. Stage the bundle once with `python3 -B provision/general_job.py stage PROJECT/JOB BUNDLE.zip`. Staging refuses a bundle or binary that differs from the job file's pins.
+
+The request pins a fingerprint over the controller policy, the manifest pin, the bundle hash and the runner, worker, play and sandbox code. The manager rechecks it before every wave. The smoke task runs first, alone, on `smoke.boards` distinct boards in sequence. Waves then ramp through 1, 4, 16 and every eligible board, and yield between waves like the issue 6 matrix. Each wave audits the chosen boards' identity and health immediately before dispatch. A task gets at most three attempts, each on a board it has not used. The first verified receipt per task is hard-linked and never replaced. The worker stops on swap, temperature, memory, carrier, power, time, memory and output limits. It works in a private tmpfs cache that is removed at completion and when a soak is paused.
+
+The project verifier runs on the controller through `/usr/local/libexec/greybeard-verify`, a root-owned copy of `provision/verify_sandbox.py`. It starts a transient systemd unit as a DynamicUser with no network, a read-only view of the bundle and one attempt, and the job file's time and memory limits. It never runs as the controller user. The controller refuses to verify when the installed copy differs from the checkout. Install or refresh it once with `sudo provision/setup-verify-sandbox CONTROLLER_USER`, which also creates `/var/lib/greybeard-verify/stage` and one sudoers rule for the wrapper.
+
+The [public feed](viewer/PUBLIC-FEED.md) has no kind for a general workload. The producer leaves general and soak requests out of `job` and `recent`, shows the most recent request of a supported kind instead (or null), and still counts every request in `queue`. Adding a kind needs a new contract version; `public_feed.public_kind` is the one place that maps a request to its kind, and the ledger already records the soak fields a later version can carry.
+
+## Soaks
+
+A soak runs only from an operator-edited `local/controller/soaks.json`. No file, or an unreadable one, means no soak. Never invent an entry.
+
+```json
+{"soaks": [
+  {"workload": "PROJECT/JOB", "manifest": "SHA-256 registry pin", "priority": 1,
+   "stop": "until-removed", "issue": 1}
+]}
+```
+
+`stop` is `"until-removed"`, `{"passes": N}` or `{"until": UNIX_SECONDS}`. An optional `primary` names the completed primary request the soak follows. Entries run in priority order, lowest number first. The manager skips an entry, with its reason in `local/controller/soak-status.json` and an appended line in `soak-log.jsonl`, when the workload is not registered, its manifest differs from the registry pin, its bundle is not staged, it has no completed primary request for the same manifest, its stop condition is reached, or one of its passes failed. A failed pass halts that entry until the operator edits or removes it. A policy release fails only the running soak ticket, as for any request, and does not halt the entry.
+
+Primary requests always run first, in FIFO order. A soak pass starts only when no primary is unfinished, always as a new request ID. A completed ticket is never run again. A primary that arrives during a soak takes the next wave boundary. The paused soak keeps its ledger and attempt count, is marked `paused` in its request, and its workers' RAM cache is removed. The cache is also removed on every terminal path of a general request: a changed pin, the restart limit, an audit or play error, low controller disk and repeated invalid evidence. A wave left unchecked by a manager restart costs no attempt for a missing receipt; the wave plan records the controller run that dispatched it. The viewer shows the running primary, not the paused soak. Only general-runner workloads can soak. The issue 5 replay does not yield and the issue 6 matrix is a single primary pass.
 
 ## x86 worker class
 
