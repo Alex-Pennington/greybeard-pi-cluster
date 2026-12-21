@@ -2063,6 +2063,14 @@ class NoRetry(base.X86Staged):
         folder = next((self.root / "jobs").iterdir())
         self.assertEqual(len(list((folder / "accepted").glob("*.zip"))), 1)
 
+    def test_a_request_whose_timed_out_task_was_accepted_completes(self):
+        record, error = self.run_request()
+        folder = next((self.root / "jobs").iterdir())
+        (folder / "accepted" / (job.key(self.slow) + ".zip")).write_bytes(b"")
+        with patch.object(job, "complete", return_value="completed") as complete:
+            self.assertEqual(job.submit({}, None, folder.name, NAME, route=self.route()), "completed")
+        complete.assert_called_once()
+
     def test_a_smoke_task_that_timed_out_stops_the_request_at_once(self):
         self.spec["smoke"]["task"] = self.spec["tasks"][1]["id"]
         raw = dump(self.spec)
