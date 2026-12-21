@@ -162,8 +162,16 @@ LOOPBACK_PROFILE = "greybeard-x86-python"      # The AppArmor profile name, atta
 # AF_INET6 in x86_slot.selfcheck/check, which then expect it to work).
 LOOPBACK_FAMILIES = "AF_INET AF_UNIX"
 LOOPBACK_NAMESPACES = "user net"
+# PrivateUsers=no: with PrivateUsers=yes the user manager's executor creates the unit's user namespace
+# while unconfined, and AppArmor (kernel.apparmor_restrict_unprivileged_userns=1, Ubuntu 24.04+) moves
+# that process into its restricted `unprivileged_userns` profile. The helper's profile then only
+# stacks with it (label `greybeard-x86-python//&unprivileged_userns`) and the launcher's own
+# unshare(CLONE_NEWUSER) is refused (capable sys_admin DENIED, measured on Munin). The launcher
+# creates the slot's one and only user namespace itself (uid and gid mapped to themselves, every
+# capability dropped), so the final state is the same single-uid map the ordinary class has.
 LOOPBACK_SWAPS = {"RestrictAddressFamilies=AF_UNIX": "RestrictAddressFamilies=" + LOOPBACK_FAMILIES,
-                  "RestrictNamespaces=yes": "RestrictNamespaces=" + LOOPBACK_NAMESPACES}
+                  "RestrictNamespaces=yes": "RestrictNamespaces=" + LOOPBACK_NAMESPACES,
+                  "PrivateUsers=yes": "PrivateUsers=no"}
 LOOPBACK_DROPS = ("SystemCallFilter=~@network-io",)
 LOOPBACK_CONFINEMENT = tuple(LOOPBACK_SWAPS.get(p, p) for p in CONFINEMENT if p not in LOOPBACK_DROPS)
 

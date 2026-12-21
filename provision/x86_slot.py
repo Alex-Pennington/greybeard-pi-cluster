@@ -571,12 +571,33 @@ def loopback_class():
         return False
 
 
+SIOCGIFNAME = 0x8910
+INTERFACE_SCAN = 4096       # Interface indexes tried; a fresh namespace holds lo at index 1 and nothing else.
+
+
+def interface_names():
+    """The interface names of this network namespace, sorted. Asked by index over an AF_INET socket
+    (SIOCGIFNAME), never by socket.if_nameindex(), which opens an AF_NETLINK socket that the unit's
+    RestrictAddressFamilies and this launcher's filter both refuse. Found: every index up to
+    INTERFACE_SCAN, so a gap in the numbering hides nothing a slot could use."""
+    import socket
+    names = []
+    with socket.socket(AF_INET, SOCK_DGRAM) as probe:
+        for index in range(1, INTERFACE_SCAN + 1):
+            try:
+                reply = fcntl.ioctl(probe.fileno(), SIOCGIFNAME, struct.pack("16si16x", b"", index))
+            except OSError:
+                continue
+            names.append(reply[:16].split(b"\0")[0].decode("ascii", "replace"))
+    return sorted(names)
+
+
 def observe_network():
     """The network this process sees, as x86.NETNS states it: interface names, whether lo is up,
     whether a connect to a non-loopback address is refused, and whether TCP and UDP exchange a byte
     on 127.0.0.1. Reads and sends nothing outside the process."""
     import socket
-    result = dict(interfaces=sorted(name for _, name in socket.if_nameindex()), lo_up=False,
+    result = dict(interfaces=interface_names(), lo_up=False,
                   outbound_refused=False, loopback_tcp=False, loopback_udp=False)
     try:
         with socket.socket(AF_INET, SOCK_DGRAM) as probe:
