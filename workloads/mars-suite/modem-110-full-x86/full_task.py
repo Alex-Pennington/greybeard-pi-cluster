@@ -3,13 +3,16 @@
 
     /usr/bin/python3 -I full_task.py TASK_ID SEED ATTEMPT_DIR WORK_DIR
 
-TASK_ID is `conformance/<row>/d<S>c<S>` and SEED is S: the data seed and the channel seed are both SEED.
+TASK_ID is `conformance/<row>/d<S>c<S>` (the file decoders) or `conformance/<row>__stream/d<S>c<S>` (the live
+stream receivers the stations run) and SEED is S: the data seed and the channel seed are both SEED.
 The task runs one full-length table row through conformance/run_line.py in this process (a confined slot
-cannot start /usr/bin/python3 again; it can only start the pinned binaries under build/, by absolute path).
-Written into ATTEMPT_DIR: records/<row>__conformance__d<S>c<S>.json (the runner's record), runner.log
+cannot start /usr/bin/python3 again; it can only start the pinned binaries under build/, by absolute path),
+with `--rx-path file` or `--rx-path stream` to match the task name.
+Written into ATTEMPT_DIR: records/<row>__conformance__d<S>c<S>.json, or
+records/<row>__conformance__d<S>c<S>__stream.json for a stream task (the runner's record), runner.log
 (its console output) and exit (the runner's exit status: 0 pass, 1 fail; 2 run error and 3 gap fail the
 attempt). The modem commit is modem_commit.txt in the bundle and the memory guard is limits.tsv's
-peak_ram_mib for the row, both read from the bundle, so the task command line carries neither.
+peak_ram_mib for the task, both read from the bundle, so the task command line carries neither.
 """
 import contextlib, os, re, sys
 from pathlib import Path
@@ -18,17 +21,18 @@ try:
     ROOT = Path(__file__).resolve().parent
 except NameError:                                     # a runner that execs the source without __file__
     ROOT = Path(sys.argv[0]).resolve().parent
+SUFFIX = "__stream"
 TASK = re.compile(r"^conformance/([0-9A-Za-z_-]+)/d([0-9]+)c([0-9]+)$")
 
 
-def load_limits(row):
+def load_limits(task):
     lines = (ROOT / "limits.tsv").read_text().splitlines()
     head = lines[0].split("\t")
     for line in lines[1:]:
         cells = line.split("\t")
-        if cells[0] == row:
+        if cells[0] == task:
             return dict(zip(head, cells))
-    raise SystemExit(f"{row}: not in limits.tsv")
+    raise SystemExit(f"{task}: not in limits.tsv")
 
 
 def main(argv):
@@ -40,10 +44,15 @@ def main(argv):
     if not m or not seed.isdigit() or m.group(2) != seed or m.group(3) != seed:
         print(f"task id {task_id!r} does not match seed {seed!r}", file=sys.stderr)
         return 64
-    row = m.group(1)
+    task = m.group(1)
+    stream = task.endswith(SUFFIX)
+    row = task[:-len(SUFFIX)] if stream else task
     attempt, work = Path(attempt_dir).resolve(), Path(work_dir).resolve()
     commit = (ROOT / "modem_commit.txt").read_text().strip()
-    limit = load_limits(row)
+    limit = load_limits(task)
+    if limit["row"] != row or limit["rx_path"] != ("stream" if stream else "file"):
+        print(f"limits.tsv line {task!r} is not row {row!r} on the {'stream' if stream else 'file'} path", file=sys.stderr)
+        return 64
     for d in (attempt / "records", work / "work", work / "scratch"):
         d.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(ROOT / "pylib"))
@@ -52,7 +61,7 @@ def main(argv):
     args = [row, "--build", str(ROOT / "build"), "--out", str(attempt / "records"),
             "--work", str(work / "work"), "--scratch", str(work / "scratch"),
             "--max-rss-mb", limit["peak_ram_mib"], "--data-seed", seed, "--chan-seed", seed,
-            "--modem-commit", commit, "--no-git-metadata"]
+            "--modem-commit", commit, "--no-git-metadata", "--rx-path", "stream" if stream else "file"]
     with open(attempt / "runner.log", "w") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         try:
             code = run_line.main(args)

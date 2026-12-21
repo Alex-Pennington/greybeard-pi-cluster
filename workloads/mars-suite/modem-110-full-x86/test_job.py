@@ -19,22 +19,27 @@ class Job(unittest.TestCase):
         cls.spec = yaml.safe_load(cls.raw)
         cls.rows = (HERE / "rows.txt").read_text().split()
         cls.lim = L.read_limits()
-        cls.pad = {r for r, l in cls.lim.items() if int(l["timeout_seconds"]) == L.APPC_FADING_MIN_S}
+        cls.pad = {r for r, l in cls.lim.items() if l["rx_path"] == "file" and int(l["timeout_seconds"]) == L.APPC_FADING_MIN_S}
 
     def test_limits_file_is_what_limits_py_writes(self):
         self.assertEqual((HERE / "limits.tsv").read_text(), L.render())
 
-    def test_91_tasks_one_per_row_seed_1(self):
+    def test_182_tasks_two_per_row_seed_1(self):
         s = self.spec
-        self.assertEqual([t["params"]["row"] for t in s["tasks"]], self.rows)
-        self.assertEqual(len(self.rows), 91)
+        want = [(r, "file") for r in self.rows] + [(r, "stream") for r in self.rows]
+        self.assertEqual([(t["params"]["row"], t["params"]["rx_path"]) for t in s["tasks"]], want)
+        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 182, 182))
         for t in s["tasks"]:
-            self.assertEqual((t["seed"], t["group"], t["id"]), (1, "conformance", f"conformance/{t['params']['row']}/d1c1"))
+            name = t["params"]["row"] + ("__stream" if t["params"]["rx_path"] == "stream" else "")
+            self.assertEqual((t["seed"], t["group"], t["id"]), (1, "conformance", f"conformance/{name}/d1c1"))
+            self.assertEqual(t["id"][len("conformance/"):-len("/d1c1")], name)
+        self.assertEqual(sorted(self.lim), sorted(t["id"].split("/")[1] for t in s["tasks"]))
 
     def test_task_resources_are_limits_tsv_and_the_envelope_covers_them(self):
         s = self.spec
         for t in s["tasks"]:
-            l = self.lim[t["params"]["row"]]
+            l = self.lim[t["id"].split("/")[1]]
+            self.assertEqual((l["row"], l["rx_path"]), (t["params"]["row"], t["params"]["rx_path"]))
             self.assertEqual(t["resources"], dict(peak_ram_mib=int(l["peak_ram_mib"]), timeout_seconds=int(l["timeout_seconds"]),
                                                   scratch_mib=int(l["scratch_mib"])))
         for k in ("peak_ram_mib", "timeout_seconds", "scratch_mib"):
@@ -45,19 +50,55 @@ class Job(unittest.TestCase):
             mem, wall = int(l["est_peak_mib"]), int(l["est_wall_s"])
             self.assertLessEqual(int(l["peak_ram_mib"]), L.CAP_MEM_MIB)
             self.assertLessEqual(int(l["timeout_seconds"]), L.CAP_S)
+            self.assertLessEqual(int(l["scratch_mib"]), 8192)                  # general_job.X86_LIMITS
             if "tight-mem" not in l["flags"]:
                 self.assertGreaterEqual(int(l["peak_ram_mib"]), mem * L.MEM_MARGIN)
-            if "tight-time" not in l["flags"] and l["row"] not in self.pad:
+            if "tight-time" not in l["flags"] and l["task"] not in self.pad:
                 self.assertGreaterEqual(int(l["timeout_seconds"]), wall * L.TIME_MARGIN)
+        self.assertEqual([r for r, l in self.lim.items() if "over" in l["flags"]], [])
 
-    def test_appc_poor_18000_s_timeout_is_36000(self):
-        poor = [r for r, l in self.lim.items() if l["family"] == "appc" and l["duration_s"] == "18000"]
+    def test_appc_poor_18000_s_file_timeout_is_36000(self):
+        poor = [r for r, l in self.lim.items() if l["family"] == "appc" and l["duration_s"] == "18000" and l["rx_path"] == "file"]
         self.assertEqual(len(poor), 10)
         for r in poor:
             self.assertEqual(int(self.lim[r]["timeout_seconds"]), 36000)
         for r, l in self.lim.items():
             if l["family"] == "appd":
                 self.assertLessEqual(int(l["timeout_seconds"]), 7260)
+
+    def test_file_task_limits_are_the_intake_limits(self):
+        """The file path keeps the limits accepted at intake (PR #22 at 25a1a1f); the table of README "Limits" anchors them."""
+        want = {"110A-2400L-1fixed": (8000, 3060, 640), "110A-2400L-2f-2ms-5hz": (8000, 12120, 640),
+                "110B-C-9600VL-awgn": (2944, 1500, 256), "110B-C-9600VL-doppler-sweep": (2944, 6180, 256),
+                "110B-C-9600VL-doppler-shift-p75": (384, 600, 64), "110D-D-wid10L-doppler-shift-p75": (384, 180, 64),
+                "110D-D-static-3k-wid2L": (640, 300, 64), "110D-D-wid10L-awgn": (2944, 1500, 256),
+                "110D-C-9600VL-poor": (14208, 36000, 1088), "110D-D-wid10L-poor": (14208, 7260, 1088)}
+        for row, (mem, secs, scratch) in want.items():
+            l = self.lim[row]
+            self.assertEqual((int(l["peak_ram_mib"]), int(l["timeout_seconds"]), int(l["scratch_mib"])), (mem, secs, scratch), row)
+
+    def test_stream_fit_lies_at_or_above_every_measured_point(self):
+        """evidence_stream.tsv: row, rx_path, seconds, signal_s, wall_s, peak_mib, scratch_mib, result."""
+        pts = [l.split("\t") for l in (HERE / "evidence_stream.tsv").read_text().splitlines() if l and not l.startswith("#")]
+        self.assertGreaterEqual(len({p[0] for p in pts if p[1] == "stream"}), 8)
+        table = {r: f for r, f, _ in L.read_table()}
+        for row, path, secs, sig, wall, peak, scratch, result in pts:
+            if path != "stream":
+                continue
+            fam = table[row]
+            key = L.stream_wall_key(row, fam)
+            sig, a, b, c, d = float(sig), *L.STREAM_MEM[fam], *L.STREAM_WALL[key]
+            self.assertGreaterEqual(a + b * sig, float(peak), f"{row} {secs} s memory")
+            self.assertGreaterEqual(c + d * sig, float(wall), f"{row} {secs} s wall")
+            self.assertGreaterEqual(L.STREAM_DISK_KB_PER_S * sig / 1024, float(scratch), f"{row} {secs} s scratch")
+
+    def test_stream_limits_follow_the_fit(self):
+        for r in self.rows:
+            f, s = self.lim[r], self.lim[r + "__stream"]
+            self.assertEqual((s["family"], s["duration_s"]), (f["family"], f["duration_s"]))
+            sig = int(s["duration_s"]) + L.LEAD_TAIL_S
+            self.assertEqual(int(s["est_peak_mib"]), round(L.STREAM_MEM[s["family"]][0] + L.STREAM_MEM[s["family"]][1] * sig))
+            self.assertGreaterEqual(int(s["scratch_mib"]), L.STREAM_DISK_KB_PER_S * sig / 1024 * 1.5)
 
     def test_one_commit_one_command_x86(self):
         s = self.spec
@@ -68,15 +109,14 @@ class Job(unittest.TestCase):
         self.assertEqual(s["commands"]["conformance"]["argv"],
                          ["/usr/bin/python3", "-I", "full_task.py", "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"])
         self.assertEqual((s["build"]["architecture"], s["target"]["architecture"]), ("x86_64", "x86_64"))
-        self.assertEqual(len(s["build"]["binaries"]), 7)
+        self.assertEqual(len(s["build"]["binaries"]), 8)
+        self.assertIn("build/bM/bin/m110_lan", s["build"]["binaries"])
         self.assertIn(s["smoke"]["task"], [t["id"] for t in s["tasks"]])
 
     def test_runner_contract_when_the_loader_knows_x86(self):
         import general_job as G
         if not hasattr(G, "X86"):
             self.skipTest("this checkout's general_job.py is ARM64-only")
-        G.LIMITS.update(peak_ram_mib=(16, 13312), scratch_mib=(1, 1088), timeout_seconds=(1, 43200))
-        G.X86_PEAK_RAM_MIB, G.X86_TIMEOUT_SECONDS = 13312, 43200
         G.load(self.raw)
 
 

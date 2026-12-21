@@ -24,5 +24,41 @@ class RowList(unittest.TestCase):
         self.assertEqual((HERE / "row_table.tsv").read_text(), "".join(gen_rows.table_lines(SRC, ids)))
 
 
+class BundleTools(unittest.TestCase):
+    def test_the_bundle_carries_every_local_module_the_stream_path_imports(self):
+        """stream_rx.py imports tools/live_110a.py and tools/live_110d.py; those import tools/modem_payload.py and each
+        other. Every import that names a file of the pinned tools/ or conformance/ must be in make_bundle.TOOLS (or be
+        part of conformance/, which the bundle carries whole), and the stdlib and NumPy are the only other imports."""
+        import ast, make_bundle
+        self.assertTrue(SRC, "set MODEM_SRC")
+        src = Path(SRC)
+        if not (src / "tools").is_dir():
+            self.skipTest("MODEM_SRC has no tools/ directory")
+        local = {p.stem for p in (src / "tools").glob("*.py")}
+        conf = {p.stem for p in (src / "conformance").rglob("*.py")}
+        start = ["conformance/stream_rx.py", *make_bundle.TOOLS]
+        seen, todo, third_party = set(), list(start), set()
+        while todo:
+            rel = todo.pop()
+            if rel in seen:
+                continue
+            seen.add(rel)
+            for node in ast.walk(ast.parse((src / rel).read_text())):
+                names = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                        [node.module] if isinstance(node, ast.ImportFrom) and node.module and not node.level else []
+                for n in names:
+                    top = n.split(".")[0]
+                    if top in local:
+                        self.assertIn(f"tools/{top}.py", make_bundle.TOOLS, f"{rel} imports tools/{top}.py")
+                        todo.append(f"tools/{top}.py")
+                    elif top in conf:
+                        pass                                      # carried whole: the bundle has all of conformance/
+                    elif top not in sys.stdlib_module_names:
+                        third_party.add(top)
+        self.assertLessEqual(third_party, {"numpy", "scipy"}, third_party)   # scipy only as live_110d's resample_poly, served by stream_rx
+        self.assertEqual(sorted(t for t in seen if t.startswith("tools/")), sorted(make_bundle.TOOLS))
+        self.assertIn("m110_lan", "".join(make_bundle.BINARIES))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

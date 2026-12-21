@@ -3,13 +3,19 @@
 
   verify_full.py --task-id ID --seed S --attempt-dir DIR --exit CODE
 
-DIR is one attempt's directory: DIR/records/ holds the runner's one record and DIR/exit its exit status, which
-must equal --exit. Exit 0 = accepted, 1 = rejected (the reason is on stderr). Only the exit status counts.
-The verifier opens no file for writing, makes no temp file and uses no network.
+ID is `conformance/ROW/dSEEDcSEED` (the file decoders) or `conformance/ROW__stream/dSEEDcSEED` (the live stream
+receivers). DIR is one attempt's directory: DIR/records/ holds the runner's one record and DIR/exit its exit
+status, which must equal --exit. Exit 0 = accepted, 1 = rejected (the reason is on stderr). Only the exit status
+counts. The verifier opens no file for writing, makes no temp file and uses no network.
 
 What it binds, none of it read from the record: the row, rate, kind, BER limit, row SNR, family and full
 duration come from row_table.tsv (the pinned table resolution), the modem commit from modem_commit.txt and the
-memory guard from limits.tsv, all in the bundle beside this file. The record must be a conformance record
+memory guard from limits.tsv, all in the bundle beside this file. The receive path comes from the task ID: a
+file task needs the file record (named ROW__conformance__dScS.json, no `rx_path` or `rx_path` "file", no
+`rx_stream`, the file decoder in `mode_run.rx_tool`), a stream task the stream record (named
+ROW__conformance__dScS__stream.json, `rx_path` "stream", `rx_stream`, the live receiver in `mode_run.rx_tool` and
+`modem.rx_command`). Every record of both paths carries the one commit in modem_commit.txt, so the 182 records
+of a run are on one modem commit. The record must be a conformance record
 (`record_class` conformance, `conformance` true, `duration.full_length` true, no override) of the whole row
 at the dispatched seed, made on an x86_64 host (mARScom-modem#32). The verdict is derived from the runner's scoring rules (runner_lib.py: BER rows,
 acquired and errors at most floor(max_ber x bits); sync rows, acquired, EOM and no missing or extra bits) and
@@ -24,10 +30,19 @@ HERE = Path(__file__).resolve().parent
 SCHEMA = "mARScom-conformance-record/1"
 REPO = "Alex-Pennington/mARScom-modem"
 SMOKE_TASK = "conformance/110D-D-wid10L-doppler-shift-p75/d1c1"
-SMOKE_ANSWER = {"bit_errors": 20,        # the Gangleri shakedown record of this row (modem 0b815b7), reproduced at the pin
-                "received_sha256": "e6d7476d62e35fd64e14e7babf139c5c1a56a6459d4339908cc32d9cc3bc5e04"}
+SMOKE_ANSWER = {"bit_errors": None,      # not enforced: at modem a5ab69c this row gave 20 errors and received_sha256
+                "received_sha256": None}  # e6d7476d62e35fd64e14e7babf139c5c1a56a6459d4339908cc32d9cc3bc5e04 (the Gangleri
+                                          # shakedown's answer, reproduced); m110d_rx changed on the way to the pin, and a
+                                          # full-length row is not run off the cluster, so the first cluster smoke sets both
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 TASK = re.compile(r"^conformance/([0-9A-Za-z_-]+)/d([0-9]+)c([0-9]+)$")
+STREAM_SUFFIX = "__stream"
+# The receiver each family runs on each path, as the pinned runner's record names it (mode_run.rx_tool, and the
+# first word of modem.rx_command), and the flag its stream command line carries (conformance/README.md).
+RX_TOOL = {("serial", "file"): "m110a_rx", ("serial", "stream"): "m110_lan",
+           ("appc", "file"): "appc_rx", ("appc", "stream"): "appc_rx",
+           ("appd", "file"): "m110d_rx", ("appd", "stream"): "m110d_rx"}
+STREAM_FLAG = {"serial": "--rx-fast", "appc": "--stream-48k", "appd": "--stream"}
 
 
 class Reject(Exception):
@@ -72,6 +87,7 @@ def load_table():
 
 
 def load_limits():
+    """{task: dict} from limits.tsv: a task is a row (file path) or row__stream (stream path)."""
     lines = (HERE / "limits.tsv").read_text().splitlines()
     head = lines[0].split("\t")
     return {l.split("\t")[0]: dict(zip(head, l.split("\t"))) for l in lines[1:]}
@@ -87,10 +103,14 @@ def pass_line_errors(max_ber, bits):
 def verify(task_id, seed, attempt_dir, exit_arg):
     m = TASK.match(task_id)
     need(m is not None, f"task id {task_id!r} is not conformance/ROW/dSEEDcSEED")
-    row = m.group(1)
+    task = m.group(1)
+    stream = task.endswith(STREAM_SUFFIX)
+    row = task[:-len(STREAM_SUFFIX)] if stream else task
+    path = "stream" if stream else "file"
     need(is_int(seed) and int(m.group(2)) == seed == int(m.group(3)), f"task id {task_id!r} does not carry seed {seed}")
     need(row in (HERE / "rows.txt").read_text().split("\n"), f"row {row!r} is not in rows.txt")
-    t, lim = load_table()[row], load_limits()[row]
+    t, lim = load_table()[row], load_limits()[task]
+    need(lim["row"] == row and lim["rx_path"] == path, f"limits.tsv row {task!r} is not {row!r} on the {path} path")
     commit = (HERE / "modem_commit.txt").read_text().strip()
     d = Path(attempt_dir)
     need(d.is_dir(), f"attempt directory {d} is missing")
@@ -103,7 +123,7 @@ def verify(task_id, seed, attempt_dir, exit_arg):
     need(code in (0, 1), f"exit status {code}: run error or gap, no valid result")
     rd = d / "records"
     need(rd.is_dir(), "no records directory: the task is incomplete")
-    name = f"{row}__conformance__d{seed}c{seed}.json"
+    name = f"{row}__conformance__d{seed}c{seed}{STREAM_SUFFIX if stream else ''}.json"
     found = sorted(p.name for p in rd.iterdir())
     need(found == [name], f"expected exactly the record {name}, found {found}")
     need((rd / name).is_file(), f"{name} is not a regular file")
@@ -116,6 +136,19 @@ def verify(task_id, seed, attempt_dir, exit_arg):
     need(mo.get("commit") == commit, f"modem.commit {mo.get('commit')!r} is not the pinned {commit}")
     need(mo.get("tree_dirty") is False, "modem.tree_dirty is not false")
     need(r.get("row_id") == row, f"row_id {r.get('row_id')!r} is not {row}")
+    if stream:
+        need(r.get("rx_path") == "stream", f"rx_path {r.get('rx_path')!r} is not 'stream' on a stream task")
+        need(isinstance(r.get("rx_stream"), dict), "stream record lacks rx_stream")
+    else:
+        need(r.get("rx_path") in (None, "file"), f"rx_path {r.get('rx_path')!r} on a file task")
+        need("rx_stream" not in r, "file record carries rx_stream")
+    tool = RX_TOOL[(t["family"], path)]
+    mr, cmd = r.get("mode_run"), (mo.get("rx_command"))
+    need(isinstance(mr, dict) and mr.get("rx_tool") == tool, f"mode_run.rx_tool {(mr or {}).get('rx_tool')!r} is not {tool}")
+    need(isinstance(cmd, list) and cmd and all(isinstance(c, str) for c in cmd) and Path(cmd[0]).name == tool,
+         f"modem.rx_command {cmd!r} does not run {tool}")
+    has = STREAM_FLAG[t["family"]] in cmd
+    need(has == stream, f"modem.rx_command {'lacks' if stream else 'carries'} {STREAM_FLAG[t['family']]}: not the {path} receiver")
     need(r.get("record_class") == "conformance" and r.get("conformance") is True,
          "record is not a conformance record (record_class conformance, conformance true)")
     need(r.get("run_status") == "complete", f"run_status {r.get('run_status')!r}")
@@ -175,7 +208,7 @@ def verify(task_id, seed, attempt_dir, exit_arg):
         for k, v in SMOKE_ANSWER.items():
             if v is not None:
                 need(r[k] == v, f"smoke {k} {r[k]!r} is not the known answer {v!r}")
-    return (f"accept: {task_id} bits={bits} errors={errs} result={r['result']} exit={code} "
+    return (f"accept: {task_id} path={path} bits={bits} errors={errs} result={r['result']} exit={code} "
             f"peak_mib={peak} received_sha256={rsha[:12]}")
 
 

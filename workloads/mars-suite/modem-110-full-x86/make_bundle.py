@@ -3,13 +3,15 @@
 
 Usage: python3 -I make_bundle.py MODEM_SRC BUILD_DIR NUMPY_WHEEL OUT.zip
 MODEM_SRC   the pinned mARScom-modem tree (modem_commit.txt): a git checkout, or `git archive COMMIT | tar -x`
-BUILD_DIR   the x86_64 build tree: bM/bin/{modem_tx_wav,m110a_rx,m110d_tx,m110d_rx}, dsp/{appc_tx,appc_rx}
+BUILD_DIR   the x86_64 build tree: bM/bin/{modem_tx_wav,m110a_rx,m110d_tx,m110d_rx,m110_lan}, dsp/{appc_tx,appc_rx}
             and conformance/m110d_chan (README "Build the bundle"); each must be an x86-64 ELF
 NUMPY_WHEEL numpy-2.1.3-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl, whose SHA-256 is pinned
             below (pip download numpy==2.1.3 --no-deps --only-binary=:all: --platform manylinux_2_17_x86_64
             --python-version 3.12); any other file is refused
 The bundle holds conformance/ (without the committed records and findings), the two sources the runner hashes for
-its simulator version, the seven binaries under build/, the wheel's files under pylib/ (without numpy/**/tests/),
+its simulator version, the station tools the stream path imports under tools/ (live_110a.py and live_110d.py, which
+stream_rx.py imports, and the modules they import: modem_payload.py and content_check.py), the eight binaries under build/,
+the wheel's files under pylib/ (without numpy/**/tests/),
 and this directory's full_task.py, verify_full.py, modem_commit.txt, rows.txt, row_table.tsv and limits.tsv at the
 root. Entries are sorted with a fixed timestamp and modes, so the same inputs give the same ZIP. It prints
 bundle.sha256, the sizes, build.binaries and build.static_only: the values job.yaml pins.
@@ -18,9 +20,11 @@ import hashlib, json, re, subprocess, sys, zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-BINARIES = ("bM/bin/modem_tx_wav", "bM/bin/m110a_rx", "bM/bin/m110d_tx", "bM/bin/m110d_rx",
+BINARIES = ("bM/bin/modem_tx_wav", "bM/bin/m110a_rx", "bM/bin/m110d_tx", "bM/bin/m110d_rx", "bM/bin/m110_lan",
             "dsp/appc_tx", "dsp/appc_rx", "conformance/m110d_chan")
 SOURCES = ("third_party/m110-modem/m110d_chan/main.cpp", "third_party/m110-modem/src/channel/appe_channel.h")
+TOOLS = ("tools/live_110a.py", "tools/live_110d.py", "tools/modem_payload.py", "tools/content_check.py")   # stream_rx.py imports
+                                                                                    # the first two; they import the others
 SKIP = ("conformance/records/", "conformance/findings/")
 ROOT_FILES = ("full_task.py", "verify_full.py", "modem_commit.txt", "rows.txt", "row_table.tsv", "limits.tsv")
 STAMP = (1980, 1, 1, 0, 0, 0)
@@ -66,10 +70,10 @@ def source_files(src):
         head = subprocess.check_output(["git", "-C", str(src), "rev-parse", "HEAD"]).decode().strip()
         want = (HERE / "modem_commit.txt").read_text().strip()
         assert head == want, f"{src} is at {head}, modem_commit.txt pins {want}"
-        names = subprocess.check_output(["git", "-C", str(src), "ls-files", "-z", "conformance", *SOURCES]).decode().split("\0")
+        names = subprocess.check_output(["git", "-C", str(src), "ls-files", "-z", "conformance", *SOURCES, *TOOLS]).decode().split("\0")
     else:                                                # an extracted `git archive`: every file is tracked
         names = [str(p.relative_to(src)) for p in sorted((src / "conformance").rglob("*")) if p.is_file()]
-        names += list(SOURCES)
+        names += list(SOURCES) + list(TOOLS)
     return [n for n in names if n and "__pycache__" not in n and not n.startswith(SKIP)]
 
 
@@ -78,7 +82,7 @@ def main(src, build, wheel, out):
     files = {}                      # name in the ZIP -> (bytes, mode)
     for name in source_files(src):
         files[name] = ((src / name).read_bytes(), 0o644)
-    for name in SOURCES:
+    for name in (*SOURCES, *TOOLS):
         assert name in files, name
     pins, static = {}, True
     for b in BINARIES:
