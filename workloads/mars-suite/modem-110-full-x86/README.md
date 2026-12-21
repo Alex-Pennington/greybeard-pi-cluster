@@ -33,7 +33,7 @@ Estimate per row: signal seconds s = duration + 11. Memory (MiB; the runner's MB
 Declared limit = estimate times margin, then capped:
 
 - **memory: x 1.20**, rounded up to 64 MiB, at most 13,312 MiB (13 GiB);
-- **runtime: x 2.00**, rounded up to 60 s, at least 120 s, at most 21,600 s (6 h). A run that hits it is killed and costs a rerun of hours, so the margin is wide; the shakedown ran three rows at once on one 6-core host, and the worker CPU is not that host's;
+- **runtime: x 2.00**, rounded up to 60 s, at least 120 s, at most 43,200 s (12 h, the longest a large slot allows). The 10 Appendix C 18000 s Poor lines are raised to 36,000 s (10 h): 8.25 h at the pre-tracker 1.65 receiver s per signal s, plus headroom. A run that hits the limit is killed and costs a rerun of hours, so the margin is wide; the shakedown ran three rows at once on one 6-core host, so its wall times include contention, and the worker CPU is not that host's;
 - **scratch: x 1.5** of the on-disk peak in `conformance/cluster.md` (serial 115 KB, Appendix C and D 40 KB per signal second).
 
 | Group | Rows | Peak RAM est / declared (MiB) | Runtime est / declared (s) | Scratch (MiB) |
@@ -41,7 +41,7 @@ Declared limit = estimate times margin, then capped:
 | serial, 3600 s | 33 | 6619 / 8000 | 536 to 6047 / 1080 to 12120 | 640 |
 | Appendix C, 3600 s AWGN and sweep | 12 | 2447 / 2944 | 732 / 1500 (sweep: 3079 / 6180) | 256 |
 | Appendix C, 300 s Doppler shift | 4 | 302 / 384 | 274 / 600 | 64 |
-| Appendix C, 18000 s Poor | 10 | 11807 / 13312 | 15319 / 21600 | 1088 |
+| Appendix C, 18000 s Poor | 10 | 11807 / 13312 | 15319 / 36000 | 1088 |
 | Appendix D, 300 s Doppler shift | 2 | 292 / 384 | 72 / 180 | 64 |
 | Appendix D, 600 s static | 3 | 487 / 640 | 132 / 300 | 64 |
 | Appendix D, 3600 s | 15 | 2437 / 2944 | 732 / 1500 | 256 |
@@ -49,9 +49,9 @@ Declared limit = estimate times margin, then capped:
 
 Total estimated work 87 CPU-hours. Two tasks (Appendix D Doppler shift) fit the 448 MiB / 200 s small slot; the other 89 need a large slot.
 
-**Over the caps: none.** No estimate passes 6 h or 13 GiB. **Tight (margin cut by a cap): 22 lines.** The 10 Appendix C 18000 s Poor lines are tight on memory (est 11.5 GiB, declared 13 GiB, 1.13x) and on runtime (est 4.25 h, declared 6 h, 1.41x). The 12 Appendix D 18000 s Poor lines are tight on memory only (est 11.5 GiB). These estimates are extrapolated 30 times beyond any measurement (nothing over 612 s of Appendix C or D was timed on the pin). If the Appendix C Poor receiver ran at the 1.65 receiver s per signal s that the Doppler rows showed before the carrier tracker (a5ab69c), those ten lines would take 8.25 h and exceed the cap. The 12 Appendix D and 10 Appendix C Poor lines should run first on one large slot to measure them.
+**Over the caps (13 GiB, 12 h): none.** No estimate passes 6 h or 13 GiB either. **Tight on memory (margin cut by the 13 GiB cap): 22 lines**, the 10 Appendix C and the 12 Appendix D 18000 s Poor lines (est 11.5 GiB, declared 13 GiB, 1.13x). These estimates are extrapolated 30 times beyond any measurement (nothing over 612 s of Appendix C or D was timed on the pin). The Appendix C Poor runtime estimate is 4.25 h (15,319 s) at the tracker's 0.85 receiver s per signal s; at the pre-tracker 1.65 it would be 8.25 h, which the 36,000 s limit covers. The Appendix D Poor lines keep 7,260 s (est 3,612 s, measured rates 0.09 to 0.13 s per signal s). Run the 22 Poor lines first, one of each family alone on a large slot, to measure them.
 
-Peak RSS is checked by the slot against `peak_ram_mib`; the slot's address limit is `peak_ram_mib` + 256 MiB per process. The three validation rows ran under that limit (below). Large rows were not run: `m110a_rx` and `m110d_chan` virtual size beyond RSS is unmeasured.
+Peak RSS is checked by the slot against `peak_ram_mib`; the slot's address limit is `peak_ram_mib` + 256 MiB per process. The three small lines in "Validation" ran under `prlimit --as` set to their declared peak plus 256 MiB (640, 640 and 896 MiB) and stayed within it. The large rows were not run: the virtual size of `m110a_rx` and `m110d_chan` beyond their RSS is unmeasured.
 
 ## Build the bundle
 
@@ -75,7 +75,19 @@ A different compiler gives different binary hashes, so a rebuild needs a new pin
     MODEM_SRC=PINNED_DIR python3 -I test_rows.py             # rows.txt and row_table.tsv against the pinned tables (PINNED_DIR holds conformance/)
     python3 -B provision/general_job.py check workloads/mars-suite/modem-110-full-x86/job.yaml   # on the x86 runner branch
 
-The runner contract on the x86 branch (`feat/x86-general`) refuses this file today at "Resource limits": it holds `peak_ram_mib` at most 448 and `timeout_seconds` at most 200, and rejects a `resources` key inside a task. With those three bounds and that one key relaxed in a scratch copy, the check passes (91 tasks), and `x86_general.manifest()` accepts the ZIP (391 files). The large-slot profile and the per-task `resources` key are the runner changes this workload depends on.
+The runner contract on the x86 branch (`feat/x86-general`) refuses this file in this order. First the per-task `resources` key, as "Stable unique task ID". Then the schema bounds (`peak_ram_mib` 640 MiB, `scratch_mib` 1024 MiB, `timeout_seconds` 3600 s). Then the x86 caps (448 MiB, 200 s). With the key allowed and the bounds raised in a scratch copy (13,312 MiB, 1088 MiB, 43,200 s), the check passes (91 tasks), and `x86_general.manifest()` accepts the ZIP (391 files). The large-slot profile and the per-task `resources` key are the runner changes this workload depends on.
+
+## Validation
+
+On Saga (Ubuntu 24.04, Python 3.12.3), from the extracted bundle, with `taskset -c 2,3` and TMPDIR under the worktree: `conformance/selfcheck.py` printed `selfcheck OK numpy=2.1.3 machine=x86_64`. Three lines then ran through `full_task.py` under `prlimit --as` set to the declared peak plus 256 MiB, and `verify_full.py` accepted each:
+
+| Row | Result | Errors | Wall | Peak RSS | Address limit |
+|---|---|---|---|---|---|
+| 110D-D-wid10L-doppler-shift-p75 (smoke) | pass | 20 / 2,880,000 | 31 s | 230 MiB | 640 MiB |
+| 110D-D-wid10L-doppler-shift-m75 | pass | 6 / 2,880,000 | 29 s | 243 MiB | 640 MiB |
+| 110D-D-static-3k-wid2L | fail (limit 1) | 1824 / 180,000 | 58 s | 436 MiB | 896 MiB |
+
+The first two reproduce the Gangleri shakedown record's error count and `received_sha256`.
 
 ## Re-pin
 

@@ -19,6 +19,7 @@ class Job(unittest.TestCase):
         cls.spec = yaml.safe_load(cls.raw)
         cls.rows = (HERE / "rows.txt").read_text().split()
         cls.lim = L.read_limits()
+        cls.pad = {r for r, l in cls.lim.items() if int(l["timeout_seconds"]) == L.APPC_FADING_MIN_S}
 
     def test_limits_file_is_what_limits_py_writes(self):
         self.assertEqual((HERE / "limits.tsv").read_text(), L.render())
@@ -46,8 +47,17 @@ class Job(unittest.TestCase):
             self.assertLessEqual(int(l["timeout_seconds"]), L.CAP_S)
             if "tight-mem" not in l["flags"]:
                 self.assertGreaterEqual(int(l["peak_ram_mib"]), mem * L.MEM_MARGIN)
-            if "tight-time" not in l["flags"]:
+            if "tight-time" not in l["flags"] and l["row"] not in self.pad:
                 self.assertGreaterEqual(int(l["timeout_seconds"]), wall * L.TIME_MARGIN)
+
+    def test_appc_poor_18000_s_timeout_is_36000(self):
+        poor = [r for r, l in self.lim.items() if l["family"] == "appc" and l["duration_s"] == "18000"]
+        self.assertEqual(len(poor), 10)
+        for r in poor:
+            self.assertEqual(int(self.lim[r]["timeout_seconds"]), 36000)
+        for r, l in self.lim.items():
+            if l["family"] == "appd":
+                self.assertLessEqual(int(l["timeout_seconds"]), 7260)
 
     def test_one_commit_one_command_x86(self):
         s = self.spec
@@ -65,8 +75,8 @@ class Job(unittest.TestCase):
         import general_job as G
         if not hasattr(G, "X86"):
             self.skipTest("this checkout's general_job.py is ARM64-only")
-        G.LIMITS.update(peak_ram_mib=(16, 13312), scratch_mib=(1, 1088), timeout_seconds=(1, 21600))
-        G.X86_PEAK_RAM_MIB, G.X86_TIMEOUT_SECONDS = 13312, 21600
+        G.LIMITS.update(peak_ram_mib=(16, 13312), scratch_mib=(1, 1088), timeout_seconds=(1, 43200))
+        G.X86_PEAK_RAM_MIB, G.X86_TIMEOUT_SECONDS = 13312, 43200
         G.load(self.raw)
 
 

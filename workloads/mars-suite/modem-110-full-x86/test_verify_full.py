@@ -29,7 +29,7 @@ def record(row, seed=1, errors=None, result=None):
             "receiver": {"acquired": True, "eom": True},
             "pass_line": {"max_ber": t["max_ber"], "max_errors": maxe},
             "result": result or ("pass" if ok else "fail"), "run_status": "complete",
-            "run_time": {"memory": {"peak_mb": 100.0, "limit_mb": float(lim["peak_ram_mib"])}},
+            "run_time": {"host_type": {"machine": "x86_64"}, "memory": {"peak_mb": 100.0, "limit_mb": float(lim["peak_ram_mib"])}},
             "simulator": {"name": "m110d_chan"}, "channel": {"model": "watterson"}, "precheck": None}
 
 
@@ -81,6 +81,8 @@ class Verify(unittest.TestCase):
             "no simulator": (lambda r: r.update(simulator=None), "simulator"),
             "pass line": (lambda r: r["pass_line"].update(max_errors=10 ** 6), "pass_line"),
             "alignment": (lambda r: r["alignment"].update(missing_bits=8), "alignment"),
+            "aarch64": (lambda r: r["run_time"]["host_type"].update(machine="aarch64"), "x86_64"),
+            "no host": (lambda r: r["run_time"].pop("host_type"), "x86_64"),
             "nan": (lambda r: r["duration"].update(signal_s=float("nan")), "not finite|non-JSON"),
         }
         for name, (mutate, why) in cases.items():

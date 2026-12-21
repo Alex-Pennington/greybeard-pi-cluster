@@ -18,7 +18,8 @@ Estimate, per row (signal_s = duration + 11 s of lead and tail silence, as in th
           (TURBO.md, seed 1 at the pin: 0.79 and 0.85 receiver s per signal s on the shift rows)
 Declared limit = estimate x margin, so a bad estimate costs a rerun of hours, not a quiet pass:
   peak_ram_mib    = est x 1.20, rounded up to 64 MiB, at most CAP_MEM_MIB (13 GiB)
-  timeout_seconds = est x 2.00, rounded up to 60 s, at least 120 s, at most CAP_S (6 h)
+  timeout_seconds = est x 2.00, rounded up to 60 s, at least 120 s, at most CAP_S (12 h); an Appendix C row that is not
+          AWGN and runs 18000 s (the Poor rows) gets at least APPC_FADING_MIN_S (36000 s, 10 h)
   scratch_mib     = on-disk peak x 1.5, rounded up to 64 MiB (README "Disk per row": serial 115.2 KB per signal s,
           Appendix C and D 40 KB per signal s)
 `over` lists a row whose ESTIMATE passes a cap (memory or runtime); `tight` lists a row whose margin was
@@ -29,7 +30,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 CAP_MEM_MIB = 13 * 1024
-CAP_S = 6 * 3600
+CAP_S = 12 * 3600                      # a large slot's longest task
+APPC_FADING_MIN_S = 36000              # Appendix C 18000 s Poor rows: 8.25 h at the pre-tracker 1.65 rx-s per signal-s, plus headroom
 MEM_MARGIN, TIME_MARGIN, DISK_MARGIN = 1.20, 2.00, 1.5
 SMALL_MEM_MIB, SMALL_S = 448, 200
 LEAD_TAIL_S = 11
@@ -95,6 +97,8 @@ def rows():
         want_mem, want_s = mem * MEM_MARGIN, wall * TIME_MARGIN
         peak_ram = min(up(want_mem, 64), CAP_MEM_MIB)
         timeout = min(max(up(want_s, 60), 120), CAP_S)
+        if fam == "appc" and not rid.endswith("-awgn") and dur >= 18000:
+            timeout = max(timeout, APPC_FADING_MIN_S)
         scratch = up(DISK_KB_PER_S[fam] * (dur + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
         flags = []
         if mem > CAP_MEM_MIB:

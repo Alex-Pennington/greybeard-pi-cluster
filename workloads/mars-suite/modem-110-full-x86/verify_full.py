@@ -11,7 +11,7 @@ What it binds, none of it read from the record: the row, rate, kind, BER limit, 
 duration come from row_table.tsv (the pinned table resolution), the modem commit from modem_commit.txt and the
 memory guard from limits.tsv, all in the bundle beside this file. The record must be a conformance record
 (`record_class` conformance, `conformance` true, `duration.full_length` true, no override) of the whole row
-at the dispatched seed. The verdict is derived from the runner's scoring rules (runner_lib.py: BER rows,
+at the dispatched seed, made on an x86_64 host (mARScom-modem#32). The verdict is derived from the runner's scoring rules (runner_lib.py: BER rows,
 acquired and errors at most floor(max_ber x bits); sync rows, acquired, EOM and no missing or extra bits) and
 must equal the recorded one. A run error (exit 2) or a gap (exit 3) is never accepted. A `fail` result
 (exit 1) is accepted: it is a finished conformance result, not a run fault.
@@ -154,6 +154,9 @@ def verify(task_id, seed, attempt_dir, exit_arg):
     peak = mem.get("peak_mb")
     need(is_num(peak) and 0 < peak <= limit_mb, f"peak memory {peak!r} MiB missing or over {limit_mb:g}")
     need(mem.get("limit_mb") == limit_mb, f"memory guard limit_mb {mem.get('limit_mb')!r} is not the declared {limit_mb:g}")
+    host = (r.get("run_time") or {}).get("host_type")
+    need(isinstance(host, dict) and host.get("machine") == "x86_64",
+         f"run_time.host_type.machine {(host or {}).get('machine')!r} is not x86_64: results are x86-only (mARScom-modem#32)")
     need((r.get("simulator") or {}).get("name") == "m110d_chan", "simulator is not m110d_chan")
     need((r.get("channel") or {}).get("model") != "none", "record has no channel")
     need(r.get("precheck") is None, "conformance record carries a precheck block")

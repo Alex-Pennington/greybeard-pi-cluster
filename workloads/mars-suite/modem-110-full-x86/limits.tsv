@@ -22,15 +22,15 @@ row	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_seconds	scrat
 110B-150L-2f-5ms-5hz	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
 110B-75L-2f-5ms-5hz	serial	3600	6619	536	8000	1080	640	large	mem fit; wall own row measured (2 rows)	-
 110B-C-9600VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110B-C-9600VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-9600VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110B-C-8000VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110B-C-8000VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-8000VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110B-C-6400VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110B-C-6400VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-6400VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110B-C-4800VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110B-C-4800VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-4800VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110B-C-3200VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110B-C-3200VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110B-C-3200VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110B-C-9600VL-doppler-shift-p75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110B-C-9600VL-doppler-shift-m75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110B-C-9600VL-doppler-sweep	appc	3600	2447	3079	2944	6180	256	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
@@ -46,15 +46,15 @@ row	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_seconds	scrat
 110D-150L-2f-5ms-5hz	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
 110D-75L-2f-5ms-5hz	serial	3600	6619	536	8000	1080	640	large	mem fit; wall sibling edition measured (2 rows)	-
 110D-C-9600VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110D-C-9600VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-9600VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110D-C-8000VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110D-C-8000VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-8000VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110D-C-6400VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110D-C-6400VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-6400VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110D-C-4800VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110D-C-4800VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-4800VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110D-C-3200VL-awgn	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
-110D-C-3200VL-poor	appc	18000	11807	15319	13312	21600	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem,tight-time
+110D-C-3200VL-poor	appc	18000	11807	15319	13312	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	tight-mem
 110D-C-9600VL-doppler-shift-p75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110D-C-9600VL-doppler-shift-m75	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110D-C-9600VL-doppler-sweep	appc	3600	2447	3079	2944	6180	256	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-

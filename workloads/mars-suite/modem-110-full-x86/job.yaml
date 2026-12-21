@@ -9,7 +9,7 @@ source:
   git_commit: a5ab69c09e0bbfb1970279f4b7ce5d6e198acbf3
   working_directory: .
 bundle:
-  sha256: 0fd4a95270f6f640855d5fc8b92c834de4186ec387e28f44c6949f7e9038428c
+  sha256: 291b78b4f38997ef41a0706215d4153a1501c3b501e3ffd60e9ab0fe8d9ae72b
 build:
   architecture: x86_64
   command: native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (-O3 -DNDEBUG)
@@ -247,7 +247,7 @@ tasks:
     row: 110B-C-9600VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110B-C-8000VL-awgn/d1c1
   group: conformance
@@ -265,7 +265,7 @@ tasks:
     row: 110B-C-8000VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110B-C-6400VL-awgn/d1c1
   group: conformance
@@ -283,7 +283,7 @@ tasks:
     row: 110B-C-6400VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110B-C-4800VL-awgn/d1c1
   group: conformance
@@ -301,7 +301,7 @@ tasks:
     row: 110B-C-4800VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110B-C-3200VL-awgn/d1c1
   group: conformance
@@ -319,7 +319,7 @@ tasks:
     row: 110B-C-3200VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110B-C-9600VL-doppler-shift-p75/d1c1
   group: conformance
@@ -463,7 +463,7 @@ tasks:
     row: 110D-C-9600VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110D-C-8000VL-awgn/d1c1
   group: conformance
@@ -481,7 +481,7 @@ tasks:
     row: 110D-C-8000VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110D-C-6400VL-awgn/d1c1
   group: conformance
@@ -499,7 +499,7 @@ tasks:
     row: 110D-C-6400VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110D-C-4800VL-awgn/d1c1
   group: conformance
@@ -517,7 +517,7 @@ tasks:
     row: 110D-C-4800VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110D-C-3200VL-awgn/d1c1
   group: conformance
@@ -535,7 +535,7 @@ tasks:
     row: 110D-C-3200VL-poor
   resources:
     peak_ram_mib: 13312
-    timeout_seconds: 21600
+    timeout_seconds: 36000
     scratch_mib: 1088
 - id: conformance/110D-C-9600VL-doppler-shift-p75/d1c1
   group: conformance
@@ -890,7 +890,7 @@ resources:
   cpus: 1
   peak_ram_mib: 13312
   scratch_mib: 1088
-  timeout_seconds: 21600
+  timeout_seconds: 36000
   output_mib: 1
   min_available_mib: 640
   expected_seconds: 1503
