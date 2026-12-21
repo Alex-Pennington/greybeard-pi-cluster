@@ -157,7 +157,7 @@ class StopAndResume(Resume):
         self.consume()
         self.assertEqual(len(list(self.folder(key).glob("wave-*"))), waves)   # no further wave
         item = spool.get(key)
-        self.assertEqual((item["status"], item["failure"], item["attempts"]), ("failed", "operator stop", 1))
+        self.assertEqual((item["status"], item["failure"], item["attempts"]), ("interrupted", "operator stop", 1))
         self.assertNotIn("stop_requested", spool.report(key))
 
     def test_stop_of_a_queued_request_dispatches_nothing(self):
@@ -503,7 +503,7 @@ class Soaks(Resume):
             self.consume()
         soak = next(k for k in spool.ids() if spool.get(k).get("soak"))
         self.consume("policy-2")
-        self.assertEqual(spool.get(soak)["status"], "failed")
+        self.assertEqual(spool.get(soak)["status"], "interrupted")
         (self.root / "soaks.json").unlink()
         second = spool.enqueue("policy-2", workload=NAME)["id"]
         self.assertEqual(self.drive(second, policy="policy-2")["status"], "completed")

@@ -19,7 +19,23 @@ import matrix_job
 
 HERE = Path(__file__).resolve().parent
 REQUEST = re.compile(r"\d{19}-[a-f0-9]{12}")
-DONE = {"completed", "failed"}
+DONE = {"completed", "failed", "interrupted"}
+INTERRUPTED = "interrupted"
+# Stops of a non-general request that a later request can start again from: a changed build and the
+# restart limit. Only a general request has other resumable stops (stow.py).
+BUILD_STOPS = ("reviewed build changed", "controller restart limit")
+
+
+def stop_status(job, failure):
+    """"interrupted" for a stop the work can resume from, "failed" for a refusal or a genuine fault.
+
+    A general request is interrupted by anything stow.py would credit, which is everything except
+    evidence the controller judged invalid. The other runners are interrupted by a build change or
+    the restart limit only; any other error on them stays failed.
+    """
+    if job.get("runner") == "general":
+        return "failed" if failure in stow.REFUSED else INTERRUPTED
+    return INTERRUPTED if failure in BUILD_STOPS else "failed"
 SYNTHETIC = "synthetic-BPSK-AWGN-1024-v1"
 
 
@@ -171,7 +187,10 @@ def soak_decision(policy, entry, jobs):
         return None, "awaiting a completed primary request for this workload and manifest"
     key = nomination(entry)
     passes = [j for j in mine if j.get("soak") and j.get("nomination") == key]
-    if any(j["status"] == "failed" and j.get("failure") != "reviewed build changed" for j in passes):
+    # An interrupted pass is not a failed pass: it neither halts the entry nor counts as a pass, except
+    # that an operator stop of a soak pass halts its entry like the operator's other decisions.
+    if any((j["status"] == "failed" and j.get("failure") != "reviewed build changed")
+           or (j["status"] == INTERRUPTED and j.get("failure") == "operator stop") for j in passes):
         return None, "a pass failed; edit or remove the entry to approve again"
     if isinstance(stop, dict) and set(stop) == {"passes"} and type(stop["passes"]) is int and stop["passes"] > 0:
         if sum(j["status"] == "completed" for j in passes) >= stop["passes"]:
@@ -289,7 +308,7 @@ def apply_stops():
         if item["status"] == "running" and (POOL / "jobs" / (item["id"] + "-" + str(item["attempts"]))
                                             / "summary").is_file():
             continue  # Already complete: consume publishes it.
-        item.update(status="failed", failure="operator stop", finished=time.time())
+        item.update(status=INTERRUPTED, failure="operator stop", finished=time.time())
         save(item)
         release_general(item)
 
@@ -325,12 +344,14 @@ def consume(policy, state, audit, run):
         pin = None
     known = general or job["workload"] in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD)
     if not pin or job["build"] != pin or not known:
-        job.update(status="failed", failure="reviewed build changed")
+        # A workload the controller does not know is a refusal; a known one whose build moved is interrupted.
+        job.update(status=stop_status(job, "reviewed build changed") if known else "failed",
+                   failure="reviewed build changed")
         save(job)
         release_general(job)
         return
     if job["attempts"] >= 3:
-        job.update(status="failed", failure="controller restart limit")
+        job.update(status=stop_status(job, "controller restart limit"), failure="controller restart limit")
         save(job)
         release_general(job)
         return
@@ -371,8 +392,8 @@ def consume(policy, state, audit, run):
         raise  # A bad registry file refuses work but does not fail the request; it resumes once fixed.
     except Exception as error:
         # The class name tells stow.py an evidence failure (InvalidEvidence) from any other stop.
-        job.update(status="failed", failure=type(error).__name__, failure_reason=str(error)[:140],
-                   finished=time.time())
+        job.update(status=stop_status(job, type(error).__name__), failure=type(error).__name__,
+                   failure_reason=str(error)[:140], finished=time.time())
         save(job)
         release_general(job)
         raise

@@ -153,7 +153,7 @@ class Pins(Staged):
         self.assertEqual(spool.get(key)["runner"], "general")
         with patch.object(job, "CODE", job.CODE + ("test_general_job.py",)):
             spool.consume("policy", {"a": ("ready", {}), "b": ("ready", {})}, None, None)
-        self.assertEqual(spool.report(key)["status"], "failed")
+        self.assertEqual(spool.report(key)["status"], "interrupted")
         self.assertEqual(spool.report(key)["failure"], "reviewed build changed")
         self.assertRaises(ValueError, spool.enqueue, "policy", workload="other/workload")
 
@@ -263,7 +263,7 @@ class RegistryFile(Staged):
                 self.assertRaises(ValueError, job.fingerprint, "policy", NAME)
                 self.assertRaises(ValueError, job.approved, NAME)
                 spool.consume("policy", READY, None, None)
-                self.assertEqual(spool.get(key)["status"], "failed")
+                self.assertEqual(spool.get(key)["status"], "interrupted")
                 self.assertEqual(spool.get(key)["failure"], "reviewed build changed")
         self.write({NAME: self.pin()})
         self.assertEqual(job.fingerprint("policy", NAME), first)
@@ -619,7 +619,7 @@ class Lifecycle(Staged):
         import manage
         with patch.object(manage, "play", broken):
             self.assertRaises(RuntimeError, self.consume)
-        self.assertEqual(spool.get(self.key)["status"], "failed")
+        self.assertEqual(spool.get(self.key)["status"], "interrupted")
         self.assertEqual(self.cleaned, [["a"]])  # every board this request used
 
     def test_audit_exception_releases_the_cache(self):

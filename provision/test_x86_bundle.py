@@ -1291,7 +1291,7 @@ class Routing(X86Staged):
         with patch.object(x86_general, "Route", return_value=route), self.assertRaises(ValueError) as error:
             spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         self.assertIn("staged on no enabled x86 host", str(error.exception))   # Never a silent wait.
-        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("failed", "ValueError"))
+        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("interrupted", "ValueError"))
         self.assertFalse([c for c in route.calls if c[0] in ("audit", "play")])
         self.assertIn(("close",), route.calls)
 

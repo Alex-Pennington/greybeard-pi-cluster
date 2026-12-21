@@ -83,5 +83,44 @@ class ResumedRequest(unittest.TestCase):
                 self.assertNotIn(self.stopped, json.dumps(doc))
 
 
+    def interrupt(self, **drop):
+        record = self.pool / "requests" / self.stopped / "job"
+        item = json.loads(record.read_text())
+        item.update(status="interrupted")
+        for key in drop:
+            item.pop(key, None)
+        record.write_text(json.dumps(item))
+
+    def test_an_interrupted_request_is_its_own_queue_count_and_not_failed(self):
+        self.interrupt()
+        data = server.snapshot()
+        self.assertEqual((data["queue"]["interrupted"], data["queue"]["failed"]), (1, 0))
+        self.assertEqual(data["general"]["interrupted"], 1)
+        row = next(r for r in data["recent"] if r["status"] == "interrupted")
+        self.assertEqual((row["finished"], row["started"]), (200, 100))
+
+    def test_an_interrupted_request_without_a_stop_stamp_takes_the_record_time(self):
+        self.interrupt(finished=None, started=None)
+        row = next(r for r in server.snapshot()["recent"] if r["status"] == "interrupted")
+        self.assertIsNotNone(row["finished"])
+        self.assertIsNone(row["started"])
+
+    def test_the_feeds_carry_it_in_version_6_and_omit_it_in_version_5(self):
+        self.interrupt()
+        data = server.snapshot()
+        now = data["generated_at"]
+        v6 = public_feed.project_v6(data, now, lambda: True)
+        public_feed.validate_v6(v6, now)
+        self.assertEqual(v6["queue"]["interrupted"], 1)
+        self.assertEqual([r["status"] for r in v6["recent"]].count("interrupted"), 1)
+        v5 = public_feed.project_v5(data, now, lambda: True)
+        public_feed.validate_v5(v5, now)
+        self.assertNotIn("interrupted", json.dumps(v5))
+        self.assertEqual(v5["queue"]["failed"], 0)
+        for body in (v5, v6):
+            self.assertNotIn("PRIVATE", json.dumps(body))
+        self.assertEqual(sum(v6["throughput"]["checked"]), sum(v5["throughput"]["checked"]))   # same work counted
+
+
 if __name__ == "__main__":
     unittest.main()

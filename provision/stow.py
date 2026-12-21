@@ -35,6 +35,8 @@ BOARD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # operator stop, a timeout, an Ansible or audit fault, low storage, a whole failed wave) still credits,
 # because each receipt is verified again before it counts.
 REFUSED = frozenset({general_job.InvalidEvidence.__name__})
+# A request that ended without completing: "interrupted" since 2026-12-21, "failed" in older records.
+STOPPED = ("interrupted", "failed")
 MACHINE = general_job.MACHINE  # job file architecture -> receipt platform.machine(), one source
 BUDGET = 240.0  # Seconds of re-verification per manager call; the request yields and continues after.
 CHECKS = (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
@@ -115,7 +117,7 @@ def stow(job):
 
     Called on every terminal failure path. Never moves or deletes a receipt.
     """
-    if job.get("runner") != "general" or job.get("soak") or job.get("status") != "failed":
+    if job.get("runner") != "general" or job.get("soak") or job.get("status") not in STOPPED:
         return 0
     count = 0
     for attempt in attempts(job):
@@ -131,7 +133,7 @@ def stow(job):
 def eligible(job, current, name):
     """A failed general primary of the same workload whose failure did not judge its evidence invalid."""
     return (job.get("id") != current and job.get("runner") == "general" and job.get("workload") == name
-            and not job.get("soak") and job.get("status") == "failed"
+            and not job.get("soak") and job.get("status") in STOPPED
             and type(job.get("failure")) is str and job["failure"] not in REFUSED)
 
 
@@ -308,7 +310,7 @@ def request_stop(identifier):
     job = read(folder / "job")
     general_job.require(job.get("id") == identifier, "Request identity changed")
     general_job.require(job.get("runner") == "general", "Only general-runner requests can be stopped")
-    general_job.require(job["status"] not in ("completed", "failed"), "Request already finished")
+    general_job.require(job["status"] not in ("completed", "failed", "interrupted"), "Request already finished")
     if not (folder / "stop").is_file():
         atomic(folder / "stop", json.dumps(dict(utc=time.time())))
     return dict(id=identifier, stop_requested=True, status=job["status"])

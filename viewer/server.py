@@ -302,8 +302,8 @@ def describe(item, detail=False):
     job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
                completed=0, soak=bool(item.get("soak")))
-    if status == "failed" and job["finished"] is None:
-        # e.g. spool.py marks "reviewed build changed" failed without a finished stamp.
+    if status in ("failed", "interrupted") and job["finished"] is None:
+        # e.g. spool.py marks "reviewed build changed" without a finished stamp.
         changed = last_changed(item)
         started = job["started"]
         job["finished"] = changed if changed is None or started is None else max(changed, started)
@@ -333,7 +333,7 @@ def describe(item, detail=False):
         job["completed"] = total
         if issue == 6 and detail:
             extra["outcome"] = outcome(result)
-    if attempt and (detail or status in ("failed", "running")):
+    if attempt and (detail or status in ("failed", "interrupted", "running")):
         # spool.get() validates the identifier, and attempts are bounded integers.
         root = spool.POOL / "jobs" / f'{item["id"]}-{attempt}'
         if root.is_symlink():
@@ -586,7 +586,7 @@ def x86_group():
 
 
 def snapshot():
-    queue = dict.fromkeys(("queued", "running", "completed", "failed"), 0)
+    queue = dict.fromkeys(("queued", "running", "completed", "failed", "interrupted"), 0)
     general = dict(queue)
     jobs = [spool.get(key) for key in spool.ids()]
     yielded = 0

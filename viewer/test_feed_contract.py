@@ -4,6 +4,7 @@ The receiver (alphaapp/cluster.py on the site's cluster-watch branch) is read wi
 ignored local/contract directory at test time. It is never committed here. Without that repo or
 file the tests skip with a reason.
 """
+import copy
 import importlib
 import importlib.util
 import io
@@ -24,6 +25,7 @@ import test_public_feed_v2 as v2
 import test_public_feed_v3 as v3
 import test_public_feed_v4 as v4
 import test_public_feed_v5 as v5
+import test_public_feed_v6 as v6
 import test_public_feed_heal as heal
 
 SITE = Path.home() / "greybeard-marscomap"
@@ -88,6 +90,13 @@ REFS_V5 = ("origin/feat/cluster-watch-v5", "feat/cluster-watch-v5")
 SITE_V5, WHY_V5 = load_receiver(REFS_V5, "site_cluster_v5.py", "throughput")
 if SITE_V5 is None and not WHY_V5.startswith(("the site repository", "the receiver")):
     WHY_V5 = "the site's cluster.py on %s has no version 5 yet" % " or ".join(REFS_V5)
+
+
+# The site's version 6 receiver, pinned: greybeard-marscomap feat/cluster-watch-v6 at 0096151.
+REFS_V6 = ("0096151", "origin/feat/cluster-watch-v6", "feat/cluster-watch-v6")
+SITE_V6, WHY_V6 = load_receiver(REFS_V6, "site_cluster_v6.py", "interrupted")
+if SITE_V6 is None and not WHY_V6.startswith(("the site repository", "the receiver")):
+    WHY_V6 = "the site's cluster.py on %s has no version 6 yet" % " or ".join(REFS_V6)
 
 
 def needs_twenty(module):
@@ -461,6 +470,125 @@ class ContractV5Test(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     feed.decode_v5(body, v5.NOW)
                 self.rejects(body, v5.NOW)
+
+
+
+@unittest.skipIf(SITE_V6 is None, WHY_V6)
+class ContractV6Test(unittest.TestCase):
+    """Version 6 bodies through the site's own validator at the pinned ref, and the older bodies
+    through the older validators."""
+
+    def accepts(self, body, now):
+        site = SITE_V6
+        site.validate(site.parse(body), now)
+        db = sqlite3.connect(":memory:")
+        site.ensure(db)
+        self.assertEqual(site.ingest(db, body, now), (True, json.loads(body)["seq"]))
+
+    def rejects(self, body, now, module=None):
+        site = module or SITE_V6
+        with self.assertRaises(Exception):
+            site.validate(site.parse(body), now)
+
+    def test_fixture(self):
+        self.accepts(v6.FIXTURE.read_bytes(), v6.NOW)
+
+    def test_projection_states(self):
+        running = v6.v3.general_viewer(soak=False)
+        running["queue"] = dict(queued=0, running=1, completed=5, failed=0, interrupted=1)
+        running["recent"].insert(1, v6.stopped())
+        running["throughput"], running["x86"] = v5.raw(), v4.MUNIN_READY
+        yielded = v6.viewer(rows=[v6.stopped(soak=True, soak_info=v3.soak_info(yielded=True))])
+        for name, data in (("interrupted job", v6.viewer()), ("running beside interrupted", running),
+                           ("never started", v6.viewer(rows=[v6.stopped(started=None, completed=0)])),
+                           ("soak pass", yielded)):
+            with self.subTest(name=name):
+                self.accepts(v6.body_of(v6.make(data)), v6.NOW)
+
+    def test_dispatch_idle_and_paused_both_accepted_active_refused(self):
+        for dispatch, ok in (("idle", True), ("paused", True), ("active", False)):
+            doc = v6.sample()
+            doc["dispatch"] = dispatch
+            body = json.dumps(doc).encode()
+            with self.subTest(dispatch=dispatch):
+                if ok:
+                    SITE_V6.validate(SITE_V6.parse(body), v6.NOW)
+                    feed.decode_v6(body, v6.NOW)
+                else:
+                    self.rejects(body, v6.NOW)
+                    with self.assertRaises(ValueError):
+                        feed.decode_v6(body, v6.NOW)
+
+    def test_worst_case_is_accepted_compact(self):
+        doc = v6.sample()
+        row = doc["recent"][0]
+        doc["recent"] = [dict(row, title="A" * 80) for _ in range(feed.MAX_RECENT)]
+        doc["job"]["title"] = "A" * 80
+        doc["queue"].update(interrupted=100000, completed=100000, failed=100000)
+        body = v6.body_of(doc)
+        self.assertLessEqual(len(body), 16384)
+        self.accepts(body, v6.NOW)
+
+    def test_the_sites_rules_refuse_what_ours_refuses(self):
+        def both(change):
+            def apply(doc):
+                change(doc)
+                for row in (doc["job"], doc["recent"][0]):
+                    for key in ("finished", "started"):
+                        row[key] = doc["job"][key]
+            return apply
+
+        changes = [lambda d: d["queue"].pop("interrupted"),
+                   lambda d: d["queue"].update(interrupted=-1),
+                   lambda d: d["queue"].update(interrupted=100001),
+                   lambda d: d["queue"].update(interrupted=0),
+                   both(lambda d: d["job"].update(finished=None)),
+                   both(lambda d: d["job"].update(started=None, finished=None)),
+                   both(lambda d: d["job"].update(finished=feed.stamp_of(v6.NOW - 7200))),
+                   both(lambda d: d["job"].update(finished=feed.stamp_of(v6.NOW + 1))),
+                   lambda d: d.update(dispatch="active"),
+                   lambda d: d.update(version=5)]
+        for index, change in enumerate(changes):
+            with self.subTest(change=index):
+                doc = v6.sample()
+                change(doc)
+                body = json.dumps(doc).encode()
+                with self.assertRaises(ValueError):
+                    feed.decode_v6(body, v6.NOW)
+                self.rejects(body, v6.NOW)
+
+    def test_interrupted_is_refused_on_versions_1_to_5(self):
+        for number, module, fixture, decode in (
+                (5, SITE_V6, v5.sample(), feed.decode_v5), (4, SITE_V6, v4.sample(), feed.decode_v4),
+                (3, SITE_V6, v3.sample(), feed.decode_v3), (2, SITE_V6, v2.sample(), feed.decode_v2),
+                (1, SITE_V6, json.loads((HERE / "public-v1.json.example").read_text()), feed.decode)):
+            for where, change in (("queue key", lambda d: d["queue"].update(interrupted=0)),
+                                  ("status", lambda d: (d["recent"][0] if "recent" in d else d["job"]).update(
+                                      status="interrupted"))):
+                with self.subTest(version=number, where=where):
+                    doc = copy.deepcopy(fixture)
+                    change(doc)
+                    body = json.dumps(doc).encode()
+                    self.rejects(body, v6.NOW, module)
+                    with self.assertRaises(ValueError):
+                        decode(body, v6.NOW)
+
+    def test_our_older_output_still_passes_the_older_validators(self):
+        for number, site, fixture in ((3, SITE_V3, v3.FIXTURE), (4, SITE_V4, v4.FIXTURE), (5, SITE_V5, v5.FIXTURE)):
+            if site is None:
+                continue
+            with self.subTest(version=number):
+                body = fixture.read_bytes()
+                site.validate(site.parse(body), v6.NOW)
+                SITE_V6.validate(SITE_V6.parse(body), v6.NOW)    # the new receiver still takes v3 to v5
+        data = v6.viewer(rows=[v6.stopped(started=None)])
+        data["queue"] = dict(queued=0, running=0, completed=5, failed=0, interrupted=2)
+        body = v6.body_of(v6.make5(data))                          # v5 of a ledger holding interrupted work
+        self.assertNotIn(b"interrupted", body)
+        feed.decode_v5(body, v6.NOW)
+        if SITE_V5 is not None:
+            SITE_V5.validate(SITE_V5.parse(body), v6.NOW)
+        SITE_V6.validate(SITE_V6.parse(body), v6.NOW)
 
 
 if __name__ == "__main__":

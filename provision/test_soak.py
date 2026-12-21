@@ -162,7 +162,7 @@ class Soaks(Staged):
         self.assertEqual(spool.get(first)["status"], "running")
         with patch.object(job, "CODE", job.CODE + ("test_soak.py",)):
             self.consume()
-            self.assertEqual(spool.get(first)["status"], "failed")
+            self.assertEqual(spool.get(first)["status"], "interrupted")
             self.assertEqual(spool.get(first)["failure"], "reviewed build changed")
             self.consume()
             second = [k for k in spool.ids() if spool.get(k).get("soak") and k != first]
