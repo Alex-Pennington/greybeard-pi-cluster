@@ -1,5 +1,6 @@
 /local/
 *.json
+!/provision/registry.json
 *.jsonl
 *.img*
 *.iso

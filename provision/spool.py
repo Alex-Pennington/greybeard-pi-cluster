@@ -145,9 +145,13 @@ def soak_decision(policy, entry, jobs):
         return None, "entry lacks " + str(missing)
     if type(priority) is not int or type(issue) is not int or issue < 1:
         return None, "priority and issue must be integers"
-    if name not in general_job.REGISTRY:
+    try:
+        registered = dict(general_job.REGISTRY.items())
+    except general_job.RegistryError:
+        return None, "registry file is invalid"
+    if name not in registered:
         return None, "workload is not registered with the general runner"
-    if entry.get("manifest") != general_job.REGISTRY[name]:
+    if entry.get("manifest") != registered[name]:
         return None, "manifest differs from the reviewed registry pin"
     try:
         pin = general_job.fingerprint(policy, name)
@@ -287,6 +291,8 @@ def consume(policy, state, audit, run):
         pin = (general_job.fingerprint(policy, job["workload"]) if general else
                matrix_job.fingerprint(policy) if matrix else
                kg7hf.fingerprint(policy) if replay else build(policy))
+    except general_job.RegistryError:
+        raise  # A bad registry file is not a build change: defer, leave the request as it is.
     except (OSError, ValueError, KeyError):
         pin = None
     known = general or job["workload"] in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD)
@@ -331,6 +337,8 @@ def consume(policy, state, audit, run):
         if waves and result is None:
             return  # Resume at the next wave with the same private ledger.
         publish(job, folder)
+    except general_job.RegistryError:
+        raise  # A bad registry file refuses work but does not fail the request; it resumes once fixed.
     except Exception as error:
         job.update(status="failed", failure=type(error).__name__, finished=time.time())
         save(job)

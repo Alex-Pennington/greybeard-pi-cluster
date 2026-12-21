@@ -1,10 +1,11 @@
 """Reviewed general runner: one named adapter for registered job files.
 
 A job file declares; only this code executes. A workload runs only when its
-job.yaml hashes to the pin in REGISTRY and its staged bundle and binaries hash
+job.yaml hashes to the pin in registry.json and its staged bundle and binaries hash
 to the pins in that job file.
 """
 import collections
+import collections.abc
 import functools
 import hashlib
 import json
@@ -27,15 +28,7 @@ from power_window import power_ok, power_tolerable
 HERE = Path(__file__).resolve().parent
 WORKLOADS = ROOT / "workloads"
 STORE = POOL / "workloads" / "general"
-# Approved workloads: "project/job-name" -> SHA-256 of workloads/project/job-name/job.yaml.
-# An entry is added only by a reviewed change to this file.
-REGISTRY = {
-    "mars-suite/modem-110-short": "3d12e63afcbbe3d3cd8d2905189937e0bba7d2060c0620f5f71cbb52ba8c1411",
-    "mars-suite/hf-primer": "5882480905bd9053380f806414bd590c27fa716af539bbf263728bc19c31775b",
-    "mars-suite/modem-110-peak": "30c46388b075482839072b26d92b8519872161311e6dc233db84b069cc7a6e81",
-    "rhizomatica/mercury-rung-peak": "8bcdbff2d18c20605d6f513b479d311d4bc5c6b4fd4b1370277b9680f75e2f04",
-    "rhizomatica/mercury-rung-sweep": "b7be9c1b1bdd66d0deb1e869737073c109ff9bf80dab492a3b302c8f833526cc",
-}
+REGISTRY_FILE = HERE / "registry.json"
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
@@ -82,6 +75,72 @@ def require(ok, why):
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+class RegistryError(ValueError):
+    """The approved-workload file is missing or malformed. Nothing is approved while it is."""
+
+
+def load_registry(raw):
+    """Parse registry.json strictly: an object of "PROJECT/JOB": "64 hex" in canonical form
+    (sorted keys, two-space indent, one trailing newline, no duplicate keys). Refuse anything else."""
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(set(keys)) != len(keys):
+            raise RegistryError("Registry has a duplicate key")
+        return dict(items)
+
+    def refuse(_):
+        raise RegistryError("Registry has a non-JSON constant")
+    if type(raw) is not bytes or len(raw) > 1 << 16:
+        raise RegistryError("Registry file is not bytes or is too large")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=refuse)
+    except RegistryError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise RegistryError("Registry is not valid JSON") from exc
+    if type(data) is not dict:
+        raise RegistryError("Registry is not an object")
+    for name, pin in data.items():
+        if not (type(name) is str and NAME.fullmatch(name) and type(pin) is str and HEX64.fullmatch(pin)):
+            raise RegistryError("Registry entry is not a workload name and a SHA-256 pin")
+    if raw != (json.dumps(data, indent=2, sort_keys=True) + "\n").encode():
+        raise RegistryError("Registry is not in canonical form")
+    return data
+
+
+class Registry(collections.abc.Mapping):
+    """The approved workloads, read from REGISTRY_FILE on every use so a registration takes effect
+    without a restart. The file is data outside CODE: editing it changes no request fingerprint. A
+    request still carries its own workload name, manifest pin and bundle in its fingerprint, and
+    approved() rechecks the pin, so changing or removing that entry fails the request while any other
+    entry does not touch it. A bad file raises RegistryError, so nothing is approved until it is fixed."""
+
+    @staticmethod
+    def snapshot():
+        try:
+            raw = Path(REGISTRY_FILE).read_bytes()
+        except OSError as exc:
+            raise RegistryError("Registry file cannot be read") from exc
+        return load_registry(raw)
+
+    def __getitem__(self, name):
+        return self.snapshot()[name]
+
+    def __iter__(self):
+        return iter(self.snapshot())
+
+    def __len__(self):
+        return len(self.snapshot())
+
+    def items(self):
+        return self.snapshot().items()
+
+
+# Approved workloads: "project/job-name" -> SHA-256 of workloads/project/job-name/job.yaml, kept in
+# provision/registry.json. An entry is added only by a reviewed change to that file.
+REGISTRY = Registry()
 
 
 def digest(path):
@@ -207,12 +266,15 @@ def x86_class():
 
 
 def approved(name):
-    require(type(name) is str and NAME.fullmatch(name) and name in REGISTRY, "No reviewed runner for workload")
+    require(type(name) is str and NAME.fullmatch(name), "No reviewed runner for workload")
+    registry = dict(REGISTRY.items())  # One read: the pin checked is the pin returned.
+    require(name in registry, "No reviewed runner for workload")
+    pin = registry[name]
     raw = (WORKLOADS / name / "job.yaml").read_bytes()
-    require(sha(raw) == REGISTRY[name], "Job file differs from its reviewed pin")
+    require(sha(raw) == pin, "Job file differs from its reviewed pin")
     spec = load(raw)
     require(spec["project"] + "/" + spec["job_name"] == name, "Job file names another workload")
-    return spec, REGISTRY[name]
+    return spec, pin
 
 
 def bundle_path(name, spec):

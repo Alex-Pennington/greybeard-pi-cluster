@@ -167,6 +167,160 @@ class Pins(Staged):
         self.assertEqual((self.root / "jobs/t/accepted/k.zip").read_bytes(), b"first")
 
 
+def canonical(entries):
+    return (json.dumps(entries, indent=2, sort_keys=True) + "\n").encode()
+
+
+OTHER = "mars-suite/other-job"
+HEX = "ab" * 32
+READY = {"a": ("ready", {}), "b": ("ready", {})}
+
+
+class RegistryFile(Staged):
+    """REGISTRY is the tracked registry.json, outside CODE, read on every use."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.root / "registry.json"
+        self.write({NAME: self.pin()})
+        for value in (self.file, job.Registry()):
+            p = patch.object(job, "REGISTRY_FILE" if value is self.file else "REGISTRY", value)
+            p.start()
+            self.addCleanup(p.stop)
+        job.stage(NAME, self.bundle)
+
+    def write(self, entries):
+        self.file.write_bytes(canonical(entries))
+
+    def pin(self):
+        return hashlib.sha256(self.raw).hexdigest()
+
+    def test_loader_accepts_canonical_files(self):
+        self.assertEqual(job.load_registry(b"{}\n"), {})
+        entries = {NAME: HEX, OTHER: "cd" * 32}
+        self.assertEqual(job.load_registry(canonical(entries)), entries)
+
+    def test_loader_refuses_everything_else(self):
+        good = canonical({NAME: HEX})
+        cases = {
+            "compact": json.dumps({NAME: HEX}).encode() + b"\n",
+            "no newline": good.rstrip(b"\n"),
+            "two newlines": good + b"\n",
+            "crlf": good.replace(b"\n", b"\r\n"),
+            "bom": b"\xef\xbb\xbf" + good,
+            "unsorted": b'{\n  "mars-suite/z-job": "%s",\n  "mars-suite/a-job": "%s"\n}\n' % (HEX.encode(), HEX.encode()),
+            "duplicate": b'{\n  "%s": "%s",\n  "%s": "%s"\n}\n' % (NAME.encode(), HEX.encode(), NAME.encode(), HEX.encode()),
+            "list": b"[]\n", "null": b"null\n", "empty": b"", "text": b"x",
+            "trailing": good + b"{}",
+            "bad name": canonical({"Mars/Job": HEX}), "no slash": canonical({"job": HEX}),
+            "path": canonical({"../x/y": HEX}), "empty name": canonical({"": HEX}),
+            "upper hex": canonical({NAME: HEX.upper()}), "short hex": canonical({NAME: "ab" * 31}),
+            "long hex": canonical({NAME: "ab" * 33}), "number": canonical({NAME: 5}),
+            "null pin": canonical({NAME: None}), "nested": canonical({NAME: {"pin": HEX}}),
+            "nan": b'{\n  "%s": NaN\n}\n' % NAME.encode(), "bad utf8": b"\xff",
+            "huge": b"{" + b" " * (1 << 17) + b"}",
+        }
+        for label, raw in cases.items():
+            with self.subTest(label):
+                self.assertRaises(job.RegistryError, job.load_registry, raw)
+        self.assertRaises(job.RegistryError, job.load_registry, "{}\n")  # str, not bytes
+        self.assertTrue(issubclass(job.RegistryError, ValueError))
+
+    def test_loader_caps_the_file_size(self):
+        big = {"mars-suite/job-%04d" % i: HEX for i in range(1000)}
+        self.assertGreater(len(canonical(big)), 1 << 16)
+        self.assertRaises(job.RegistryError, job.load_registry, canonical(big))
+        self.assertEqual(len(job.load_registry(canonical({k: HEX for k in list(big)[:100]}))), 100)
+
+    def test_soak_nomination_must_carry_the_registry_pin(self):
+        entry = dict(workload=NAME, priority=1, issue=1, stop="until-removed", manifest=HEX)
+        self.assertEqual(spool.soak_decision("policy", entry, [])[1], "manifest differs from the reviewed registry pin")
+        entry["workload"] = OTHER
+        self.assertEqual(spool.soak_decision("policy", entry, [])[1], "workload is not registered with the general runner")
+
+    def test_registry_file_is_not_code(self):
+        self.assertNotIn("registry.json", job.CODE)
+
+    def test_adding_another_workload_leaves_the_fingerprint_and_a_running_request(self):
+        first = job.fingerprint("policy", NAME)
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        self.write({NAME: self.pin(), OTHER: HEX, "mars-suite/zzz-job": "cd" * 32})
+        self.assertEqual(job.fingerprint("policy", NAME), first)
+        self.assertEqual(spool.get(key)["build"], first)
+        with patch.object(job, "submit", return_value=None):
+            spool.consume("policy", READY, None, None)
+        self.assertEqual(spool.get(key)["status"], "running")
+        self.write({NAME: self.pin(), "aaa/first": HEX})  # Another entry removed or changed.
+        self.assertEqual(job.fingerprint("policy", NAME), first)
+
+    def test_changing_or_removing_its_own_entry_fails_the_request(self):
+        first = job.fingerprint("policy", NAME)
+        for label, entries in (("changed", {NAME: HEX}), ("removed", {OTHER: HEX}), ("empty", {})):
+            with self.subTest(label):
+                self.write({NAME: self.pin()})
+                key = spool.enqueue("policy", workload=NAME)["id"]
+                self.write(entries)
+                self.assertRaises(ValueError, job.fingerprint, "policy", NAME)
+                self.assertRaises(ValueError, job.approved, NAME)
+                spool.consume("policy", READY, None, None)
+                self.assertEqual(spool.get(key)["status"], "failed")
+                self.assertEqual(spool.get(key)["failure"], "reviewed build changed")
+        self.write({NAME: self.pin()})
+        self.assertEqual(job.fingerprint("policy", NAME), first)
+
+    def test_malformed_file_refuses_everything_and_defers_the_request(self):
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        pin = spool.get(key)["build"]
+        compact = b'{"%s":"%s"}\n' % (NAME.encode(), self.pin().encode())
+        for label, raw in (("garbage", b"not json"), ("missing", None), ("compact", compact)):
+            with self.subTest(label):
+                if raw is None:
+                    self.file.unlink()
+                else:
+                    self.file.write_bytes(raw)
+                for call in (lambda: job.approved(NAME), lambda: job.fingerprint("policy", NAME),
+                             lambda: job.stage(NAME, self.bundle), lambda: spool.enqueue("policy", workload=NAME),
+                             lambda: job.on_pis(NAME), lambda: list(job.REGISTRY), lambda: NAME in job.REGISTRY,
+                             lambda: len(job.REGISTRY)):
+                    self.assertRaises(job.RegistryError, call)
+                # The manager loop catches ValueError and defers; the request is neither failed nor run.
+                with patch.object(job, "submit") as submit:
+                    self.assertRaises(job.RegistryError, spool.consume, "policy", READY, None, None)
+                    submit.assert_not_called()
+                self.assertEqual(spool.get(key)["status"], "queued")
+                entry = dict(workload=NAME, priority=1, issue=1, stop="until-removed", manifest=self.pin())
+                self.assertEqual(spool.soak_decision("policy", entry, [])[1], "registry file is invalid")
+        self.write({NAME: self.pin()})
+        self.assertEqual(job.fingerprint("policy", NAME), pin)
+        with patch.object(job, "submit", return_value=None):
+            spool.consume("policy", READY, None, None)
+        self.assertEqual(spool.get(key)["status"], "running")
+
+    def test_a_bad_file_mid_run_does_not_fail_the_request(self):
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        with patch.object(job, "submit", return_value=None):
+            spool.consume("policy", READY, None, None)
+        with patch.object(job, "submit", side_effect=job.RegistryError("bad")):
+            self.assertRaises(job.RegistryError, spool.consume, "policy", READY, None, None)
+        self.assertEqual(spool.get(key)["status"], "running")
+
+    def test_x86_staging_list_refuses_while_the_file_is_bad(self):
+        import x86_general
+        self.file.write_bytes(b"nope")
+        self.assertRaises(job.RegistryError, x86_general.staged)
+
+
+class RegistryFiles(unittest.TestCase):
+    def test_every_registered_workload_has_its_reviewed_job_file(self):
+        # The tracked registry.json: a pin with no job file breaks enqueue and staging for that workload.
+        entries = job.load_registry((Path(job.__file__).resolve().parent / "registry.json").read_bytes())
+        self.assertTrue(entries)
+        for name, pin in entries.items():
+            with self.subTest(name=name):
+                raw = (job.ROOT / "workloads" / name / "job.yaml").read_bytes()
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), pin)
+
+
 class Sandbox(unittest.TestCase):
     def test_systemd_properties(self):
         cmd = verify_sandbox.systemd_argv(Path("/s/bX"), Path("/s/aY"),
@@ -807,11 +961,3 @@ class ReserveCredit(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
-
-class RegistryFiles(unittest.TestCase):
-    def test_every_registered_workload_has_its_reviewed_job_file(self):
-        # A pin with no job file breaks enqueue and staging for that workload.
-        for name, pin in job.REGISTRY.items():
-            with self.subTest(name=name):
-                raw = (job.WORKLOADS / name / "job.yaml").read_bytes()
-                self.assertEqual(hashlib.sha256(raw).hexdigest(), pin)

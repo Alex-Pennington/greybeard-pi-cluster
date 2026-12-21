@@ -196,6 +196,7 @@ GENERAL_ISSUES = {
     "mars-suite/hf-primer": 21,
     "rhizomatica/mercury-rung-sweep": 7,
     "rhizomatica/mercury-rung-peak": 7,
+    "mars-suite/kg7hf-110a-x86": 19,
 }
 
 
