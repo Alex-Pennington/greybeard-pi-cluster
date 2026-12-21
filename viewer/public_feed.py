@@ -36,6 +36,7 @@ DISPATCH = ("active", "paused", "idle")
 MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
 MAX_FUTURE = 600
 MAX_BOARDS = 1000
+LANES = 2   # one request runs per hardware class (arm64, x86), so up to two are running; the site sets no limit
 STATES = ("ready", "held", "offline", "pending", "drained")
 HOLDS = ("power", "temperature", "swap", "memory", "other")
 QUEUE = ("running", "queued", "completed", "failed")
@@ -686,7 +687,7 @@ def coherent(doc, counts=None):
     counts: the queue counts the job can account for (shown_counts), default the queue.
     """
     q, j = (doc["queue"] if counts is None else counts), doc["job"]
-    require(q["running"] <= 1)
+    require(q["running"] <= 1)   # Version 1 is the single-FIFO body; versions 3 and later see one running request per lane.
     if j is None:
         require(not any(q.values()))
     else:
@@ -860,7 +861,7 @@ def coherent_v3(doc, data):
     q, j = doc["queue"], doc["job"]
     yielded = data.get("yielded", 0)
     integer(yielded, q["queued"])
-    require(q["running"] <= 1)
+    require(q["running"] <= LANES)
     if j is None:
         require(not any(q.values()))
     else:

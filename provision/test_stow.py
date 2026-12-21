@@ -546,7 +546,7 @@ class Index(Resume):
         self.assertEqual((item["failure"], item["stowed"]), ("operator stop", "OSError"))
 
     def test_eligible_failures(self):
-        self.assertEqual(stow.REFUSED, {"InvalidEvidence"})
+        self.assertEqual(stow.REFUSED, {"InvalidEvidence", "Unplaceable"})
         base = dict(id="b", runner="general", workload=NAME, status="failed")
         for failure in ("operator stop", "reviewed build changed", "controller restart limit", "VerifierUnreachable",
                         "TimeoutExpired", "RuntimeError", "ValueError", "CalledProcessError", "OSError"):

@@ -126,7 +126,7 @@ class ViewerTests(unittest.TestCase):
         put(root / "accepted" / "a.zip", "PRIVATE")
         data = server.snapshot()
         self.assertEqual(data["waves"], [])
-        self.assertEqual(data["job"], dict(issue=6, title="KG7HF 110A full matrix", status="running",
+        self.assertEqual(data["job"], dict(lane="arm64", issue=6, title="KG7HF 110A full matrix", status="running",
                                          started=123, finished=None, wave=1, assigned=2, received=1,
                                          completed=0, total=792, unit="bases", waveforms=0,
                                          records=0, rejected=0, outcome=None, soak=False))

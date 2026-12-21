@@ -404,32 +404,78 @@ def reconcile():
     return result
 
 
+# One lane per hardware class, each with its own lock and its own thread. The arm64 lane holds the
+# workload lock the Pi paths (apply, pilot, submit, recovery) have always taken; the x86 lane has its own,
+# so a long x86 wave never holds a Pi writer off and a Pi writer never holds an x86 wave off.
+LANE_LOCKS = {spool.ARM64: "workload", spool.X86: "workload-x86"}
+
+
+def lane_pass(lane, hold):
+    """One pass of one lane: returns the seconds to wait before its next. The arm64 lane also
+    reconciles the Pis (enrolment, health, power) and tells the other lane when a policy release is
+    still to be approved; the x86 lane never touches a Pi. Anything that goes wrong in a lane is
+    recorded and retried by that lane alone."""
+    try:
+        delay = 15
+        if lane == spool.ARM64:
+            result = reconcile()
+            if result.get("configured") or result.get("failed"):
+                print(json.dumps(result), flush=True)
+            hold["policy_update"] = bool(result.get("policy_update_required"))
+            delay = 90 if result.get("failed") else 15
+        if not hold["policy_update"] and (spool.next_job(lane) or spool.soak_due(policy(), lane)):
+            with exclusive(LANE_LOCKS[lane]):
+                if lane == spool.ARM64:
+                    from campaign import submit
+                    spool.consume(policy(), state(), audit, submit, lane=lane)
+                else:
+                    spool.consume(policy(), {}, None, None, lane=lane)
+        return delay
+    except Exception as exc:  # noqa: BLE001  a lane never ends because it, or the other lane, had a bad pass
+        print("Reconciliation deferred" if lane == spool.ARM64 else "Lane deferred", lane, type(exc).__name__,
+              flush=True)
+        return 60
+
+
+def watch(lanes=None, sleep=time.sleep, stop=None):
+    """Run the lanes, one thread each, until stopped. A lane that is in a long wave (a detached x86 task
+    can take hours) holds only its own thread."""
+    import threading
+    hold = dict(policy_update=False)
+    stop = stop or threading.Event()
+
+    def run(lane):
+        while not stop.is_set():
+            sleep(lane_pass(lane, hold))
+
+    threads = [threading.Thread(target=run, args=(lane,), name="lane-" + lane)
+               for lane in ((lanes,) if isinstance(lanes, str) else lanes or spool.LANES)]
+    for thread in threads:
+        thread.start()
+    try:
+        for thread in threads:
+            thread.join()
+    except KeyboardInterrupt:
+        stop.set()
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("status", "inventory", "enqueue", "jobs", "result", "stop", "activate", "apply", "verify", "pilot",
                                            "watch", "reconcile", "submit", "recovery"))
+    parser.add_argument("--lane", choices=spool.LANES, help="watch: run one hardware class's lane only (default both)")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--job", help="Queued campaign ID")
     parser.add_argument("--issue", type=int, choices=(5, 6), help="Reviewed workload for enqueue")
     parser.add_argument("--workload", help="Registered general-runner workload (project/job-name) for enqueue")
     args = parser.parse_args()
+    if args.lane is not None and args.action != "watch":
+        parser.error("--lane applies to watch only")
     if (args.issue is not None or args.workload is not None) and args.action != "enqueue":
         parser.error("--issue and --workload apply to enqueue only")
     if args.action == "watch":
-        while True:
-            try:
-                result = reconcile()
-                if result.get("configured") or result.get("failed"):
-                    print(json.dumps(result), flush=True)
-                if not result.get("policy_update_required") and (spool.next_job() or spool.soak_due(policy())):
-                    from campaign import submit
-                    with exclusive("workload"):
-                        spool.consume(policy(), state(), audit, submit)
-                time.sleep(90 if result.get("failed") else 15)
-            except (BlockingIOError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-                print("Reconciliation deferred", type(exc).__name__, flush=True)
-                time.sleep(60)
+        watch(args.lane)
     if args.action == "status":
         result = status()
     elif args.action == "enqueue":

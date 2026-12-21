@@ -299,7 +299,7 @@ def describe(item, detail=False):
     else:
         issue, title, total, unit = JOBS[item["workload"]]
     status = item["status"]
-    job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
+    job = dict(lane=spool.lane_of(item), issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
                completed=0, soak=bool(item.get("soak")))
     if status in ("failed", "interrupted") and job["finished"] is None:
@@ -598,14 +598,17 @@ def snapshot():
         if item.get("runner") == "general":
             general[shown] += 1  # The public feed counts these but cannot show them.
     # A primary that preempts a soak runs while the paused soak is still "running".
-    current = next((j for j in jobs if j["status"] == "running" and not j.get("soak")), None)
-    current = current or next((j for j in jobs if j["status"] == "running"), None)
+    # One shown job. Each hardware class runs one request (spool lanes), so two can be running: the arm64
+    # lane's first, then the x86 lane's. The other running request still sits in recent[] and the counts.
+    ranked = sorted(jobs, key=lambda j: spool.LANES.index(spool.lane_of(j)))
+    current = next((j for j in ranked if j["status"] == "running" and not j.get("soak")), None)
+    current = current or next((j for j in ranked if j["status"] == "running"), None)
     current = current or next((j for j in jobs if j["status"] == "queued"), None)
     current = current or (jobs[-1] if jobs else None)
     job, waves = describe(current, True) if current else (None, [])
     recent = []
     if current:
-        recent.append({key: job[key] for key in ("issue", "title", "status", "started", "finished",
+        recent.append({key: job[key] for key in ("lane", "issue", "title", "status", "started", "finished",
                                                   "completed", "total", "unit", "soak")})
         recent[0].update({key: job[key] for key in ("declared_unit", "soak_info") if key in job})
         for item in reversed(jobs):

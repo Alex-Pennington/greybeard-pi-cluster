@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -700,6 +701,18 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     return tasks
 
 
+STORAGE_RESERVE = 20 * 2**30
+_reserve = threading.Lock()
+
+
+def reserve_ok(root):
+    """The storage check every lane makes before each wave. Both lanes write under the same controller
+    pool, so they share one reserve and one check at a time: neither starts a wave the other's
+    writes have left too little room for."""
+    with _reserve:
+        require(shutil.disk_usage(root).free >= STORAGE_RESERVE, "Controller storage low")
+
+
 def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     """Execute one managed wave and yield. None means resume at the next wave.
 
@@ -715,7 +728,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     root = POOL / "jobs" / folder_name
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     (root / "accepted").mkdir(exist_ok=True)
-    require(shutil.disk_usage(root).free >= 20 * 2**30, "Controller storage low")
+    reserve_ok(root)
     if not (root / "context").exists():
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         atomic(root / "context", json.dumps(dict(started=time.time(), revision=revision, workload=name,

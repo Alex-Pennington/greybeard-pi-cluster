@@ -133,7 +133,7 @@ def enqueue(policy, issue=None, workload=None, after=None, **more):
         if issue is not None:
             raise ValueError("Choose an issue or a workload")
         pin = general_job.fingerprint(policy, workload)
-        extra = dict(runner="general", manifest=general_job.approved(workload)[1])
+        extra = dict(runner="general", manifest=general_job.approved(workload)[1], lane=workload_lane(workload))
         refuse_unplaceable(workload)
     elif issue is None:
         workload, pin = SYNTHETIC, build(policy)
@@ -237,13 +237,39 @@ def requeue(policy, job):
     return fresh["id"]
 
 
-def unfinished():
-    return [item for item in map(get, ids()) if item["status"] not in DONE]
+# One lane per hardware class. The manager runs at most one request per lane at a time, each lane in
+# FIFO order within the shared spool. A general request is in the lane of its manifest's target
+# (arm64 Pi boards, or x86 slots); synthetic, issue 5 and issue 6 requests are always in the arm64
+# lane. lane=None means no lane filter: every request, as one FIFO (tests and the single-lane callers).
+ARM64, X86 = general_job.ARM64, general_job.X86
+LANES = (ARM64, X86)
 
 
-def next_job():
-    """Primary requests first in FIFO order; a soak ticket only when no primary is unfinished."""
-    items = unfinished()
+def workload_lane(workload):
+    """The lane of a registered general workload. One that cannot be read is in the arm64 lane, which
+    ends it as it ends any request whose build or registration changed."""
+    try:
+        return ARM64 if general_job.on_pis(workload) else X86
+    except (ValueError, KeyError, OSError):
+        return ARM64
+
+
+def lane_of(item):
+    """The lane a request runs in: the one it was queued with, else worked out from its workload."""
+    if item.get("lane") in LANES:
+        return item["lane"]
+    return workload_lane(item["workload"]) if item.get("runner") == "general" else ARM64
+
+
+def unfinished(lane=None):
+    return [item for item in map(get, ids()) if item["status"] not in DONE
+            and (lane is None or lane_of(item) == lane)]
+
+
+def next_job(lane=None):
+    """Primary requests first in FIFO order; a soak ticket only when no primary is unfinished.
+    With a lane, only that lane's requests count: a primary in the other lane never holds a soak back."""
+    items = unfinished(lane)
     return (next((i for i in items if not i.get("soak")), None)
             or next((i for i in items if i.get("soak")), None))
 
@@ -320,34 +346,41 @@ def soak_decision(policy, entry, jobs):
                 soak_pass=len(passes) + 1, stop=stop, paused=False), None
 
 
-def soak_due(policy):
-    """Pick the highest-priority approved soak. Log every skipped entry's reason on change."""
-    if any(not i.get("soak") for i in unfinished()):
+def soak_due(policy, lane=None):
+    """Pick the highest-priority approved soak of a lane. Log every skipped entry's reason on change.
+
+    Priority orders the entries within a lane, and a soak waits only for a primary in its own lane.
+    The status file reads the same whichever lane writes it: each entry is ranked among its own lane's.
+    """
+    if any(not i.get("soak") for i in unfinished(lane)):
         return None
     entries, problem = soak_entries()
     jobs = [get(k) for k in ids()]
-    status, chosen = {}, None
+    status, chosen = {}, {}
     if problem:
         status["file"] = problem
     for index, entry in sorted(enumerate(entries), key=lambda p: (
             p[1].get("priority") if type(p[1].get("priority")) is int else 2**31, p[0])):
         fields, reason = soak_decision(policy, entry, jobs)
         label = f"{index}:{entry.get('workload')}"
-        status[label] = reason or ("eligible" if chosen is None else "eligible, lower priority")
-        if fields and chosen is None:
-            chosen = fields
+        own = workload_lane(entry.get("workload")) if isinstance(entry.get("workload"), str) else ARM64
+        status[label] = reason or ("eligible" if own not in chosen else "eligible, lower priority")
+        if fields and own not in chosen:
+            chosen[own] = dict(fields, lane=own)
     text = json.dumps(status, sort_keys=True)
     log = POOL / "soak-status.json"
     if not log.is_file() or log.read_text() != text:
         atomic(log, text)
         with (POOL / "soak-log.jsonl").open("a") as out:
             out.write(json.dumps(dict(utc=time.time(), status=status), sort_keys=True) + "\n")
-    return chosen
+    if lane is not None:
+        return chosen.get(lane)
+    return next(iter(sorted(chosen.values(), key=lambda f: f["priority"])), None)
 
 
-def start_soak(policy):
+def start_soak(policy, lane=None):
     """Each pass is a new request ID. A completed ticket is never run again."""
-    fields = soak_due(policy)
+    fields = soak_due(policy, lane)
     if not fields:
         return None
     (POOL / "requests").mkdir(mode=0o700, exist_ok=True)
@@ -358,7 +391,8 @@ def start_soak(policy):
 
 
 def pause_soaks(current):
-    for item in unfinished():
+    """A primary holds back the soaks of its own lane only: the other lane's boards are not its."""
+    for item in unfinished(lane_of(current)):
         if item.get("soak") and item["status"] == "running" and item["id"] != current["id"]:
             if not item.get("paused"):
                 item.update(paused=True, paused_at=time.time(), paused_for=current["id"])
@@ -408,9 +442,9 @@ def release_general(job):
     save(job)
 
 
-def apply_stops():
-    """End every request the operator stopped. Runs at a wave boundary, under the workload lock."""
-    for item in unfinished():
+def apply_stops(lane=None):
+    """End every request the operator stopped. Runs at a wave boundary, under the lane's lock."""
+    for item in unfinished(lane):
         marker = path(item["id"]) / "stop"
         if not marker.is_file():
             continue
@@ -426,10 +460,11 @@ def apply_stops():
         release_general(item)
 
 
-def consume(policy, state, audit, run):
-    """Called under the workload lock. No request can choose code or a target."""
-    apply_stops()
-    job = next_job() or start_soak(policy)
+def consume(policy, state, audit, run, lane=None):
+    """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
+    With a lane, only that lane's requests are considered."""
+    apply_stops(lane)
+    job = next_job(lane) or start_soak(policy, lane)
     if not job:
         return
     if not job.get("soak"):

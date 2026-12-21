@@ -505,6 +505,20 @@ class ContractV6Test(unittest.TestCase):
             with self.subTest(name=name):
                 self.accepts(v6.body_of(v6.make(data)), v6.NOW)
 
+    def test_two_running_requests_one_per_lane_are_accepted_by_every_receiver_that_shows_jobs(self):
+        data = v3.general_viewer(soak=False)
+        data["queue"] = dict(queued=0, running=2, completed=5, failed=0, interrupted=0)
+        data["recent"].insert(1, v3.general_row(soak=False, soak_info=None, issue=19, started=v6.NOW - 3000,
+                                                title="mars-suite/kg7hf-110a-x86", completed=7, total=4752))
+        data["throughput"], data["x86"] = v5.raw(), v4.MUNIN_READY
+        body6 = v6.body_of(feed.project_v6(data, v6.NOW, lambda: True))
+        body5 = v6.body_of(feed.project_v5(data, v6.NOW, lambda: True))
+        self.assertEqual(json.loads(body6)["queue"]["running"], 2)
+        self.accepts(body6, v6.NOW)
+        SITE_V6.validate(SITE_V6.parse(body5), v6.NOW)
+        if SITE_V5 is not None:
+            SITE_V5.validate(SITE_V5.parse(body5), v6.NOW)
+
     def test_dispatch_idle_and_paused_both_accepted_active_refused(self):
         for dispatch, ok in (("idle", True), ("paused", True), ("active", False)):
             doc = v6.sample()
