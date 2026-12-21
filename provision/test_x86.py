@@ -292,6 +292,16 @@ SAGA_ENV = {
     "SHELL": "/bin/sh", "USER": "{user}",
     "XDG_DATA_DIRS": "/usr/local/share/:/usr/share/:/var/lib/snapd/desktop",
     "XDG_RUNTIME_DIR": "/run/user/{uid}"}
+# Gangleri's fresh slot-account manager, as its probe reported it (hooks.environment, placeholders).
+GANGLERI_ENV = {
+    "HOME": "{home}", "LANG": "en_US.UTF-8", "LOGNAME": "{user}",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+            "/usr/local/games:/snap/bin",
+    "SHELL": "/bin/sh", "USER": "{user}",
+    "XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:"
+                     "/usr/local/share/:/usr/share/",
+    "XDG_RUNTIME_DIR": "/run/user/{uid}", "GTK_MODULES": "gail:atk-bridge", "QT_ACCESSIBILITY": "1",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus"}
 
 
 class ManagerEnvironment(Pool):
@@ -325,6 +335,74 @@ class ManagerEnvironment(Pool):
         self.assertEqual(self.admit_saga(MUNIN_ENV)[0], "held")
         self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=SAGA_ENV), GATE_ARGV(), "x86-munin"),
                          ["manager_env"])
+
+    def test_gangleri_environment_is_exact_and_the_others_are_unchanged(self):
+        self.assertEqual(x86.manager_env("x86-gangleri"), GANGLERI_ENV)
+        self.assertEqual(x86.expected_hooks("x86-gangleri")["environment"], GANGLERI_ENV)
+        self.assertEqual(x86.manager_env("x86-saga"), SAGA_ENV)
+        self.assertEqual(x86.manager_env("x86-munin"), MUNIN_ENV)
+        self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=GANGLERI_ENV), GATE_ARGV(),
+                                         "x86-gangleri"), [])
+        for env in (MUNIN_ENV, SAGA_ENV, dict(GANGLERI_ENV, PATH=MUNIN_ENV["PATH"]),
+                    dict(GANGLERI_ENV, PATH="/tmp:" + GANGLERI_ENV["PATH"]),
+                    dict(GANGLERI_ENV, XDG_DATA_DIRS=MUNIN_ENV["XDG_DATA_DIRS"]),
+                    dict(GANGLERI_ENV, SSH_AUTH_SOCK=MUNIN_ENV["SSH_AUTH_SOCK"])):
+            with self.subTest(env=sorted(set(env.items()) ^ set(GANGLERI_ENV.items()))):
+                self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=env), GATE_ARGV(),
+                                                 "x86-gangleri"), ["manager_env"])
+        self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=GANGLERI_ENV), GATE_ARGV(), "x86-saga"),
+                         ["manager_env"])
+
+    def test_path_and_replaces_are_refused_when_they_widen(self):
+        base = MUNIN_ENV["PATH"].split(":")
+        bad = dict(
+            new_dir=self.entry(path=MUNIN_ENV["PATH"] + ":/tmp"),
+            new_dir_first=self.entry(path="/opt/x:" + MUNIN_ENV["PATH"]),
+            reordered=self.entry(path=":".join([base[1], base[0]] + base[2:])),
+            relative=self.entry(path="/usr/bin:bin"),
+            dot=self.entry(path="/usr/bin:."),
+            empty=self.entry(path=""),
+            empty_entry=self.entry(path="/usr/bin::/bin"),
+            traversal=self.entry(path="/usr/bin/../../tmp"),
+            extra_copy=self.entry(path=MUNIN_ENV["PATH"] + ":/usr/bin"),
+            not_text=self.entry(path=["/usr/bin"]),
+            replace_path=self.entry(replaces={"PATH": "/usr/bin"}),
+            replace_home=self.entry(replaces={"HOME": "/x"}),
+            replace_preload=self.entry(replaces={"LD_PRELOAD": "/x.so"}),
+            replace_module=self.entry(replaces={"GTK_MODULES": "x"}),
+            replace_not_in_base=self.entry(replaces={"FOO": "1"}),
+            replace_not_text=self.entry(replaces={"XDG_DATA_DIRS": 1}),
+            replace_and_add=self.entry(adds={"FOO": "1"}, replaces={"FOO": "2"}),
+            replace_and_omit=self.entry(omits=("XDG_DATA_DIRS",), replaces={"XDG_DATA_DIRS": "/usr/share/"}),
+            replaces_list=self.entry(replaces=[("XDG_DATA_DIRS", "/usr/share/")]),
+            replaces_empty_list=self.entry(replaces=[]), replaces_none=self.entry(replaces=None),
+            unknown_key=self.entry(prepend="/x"))
+        for label, entry in bad.items():
+            with self.subTest(label), patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                for load in (x86.differences, lambda: x86.manager_env("x86-saga"), x86.role_fingerprint):
+                    self.assertRaises(ValueError, load)
+        for label, entry in dict(narrow=self.entry(path="/usr/bin:/bin"), same=self.entry(path=MUNIN_ENV["PATH"]),
+                                 xdg=self.entry(replaces={"XDG_DATA_DIRS": "/usr/share/"})).items():
+            with self.subTest(label), patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                self.assertEqual(x86.manager_env("x86-munin")["PATH" if "path" in entry else "XDG_DATA_DIRS"],
+                                 entry.get("path") or "/usr/share/")
+
+    def test_a_relative_entry_is_refused_even_if_the_baseline_had_one(self):
+        with patch.dict(x86.MANAGER_ENV, PATH="/usr/bin:bin"), \
+                patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": self.entry()}, clear=True):
+            self.assertEqual(x86.differences(), {"x86-munin": self.entry()})
+            x86.MANAGER_ENV_DIFFERENCES["x86-munin"] = self.entry(path="/usr/bin:bin")
+            self.assertRaises(ValueError, x86.differences)
+
+    def test_path_and_replaces_change_the_role_fingerprint(self):
+        before = x86.role_fingerprint()
+        for entry in (self.entry(path="/usr/bin:/bin"), self.entry(replaces={"XDG_DATA_DIRS": "/usr/share/"})):
+            with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                self.assertNotEqual(x86.role_fingerprint(), before)
+        gangleri = dict(x86.MANAGER_ENV_DIFFERENCES["x86-gangleri"])
+        for key, value in (("path", "/usr/bin"), ("replaces", {"XDG_DATA_DIRS": "/usr/share/"})):
+            with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-gangleri": dict(gangleri, **{key: value})}):
+                self.assertNotEqual(x86.role_fingerprint(), before)
 
     def test_saga_with_any_further_difference_is_held(self):
         for env in (dict(SAGA_ENV, LD_PRELOAD="/x.so"), dict(SAGA_ENV, SSH_AUTH_SOCK=MUNIN_ENV["SSH_AUTH_SOCK"]),

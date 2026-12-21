@@ -180,7 +180,12 @@ MANAGER_ENV = {
 # the host's manager differs by still holds it. role_fingerprint() hashes this map, so a change
 # re-runs `x86 activate`, and differences() refuses the whole map if any entry names a variable in
 # ENV_FORBIDDEN or matching ENV_FORBIDDEN_PATTERN, or adds one in ENV_NO_ADD. Those stay exactly
-# as MANAGER_ENV has them on every host. PATH is one of them: Saga's equals Munin's.
+# as MANAGER_ENV has them on every host, with one exception: the optional key "path" gives PATH
+# exactly, and is accepted only if its entries are absolute and are MANAGER_ENV["PATH"]'s entries
+# in order with some left out (no new directory, nothing reordered), so it only narrows where code
+# is found. The optional key "replaces" holds exact new values for MANAGER_ENV variables that are
+# none of ENV_FORBIDDEN, ENV_NO_ADD or ENV_FORBIDDEN_PATTERN; a "replaces" variable is not also an
+# addition or an omission. Saga's PATH equals Munin's, so it has no "path".
 MANAGER_ENV_DIFFERENCES = {
     "x86-saga": dict(
         adds={"QTWEBENGINE_DICTIONARIES_PATH": "/usr/share/hunspell-bdic/"},
@@ -189,6 +194,23 @@ MANAGER_ENV_DIFFERENCES = {
                "(libqt6webengine6-data), not from the account; it names QtWebEngine's hunspell "
                "dictionary data, which no loader reads for code. Saga's fresh manager has no "
                "accessibility module, session-manager flag or agent socket."),
+    "x86-gangleri": dict(
+        adds={},
+        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "SSH_AUTH_SOCK"),
+        path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+             "/usr/local/games:/snap/bin",
+        replaces={"XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:"
+                                   "/var/lib/flatpak/exports/share:/usr/local/share/:/usr/share/"},
+        reason="Linux Mint 22.3's fresh manager differs from Munin's in four ways, each narrower or "
+               "equal. PATH lists /snap/bin once where Munin's lists it twice: the same directories "
+               "in the same order, so no new place to find code. XDG_DATA_DIRS names the "
+               "account's flatpak export directory and the system's, in place of snapd's: an "
+               "XDG_DATA_DIRS entry is searched for data files (desktop entries, schemas, icons, "
+               "MIME types), and neither python3 -I nor the bundle's binaries search it for code. "
+               "The account cannot plant data there: /home/gbx86/.local/share is root-owned and "
+               "0750 under setup-x86-account's LAYOUT, which the probe checks (HOME_LAYOUT), so "
+               "flatpak/ cannot be created by the account. The fresh manager has no "
+               "session-manager flag and no agent socket."),
 }
 # Variables that decide who a slot's processes are, where they find code or how they reach the
 # manager. None may appear in MANAGER_ENV_DIFFERENCES, as an addition or an omission.
@@ -243,29 +265,49 @@ def role_fingerprint():
     return h.hexdigest()
 
 
+def narrower_path(path):
+    """True if path is a PATH made only of MANAGER_ENV["PATH"]'s absolute entries, in their order,
+    with none added and none reordered. It can only narrow where code is found."""
+    if type(path) is not str:
+        return False
+    entries = path.split(":")
+    if not all(e.startswith("/") for e in entries):
+        return False
+    remaining = iter(MANAGER_ENV["PATH"].split(":"))
+    return all(e in remaining for e in entries)
+
+
 def differences():
     """MANAGER_ENV_DIFFERENCES, checked whole. Raises ValueError on any entry that is not an exact,
     reviewed difference or that names a forbidden variable."""
     for name, entry in MANAGER_ENV_DIFFERENCES.items():
         require(type(name) is str and x86_hosts.NAME.fullmatch(name),
                 "Invalid record name in the environment map")
-        require(type(entry) is dict and set(entry) == {"adds", "omits", "reason"}
+        require(type(entry) is dict and {"adds", "omits", "reason"} <= set(entry)
+                <= {"adds", "omits", "reason", "path", "replaces"}
                 and type(entry["adds"]) is dict and type(entry["omits"]) is tuple
-                and type(entry["reason"]) is str and entry["reason"].strip(),
+                and type(entry["reason"]) is str and entry["reason"].strip()
+                and type(entry.get("replaces", {})) is dict,
                 "Invalid environment map entry for " + name)
-        names = list(entry["adds"]) + list(entry["omits"])
+        names = list(entry["adds"]) + list(entry["omits"]) + list(entry.get("replaces", {}))
         require(len(set(names)) == len(names), "Repeated variable in the environment map for " + name)
         for var in names:
             require(type(var) is str and ENV_NAME.fullmatch(var),
                     "Invalid variable name in the environment map")
             require(var not in ENV_FORBIDDEN and not ENV_FORBIDDEN_PATTERN.fullmatch(var),
                     f"The environment map may not name {var} ({name})")
-        require(not set(entry["adds"]) & ENV_NO_ADD,
-                "The environment map may not add a module list: " + name)
-        require(all(type(v) is str for v in entry["adds"].values()), "Invalid value in the environment map")
+        require(not (set(entry["adds"]) | set(entry.get("replaces", {}))) & ENV_NO_ADD,
+                "The environment map may not add or replace a module list: " + name)
+        require(all(type(v) is str for v in entry["adds"].values())
+                and all(type(v) is str for v in entry.get("replaces", {}).values()),
+                "Invalid value in the environment map")
         require(not set(entry["adds"]) & set(MANAGER_ENV),
                 "An addition replaces a MANAGER_ENV value: " + name)
         require(set(entry["omits"]) <= set(MANAGER_ENV), "An omission is not in MANAGER_ENV: " + name)
+        require(set(entry.get("replaces", {})) <= set(MANAGER_ENV),
+                "A replacement is not of a MANAGER_ENV variable: " + name)
+        if "path" in entry:
+            require(narrower_path(entry["path"]), "The path is not a narrowing of MANAGER_ENV's PATH: " + name)
     return MANAGER_ENV_DIFFERENCES
 
 
@@ -273,7 +315,10 @@ def manager_env(name):
     """The exact manager environment the probe and the gate must find on this record's host."""
     entry = differences().get(name, dict(adds={}, omits=()))
     env = {k: v for k, v in MANAGER_ENV.items() if k not in entry["omits"]}
+    env.update(entry.get("replaces", {}))
     env.update(entry["adds"])
+    if "path" in entry:
+        env["PATH"] = entry["path"]
     return env
 
 
