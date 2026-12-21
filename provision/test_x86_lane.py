@@ -1239,6 +1239,18 @@ class Review(Lane):
         self.assertEqual(seen["x86-munin"], "held")
         self.assertEqual(result["busy"], {"x86-munin": 1})
 
+    def test_F3_the_probe_rows_units_alone_hold_the_host(self):
+        self.step()
+        unit = self.sim.running()[0]
+        (x86_lane.inflight_dir() / (unit + ".json")).unlink()
+        for note in self.root.glob("jobs/*/wave-*/*.detached"):
+            note.unlink()
+        member = {"x86-munin": ("ready", x86_hosts.records()[0], self.row(), {})}
+        self.assertEqual(x86_lane.unadopted(member, {}), {"x86-munin": [unit]})
+        self.assertEqual(x86_lane.unadopted(member, {"x86-munin": [unit]}), {"x86-munin": [unit]})
+        member["x86-munin"] = ("ready", x86_hosts.records()[0], dict(self.row(), lane="junk"), {})
+        self.assertEqual(x86_lane.unadopted(member, {}), {"x86-munin": ["unknown"]})   # Unreadable: held.
+
     def test_F3_an_unsettled_note_holds_the_host_even_before_any_probe_shows_it(self):
         self.step()
         unit = self.sim.running()[0]
@@ -1252,6 +1264,59 @@ class Review(Lane):
         (next(self.batches()[0].parent.glob("*.result"), None) or (self.batches()[0].parent / "x86-munin.0.result")
          ).write_text("{}")
         self.assertEqual(x86_lane.unadopted(member, {}), {})         # Settled: no longer a reason.
+
+    def test_F2_a_receipt_on_disk_is_judged_though_the_host_no_longer_answers(self):
+        self.step()
+        unit = self.sim.running()[0]
+        batch = next(p.parent for p in self.batches())
+        self.sim.finish(unit)
+        (batch / "x86-munin.0.zip").write_bytes(self.sim.units[unit]["out"])
+        self.sim.units.pop(unit)                     # The host's copy is gone and a poll finds nothing.
+        self.step()
+        self.assertEqual(len(self.accepted()), 1)
+
+    def test_F6_a_batch_with_an_accepted_receipt_is_not_a_whole_failure(self):
+        waves = []
+        for name, accepted in (("a", ["k"]), ("b", [])):
+            folder = self.root / name
+            folder.mkdir()
+            (folder / "checked").write_text(json.dumps(dict(accepted=accepted, failed={
+                "w1": ["ValueError", "bad"], "w2": ["ValueError", "bad"]})))
+            waves.append(folder)
+        self.assertFalse(x86_lane.whole_failed(waves[:1]))
+        self.assertTrue(x86_lane.whole_failed(waves[1:]))
+
+    def test_F9_a_changed_bundle_stops_the_old_units_too(self):
+        self.step()
+        unit = self.sim.running()[0]
+        context = self.root / "jobs" / self.folder / "context"
+        data = json.loads(context.read_bytes())
+        context.write_text(json.dumps(dict(data, bundle="0" * 64)))
+        self.assertEqual(x86_lane.drain(self.folder, NAME, route=self.route()), 0)
+        self.assertEqual(self.sim.stopped, [unit])
+
+    def test_F8_a_host_that_cannot_be_probed_is_not_admitted_and_nothing_raises(self):
+        members = {"x86-munin": ("ready", x86_hosts.records()[0], dict(self.row(), boot="b"), {})}
+        route = self.route()
+
+        def broken(rec):
+            raise OSError("ssh down")
+        route.probe = broken
+        with patch.object(x86, "state", return_value=members):
+            result = route.audit(["x86-munin.0"], {"x86-munin.0": self.ids[0]})
+        route.close()
+        self.assertEqual(result[1], set())
+
+    def test_F10_a_drain_rewrites_the_bookings_before_it_polls(self):
+        self.step()
+        order = []
+        route = self.route()
+        real_sync, real_poll = route.sync_reservations, route.poll
+        route.sync_reservations = lambda: order.append("sync") or real_sync()
+        route.poll = lambda *a, **k: order.append("poll") or real_poll(*a, **k)
+        self.now[0] += 100
+        x86_lane.drain(self.folder, NAME, route=route)
+        self.assertEqual(order[0], "sync")
 
     def test_F4_a_short_fetch_does_not_lose_a_finished_receipt(self):
         self.to_two_running()

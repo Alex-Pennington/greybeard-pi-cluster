@@ -866,11 +866,10 @@ def unadopted(members, busy):
     (the row's lane units) that is not in inflight/, or one an unsettled `.detached` note names (a blocking
     controller's wave that has not been adopted yet). Applying such a host would replace the runner under
     a running task."""
-    known = {u for units in busy.values() for u in units}
     out = {host: list(units) for host, units in busy.items()}
     for host, (status, rec, row, found) in members.items():
         try:
-            units = [u for u in row.get("lane", {}).get("units", ()) if u not in known]
+            units = list(row.get("lane", {}).get("units", ()))
         except (AttributeError, TypeError):
             units = ["unknown"]
         if units:
@@ -881,8 +880,7 @@ def unadopted(members, busy):
 
 
 def glob_notes():
-    """The `.detached` notes of every request's batches that have no verdict and no ledger entry yet."""
-    known = set(inflight())
+    """The `.detached` notes of every request's batches that have no verdict yet (listed or not in the ledger: a host is busy either way)."""
     for path in sorted((general_job.POOL / "jobs").glob("*/wave-*/*.detached")):
         worker = path.name[:-len(".detached")]
         if (path.parent / (worker + ".result")).is_file() or (path.parent / "checked").is_file():
@@ -892,8 +890,7 @@ def glob_notes():
             assert type(note["host"]) is str and type(note["unit"]) is str
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
             continue
-        if note["unit"] not in known:
-            yield note
+        yield note
 
 
 def apply(run=None, wait=APPLY_WAIT, sleep=time.sleep, clock=time.monotonic):
