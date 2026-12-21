@@ -363,11 +363,18 @@ def pack(work, row, limit):
     """The receipt as ZIP bytes, in the Pi receipt's layout."""
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+        # The runner's capture of the task's output is work/runner.log. It is receipted as
+        # attempt/runner.log unless the task wrote a file of that name itself: the task's file wins
+        # that name and the runner's capture goes to the top-level runner-capture.log, which no
+        # task file can take (every task file is under attempt/). A receipt never holds a name twice.
+        taken = (Path(work) / "attempt" / "runner.log").exists()
         items = [Path(work) / "runner.log"] + sorted((Path(work) / "attempt").rglob("*"))
         for item in items:
             if item.is_file() and not item.is_symlink():
-                name = "attempt/runner.log" if item.name == "runner.log" and item.parent == Path(work) \
-                    else str(item.relative_to(work))
+                if item.name == "runner.log" and item.parent == Path(work):
+                    name = "runner-capture.log" if taken else "attempt/runner.log"
+                else:
+                    name = str(item.relative_to(work))
                 if sum(i.file_size for i in z.infolist()) + item.stat().st_size > limit:
                     row.setdefault("failure", "Output limit")
                     break

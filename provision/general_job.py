@@ -385,8 +385,12 @@ class BoardRefusals(ValueError):
 
 def check_zip(z, total):
     files = z.infolist()
-    require(1 <= len(files) <= 20000 and len(set(z.namelist())) == len(files)
-            and sum(i.file_size for i in files) <= total
+    require(len(files) <= 20000, "Unbounded archive")
+    seen = set()
+    for name in z.namelist():
+        require(name not in seen, f"duplicate archive member {name[:200]!r}")
+        seen.add(name)
+    require(1 <= len(files) <= 20000 and sum(i.file_size for i in files) <= total
             and all(not i.is_dir() and relative(i.filename) for i in files), "Unbounded archive")
 
 
