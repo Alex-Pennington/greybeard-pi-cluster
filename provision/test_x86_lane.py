@@ -138,7 +138,8 @@ class Lane(base.X86Staged):
         self.digest = x86_general.Route(NAME, job.approved(NAME)[0], wait=0).digest
         x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(bundles=[self.digest])))
         self.foreign = []
-        for p in (patch.object(x86, "checks", return_value={}), patch.object(x86, "state", self.members)):
+        for p in (patch.object(x86, "checks", return_value={}), patch.object(x86, "state", self.members),
+                  patch.object(spool.stow, "POOL", self.root)):
             p.start()
             self.addCleanup(p.stop)
 
@@ -513,7 +514,7 @@ class Drain(Lane):
         self.assertEqual(len(self.sim.started), started)
         self.assertEqual(len(self.accepted()), 2)
 
-    def test_the_restart_limit_drains_too(self):
+    def test_the_restart_limit_hands_over_at_once(self):
         key = spool.enqueue("policy", workload=NAME)["id"]
         with patch.object(x86_lane, "LaneRoute", side_effect=lambda name, spec, request, **kw: self.route(folder=request)):
             spool.consume("policy", {}, None, None)
@@ -524,30 +525,29 @@ class Drain(Lane):
             spool.save(item)
             self.now[0] += 100
             spool.consume("policy", {}, None, None)
-            self.assertEqual(spool.get(key)["status"], "running")      # The smoke task is still out.
-            self.finish_task(0)
-            self.now[0] += 100
-            spool.consume("policy", {}, None, None)
-        self.assertEqual(spool.get(key)["failure"], "controller restart limit")
-        self.assertEqual(len(self.accepted()), 1)
+        old = spool.get(key)
+        self.assertEqual((old["status"], old["failure"]), (spool.INTERRUPTED, "controller restart limit"))
+        self.assertTrue(old["requeued_to"])
+        self.assertEqual(len(x86_lane.inflight()), 1)              # The smoke unit is still out.
 
-    def test_a_changed_build_drains_like_a_stop(self):
+    def test_a_changed_build_is_interrupted_and_requeued_at_once_with_the_unit_still_out(self):
         key = spool.enqueue("policy", workload=NAME)["id"]
         with patch.object(x86_lane, "LaneRoute", side_effect=lambda name, spec, request, **kw: self.route(folder=request)):
             spool.consume("policy", {}, None, None)
             self.folder = spool.get(key)["id"] + "-1"
-            self.assertEqual(len(self.sim.running()), 1)
             item = spool.get(key)
             item["build"] = "something else"
             spool.save(item)
             self.now[0] += 100
             spool.consume("policy", {}, None, None)
-            self.assertEqual(spool.get(key)["status"], "running")      # The smoke task is still out.
+            old = spool.get(key)
+            self.assertEqual((old["status"], old["failure"]), (spool.INTERRUPTED, "reviewed build changed"))
+            self.assertEqual(spool.get(old["requeued_to"])["requeued_from"], key)
+            self.assertEqual(self.sim.stopped, [])
             self.finish_task(0)
             self.now[0] += 100
             spool.consume("policy", {}, None, None)
-        self.assertNotEqual(spool.get(key)["status"], "running")
-        self.assertEqual(len(self.accepted()), 1)
+        self.assertEqual(len(self.accepted()), 1)                   # Landed and judged in the old folder.
 
     def test_a_spec_that_cannot_be_read_abandons_the_units(self):
         self.step()
@@ -1109,6 +1109,171 @@ class LaunchBudget(Lane):
             self.finish_task(2)
             self.step()                         # Starts the last one, beside the long task.
         self.assertEqual(seen, [2 * 2 * job.MIB, 2 * 2 * job.MIB])
+
+
+class Handover(Lane):
+    """A pin change with 5 to 10 hour units out: the lane goes on with the successor at once."""
+    cap = 2
+
+    def consume(self, times=1):
+        with patch.object(x86_lane, "LaneRoute", side_effect=lambda name, spec, request, **kw: self.route(folder=request)):
+            for _ in range(times):
+                self.now[0] += 100
+                spool.consume("policy", {}, None, None)
+
+    def change_pin(self, key, tag="other"):
+        item = spool.get(key)
+        item["build"] = tag
+        spool.save(item)
+
+    def start_chain(self):
+        """Old request with the long task and one short one out, then the build changes."""
+        self.key = spool.enqueue("policy", workload=NAME)["id"]
+        self.consume()                                    # The smoke task goes out.
+        self.folder = self.key + "-1"
+        self.finish_task(0)
+        self.consume()                                    # Judged; the long task and a short one go out.
+        self.assertEqual(sorted(self.tasks_running()), sorted([self.ids[1], self.ids[2]]))
+        self.finish_task(2)
+        self.change_pin(self.key)
+        self.consume()                                    # Hand-over: the old request is interrupted, requeued.
+        self.new = spool.get(self.key)["requeued_to"]
+        self.consume()                                    # The successor starts and takes the free slot.
+        self.old_folder = self.key + "-1"
+        self.folder = self.new + "-1"
+
+    def started_tasks(self):
+        return list(self.sim.tasks)
+
+    def test_the_successor_fills_the_free_slots_while_the_long_unit_runs(self):
+        self.start_chain()
+        self.assertEqual(spool.get(self.key)["status"], spool.INTERRUPTED)
+        self.assertEqual(spool.get(self.new)["status"], "running")
+        self.assertIn(self.ids[1], self.tasks_running())            # The long unit was not touched.
+        self.assertEqual(self.sim.stopped, [])
+        self.assertGreater(len(self.tasks_running()), 1)            # A slot was used by the successor.
+
+    def test_the_task_in_flight_for_the_predecessor_is_not_started_again(self):
+        self.start_chain()
+        self.consume(6)
+        self.assertEqual(self.started_tasks().count(self.ids[1]), 1)
+
+    def test_the_receipt_is_credited_to_the_successor_once(self):
+        self.start_chain()
+        self.consume(3)
+        self.finish_task(1)
+        self.consume(3)
+        key = job.key(self.ids[1])
+        self.assertIn(key, self.accepted())
+        carried = json.loads((self.root / "jobs" / self.folder / "carried").read_bytes())
+        self.assertEqual(carried["tasks"][key], self.key)
+        self.assertEqual(list(carried["tasks"]).count(key), 1)
+        self.assertEqual(self.started_tasks().count(self.ids[1]), 1)
+        self.assertEqual(os.stat(self.root / "jobs" / self.folder / "accepted" / (key + ".zip")).st_ino,
+                         os.stat(self.root / "jobs" / self.old_folder / "accepted" / (key + ".zip")).st_ino)
+        self.assertFalse((self.root / "jobs" / self.folder / "awaiting").read_text() != "{}")
+
+    def test_the_successor_completes_only_after_the_long_unit_lands(self):
+        self.start_chain()
+        for _ in range(8):                                  # Everything else is done meanwhile.
+            self.consume()
+            for index in (0, 2, 3):
+                try:
+                    self.finish_task(index)
+                except StopIteration:
+                    pass
+        self.consume(2)
+        self.assertEqual(spool.get(self.new)["status"], "running")
+        self.assertEqual(len(x86_lane.inflight()), 1)
+        self.finish_task(1)
+        self.consume(3)
+        done = spool.get(self.new)
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(self.started_tasks().count(self.ids[1]), 1)
+        self.assertEqual(x86_lane.inflight(), {})
+
+    def test_the_old_request_is_stowed_again_when_its_last_unit_lands(self):
+        self.start_chain()
+        self.consume(2)
+        self.finish_task(1)
+        self.consume(2)
+        self.assertTrue(spool.get(self.key).get("landed"), spool.get(self.key))
+        stowed = json.loads((self.root / "jobs" / self.old_folder / "stowed").read_bytes())
+        self.assertIn(job.key(self.ids[1]), stowed["tasks"])
+
+    def test_the_smoke_task_runs_fresh_for_the_successor(self):
+        self.key = spool.enqueue("policy", workload=NAME)["id"]
+        self.consume()
+        self.folder = self.key + "-1"
+        self.change_pin(self.key)
+        self.consume(2)
+        self.assertEqual(self.started_tasks().count(self.ids[0]), 2)
+
+    def put(self, request, worker, unit, task):
+        """A ledger entry of `request` whose plan row is for `task`."""
+        folder = self.root / "jobs" / request / "wave-0000"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "plan").write_text(json.dumps(dict(assignments={worker: dict(key=job.key(task))})))
+        x86_lane.inflight_dir().mkdir(parents=True, exist_ok=True)
+        (x86_lane.inflight_dir() / (unit + ".json")).write_text(json.dumps(dict(
+            unit=unit, host="x86-munin", worker=worker, folder=str(folder), request=request, peak=1, disk=1,
+            started=1.0)))
+
+    def test_only_the_units_of_the_chain_are_held_for_the_successor(self):
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        self.consume()
+        self.folder = key + "-1"
+        stranger = "1797880000000000001-aaaaaaaaaaaa-1"
+        self.put(stranger, "x86-munin.1", "u-stranger", self.ids[2])
+        self.put(key + "-0", "x86-munin.0", "u-earlier-attempt", self.ids[1])
+        held = x86_lane.chain_units(self.root / "jobs" / (key + "-2"), self.spec)
+        self.assertEqual(held, {job.key(self.ids[1]): key + "-0", job.key(self.ids[0]): key + "-1"})
+
+    def test_the_units_of_another_manifest_are_stopped_not_credited(self):
+        self.start_chain()
+        context = self.root / "jobs" / self.old_folder / "context"
+        context.write_text(json.dumps(dict(json.loads(context.read_bytes()), manifest="0" * 64)))
+        with patch.object(x86, "remote", lambda rec, argv, **kw: self.sim(rec, argv, **kw)):
+            self.consume(2)
+        self.assertTrue(self.sim.stopped)                               # Drain stopped them: not judged.
+        carried = json.loads((self.root / "jobs" / self.folder / "carried").read_bytes())
+        self.assertNotIn(job.key(self.ids[1]), carried["tasks"])
+
+    def test_the_old_smoke_receipt_is_never_credited_to_the_successor(self):
+        self.key = spool.enqueue("policy", workload=NAME)["id"]
+        self.consume()
+        self.folder = self.key + "-1"
+        self.change_pin(self.key)
+        self.consume(2)
+        old_smoke = next(u for u, e in x86_lane.inflight().items() if e["request"] == self.key + "-1")
+        self.sim.finish(old_smoke)
+        self.consume(3)
+        path = self.root / "jobs" / self.folder / "carried"
+        carried = json.loads(path.read_bytes())["tasks"] if path.is_file() else {}
+        self.assertNotIn(job.key(self.ids[0]), carried)
+
+    def test_an_operator_stop_still_drains_without_a_requeue(self):
+        self.start_chain()
+        (spool.path(self.new) / "stop").write_text("until-removed")
+        self.consume(2)
+        self.assertEqual(spool.get(self.new)["status"], "running")      # Draining its own unit.
+        self.assertFalse(spool.get(self.new).get("requeued_to"))
+        self.assertEqual(self.sim.stopped, [])
+
+    def test_the_loop_guard_stops_a_chain_that_never_receives_anything(self):
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        self.consume()
+        chain = [key]
+        for round_ in range(3):
+            self.change_pin(chain[-1], "tag%d" % round_)
+            self.consume()
+            successor = spool.get(chain[-1]).get("requeued_to")
+            if successor is None:
+                break
+            chain.append(successor)
+        last = spool.get(chain[-1])
+        self.assertIn("restart stops in a row", last.get("not_requeued", ""))
+        self.assertEqual(len(chain), 3)
 
 
 class Crash(BaseException):

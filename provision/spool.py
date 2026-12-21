@@ -580,6 +580,15 @@ def draining(item):
     return lane.drain(item["id"] + "-" + str(item["attempts"]), item["workload"])
 
 
+def hands_over(item):
+    """An x86 primary stopped by a changed build or the restart limit does not hold its lane while its
+    units run for hours: it is interrupted and requeued at once, and the lane goes on with the successor.
+    The units stay in the ledger, are serviced and accepted in this request's own folder, and the
+    successor skips those tasks and credits them as they land (x86_lane.inherit). A soak is not requeued,
+    so it drains as before, and an operator stop drains in every case."""
+    return item.get("runner") == "general" and not item.get("soak") and item.get("lane") == X86
+
+
 def apply_stops(lane=None):
     """End every request the operator stopped. Runs at the start of each pass, under the lane's lock.
     Returns the IDs of x86 requests that are stopped but still draining: no new task starts for them,
@@ -639,7 +648,7 @@ def consume(policy, state, audit, run, lane=None):
     known = general or job["workload"] in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD)
     if not pin or job["build"] != pin or not known:
         # A workload the controller does not know is a refusal; a known one whose build moved is interrupted.
-        if known and job["status"] == "running" and draining(job):
+        if known and job["status"] == "running" and not hands_over(job) and draining(job):
             return  # Tasks of this request are still running: let them finish and be credited first.
         job.update(status=stop_status(job, "reviewed build changed") if known else "failed",
                    failure="reviewed build changed")
@@ -649,7 +658,7 @@ def consume(policy, state, audit, run, lane=None):
             requeue(policy, job)
         return
     if job["attempts"] >= 3:
-        if job["status"] == "running" and draining(job):
+        if job["status"] == "running" and not hands_over(job) and draining(job):
             return
         job.update(status=stop_status(job, "controller restart limit"), failure="controller restart limit")
         save(job)

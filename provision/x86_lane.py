@@ -680,9 +680,77 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
         route.close()
 
 
+def ancestors(request):
+    """The request IDs of this request's requeue chain (spool.lineage over the spool's requests), itself
+    included: a request that was requeued at a pin change hands its units out to its successors, and an
+    earlier attempt of this same request (a controller restart) left units in its own folder. The chain
+    says whose they are. Empty when the spool cannot be read."""
+    try:
+        import spool
+        ident = request.rsplit("-", 1)[0]
+        return spool.lineage(ident, [spool.get(i) for i in spool.ids()])
+    except Exception as exc:    # noqa: BLE001  no chain is read: nothing is skipped or credited this step
+        deferred("lineage", exc)
+        return set()
+
+
+def chain_units(root, spec):
+    """{task key: request folder} of the units earlier requests of the chain still have out, for the tasks
+    of this spec."""
+    chain = ancestors(root.name)
+    by_key = {general_job.key(t["id"]): t["id"] for t in spec["tasks"]}
+    held = {}
+    for entry in inflight().values():
+        if entry["request"] == root.name or entry["request"].rsplit("-", 1)[0] not in chain:
+            continue
+        try:
+            task = general_job.read(Path(entry["folder"]) / "plan")["assignments"][entry["worker"]]["key"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if task in by_key:
+            held[task] = entry["request"]
+    return held
+
+
+def inherit(root, spec, before, held):
+    """Tasks a predecessor of the chain had in flight when its build changed. They are not planned here
+    (the successor fills the other slots), and each is credited when the predecessor accepts its receipt:
+    the accepted file is hard-linked into this request and listed in `carried`, once. `awaiting` (a file
+    of this request) remembers the tasks across steps, because the predecessor's entry is gone by the
+    time its receipt is in. `before` is what the chain had out before this step serviced it, `held` what it
+    still has. A task whose unit ended with no receipt is dropped and runs here. The smoke
+    task is neither skipped nor credited: it qualifies this build."""
+    path = root / "awaiting"
+    awaiting = dict(general_job.read(path)) if path.is_file() else {}
+    smoke = general_job.key(spec["smoke"]["task"])
+    awaiting.update({k: v for k, v in before.items() if k != smoke})
+    if not awaiting:
+        return {}
+    carried = dict(general_job.read(root / "carried")) if (root / "carried").is_file() else dict(
+        tasks={}, sources=[], refused={})
+    for task, request in sorted(awaiting.items()):
+        if task in held:
+            continue
+        done = general_job.POOL / "jobs" / request
+        accepted = done / "accepted" / (task + ".zip")
+        del awaiting[task]
+        try:
+            # Judged under the same reviewed spec: a unit of another pin is stopped, not judged (drain).
+            if accepted.is_file() and general_job.accept(root, accepted, task):
+                carried["tasks"][task] = request.rsplit("-", 1)[0]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            deferred("credit " + task, exc)    # Not credited: the task runs here.
+    carried["sources"] = sorted(set(carried["tasks"].values()))
+    general_job.atomic(root / "carried", json.dumps(carried, sort_keys=True))
+    general_job.atomic(path, json.dumps(awaiting))
+    return awaiting
+
+
 def step(route, spec, pin, bundle, root, name, low=None):
     route.sync_reservations()       # First: a restarted manager's bookings must see the units already out.
+    held = chain_units(root, spec)  # Before others() lets those units land.
     others(root.name)
+    awaiting = inherit(root, spec, held, chain_units(root, spec))
     running = service(route, root, spec, bundle)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used, refusals, timed_out, flying, verified = ledger(waves)
@@ -731,7 +799,9 @@ def step(route, spec, pin, bundle, root, name, low=None):
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = route.order([n for n in facts if facts[n].get("available", 0) >= floor])
     tasks = general_job.plan_wave(spec, accepted, attempts, previous, ready, smoke_done, route,
-                                  frozenset(stuck) | frozenset(flying), carried) if ready else {}
+                                  frozenset(stuck) | frozenset(flying) | frozenset(
+                                      t["id"] for t in spec["tasks"] if general_job.key(t["id"]) in awaiting),
+                                  carried) if ready else {}
     placed = True
     try:
         if tasks:
@@ -758,9 +828,26 @@ def others(request):
             seen[entry["request"]] = entry.get("workload")
     for other, name in sorted(seen.items()):
         try:
-            drain(other, name) if name else abandon(other, name)
+            if not name:
+                abandon(other, name)
+            elif drain(other, name) == 0:
+                restow(other)
         except Exception:    # noqa: BLE001  one request's trouble never stops this one; it is tried again
             continue
+
+
+def restow(request):
+    """A request that was requeued with units out has now seen its last one land: its stowed index is
+    written again, so a later request of the chain finds the receipts that arrived after the handover."""
+    try:
+        import spool
+        import stow
+        job = spool.get(request.rsplit("-", 1)[0])
+        if job.get("runner") == "general" and job.get("status") in stow.STOPPED:
+            job.update(stowed=stow.stow(job), landed=time.time())
+            spool.save(job)
+    except Exception as exc:    # noqa: BLE001
+        deferred("restow " + request, exc)
 
 
 def whole_failed(waves):

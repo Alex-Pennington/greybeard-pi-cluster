@@ -789,3 +789,8 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - `whole_failed` no longer counts timeouts; open batches are polled in one pool; hosts are probed together; the x86 lock is released before verification; the bundle and manifest digests are cached by file stat; drain and others stop (no attempt) units whose context pin differs from the reviewed one, and defer a drain when the verifier is unreachable; bookings are synced first in every step.
 - Tests: `Review` class in `test_x86_lane.py` ports the reviewer's proofs (F1 to F7, C1) with `x86.remote` patched to the simulator, plus a guard that makes `x86_hosts.command` raise in every `X86Staged` test.
 - Mutation pass over the review code: 106 mutants, 98 killed at first; the 8 survivors were killed with new tests or removed as equivalent (a redundant `known` filter in `unadopted` and `glob_notes`, since the result is de-duplicated).
+
+## 2026-12-21 x86 continuous dispatch: hand-over at a pin change
+
+- A changed build or the restart limit no longer drains an x86 primary for hours. `spool.hands_over` interrupts and requeues it at once; its units stay in the ledger and are judged in its own folder. The successor skips the tasks the chain has out (not the smoke task), credits each when its receipt is accepted (`x86_lane.inherit`: hard link, `carried`, `awaiting`), and completes after the last one lands. An operator stop and a soak still drain.
+- Tests: class `Handover` in `test_x86_lane.py` (long unit across a pin change, no duplicate start, one credit, completion after landing, smoke fresh, loop guard, stop). Mutation check of the skip and credit: 14 mutants, all killed after two survivors were fixed (a test for the smoke credit; a redundant context comparison removed).
