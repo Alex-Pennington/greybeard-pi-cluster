@@ -450,10 +450,10 @@ class Admission(t86.Pool):
         import x86_probe
         stat = os.statvfs_result((4096, 4096, 1000, 400, 300, 0, 0, 0, 0, 255))
         with patch.object(x86_probe.os, "statvfs", return_value=stat) as call:
-            self.assertEqual(x86_probe.scratch_space(), (300 * 4, 1000 * 4))
+            self.assertEqual(x86_probe.scratch_space(), dict(scratch_kib=300 * 4, scratch_total_kib=1000 * 4))
         self.assertEqual(call.call_args[0][0], os.path.expanduser("~"))
         with patch.object(x86_probe.os, "statvfs", side_effect=OSError):
-            self.assertEqual(x86_probe.scratch_space(), (0, 0))
+            self.assertEqual(x86_probe.scratch_space(), dict(scratch_kib=0, scratch_total_kib=0))
 
     def test_the_budget_must_leave_the_host_its_floor(self):
         total = (31 << 20) >> 10
@@ -835,6 +835,12 @@ class Audit(base.X86Staged):
         self.assertEqual(self.audit(1)[1], set())
         self.disk = {}                                                           # No reading: not admitted.
         self.assertEqual(self.audit(1)[1], set())
+
+    def test_the_output_allowance_counts_against_the_live_free_disk(self):
+        self.route.limits = {f"t{i}": dict(peak_ram_mib=10, scratch_mib=0, output_mib=16 * 1024) for i in range(6)}
+        self.disk = dict(scratch_kib=50 << 20, scratch_total_kib=200 << 20)       # 30 GiB free after its reserve.
+        self.assertEqual(len(self.audit(1)[1]), 1)
+        self.assertEqual(self.audit(2)[1], set())
 
     def test_the_budget_caps_the_live_free_memory(self):
         self.available = 30 << 20
@@ -1396,6 +1402,12 @@ class Recovery(LongBase):
         with self.assertRaises(job.TimedOut):
             job.metrics(metrics, self.row, self.spec)
 
+    def test_a_slot_that_outlived_its_limits_before_the_restart_is_not_waited_for(self):
+        self.note(started=time.time() - 10000)           # Its RuntimeMaxSec and grace ended long ago.
+        script = Script([state()] * 5 + [state(rc=0, size=10)])
+        self.assertEqual(self.recover(script), ["poll"])
+        self.assertFalse((self.wave / "x86-munin.0.zip").exists())
+
     def test_nothing_recoverable_leaves_the_wave_as_it_was(self):
         self.note()
         self.assertEqual(self.recover(Script([(255, b"")] * 100)), ["poll"] * 61)   # Contact never came back.
@@ -1623,13 +1635,19 @@ class DetachedGate(unittest.TestCase):
         pid = os.fork()
         if not pid:
             try:
-                x86_gate.close_inherited({r})
-                os.fstat(r)
-                try:
-                    os.fstat(w)
-                    os._exit(1)
-                except OSError:
-                    os._exit(0)
+                os.dup2(r, 200)
+                os.dup2(w, 3)
+                os.dup2(w, 2)
+                x86_gate.close_inherited({200})
+                os.fstat(200)                      # Kept.
+                os.fstat(2)                        # The session's own three are the caller's to replace.
+                for fd in (3, w, r):
+                    try:
+                        os.fstat(fd)
+                        os._exit(1)
+                    except OSError:
+                        pass
+                os._exit(0)
             except BaseException:
                 os._exit(2)
         _, status = os.waitpid(pid, 0)
@@ -1747,6 +1765,29 @@ class DetachedGate(unittest.TestCase):
             self.relay(shell())
         self.assertEqual(self.files(), ["unit-a.rc"])
         self.assertEqual((self.long / "unit-a.rc").read_text(), "74\n")
+
+    def test_the_relay_publishes_a_marker_when_a_write_fails(self):
+        shell = subprocess.Popen(["/bin/sh", "-c", "head -c 300000 /dev/zero; exit 3"], stdout=subprocess.PIPE)
+        real = open
+
+        class Full:
+            def __init__(self, fp):
+                self.fp = fp
+
+            def write(self, data):
+                raise OSError(28, "No space left")
+
+            def __getattr__(self, name):
+                return getattr(self.fp, name)
+
+        def opener(path, *a, **k):
+            fp = real(path, *a, **k)
+            return Full(fp) if str(path).endswith(".out.part") else fp
+        with patch("builtins.open", opener):
+            self.relay(shell)
+        self.assertEqual(shell.poll(), 3)
+        self.assertEqual((self.long / "unit-a.rc").read_text(), "74\n")
+        self.assertEqual(self.files(), ["unit-a.rc"])
 
     def test_the_relay_publishes_a_marker_when_it_cannot_open_the_receipt(self):
         shell = subprocess.Popen(["/bin/sh", "-c", "head -c 300000 /dev/zero"], stdout=subprocess.PIPE)
@@ -1925,6 +1966,8 @@ class NoRetry(base.X86Staged):
         spec["bundle"]["sha256"] = job.digest(self.bundle)
         spec["resources"].update(timeout_seconds=7200, scratch_mib=64)
         spec["tasks"][1]["resources"] = own(448, 64, self.seconds)
+        for index in self.extra:
+            spec["tasks"][index]["resources"] = own(448, 64, self.seconds)
         self.spec = spec
         raw = dump(spec)
         (self.root / "workloads" / NAME / "job.yaml").write_bytes(raw)
@@ -1932,6 +1975,8 @@ class NoRetry(base.X86Staged):
         job.stage(NAME, self.bundle)
 
     seconds = 7200
+    extra = ()          # Indexes of more tasks given the same long limit.
+    script = ()         # What each attempt of a long task does, in order: "invalid", "refused"; then it times out.
 
     def route(self):
         outer = self
@@ -1939,9 +1984,17 @@ class NoRetry(base.X86Staged):
         class Timeouts(base.FakeRoute):
             def play(self, folder, plan):
                 outer.plays.append(sorted((w, r["task"]) for w, r in plan.items()))
-                done = []
+                done, turned = [], []
                 for worker, row in plan.items():
-                    if row["task"] == outer.slow:
+                    if row["task"] in outer.slows:
+                        mode = outer.modes.pop(0) if outer.modes else "timeout"
+                        if mode == "refused":
+                            turned.append(worker)
+                            continue
+                        if mode == "invalid":
+                            (folder / (worker + ".zip")).write_bytes(b"not a receipt")
+                            done.append(worker)
+                            continue
                         metrics = dict(name=worker, boot=row["boot"], task=row["task"], key=row["key"],
                                        argv=row["argv"], bundle=row["bundle"], arch="x86_64",
                                        failure="ValueError", reason="Timeout", samples=[])
@@ -1950,16 +2003,19 @@ class NoRetry(base.X86Staged):
                         done.append(worker)
                     else:
                         done += base.FakeRoute.play(self, folder, {worker: row})
+                (folder / "slot-refused").write_text(json.dumps(sorted(turned)))
                 return sorted(done)
-        return Timeouts(self, slots=("x86-munin.0", "x86-munin.1", "x86-munin.2", "x86-munin.3"))
+        return Timeouts(self, slots=tuple(f"x86-munin.{i}" for i in range(14)))
 
     def run_request(self):
         self.plays = []
         self.slow = self.spec["tasks"][1]["id"]
+        self.slows = {self.spec["tasks"][i]["id"] for i in (1, *self.extra)}
+        self.modes = list(self.script)
         key = spool.enqueue("policy", workload=NAME)["id"]
         with patch.object(x86_general, "Route", side_effect=lambda *a, **k: self.route()):
             try:
-                for _ in range(12):
+                for _ in range(40):
                     spool.consume("policy", {}, None, None)
                     if spool.get(key)["status"] in spool.DONE:
                         break
@@ -2022,6 +2078,43 @@ class NoRetry(base.X86Staged):
         (folder / "accepted" / (job.key(self.slow) + ".zip")).write_bytes(b"")
         (folder / "accepted" / (job.key(first) + ".zip")).unlink()
         job.submit({}, None, folder.name, NAME, route=self.route())        # No stop: it was accepted.
+
+    def test_a_task_that_timed_out_after_earlier_failures_does_not_stop_the_others(self):
+        # Two invalid receipts, then its timeout: three attempts used, yet the others still run.
+        type(self).script = ("invalid", "invalid")
+        self.addCleanup(setattr, type(self), "script", ())
+        record, error = self.run_request()
+        self.assertEqual(record["failure"], "TaskTimeout", error)
+        folder = next((self.root / "jobs").iterdir())
+        self.assertEqual(len(list((folder / "accepted").glob("*.zip"))), 2)
+        self.assertEqual(sum(task == self.slow for play in self.plays for _, task in play), 3)
+
+    def test_a_task_that_timed_out_after_many_refusals_does_not_stop_the_others(self):
+        type(self).script = ("refused",) * (job.REFUSALS - 1)
+        self.addCleanup(setattr, type(self), "script", ())
+        record, error = self.run_request()
+        self.assertEqual(record["failure"], "TaskTimeout", error)
+        folder = next((self.root / "jobs").iterdir())
+        self.assertEqual(len(list((folder / "accepted").glob("*.zip"))), 2)
+
+    def test_every_task_that_timed_out_is_listed(self):
+        type(self).extra = (2,)
+        self.addCleanup(setattr, type(self), "extra", ())
+        self.setUp()
+        record, error = self.run_request()
+        self.assertEqual(record["failure"], "TaskTimeout", error)
+        for index in (1, 2):
+            self.assertIn(self.spec["tasks"][index]["id"], error)
+        folder = next((self.root / "jobs").iterdir())
+        self.assertEqual(len(list((folder / "accepted").glob("*.zip"))), 1)
+
+    def test_a_request_whose_timed_out_task_was_accepted_completes(self):
+        record, error = self.run_request()
+        folder = next((self.root / "jobs").iterdir())
+        (folder / "accepted" / (job.key(self.slow) + ".zip")).write_bytes(b"")
+        with patch.object(job, "complete", return_value="completed") as complete:
+            self.assertEqual(job.submit({}, None, folder.name, NAME, route=self.route()), "completed")
+        complete.assert_called_once()
 
     def test_a_smoke_task_that_timed_out_stops_the_request_at_once(self):
         self.spec["smoke"]["task"] = self.spec["tasks"][1]["id"]

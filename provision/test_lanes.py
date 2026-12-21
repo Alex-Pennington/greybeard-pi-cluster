@@ -410,6 +410,35 @@ class Storage(Lanes):
         self.assertTrue(seen and all(n > 0 for n in seen), seen)
 
 
+class Recovery(Lanes):
+    def test_the_x86_lane_thread_recovers_a_wave_a_dead_run_left_unchecked(self):
+        """A wave with a detached record and no checked file (the controller died) is recovered by route.recover
+        from inside the x86 lane thread, and the request goes on."""
+        x = spool.enqueue("policy", workload=self.x86)["id"]
+        self.x86_pass()
+        folder = next(f for f in sorted((self.root / "jobs").glob("*/wave-*")) if (f / "plan").exists())
+        (folder / "checked").unlink()
+        plan = json.loads((folder / "plan").read_bytes())
+        worker = sorted(plan["assignments"])[0]
+        (folder / (worker + ".detached")).write_text(json.dumps(dict(host="x86-munin", unit="u", slot=worker,
+                                                                     started=time.time())))
+        for route in self.routes:
+            route.calls.clear()
+        names = []
+
+        def lane():
+            names.append(threading.current_thread().name)
+            with patch.object(manage, "policy", return_value="policy"):
+                manage.lane_pass(spool.X86)
+        t = threading.Thread(target=lane, name="lane-x86_64")
+        t.start()
+        t.join(30)
+        recovered = [c for r in self.routes for c in r.calls if c[0] == "recover"]
+        self.assertTrue(recovered, [c for r in self.routes for c in r.calls])
+        self.assertIn(worker, recovered[0][1])
+        self.assertEqual(names, ["lane-x86_64"])
+
+
 class Gate(unittest.TestCase):
     def test_policy_gate_reads_the_release_file(self):
         with patch.object(manage, "policy", return_value="new"):

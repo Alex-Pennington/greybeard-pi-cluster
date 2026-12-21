@@ -814,7 +814,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     smoke_done = qualified >= spec["smoke"]["boards"]
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
     runnable = [t for t in pending if t not in stuck]
-    if stuck and (not runnable or (not smoke_done and spec["smoke"]["task"] in stuck)):
+    if stuck and (not runnable or spec["smoke"]["task"] in stuck):
         # The other tasks are done (or cannot start without the smoke task): stop here, naming
         # the tasks that timed out. Not an invalid-evidence failure.
         by_id = {t["id"]: t for t in spec["tasks"]}
@@ -824,7 +824,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     if any(attempts[t] >= ATTEMPTS for t in runnable) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
         raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
-    if any(refusals[t] >= REFUSALS for t in runnable):
+    if any(refusals[t] >= REFUSALS for t in pending):
         raise InvalidEvidence("Repeated board refusals, retained for review")
     if target == X86:
         try:
