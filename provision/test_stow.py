@@ -295,7 +295,9 @@ class StopAndResume(Resume):
         self.assertEqual(spool.report(second)["result"]["carried"], 0)
         self.assertEqual(sorted(self.tasks_of(second)), sorted(self.ids()))
 
-    def test_a_refusal_cap_is_invalid_evidence(self):
+    def test_a_refusal_cap_is_a_resumable_capacity_stop(self):
+        # Refusals have no receipt: they say nothing about the evidence. The request is interrupted,
+        # a later request may resume it, and the controller does not queue it again by itself.
         self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefghijklmnop"}
         first = self.enqueue()
         self.consume()
@@ -308,11 +310,23 @@ class StopAndResume(Resume):
                 "%s : ok=0 changed=0 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n" % n for n in names))
             return {}
         import manage
-        with patch.object(manage, "play", refuse), self.assertRaises(job.InvalidEvidence):
+        with patch.object(manage, "play", refuse), self.assertRaises(job.BoardRefusals):
             for _ in range(job.REFUSALS + 1):
                 self.consume()
-        self.assertEqual(spool.get(first)["failure"], "InvalidEvidence")
-        self.assertFalse(stow.eligible(spool.get(first), "x", NAME))
+        record = spool.get(first)
+        self.assertEqual((record["failure"], record["status"]), ("BoardRefusals", "interrupted"))
+        self.assertIn("resume", record["failure_reason"])
+        self.assertTrue(stow.eligible(record, "x", NAME))
+        self.assertNotIn("requeued_to", record)
+        self.assertNotIn("not_requeued", record)
+        self.assertEqual(spool.ids(), [first])
+        self.assertIsNone(spool.requeue("policy", record))
+
+    def test_invalid_evidence_is_still_not_resumable(self):
+        record = dict(id="x", runner="general", workload=NAME, status="failed", failure="InvalidEvidence")
+        self.assertFalse(stow.eligible(record, "y", NAME))
+        self.assertEqual(spool.stop_status(record, "InvalidEvidence"), "failed")
+        self.assertEqual(spool.stop_status(record, "BoardRefusals"), "interrupted")
 
     def test_a_whole_failed_wave_still_carries(self):
         first = self.enqueue()

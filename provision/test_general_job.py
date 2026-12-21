@@ -9,6 +9,7 @@ import platform
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -656,6 +657,27 @@ class Lifecycle(Staged):
         self.assertEqual(job.pause(self.key + "-1", NAME), 0)  # once per pause
         self.assertEqual(self.cleaned, [["a"]])
 
+    def test_a_pause_whose_cleanup_was_not_confirmed_is_tried_again(self):
+        # A board busy with a wave a restart orphaned cannot clear its cache; the marker must not end
+        # the pause, or the soak's cache keeps starving the primary it yielded to.
+        self.smoke_done()
+        name, marker = self.key + "-1", self.root / "jobs" / (self.key + "-1") / "paused"
+        with patch.object(job, "release", side_effect=[2, 1, 0]) as release:
+            self.assertEqual(job.pause(name, NAME), 2)
+            self.assertEqual(json.loads(marker.read_text())["unconfirmed_cleanup"], 2)
+            self.assertEqual(job.pause(name, NAME), 0)          # too soon: not tried again
+            self.assertEqual(release.call_count, 1)
+            first = json.loads(marker.read_text())
+            marker.write_text(json.dumps(dict(first, utc=first["utc"] - job.PAUSE_RETRY_SECONDS - 1)))
+            self.assertEqual(job.pause(name, NAME), 1)          # tried again, one board still left
+            marker.write_text(json.dumps(dict(json.loads(marker.read_text()),
+                                              utc=time.time() - job.PAUSE_RETRY_SECONDS - 1)))
+            self.assertEqual(job.pause(name, NAME), 0)          # confirmed
+            self.assertEqual(json.loads(marker.read_text())["unconfirmed_cleanup"], 0)
+            marker.write_text(json.dumps(dict(utc=0, unconfirmed_cleanup=0)))
+            self.assertEqual(job.pause(name, NAME), 0)          # once confirmed it is done for good
+            self.assertEqual(release.call_count, 3)
+
     def test_manager_restarts_mid_wave_cost_no_attempt(self):
         import manage
 
@@ -734,8 +756,9 @@ class Lifecycle(Staged):
         with patch.object(manage, "play", self.refuse):
             for _ in range(job.REFUSALS):
                 self.assertEqual(self.consume()["status"], "running")
-            self.assertRaises(ValueError, self.consume)
-        self.assertEqual(spool.get(self.key)["status"], "failed")
+            self.assertRaises(job.BoardRefusals, self.consume)
+        self.assertEqual(spool.get(self.key)["status"], "interrupted")
+        self.assertEqual(spool.get(self.key)["failure"], "BoardRefusals")
 
     def test_worker_failure_with_a_receipt_on_a_reachable_board_still_counts(self):
         # Same recap shape as a refusal is not enough: a fetched receipt is a real attempt.
