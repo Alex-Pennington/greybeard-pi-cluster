@@ -375,6 +375,67 @@ class MainTest(Base):
 class LoopbackTest(Base):
     """setup-x86-account --loopback: the helper interpreter, its AppArmor profile, the load and the check."""
 
+    def setUp(self):
+        super().setUp()
+        self.checkout = Path(self.scratch + "-checkout")       # A worker's copy: no local/controller.
+        self.checkout.mkdir()
+        patcher = patch.object(setup, "CHECKOUT", self.checkout)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.checkout, True))
+
+    def test_a_controller_host_is_refused_by_each_of_three_signs(self):
+        """The controller host never takes the capability: a loopback --from, a controller checkout the
+        script runs from, or any user's controller checkout on the host."""
+        fake = self.fake()
+        self.assertEqual(setup.controller_signs(fake.host), [])
+        self.assertEqual(setup.controller_signs(fake.host, ["192.0.2.7", "10.0.0.0/24"]), [])
+        for value in ("127.0.0.1", "127.0.0.0/8", "::1"):
+            signs = setup.controller_signs(fake.host, [value])
+            self.assertEqual(len(signs), 1, value)
+            self.assertIn("loopback", signs[0])
+        (self.checkout / "local/controller").mkdir(parents=True)
+        self.assertIn("controller checkout", setup.controller_signs(fake.host)[0])
+        (self.checkout / "local/controller").rmdir()
+        for home in ("home/rayven", "root"):
+            marker = fake.root / home / "greybeard-pi-cluster/local/controller"
+            marker.mkdir(parents=True)
+            self.assertEqual(len(setup.controller_signs(fake.host)), 1, home)
+            marker.rmdir()
+        self.assertEqual(setup.controller_signs(fake.host), [])
+
+    def test_loopback_and_loopback_only_refuse_a_controller_host_and_change_nothing(self):
+        fake = self.fake()
+        self.lingering(fake)
+        key = self.key()
+        before = sorted(str(p) for p in fake.root.rglob("*"))
+        # Full mode with the controller's own loopback in --from (the operator guide's controller step).
+        for flags in (["--dry-run", "--loopback", "--controller-key", key, "--from", "127.0.0.1"],
+                      ["--dry-run", "--loopback", "--controller-key", key, "--from", "::1", "--from", "192.0.2.7"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = setup.main(flags, host=fake.host)
+            self.assertEqual(rc, 1, flags)
+            self.assertIn("refusing --loopback", err.getvalue())
+        # A controller checkout, for both modes.
+        (self.checkout / "local/controller").mkdir(parents=True)
+        for flags in (["--dry-run", "--loopback", "--controller-key", key, "--from", "192.0.2.7"],
+                      ["--dry-run", "--loopback-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = setup.main(flags, host=fake.host)
+            self.assertEqual(rc, 1, flags)
+            self.assertIn("controller checkout", err.getvalue())
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertFalse((fake.root / setup.HELPER.lstrip("/")).exists())
+        self.assertEqual(before, sorted(str(p) for p in fake.root.rglob("*")))
+        # Without --loopback the full script is untouched by the guard (the controller host still runs it).
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = setup.main(["--dry-run", "--controller-key", key, "--from", "127.0.0.1"], host=fake.host)
+        self.assertEqual(rc, 0, err.getvalue())
+
     def fake(self, account="gbx86", sub=""):
         if sub:
             os.mkdir(os.path.join(self.scratch, sub))
@@ -437,7 +498,7 @@ class LoopbackTest(Base):
         before = sorted(str(p) for p in fake.root.rglob("*"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            rc = setup.main(["--dry-run", "--loopback", "--controller-key", key, "--from", "127.0.0.1"],
+            rc = setup.main(["--dry-run", "--loopback", "--controller-key", key, "--from", "192.0.2.7"],
                             host=fake.host)
         self.assertEqual(rc, 0)
         self.assertEqual(before, sorted(str(p) for p in fake.root.rglob("*")))

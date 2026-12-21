@@ -230,7 +230,7 @@ class Route:
             if rec["enabled"] and self.staged_on(name):
                 budget = x86.effective(rec, row)[0]
                 top = max(top, budget)
-                top_loop = max(top_loop, budget if rec.get("loopback") else 0)
+                top_loop = max(top_loop, budget if x86.loopback_ready(rec, row) else 0)
         for task in self.spec["tasks"]:
             peak = self.limits[task["id"]]["peak_ram_mib"]
             if getattr(self, "networks", {}).get(task["id"]) == "loopback":
@@ -254,7 +254,7 @@ class Route:
                 continue
             budget, tasks, free, disk = self.free(rec, row)
             self.info[name] = dict(budget=budget, tasks=tasks, free=free, disk=disk,
-                                   loopback=bool(rec.get("loopback")))
+                                   loopback=x86.loopback_ready(rec, row))
             for index in range(tasks):
                 out[f"{name}.{index}"] = dict(boot=row["boot"], available=row["available"])
         return out
@@ -305,7 +305,10 @@ class Route:
             except (OSError, ValueError, KeyError, TypeError):
                 ok = False
             if ok:
-                self.hosts[host] = (dict(rec, mem_budget_mib=budget, max_tasks=count), row)
+                fresh = dict(rec, mem_budget_mib=budget, max_tasks=count)
+                if not x86.loopback_ready(rec, row):
+                    fresh.pop("loopback", None)      # A stale helper: no loopback task starts here.
+                self.hosts[host] = (fresh, row)
                 admitted |= set(mine)
         return {}, admitted
 

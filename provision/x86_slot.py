@@ -669,34 +669,88 @@ def capabilities_dropped():
     return all(int(info.get(key, "1").strip() or "1", 16) == 0 for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
 
 
+def same(a, b):
+    """Equality of two JSON values by exact type: True is not 1, 1 is not 1.0. A proof compares
+    with this, never with ==. (x86.same and general_job.same are the same function; a test keeps them equal.)"""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+SOCK_FLAGS = 0x00080000 | 0x00000800     # SOCK_CLOEXEC | SOCK_NONBLOCK, masked off the type.
+IPPROTO_TCP, IPPROTO_UDP = 6, 17
+
+
 def namespace_filter():
-    """The launcher's own seccomp filter for a loopback slot, as sock_filter instructions: unshare
-    and setns answer EPERM, clone with any namespace flag answers EPERM, clone3 (whose flags sit
-    behind a pointer) answers ENOSYS so a libc falls back to clone, and any other architecture is
-    killed. socket() with family AF_UNIX answers EPERM: socketpair() stays allowed (an anonymous pair
-    is the only AF_UNIX object a slot may hold; a pathname bind or connect needs socket()). Everything
-    else passes to the unit's own filter, which still applies."""
+    """The launcher's own seccomp filter for a loopback slot, as sock_filter instructions:
+      - any architecture but x86_64, and any x32 number (bit 30 set), is killed;
+      - unshare and setns answer EPERM, clone with any namespace flag answers EPERM, and clone3 (whose
+        flags sit behind a pointer) answers ENOSYS so a libc falls back to clone;
+      - socket() is allowed only for AF_INET with SOCK_STREAM and protocol 0 or TCP, or SOCK_DGRAM and
+        protocol 0 or UDP (SOCK_CLOEXEC and SOCK_NONBLOCK masked): no AF_UNIX (a pathname bind or
+        connect needs socket()), no SCTP, MPTCP, UDPLite or raw, and nothing else answers EPERM.
+        socketpair() is a different call and stays allowed (an anonymous pair is the only AF_UNIX
+        object a slot may hold);
+      - everything else passes to the unit's own filter, which still applies."""
     eperm, enosys = 0x00050000 | errno.EPERM, 0x00050000 | errno.ENOSYS
-    ld, jeq, jset, ret = 0x20, 0x15, 0x45, 0x06
+    ld, alu_and, jeq, jge, jset, ret = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
     prog = [
-        (ld, 0, 0, 4),                                  # 0 arch
-        (jeq, 1, 0, 0xC000003E),                        # 1 AUDIT_ARCH_X86_64
-        (ret, 0, 0, 0x80000000),                        # 2 kill
-        (ld, 0, 0, 0),                                  # 3 syscall number
-        (jeq, 9, 0, SYS_UNSHARE),                       # 4 -> 14
-        (jeq, 8, 0, SYS_SETNS),                         # 5 -> 14
-        (jeq, 8, 0, SYS_CLONE3),                        # 6 -> 15
-        (jeq, 3, 0, SYS_SOCKET),                        # 7 -> 11
-        (jeq, 0, 4, SYS_CLONE),                         # 8 -> 9, else 13
-        (ld, 0, 0, 16),                                 # 9 clone flags, low word
-        (jset, 3, 2, CLONE_NS_FLAGS),                   # 10 -> 14, else 13
-        (ld, 0, 0, 16),                                 # 11 socket family
-        (jeq, 1, 0, AF_UNIX),                           # 12 -> 14, else 13
-        (ret, 0, 0, 0x7FFF0000),                        # 13 allow
-        (ret, 0, 0, eperm),                             # 14
-        (ret, 0, 0, enosys),                            # 15
+        (ld, None, None, 4),
+        (jeq, "nr", "kill", 0xC000003E),
+        ("nr", ),
+        (ld, None, None, 0),
+        (jge, "kill", None, 0x40000000),
+        (jeq, "E", None, SYS_UNSHARE),
+        (jeq, "E", None, SYS_SETNS),
+        (jeq, "N", None, SYS_CLONE3),
+        (jeq, "S", None, SYS_SOCKET),
+        (jeq, "clone", "A", SYS_CLONE),
+        ("clone", ),
+        (ld, None, None, 16),
+        (jset, "E", "A", CLONE_NS_FLAGS),
+        ("S", ),
+        (ld, None, None, 16),
+        (jeq, "S2", "E", AF_INET),
+        ("S2", ),
+        (ld, None, None, 24),
+        (alu_and, None, None, ~SOCK_FLAGS & 0xFFFFFFFF),
+        (jeq, "T", "S3", SOCK_STREAM),
+        ("S3", ),
+        (jeq, "U", "E", SOCK_DGRAM),
+        ("T", ),
+        (ld, None, None, 32),
+        (jeq, "A", "T2", 0),
+        ("T2", ),
+        (jeq, "A", "E", IPPROTO_TCP),
+        ("U", ),
+        (ld, None, None, 32),
+        (jeq, "A", "U2", 0),
+        ("U2", ),
+        (jeq, "A", "E", IPPROTO_UDP),
+        ("A", ),
+        (ret, None, None, 0x7FFF0000),
+        ("E", ),
+        (ret, None, None, eperm),
+        ("N", ),
+        (ret, None, None, enosys),
+        ("kill", ),
+        (ret, None, None, 0x80000000),
     ]
-    return b"".join(struct.pack("=HBBI", code, jt, jf, k) for code, jt, jf, k in prog), len(prog)
+    labels, insns = {}, []
+    for item in prog:
+        if len(item) == 1:
+            labels[item[0]] = len(insns)
+        else:
+            insns.append(item)
+    out = b""
+    for at, (code, jt, jf, k) in enumerate(insns):
+        jump = lambda label: 0 if label is None else labels[label] - at - 1
+        out += struct.pack("=HBBI", code, jump(jt), jump(jf), k)
+    return out, len(insns)
 
 
 def install_namespace_filter():
@@ -739,7 +793,7 @@ def netns():
     observed = observe_network()
     if not capabilities_dropped():
         fail("network namespace: capabilities remain", REFUSED)
-    if observed != NETNS:
+    if not same(observed, NETNS):
         fail("network namespace differs: " + json.dumps(observed, sort_keys=True), REFUSED)
     return observed
 
@@ -1281,7 +1335,7 @@ def run_bundle(scratch, assignment, index, task_module=None):
     if NETWORK[0]:
         # Observed again here, inside the Landlock domain the task will run in: the receipt records it.
         seen = observe_network()
-        if seen != NETNS:
+        if not same(seen, NETNS):
             faults.append("netns")
         assignment = dict(assignment, netns=seen)
     if faults:

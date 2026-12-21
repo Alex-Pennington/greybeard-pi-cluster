@@ -405,6 +405,51 @@ def expected_confinement(loopback=False):
     return row
 
 
+def same(a, b):
+    """Equality of two JSON values by exact type: True is not 1, 1 is not 1.0. A proof compares
+    with this, never with ==. (x86_slot.same and general_job.same are the same function; a test keeps them equal.)"""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def loopback_state(rec, row):
+    """The loopback capability of one host as its latest probe shows it:
+      off        no flag, and neither the helper nor the profile file is on the host;
+      unexpected no flag, but the helper or the profile file is there (a host that has them without the
+                 flag is held: it was set up for loopback and never recorded, or the flag was dropped);
+      ready      flagged, and the loopback check equals expected_loopback() exactly;
+      stale      flagged and everything but the helper's own check holds: the helper is no longer
+                 identical to the host's python3 (an upgrade), altered or mis-owned. Only the loopback
+                 class is held, ordinary slots keep running: re-run setup-x86-account --loopback-only;
+      faulted    flagged and anything else differs: the whole host is held."""
+    if not rec.get("loopback"):
+        present = row.get("loopback_present")
+        return "off" if same(present, dict(helper=False, profile=False)) else "unexpected"
+    seen, want = row.get("loopback"), expected_loopback()
+    if not isinstance(seen, dict) or type(seen.get("helper")) is not bool:
+        return "faulted"
+    rest = {k: v for k, v in seen.items() if k != "helper"}
+    if not same(rest, {k: v for k, v in want.items() if k != "helper"}):
+        return "faulted"
+    return "ready" if seen["helper"] else "stale"
+
+
+def loopback_ready(rec, row):
+    """True when loopback-class tasks may run on this host."""
+    return loopback_state(rec, row) == "ready"
+
+
+LOOPBACK_NOTES = dict(stale="the loopback helper is not the host's python3 any more: re-run "
+                            "setup-x86-account --loopback-only on the host",
+                      unexpected="the loopback helper or profile is installed but the record has no loopback flag",
+                      faulted="the loopback check failed on a host recorded as loopback")
+
+
 def expected_loopback():
     """What the probe's loopback check must find on a host whose record says loopback: the
     loopback class's observed effects, the helper interpreter as the setup script installs it
@@ -791,7 +836,8 @@ def checks(rec, row, receipt, release, now):
         hooks=test(lambda: row["hooks"] == expected_hooks(rec["name"])),
         # A record that says loopback: the helper, its profile and a working namespace, observed in a
         # loopback-class unit (expected_loopback). A host without the flag has nothing to show.
-        loopback=test(lambda: not rec.get("loopback") or row["loopback"] == expected_loopback()),
+        # Held for anything but a stale helper (loopback_state), which holds only the loopback class.
+        loopback=test(lambda: loopback_state(rec, row) in ("off", "ready", "stale")),
         # No slot on this host has refused its confinement since the operator last cleared it.
         fault=test(lambda: not fault_path(rec["name"]).exists()),
     )
@@ -857,7 +903,9 @@ def status():
         released_role=bool(release) and release.get("role") == role_fingerprint(),
         hosts={name: dict(state=s, enabled=rec["enabled"], slots=rec["slots"],
                           mem_budget_mib=effective(rec, row)[0], max_tasks=effective(rec, row)[1],
-                          arch=row.get("arch"), failed=sorted(k for k, v in found.items() if v is False),
+                          arch=row.get("arch"), loopback=loopback_state(rec, row) if row else "off",
+                          loopback_note=LOOPBACK_NOTES.get(loopback_state(rec, row) if row else "off", ""),
+                          failed=sorted(k for k, v in found.items() if v is False),
                           not_applicable=sorted(k for k, v in found.items() if v == "n/a"))
                for name, (s, rec, row, found) in members.items()})
 

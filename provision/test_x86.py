@@ -78,6 +78,7 @@ def good_row(**changes):
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
                yama="1",
                code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT),
+               loopback_present=dict(helper=False, profile=False),
                hooks=None,
                power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)

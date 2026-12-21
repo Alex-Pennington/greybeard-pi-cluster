@@ -202,7 +202,8 @@ def load(raw):
     except yaml.YAMLError as error:
         raise ValueError("Job file is not YAML") from error
     require(isinstance(spec, dict) and set(spec) - {"network"} == TOP, "Job file sections")
-    require("network" not in spec or (spec["network"] == "loopback" and spec.get("target", {}).get("architecture") == X86),
+    require("network" not in spec or (spec["network"] == "loopback" and isinstance(spec.get("target"), dict)
+                                      and spec["target"].get("architecture") == X86),
             "network is loopback, for x86_64 manifests only")
     require(spec["schema_version"] == 2, "Job file schema_version 2 is required")
     for key in ("project", "job_name"):
@@ -499,11 +500,23 @@ class TaskTimeout(ValueError):
                          % (", ".join(self.tasks), ", ".join(str(l) for l in limits), NO_RETRY_SECONDS))
 
 
+def same(a, b):
+    """Equality of two JSON values by exact type: True is not 1, 1 is not 1.0. (x86.same and
+    x86_slot.same are the same function; a test keeps them equal.)"""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
 def network_ok(row, spec_row):
     """A loopback task's receipt records the namespace its process observed (X86_NETNS) and says
     network loopback; any other x86 receipt records neither."""
     if spec_row.get("network") == "loopback":
-        return row.get("network") == "loopback" and row.get("netns") == X86_NETNS
+        return row.get("network") == "loopback" and same(row.get("netns"), X86_NETNS)
     return "network" not in row and "netns" not in row
 
 

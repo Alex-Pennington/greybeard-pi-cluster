@@ -167,6 +167,7 @@ def confinement(launcher, properties):
 
 
 LOOPBACK_PYTHON = "/usr/local/libexec/greybeard-x86-python"   # x86.LOOPBACK_PYTHON; a test keeps them equal.
+LOOPBACK_PROFILE_PATH = "/etc/apparmor.d/greybeard-x86-python"  # setup-x86-account.PROFILE_PATH; a test keeps them equal.
 LOOPBACK_LABEL = "greybeard-x86-python (unconfined)"           # Its AppArmor profile, as /proc/self/attr/current shows.
 
 
@@ -185,6 +186,11 @@ def helper():
     return (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == os.getgid()
             and stat.S_IMODE(info.st_mode) == 0o750 and info.st_nlink == 1 and same
             and parent.st_uid == 0 and not parent.st_mode & 0o022)
+
+
+def present():
+    """Whether anything setup-x86-account --loopback installs is on this host, flagged or not."""
+    return dict(helper=os.path.lexists(LOOPBACK_PYTHON), profile=os.path.lexists(LOOPBACK_PROFILE_PATH))
 
 
 def loopback(launcher, properties):
@@ -425,6 +431,8 @@ def probe(launcher="", properties=(), loopback_properties=()):
         running=len([line for line in units.splitlines() if line.strip()]),
         confinement=confinement(launcher, properties),
         **(dict(loopback=loopback(launcher, loopback_properties)) if loopback_properties else {}),
+        # On every host: is any of what setup-x86-account --loopback installs there? (x86.loopback_state)
+        loopback_present=present(),
         home=layout(),
         hooks=found_hooks,
         code=code(),

@@ -193,18 +193,22 @@ def x86_gate_fields():
     return x86_gate.FIELDS
 
 
-def evaluate(program, nr, arg0=0, arch=0xC000003E):
+def evaluate(program, nr, arg0=0, arch=0xC000003E, arg1=0, arg2=0):
     """Run the namespace filter's sock_filter instructions on one syscall; the action it returns."""
     insns = [struct.unpack("=HBBI", program[i:i + 8]) for i in range(0, len(program), 8)]
-    data = {0: nr, 4: arch, 16: arg0 & 0xFFFFFFFF}
+    data = {0: nr, 4: arch, 16: arg0 & 0xFFFFFFFF, 24: arg1 & 0xFFFFFFFF, 32: arg2 & 0xFFFFFFFF}
     acc, pc = 0, 0
     while True:
         code, jt, jf, k = insns[pc]
         pc += 1
         if code == 0x20:
             acc = data.get(k, 0)
+        elif code == 0x54:
+            acc &= k
         elif code == 0x15:
             pc += jt if acc == k else jf
+        elif code == 0x35:
+            pc += jt if acc >= k else jf
         elif code == 0x45:
             pc += jt if acc & k else jf
         elif code == 0x06:
@@ -212,8 +216,8 @@ def evaluate(program, nr, arg0=0, arch=0xC000003E):
 
 
 class Filter(unittest.TestCase):
-    def action(self, nr, arg0=0, arch=0xC000003E):
-        return evaluate(slot.namespace_filter()[0], nr, arg0, arch)
+    def action(self, nr, arg0=0, arch=0xC000003E, arg1=0, arg2=0):
+        return evaluate(slot.namespace_filter()[0], nr, arg0, arch, arg1, arg2)
 
     ALLOW, EPERM, ENOSYS, KILL = 0x7FFF0000, 0x00050000 | errno.EPERM, 0x00050000 | errno.ENOSYS, 0x80000000
 
@@ -230,17 +234,26 @@ class Filter(unittest.TestCase):
         self.assertEqual(self.action(slot.SYS_CLONE, 17), self.ALLOW)                       # fork: SIGCHLD
         self.assertEqual(self.action(slot.SYS_CLONE, 0x00003d0f00 | 17), self.ALLOW)       # a thread
         self.assertEqual(self.action(0), self.ALLOW)
-        self.assertEqual(self.action(slot.SYS_SOCKETPAIR, slot.AF_UNIX), self.ALLOW)
-        self.assertEqual(self.action(slot.SYS_SOCKET, slot.AF_INET), self.ALLOW)
+        for kind in (1, 2, 1 | 0x80000, 2 | 0x80800):
+            self.assertEqual(self.action(slot.SYS_SOCKETPAIR, slot.AF_UNIX, arg1=kind), self.ALLOW)
 
-    def test_socket_af_unix_is_refused_and_nothing_else_about_socket(self):
-        self.assertEqual(self.action(slot.SYS_SOCKET, slot.AF_UNIX), self.EPERM)
-        self.assertEqual(self.action(slot.SYS_SOCKET, slot.AF_UNIX | 0x80800), self.ALLOW if False else self.action(slot.SYS_SOCKET, slot.AF_UNIX | 0x80800))
-        for family in (slot.AF_INET, slot.AF_INET6, slot.AF_NETLINK, slot.AF_PACKET):
-            self.assertEqual(self.action(slot.SYS_SOCKET, family), self.ALLOW)    # The unit's list decides these.
+    def test_socket_is_tcp_and_udp_over_inet_only(self):
+        """AF_UNIX, SCTP, MPTCP, UDPLite, raw, and every other family are refused; CLOEXEC and NONBLOCK are masked."""
+        S, D = 1, 2
+        for kind, protocol in ((S, 0), (S, 6), (D, 0), (D, 17), (S | 0x80000, 0), (S | 0x800, 6), (D | 0x80800, 17)):
+            self.assertEqual(self.action(slot.SYS_SOCKET, slot.AF_INET, arg1=kind, arg2=protocol), self.ALLOW, (kind, protocol))
+        for kind, protocol in ((S, 132), (S, 262), (D, 136), (D, 6), (S, 17), (3, 0), (3, 255), (5, 0), (0, 0),
+                               (S | 0x10000, 0), (2 | 0x100000, 17)):
+            self.assertEqual(self.action(slot.SYS_SOCKET, slot.AF_INET, arg1=kind, arg2=protocol), self.EPERM, (kind, protocol))
+        for family in (slot.AF_UNIX, slot.AF_INET6, slot.AF_NETLINK, slot.AF_PACKET, 0, 40):
+            for kind in (S, D):
+                self.assertEqual(self.action(slot.SYS_SOCKET, family, arg1=kind), self.EPERM, family)
 
-    def test_another_architecture_is_killed(self):
-        self.assertEqual(self.action(slot.SYS_SOCKET, slot.AF_INET, arch=0x40000003), self.KILL)
+    def test_another_architecture_and_every_x32_number_are_killed(self):
+        self.assertEqual(self.action(slot.SYS_SOCKET, slot.AF_INET, arch=0x40000003, arg1=1), self.KILL)
+        for nr, arg in ((0x40000000 | slot.SYS_SOCKET, 1), (0x40000000 | slot.SYS_UNSHARE, 0x10000000),
+                        (0x40000000 | slot.SYS_SETNS, 0), (0x40000000, 0), (0x7FFFFFFF, 0)):
+            self.assertEqual(self.action(nr, arg), self.KILL, hex(nr))
 
     def test_the_real_filter_in_a_real_process(self):
         program = (
@@ -256,6 +269,12 @@ class Filter(unittest.TestCase):
             "    socket.socket(socket.AF_UNIX).close(); out['unix'] = None\n"
             "except OSError as e: out['unix'] = errno.errorcode[e.errno]\n"
             "socket.socket(socket.AF_INET).close()\n"
+            "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()\n"
+            "socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK, 6).close()\n"
+            "out['beyond'] = []\n"
+            "for n, t, p in (('sctp', 1, 132), ('mptcp', 1, 262), ('udplite', 2, 136), ('raw', 3, 255)):\n"
+            "    try: socket.socket(2, t, p).close(); out['beyond'].append(n)\n"
+            "    except OSError: pass\n"
             "for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):\n"
             "    for flag in (socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK):\n"
             "        a, b = socket.socketpair(socket.AF_UNIX, kind | flag); a.close(); b.close()\n"
@@ -272,7 +291,7 @@ class Filter(unittest.TestCase):
                               text=True, timeout=30, stdin=subprocess.DEVNULL)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout), dict(unshare="EPERM", setns="EPERM", unix="EPERM", pair=True,
-                                                       threads_and_fork=True, subprocess=0))
+                                                       beyond=[], threads_and_fork=True, subprocess=0))
 
     def test_a_stream_pair_cannot_connect_anywhere_and_the_state_is_what_the_receipt_says(self):
         """connect() on a connected STREAM pair fails for any path (EISCONN for the user bus and the
@@ -515,8 +534,13 @@ class Routing(unittest.TestCase):
             with self.assertRaises(general_job.Unplaceable) as error:
                 x86_general.Route.fits(stub)
             self.assertIn("loopback", str(error.exception))
-            states["x86-b"] = ("ready", dict(enabled=True, loopback=True), {}, None)
+            states["x86-b"] = ("ready", dict(enabled=True, loopback=True), dict(loopback=x86.expected_loopback()), None)
+            states["x86-c"] = ("ready", dict(enabled=True, loopback=True), dict(loopback=dict(x86.expected_loopback(), helper=False)), None)
             x86_general.Route.fits(stub)
+            states.pop("x86-b")                         # Only a stale-helper host is left: nothing can run it.
+            with self.assertRaises(general_job.Unplaceable):
+                x86_general.Route.fits(stub)
+            states["x86-b"] = ("ready", dict(enabled=True, loopback=True), dict(loopback=x86.expected_loopback()), None)
             stub.limits["t"]["peak_ram_mib"] = 24577
             with self.assertRaises(general_job.Unplaceable):
                 x86_general.Route.fits(stub)
@@ -584,12 +608,59 @@ class Records(unittest.TestCase):
         rec = dict(self.rec(loopback=True))
         ok = x86.expected_loopback()
         self.assertTrue(x86.checks(rec, dict(loopback=ok), {}, {}, 0)["loopback"])
-        for mutate in ({}, dict(ok, netns=dict(ok["netns"], interfaces=["lo", "eth0"])), dict(ok, helper=False),
-                       dict(ok, profile=False), dict(ok, caps=False), dict(ok, socket=False), dict(ok, selfcheck=["x"])):
+        for mutate in ({}, dict(ok, netns=dict(ok["netns"], interfaces=["lo", "eth0"])),
+                       dict(ok, profile=False), dict(ok, caps=False), dict(ok, socket=False), dict(ok, selfcheck=["x"]),
+                       {k: v for k, v in ok.items() if k != "helper"}, dict(ok, helper=1)):
             self.assertFalse(x86.checks(rec, dict(loopback=mutate), {}, {}, 0)["loopback"], mutate)
         self.assertFalse(x86.checks(rec, {}, {}, {}, 0)["loopback"])
-        # A record without the flag has nothing to show and nothing to fail.
-        self.assertTrue(x86.checks(self.rec(), {}, {}, {}, 0)["loopback"])
+
+    def test_a_stale_helper_holds_only_the_loopback_class(self):
+        """After an apt upgrade the helper no longer equals python3: ordinary slots keep running, loopback
+        tasks route elsewhere or wait, and status says what to run."""
+        rec, ok = dict(self.rec(loopback=True)), x86.expected_loopback()
+        stale = dict(loopback=dict(ok, helper=False), loopback_present=dict(helper=True, profile=True))
+        self.assertEqual(x86.loopback_state(rec, stale), "stale")
+        self.assertTrue(x86.checks(rec, stale, {}, {}, 0)["loopback"])             # The host is not held for it.
+        self.assertFalse(x86.loopback_ready(rec, stale))
+        self.assertTrue(x86.loopback_ready(rec, dict(loopback=ok)))
+        self.assertIn("setup-x86-account --loopback-only", x86.LOOPBACK_NOTES["stale"])
+        # Anything else wrong in the loopback check is still a whole-host hold.
+        self.assertEqual(x86.loopback_state(rec, dict(loopback=dict(ok, profile=False, helper=False))), "faulted")
+
+    def test_a_host_with_the_helper_or_profile_and_no_flag_is_held(self):
+        rec = self.rec()
+        for present in (dict(helper=True, profile=False), dict(helper=False, profile=True), dict(helper=True, profile=True)):
+            row = dict(loopback_present=present)
+            self.assertEqual(x86.loopback_state(rec, row), "unexpected")
+            self.assertFalse(x86.checks(rec, row, {}, {}, 0)["loopback"], present)
+        self.assertTrue(x86.checks(rec, dict(loopback_present=dict(helper=False, profile=False)), {}, {}, 0)["loopback"])
+        self.assertFalse(x86.checks(rec, {}, {}, {}, 0)["loopback"])               # A probe that did not report is not clean.
+        self.assertEqual(x86_probe.present().keys(), {"helper", "profile"})
+        with patch.object(x86_probe.os.path, "lexists", side_effect=lambda p: p == x86_probe.LOOPBACK_PYTHON):
+            self.assertEqual(x86_probe.present(), dict(helper=True, profile=False))
+        self.assertEqual(x86_probe.LOOPBACK_PROFILE_PATH, "/etc/apparmor.d/" + x86.LOOPBACK_PROFILE)
+
+    def test_a_proof_compares_by_exact_type(self):
+        """1 == True and 1.0 == 1 in Python; a receipt or a probe row saying lo_up: 1 is not the proof."""
+        for impl in (x86.same, slot.same, general_job.same):
+            self.assertTrue(impl(x86.NETNS, json.loads(json.dumps(x86.NETNS))))
+            self.assertFalse(impl(dict(lo_up=True), dict(lo_up=1)))
+            self.assertFalse(impl([1], [True]))
+            self.assertFalse(impl(dict(a=1), dict(a=1.0)))
+            self.assertFalse(impl(dict(a=1), dict(a=1, b=2)))
+            self.assertFalse(impl(["lo"], ["lo", "eth0"]))
+        for key in ("lo_up", "outbound_refused", "loopback_tcp", "loopback_udp"):
+            row = dict(network="loopback", netns=dict(x86.NETNS, **{key: 1}))
+            self.assertFalse(general_job.network_ok(row, dict(network="loopback")), key)
+        for key in ("socket_refused", "pair", "pair_connect_refused"):
+            row = dict(network="loopback", netns=dict(x86.NETNS, unix=dict(x86.NETNS["unix"], **{key: 1})))
+            self.assertFalse(general_job.network_ok(row, dict(network="loopback")), key)
+        ok = x86.expected_loopback()
+        rec = self.rec(loopback=True)
+        for key in ("caps", "landlock", "socket", "profile"):
+            self.assertEqual(x86.loopback_state(rec, dict(loopback=dict(ok, **{key: 1}))), "faulted", key)
+        self.assertEqual(x86.loopback_state(rec, dict(loopback=dict(ok, helper=1))), "faulted")
+        self.assertEqual(x86.loopback_state(rec, dict(loopback=dict(ok, netns=dict(ok["netns"], lo_up=1)))), "faulted")
 
     def test_the_probe_command_asks_only_for_a_flagged_host(self):
         seen = []
@@ -709,6 +780,18 @@ class Manifest(unittest.TestCase):
                                                 dict(boot="b"))["network"], "loopback")
         plain = next(t for t in spec["tasks"] if t["id"] not in loopback)
         self.assertNotIn("network", general_job.assignment("n", plain, spec, dict(boot="b")))
+
+    def test_a_target_that_is_not_a_mapping_is_a_valueerror_not_a_crash(self):
+        import yaml
+        spec = yaml.safe_load(self.raw())
+        for target in ("x86_64", None, 3, ["x86_64"]):
+            for top in (True, False):
+                bad = yaml.safe_load(yaml.safe_dump(spec))
+                bad["target"] = target
+                if top:
+                    bad["network"] = "loopback"
+                with self.assertRaises(ValueError, msg=repr((target, top))):
+                    general_job.load(yaml.safe_dump(bad).encode())
 
     def test_only_the_value_loopback_is_accepted_and_only_for_x86(self):
         import yaml

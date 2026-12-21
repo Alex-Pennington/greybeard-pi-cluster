@@ -526,10 +526,39 @@ def plan(host, account, key, froms):
     return actions, refusals, notes, wanted
 
 
-def loopback_plan(host, account):
+CHECKOUT = Path(__file__).resolve().parent.parent   # The checkout this script runs from; tests point it elsewhere.
+
+
+def controller_signs(host, froms=()):
+    """Why this host looks like the controller host, or []. The loopback capability is for worker
+    hosts only. Three independent signs, any one refuses: (1) a --from that is a loopback address (the
+    operator guide has the controller host pass its own loopback; a worker never does); (2) the
+    checkout this script runs from has local/controller, the controller's private state directory,
+    which ./fleet creates and a worker's copy never has; (3) any user's home on this host holds a
+    greybeard-pi-cluster checkout with local/controller, whichever checkout the script came from."""
+    signs = []
+    for value in froms:
+        try:
+            if ipaddress.ip_network(value, strict=False).network_address.is_loopback:
+                signs.append("--from %s is a loopback address: only the controller host passes its own" % value)
+        except ValueError:
+            pass
+    if (CHECKOUT / "local" / "controller").exists():
+        signs.append("%s holds local/controller: this is a controller checkout" % CHECKOUT)
+    try:
+        homes = sorted(host.path("home").glob("*/greybeard-pi-cluster/local/controller")
+                       ) + sorted(host.path("root").glob("greybeard-pi-cluster/local/controller"))
+    except OSError:
+        homes = []
+    signs.extend("%s exists: a controller checkout lives on this host" % path for path in homes)
+    return signs
+
+
+def loopback_plan(host, account, froms=()):
     """(actions, refusals, notes) for --loopback: the helper interpreter, its AppArmor profile, the
     profile load and the check. Nothing here writes."""
     actions, refusals, notes = [], [], []
+    refusals.extend("refusing --loopback: " + sign for sign in controller_signs(host, froms))
     source = host.path("usr/bin/python3")
     if not source.exists():
         refusals.append("/usr/bin/python3 is missing: nothing to copy")
@@ -819,7 +848,7 @@ def main(argv=None, host=None, run=None):
         return 2
     actions, refusals, notes, wanted = plan(host, account, key, froms)
     if args.loopback:
-        more, stop, hints = loopback_plan(host, account)
+        more, stop, hints = loopback_plan(host, account, froms)
         actions, refusals, notes = actions + more, refusals + stop, notes + hints
     controllers, dropin = delegation(host)
     print("setup-x86-account: account %s on this host%s" % (account, " (dry run)" if args.dry_run else ""))
