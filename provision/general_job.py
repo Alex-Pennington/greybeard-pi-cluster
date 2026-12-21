@@ -4,6 +4,7 @@ A job file declares; only this code executes. A workload runs only when its
 job.yaml hashes to the pin in registry.json and its staged bundle and binaries hash
 to the pins in that job file.
 """
+import copy
 import collections
 import contextlib
 import collections.abc
@@ -316,9 +317,14 @@ def approved(name):
     pin = registry[name]
     raw = (WORKLOADS / name / "job.yaml").read_bytes()
     require(sha(raw) == pin, "Job file differs from its reviewed pin")
-    spec = load(raw)
+    if pin not in _SPECS:  # The pin is the job file's sha256, just checked, and load() is a pure function of it.
+        _SPECS[pin] = load(raw)
+    spec = copy.deepcopy(_SPECS[pin])
     require(spec["project"] + "/" + spec["job_name"] == name, "Job file names another workload")
     return spec, pin
+
+
+_SPECS = {}  # job file sha256 -> its parsed spec: a 4,752-task manifest takes about a second to parse.
 
 
 def bundle_path(name, spec):

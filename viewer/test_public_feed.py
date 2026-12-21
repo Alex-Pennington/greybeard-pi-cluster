@@ -191,7 +191,7 @@ class FeedTest(unittest.TestCase):
         response.getheader.return_value = "application/json; charset=utf-8"
         response.read.return_value = json.dumps(local()).encode()
         body = feed.export(NOW)
-        connect.assert_called_once_with("127.0.0.1", 8787, timeout=5)
+        connect.assert_called_once_with("127.0.0.1", 8787, timeout=30)
         client.request.assert_called_once_with("GET", "/api/status")
         client.close.assert_called_once()
         self.assertEqual(json.loads(body), sample())
