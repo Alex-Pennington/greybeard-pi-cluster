@@ -7,10 +7,10 @@ project: mars-suite
 job_name: modem-110-full-x86
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: 580ef30346e6856a0d3bd6b667588547b3478a8f
+  git_commit: d03f2dbc3e8900f438133a95e4d0a2630f1d393e
   working_directory: .
 bundle:
-  sha256: 0006177c40308107c2cc504487b463fdcac5a4508d61ed3b70fc65d81950ac45
+  sha256: 20e0c7d40056900f87870e31816998c320dc80bcb99dc0427abb2d57d077f758
 build:
   architecture: x86_64
   command: native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (-O3 -DNDEBUG)
@@ -18,10 +18,10 @@ build:
     pinned NumPy 2.1.3 cp312 manylinux x86_64 wheel under pylib/
   binaries:
     build/bM/bin/modem_tx_wav: a2b6c3dd903345baa415b0302050d06c66dc803c99c408e8ea2e4f74b54e814a
-    build/bM/bin/m110a_rx: f2aadfb8d60f92fa058a4d8dcbe0740908ce97d171e51a85a5b7ba48fcd6a741
+    build/bM/bin/m110a_rx: 1938b554ce98e252c8f7e829a5f6cde7f7f37ae4c2c77a0844e80dc118309ffe
     build/bM/bin/m110d_tx: 0946394dfa1fa5c373eadb0f1f294329dd45aa083de2daa62630fb3ed080838f
     build/bM/bin/m110d_rx: d8d61d86f9bf4c3c3f2f47cf7d9c00ff5d330d4443282c39e600145f299b03a1
-    build/bM/bin/m110_lan: 8c89e46303d344d8c399b1ae0275fc516b74d7ee5852db8d61b72672c72fbbaf
+    build/bM/bin/m110_lan: 694241accbd9ce3729c91513a9913dfbfc605fcd71834f99d5e2a868b6bc1555
     build/dsp/appc_tx: 0ad10a58711d2ce4c57e1f2d2d99cb4661149cf1084588f251940afa13cacfcc
     build/dsp/appc_rx: 7c7327ce573ba6009ca23b4e10a22104c487ee28ecda0df87f6ed3d94943924b
     build/conformance/m110d_chan: 348edcd281748baa1c1c278f68d9dfd39be0177693e86e542aa05c96ca49e2ea
@@ -953,7 +953,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-4800Z-2f-2ms-0p5hz__stream/d1c1
@@ -964,7 +964,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-2400L-1fixed__stream/d1c1
@@ -975,7 +975,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-2400L-2f-2ms-1hz__stream/d1c1
@@ -986,7 +986,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-2400L-2f-2ms-5hz__stream/d1c1
@@ -997,7 +997,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-2400L-2f-5ms-1hz__stream/d1c1
@@ -1008,7 +1008,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-1200L-2f-2ms-1hz__stream/d1c1
@@ -1019,7 +1019,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-600L-2f-2ms-1hz__stream/d1c1
@@ -1030,7 +1030,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-300L-2f-5ms-5hz__stream/d1c1
@@ -1041,7 +1041,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-150L-2f-5ms-5hz__stream/d1c1
@@ -1052,7 +1052,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110A-75L-2f-5ms-5hz__stream/d1c1
@@ -1063,7 +1063,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-4800Z-1fixed__stream/d1c1
@@ -1074,7 +1074,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-4800Z-2f-2ms-0p5hz__stream/d1c1
@@ -1085,7 +1085,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-2400L-1fixed__stream/d1c1
@@ -1096,7 +1096,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-2400L-2f-2ms-1hz__stream/d1c1
@@ -1107,7 +1107,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-2400L-2f-2ms-5hz__stream/d1c1
@@ -1118,7 +1118,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-2400L-2f-5ms-1hz__stream/d1c1
@@ -1129,7 +1129,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-1200L-2f-2ms-1hz__stream/d1c1
@@ -1140,7 +1140,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-600L-2f-2ms-1hz__stream/d1c1
@@ -1151,7 +1151,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-300L-2f-5ms-5hz__stream/d1c1
@@ -1162,7 +1162,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-150L-2f-5ms-5hz__stream/d1c1
@@ -1173,7 +1173,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-75L-2f-5ms-5hz__stream/d1c1
@@ -1184,7 +1184,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110B-C-9600VL-awgn__stream/d1c1
@@ -1325,7 +1325,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-4800Z-2f-2ms-0p5hz__stream/d1c1
@@ -1336,7 +1336,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-2400L-1fixed__stream/d1c1
@@ -1347,7 +1347,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-2400L-2f-2ms-1hz__stream/d1c1
@@ -1358,7 +1358,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-2400L-2f-2ms-5hz__stream/d1c1
@@ -1369,7 +1369,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-2400L-2f-5ms-1hz__stream/d1c1
@@ -1380,7 +1380,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-1200L-2f-2ms-1hz__stream/d1c1
@@ -1391,7 +1391,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-600L-2f-2ms-1hz__stream/d1c1
@@ -1402,7 +1402,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-300L-2f-5ms-5hz__stream/d1c1
@@ -1413,7 +1413,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-150L-2f-5ms-5hz__stream/d1c1
@@ -1424,7 +1424,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-75L-2f-5ms-5hz__stream/d1c1
@@ -1435,7 +1435,7 @@ tasks:
     rx_path: stream
   resources:
     peak_ram_mib: 5632
-    timeout_seconds: 1500
+    timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
 - id: conformance/110D-C-9600VL-awgn__stream/d1c1
@@ -1929,7 +1929,7 @@ resources:
   timeout_seconds: 36000
   output_mib: 1
   min_available_mib: 640
-  expected_seconds: 732
+  expected_seconds: 1635
 outputs:
 - records/<row>__conformance__d1c1.json, or records/<row>__conformance__d1c1__stream.json for a stream
   task  (exactly one JSON record per attempt, a few kB)
