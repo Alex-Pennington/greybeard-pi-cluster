@@ -358,10 +358,10 @@ class ManagerEnvironment(Pool):
             self.assertRaises(ValueError, x86.state)
 
     def test_the_map_holds_only_exact_reviewed_differences(self):
-        bad = dict(module=self.entry(adds={"GTK_MODULES": "x"}),
+        bad = dict(module=self.entry(adds={"GTK3_MODULES": "x"}), gio=self.entry(adds={"GIO_EXTRA_MODULES": "/x"}),
                    wildcard=self.entry(adds={"QT_*": "1"}), lower=self.entry(adds={"qt": "1"}),
                    replaces=self.entry(adds={"LANG": "C"}), absent=self.entry(omits=("NOT_THERE",)),
-                   repeated=self.entry(adds={"FOO": "1"}, omits=("FOO",)), value=self.entry(adds={"FOO": 1}),
+                   repeated=self.entry(omits=("GTK_MODULES", "GTK_MODULES")), value=self.entry(adds={"FOO": 1}),
                    reason=self.entry(reason=" "), keys=dict(adds={}, omits=()),
                    omits_list=self.entry(omits=["GTK_MODULES"]))
         for label, entry in bad.items():
