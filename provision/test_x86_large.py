@@ -705,11 +705,15 @@ class Packing(base.X86Staged):
         self.assertEqual(sorted(tasks.values()), ["long", "long2"])
         self.assertEqual(tasks["x86-munin.0"], "long")
 
-    def test_the_ramp_still_limits_a_young_request(self):
+    def test_an_x86_request_goes_to_full_width_once_the_smoke_has_qualified(self):
+        """No 1, 4, 16 ramp on x86: a young request fills every admitted slot at once."""
         ids = [f"t{i}" for i in range(10)]
         route = self.route({t: 100 for t in ids})
-        self.assertEqual(len(self.plan(route, ids, accepted=set())), 1)
-        self.assertEqual(len(self.plan(route, ids, accepted={"1", "2"})), 4)
+        full = len(self.plan(route, ids, accepted={f"x{i}" for i in range(22)}))
+        self.assertGreater(full, 1)
+        self.assertEqual(len(self.plan(route, ids, accepted=set())), full)
+        self.assertEqual(len(self.plan(route, ids, accepted={"1", "2"})), full)
+        self.assertEqual(x86_general.Route.ramp(0, 7), 7)
 
     def test_the_pi_path_plans_exactly_as_before(self):
         spec = plan_spec(["a", "b", "c"])
