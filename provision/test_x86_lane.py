@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -29,6 +30,7 @@ from test_general_job import NAME, dump  # noqa: E402
 
 DISK = dict(scratch_kib=100 << 20, scratch_total_kib=200 << 20)
 LONG = 7200
+REAL_REMOTE = x86.remote
 REAL = x86_lane.LaneRoute       # Tests patch x86_lane.LaneRoute: a route built here must be the real one.
 
 
@@ -129,8 +131,6 @@ class Lane(base.X86Staged):
         x86_general.extract(NAME)
         x86_lane.MEMO.clear()
         x86_lane.FAILS.clear()
-        x86_lane.HELD.clear()
-        self.addCleanup(x86_lane.HELD.clear)
         self.addCleanup(x86_lane.MEMO.clear)
         self.addCleanup(x86_lane.FAILS.clear)
         self.sim, self.now, self.available = Sim(), [0.0], 20 << 20
@@ -272,14 +272,17 @@ class Continuous(Lane):
         result = json.loads(next((self.root / "jobs" / self.folder).glob("wave-0000/*.result")).read_bytes())
         self.assertEqual(sorted(result["failed"]), ["x86-munin.0"])    # A failed attempt: contact was lost.
 
-    def test_a_unit_that_vanishes_is_lost_after_two_minutes(self):
+    def test_a_unit_seen_running_that_vanishes_is_lost_after_two_minutes_and_charged(self):
         self.step()
         unit = self.sim.running()[0]
+        self.step(advance=60)                                     # Seen active.
         self.sim.units[unit]["active"] = False                    # Inactive and no result.
         self.step(advance=60)
-        self.assertEqual(len(x86_lane.inflight()), 1)
+        self.assertIn(unit, x86_lane.inflight())
         self.step(advance=x86.GONE_SECONDS)
-        self.assertEqual(x86_lane.inflight(), {})
+        self.assertNotIn(unit, x86_lane.inflight())
+        batches = [p.parent for p in self.batches()]
+        self.assertEqual(x86_lane.ledger(batches[:1])[0][self.ids[0]], 1)
 
     def test_a_refused_start_costs_no_attempt_and_leaves_no_unit_behind(self):
         self.sim.start_reply = (x86.REFUSED, b"")
@@ -1003,7 +1006,7 @@ class Guard(Lane):
     def test_an_error_in_a_whole_batch_folder_defers_then_gives_it_up(self):
         self.step()
         unit = self.unit()
-        with patch.object(x86_lane, "service_folder", side_effect=RuntimeError("bug")):
+        with patch.object(x86_lane, "classify", side_effect=RuntimeError("bug")):
             for _ in range(x86_lane.RETRY_LIMIT - 1):
                 self.step()
             self.assertIn(unit, x86_lane.inflight())
@@ -1017,11 +1020,11 @@ class Guard(Lane):
     def test_a_good_step_resets_the_folders_count_too(self):
         self.step()
         unit = self.unit()
-        with patch.object(x86_lane, "service_folder", side_effect=RuntimeError("bug")):
+        with patch.object(x86_lane, "classify", side_effect=RuntimeError("bug")):
             for _ in range(x86_lane.RETRY_LIMIT - 1):
                 self.step()
         self.step()
-        with patch.object(x86_lane, "service_folder", side_effect=RuntimeError("bug")):
+        with patch.object(x86_lane, "classify", side_effect=RuntimeError("bug")):
             for _ in range(x86_lane.RETRY_LIMIT - 1):
                 self.step()
         self.assertIn(unit, x86_lane.inflight())
@@ -1106,6 +1109,308 @@ class LaunchBudget(Lane):
             self.finish_task(2)
             self.step()                         # Starts the last one, beside the long task.
         self.assertEqual(seen, [2 * 2 * job.MIB, 2 * 2 * job.MIB])
+
+
+class Crash(BaseException):
+    """A controller killed mid-step (SIGTERM at deploy, OOM, power)."""
+
+
+def rewrap(old, new):
+    new.__dict__.update(units=old.units, running=old.running, stopped=old.stopped, log=old.log,
+                        started=old.started, tasks=old.tasks, task_of=old.task_of)
+    return new
+
+
+class Review(Lane):
+    """The adversarial review's proofs of ce60758: each asserts the behaviour that was missing."""
+    cap = 2
+
+    def setUp(self):
+        super().setUp()
+        # Nothing here may reach a real host: abandon() goes through x86.remote, which is the simulator.
+        patcher = patch.object(x86, "remote", lambda rec, argv, **kw: self.sim(rec, argv, **kw))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def to_two_running(self):
+        self.step()
+        self.finish_task(0)
+        self.step()          # launches ids[1] (long) and ids[2]
+        self.assertEqual(len(self.sim.running()), 2)
+
+    def accepted_ids(self):
+        keys = set(self.accepted())
+        return [t for t in self.ids if job.key(t) in keys]
+
+    def attempts(self, index):
+        waves = sorted(q.parent for q in (self.root / "jobs" / self.folder).glob("wave-*/plan"))
+        return x86_lane.ledger(waves)[0][self.ids[index]]
+
+    def test_a_test_cannot_reach_a_real_host(self):
+        with self.assertRaises(AssertionError):
+            REAL_REMOTE(x86_hosts.records()[0], ["/usr/bin/true"])
+
+    def test_F1_a_verifier_outage_defers_and_keeps_the_receipt_and_the_running_units(self):
+        self.to_two_running()
+        done = self.finish_task(2)
+        long_unit = next(u for u in self.sim.running())
+        with patch.object(job, "verify", side_effect=job.VerifierUnreachable("sandbox down")):
+            for _ in range(x86_lane.RETRY_LIMIT + 2):       # An outage is never counted against the unit.
+                self.step()
+        self.assertNotIn(long_unit, self.sim.stopped)
+        self.assertIn(done, self.sim.units, "the finished receipt was discarded host-side before it was kept")
+        self.assertEqual(self.accepted_ids(), [self.ids[0]])
+        self.step()
+        self.assertIn(self.ids[2], self.accepted_ids())     # The verifier is back: the receipt on disk is judged.
+        self.step()
+        self.assertNotIn(done, self.sim.units)              # And only now is it removed from the host.
+
+    def test_F1_an_error_that_ends_the_request_stops_nothing(self):
+        self.to_two_running()
+        item = dict(id="req", runner="general", lane=spool.X86, attempts=1, workload=NAME)
+        with patch.object(job, "release", return_value=0), patch.object(spool, "save"), \
+                patch.object(spool.stow, "stow", return_value=0):
+            spool.release_general(item)
+        self.assertEqual(self.sim.stopped, [])
+
+    def test_F1_no_room_for_the_record_is_no_attempt_and_no_error(self):
+        with patch.object(REAL, "note", side_effect=OSError(28, "No space left on device")):
+            self.step()
+        self.assertEqual(self.sim.started, [])
+        self.assertEqual(self.attempts(0), 0)
+        self.step()
+        self.assertEqual(len(self.sim.running()), 1)            # The smoke task goes out again.
+
+    def test_F2_a_crash_before_the_zip_is_written_loses_no_receipt(self):
+        self.to_two_running()
+        self.finish_task(2)
+        with patch.object(REAL, "settle", side_effect=Crash):
+            with self.assertRaises(Crash):
+                self.step()
+        x86_lane.MEMO.clear()
+        for _ in range(4):
+            self.step(advance=70)
+        self.assertIn(self.ids[2], self.accepted_ids())
+
+    def test_F2_the_host_keeps_the_receipt_until_the_verdict_is_kept(self):
+        self.step()
+        unit = self.sim.running()[0]
+        self.sim.finish(unit)
+        with patch.object(x86_lane, "finish", side_effect=RuntimeError("crash")):
+            self.step()
+        self.assertIn(unit, self.sim.units)                 # Not discarded.
+        self.assertFalse([e for e in self.sim.log if e[0] == "discard"])
+        self.step()
+        self.assertEqual(len(self.accepted()), 1)
+        self.assertNotIn(unit, self.sim.units)
+        self.assertIn(("discard", unit), self.sim.log)
+
+    def test_F2_a_zip_is_whole_or_absent(self):
+        target = self.root / "x.zip"
+        with patch.object(os, "replace", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                x86_general.write_whole(target, b"data")
+        self.assertFalse(target.exists())
+        x86_general.write_whole(target, b"data")
+        self.assertEqual((target.read_bytes(), list(self.root.glob("x.zip.part"))), (b"data", []))
+
+    def test_F2_a_receipt_on_disk_is_judged_before_the_ledger_is_asked(self):
+        self.step()
+        unit = self.sim.running()[0]
+        batch = next(p.parent for p in self.batches())
+        self.sim.finish(unit)
+        (batch / "x86-munin.0.zip").write_bytes(self.sim.units[unit]["out"])
+        self.assertIn(unit, x86_lane.inflight())             # The ledger still lists the unit as running.
+        self.step()
+        self.assertEqual(len(self.accepted()), 1)
+
+    def test_F3_apply_does_not_pass_a_host_with_unadopted_running_units(self):
+        self.step()
+        unit = self.sim.running()[0]
+        (x86_lane.inflight_dir() / (unit + ".json")).unlink()     # The blocking controller wrote no entry.
+        self.assertIn(unit, self.row()["lane"]["units"])
+        seen = {}
+
+        def fake_apply(run=None):
+            seen.update({n: s for n, (s, *_) in x86.state().items()})
+            return dict(configured=1, failed=0)
+        with patch.object(x86, "apply", fake_apply):
+            result = x86_lane.apply(wait=0)
+        self.assertEqual(seen["x86-munin"], "held")
+        self.assertEqual(result["busy"], {"x86-munin": 1})
+
+    def test_F3_an_unsettled_note_holds_the_host_even_before_any_probe_shows_it(self):
+        self.step()
+        unit = self.sim.running()[0]
+        (x86_lane.inflight_dir() / (unit + ".json")).unlink()
+        self.foreign = []
+        self.sim.units[unit]["active"] = True
+        row = self.row()
+        row["lane"] = dict(units=[])                                 # A stale snapshot that shows nothing.
+        member = {"x86-munin": ("ready", x86_hosts.records()[0], row, {})}
+        self.assertEqual(x86_lane.unadopted(member, {}), {"x86-munin": [unit]})
+        (next(self.batches()[0].parent.glob("*.result"), None) or (self.batches()[0].parent / "x86-munin.0.result")
+         ).write_text("{}")
+        self.assertEqual(x86_lane.unadopted(member, {}), {})         # Settled: no longer a reason.
+
+    def test_F4_a_short_fetch_does_not_lose_a_finished_receipt(self):
+        self.to_two_running()
+        self.finish_task(2)
+        real, state = self.sim, {"n": 0}
+
+        def flaky(rec, argv, timeout=60, token=None, conf=None, detach=None):
+            if token is None and len(argv) > 6 and argv[5] == "fetch" and state["n"] == 0:
+                state["n"] += 1
+                return 0, b"short"
+            return real(rec, argv, timeout, token, conf, detach)
+        self.sim = rewrap(real, flaky)
+        self.step()
+        self.step()
+        self.assertIn(self.ids[2], self.accepted_ids())
+        self.assertEqual(self.attempts(2), 1)
+
+    def test_F5_a_unit_that_never_started_costs_no_attempt(self):
+        self.step()
+        self.finish_task(0)
+        real = self.sim
+
+        def crashing(rec, argv, timeout=60, token=None, conf=None, detach=None):
+            if token is not None and json.loads(argv[-1])["task"] == self.ids[1]:
+                raise Crash
+            return real(rec, argv, timeout, token, conf, detach)
+        self.sim = rewrap(real, crashing)
+        try:
+            self.step()
+        except Crash:
+            pass
+        self.sim = real
+        x86_lane.MEMO.clear()
+        for _ in range(5):
+            self.step(advance=70)
+        self.assertEqual(self.attempts(1), 0)
+
+    def test_F6_two_timeouts_in_a_small_batch_do_not_end_the_request(self):
+        self.to_two_running()
+        for unit in list(self.sim.running()):
+            row = self.sim.units[unit]["row"]
+            self.sim.finish(unit, out=receipt(row, failure="ValueError", reason="Timeout"))
+        self.step()
+        self.step()
+
+    def test_F6_two_invalid_receipts_in_a_batch_still_do(self):
+        self.to_two_running()
+        for unit in list(self.sim.running()):
+            self.sim.finish(unit, out=b"not a receipt")
+        with self.assertRaises(ValueError):
+            self.step()
+
+    def test_F7_open_batches_are_polled_together(self):
+        self.to_two_running()
+        self.finish_task(2)
+        self.step()          # ids[3] in a third batch; batch 2 still open with the long task.
+        live, peak, lock = [0], [0], threading.Lock()
+        real = self.sim
+
+        def slow(rec, argv, timeout=60, token=None, conf=None, detach=None):
+            if token is None and len(argv) > 6 and argv[5] == "poll":
+                with lock:
+                    live[0] += 1
+                    peak[0] = max(peak[0], live[0])
+                time.sleep(0.05)
+                with lock:
+                    live[0] -= 1
+            return real(rec, argv, timeout, token, conf, detach)
+        self.sim = rewrap(real, slow)
+        self.step(advance=200)
+        self.sim = real
+        self.assertGreater(peak[0], 1, "polls of the open batches ran one after the other")
+
+    def test_F8_the_x86_lock_is_free_while_the_unlaunched_slots_are_judged(self):
+        self.sim.start_reply = (x86.REFUSED, b"")
+        seen = []
+        real = x86_lane.finish
+
+        def watching(*args, **kw):
+            with x86.exclusive():       # BlockingIOError if the step still held the lock.
+                seen.append(1)
+            return real(*args, **kw)
+        with patch.object(x86_lane, "finish", watching):
+            self.step()
+        self.assertTrue(seen)
+
+    def test_F8_the_hosts_are_probed_together_and_the_bundle_is_hashed_once(self):
+        x86_hosts.add("x86-gangleri", "gangleri.internal", "gbx86", "/k", 4, True, key=t86.key())
+        x86_hosts.update("x86-gangleri", mem_budget=24576, max_tasks=2)
+        x86.atomic(x86.base() / "managed" / "x86-gangleri.json", json.dumps(dict(bundles=[self.digest])))
+        records = {r["name"]: r for r in x86_hosts.records()}
+        members = {n: ("ready", records[n], dict(self.row(), boot="b"), {}) for n in records}
+        live, peak, lock = [0], [0], threading.Lock()
+
+        def probe(rec):
+            with lock:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            time.sleep(0.1)
+            with lock:
+                live[0] -= 1
+            return self.row()
+        route = self.route()
+        route.probe = probe
+        with patch.object(x86, "state", return_value=members):
+            _, admitted = route.audit(["x86-munin.0", "x86-gangleri.0"], {w: self.ids[0] for w in ("x86-munin.0", "x86-gangleri.0")})
+        route.close()
+        self.assertEqual(peak[0], 2)
+        counted = []
+        real = job.digest
+        x86_general.Route(NAME, job.approved(NAME)[0], wait=0).close()      # Warms the digest caches.
+        x86_lane.prepare(self.folder, NAME)
+        with patch.object(job, "digest", lambda path: counted.append(path) or real(path)):
+            x86_general.Route(NAME, job.approved(NAME)[0], wait=0)
+            x86_general.Route(NAME, job.approved(NAME)[0], wait=0)
+            x86_lane.prepare(self.folder, NAME)
+            x86_lane.prepare(self.folder, NAME)
+        self.assertEqual(len(counted), 0)       # Both were already hashed and the file has not changed.
+        bundle = job.bundle_path(NAME, job.approved(NAME)[0])
+        os.utime(bundle, ns=(1, 1))
+        with patch.object(job, "digest", lambda path: counted.append(path) or real(path)):
+            x86_lane.prepare(self.folder, NAME)
+        self.assertEqual(len(counted), 1)       # The file changed: hashed again.
+
+    def test_F9_units_of_another_pin_are_stopped_not_judged_under_the_new_spec(self):
+        self.step()
+        unit = self.sim.running()[0]
+        context = self.root / "jobs" / self.folder / "context"
+        data = json.loads(context.read_bytes())
+        context.write_text(json.dumps(dict(data, manifest="0" * 64)))
+        self.assertEqual(x86_lane.drain(self.folder, NAME, route=self.route()), 0)
+        self.assertEqual(self.sim.stopped, [unit])
+        self.assertEqual(x86_lane.inflight(), {})
+
+    def test_F9_an_unreachable_verifier_defers_a_drain(self):
+        self.step()
+        with patch.object(job, "preflight", side_effect=RuntimeError("verifier down")):
+            self.assertEqual(x86_lane.drain(self.folder, NAME, route=self.route()), 1)
+        self.assertEqual((self.sim.stopped, len(x86_lane.inflight())), ([], 1))
+
+    def test_F10_the_reservation_is_rewritten_before_anything_else_at_lane_start(self):
+        self.step()
+        order = []
+        route = self.route()
+        real_sync, real_poll = route.sync_reservations, route.poll
+        route.sync_reservations = lambda: order.append("sync") or real_sync()
+        route.poll = lambda *a, **k: order.append("poll") or real_poll(*a, **k)
+        self.now[0] += 100
+        x86_lane.submit({}, None, self.folder, NAME, route=route)
+        self.assertEqual(order[0], "sync")
+
+    def test_C1_a_receipt_for_another_task_is_not_credited(self):
+        self.to_two_running()
+        a, b = self.sim.running()
+        ta, tb = self.sim.task_of(a), self.sim.task_of(b)
+        self.sim.finish(a, out=receipt(self.sim.units[b]["row"]))
+        self.step()
+        self.assertNotIn(job.key(ta), set(self.accepted()))
+        self.assertNotIn(job.key(tb), set(self.accepted()))
 
 
 class ProbeVouching(unittest.TestCase):

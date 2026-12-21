@@ -51,14 +51,16 @@ MEMO = {}
 # Such an error is logged and the step goes on: the unit and its ledger entry stay and the next step tries
 # again. After RETRY_LIMIT in a row the unit is given up as lost, without an attempt charged.
 FAILS = {}
-# unit -> (status, receipt bytes): a unit's result the host has already discarded (poll removes its files),
-# kept until its verdict is. A step that fails after the fetch finds it here and does not poll again.
-HELD = {}
 RETRY_LIMIT = 10
 
 
 class Outlived(OSError):
     """A detached slot still running past its limits: stopped and lost, not retried."""
+
+
+class NeverStarted(OSError):
+    """A unit the host never showed running and that left no result: the launch was cut off (the controller
+    died between the record and the launch). Lost with no attempt charged."""
 
 
 def deferred(what, exc):
@@ -69,6 +71,8 @@ def deferred(what, exc):
 def failing(key, exc):
     """Count one more unexpected error on `key`. True when the limit is reached."""
     deferred(key, exc)
+    if isinstance(exc, general_job.VerifierUnreachable):
+        return False        # An outage of the verifier says nothing about the unit: wait for it, no count.
     FAILS[key] = FAILS.get(key, 0) + 1
     return FAILS[key] >= RETRY_LIMIT
 
@@ -170,14 +174,24 @@ class LaneRoute(x86_general.Route):
         self.load_running()
         members, release, now = x86.state(), x86.read(x86.base() / "release"), time.time()
         admitted = set()
-        for host in sorted({SLOT.fullmatch(w)[1] for w in workers}):
-            status, rec, before, _ = members.get(host, ("missing", None, {}, {}))
-            if status != "ready" or not self.staged_on(host):
-                continue
+        chosen = [h for h in sorted({SLOT.fullmatch(w)[1] for w in workers})
+                  if members.get(h, ("missing",))[0] == "ready" and self.staged_on(h)]
+
+        def look(host):
+            try:
+                return self.probe(members[host][1])
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                return exc      # Judged below: a host that cannot be probed is not admitted.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(chosen))) as pool:
+            rows = dict(zip(chosen, pool.map(look, chosen)))      # The hosts are probed together.
+        for host in chosen:
+            status, rec, before, _ = members[host]
             mine = [w for w in workers if SLOT.fullmatch(w)[1] == host]
             run = self.running.get(host, dict(peak=0, disk=0, workers=set()))
             try:
-                row = self.probe(rec)
+                row = rows[host]
+                if isinstance(row, Exception):
+                    raise row
                 receipt = x86.read(x86.base() / "managed" / (host + ".json"))
                 ok = x86.passing(x86.checks(rec, row, receipt, release, now)) and row["boot"] == before["boot"]
                 ok = ok and vouched(host, row)
@@ -187,7 +201,7 @@ class LaneRoute(x86_general.Route):
                             for w in mine) if tasks else 0
                 ok = ok and need <= free and space <= disk and len(mine) + len(run["workers"]) <= count
                 ok = ok and (not need or x86_book.reserve(host, run["peak"] + need, budget))
-            except (OSError, ValueError, KeyError, TypeError):
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
                 ok = False
             if not ok:
                 x86_book.reserve(host, run["peak"], BIG) if run["peak"] else x86_book.unreserve(host)
@@ -241,7 +255,11 @@ class LaneRoute(x86_general.Route):
         for again in (False, True):
             token = secrets.token_hex(16)
             argv = x86_general.bundle_argv(unit, x86.gate_digest(token), self.digest, rec["max_tasks"], row, conf)
-            self.note(folder, worker, rec, unit, limits, started)
+            try:
+                self.note(folder, worker, rec, unit, limits, started)
+            except OSError:         # No room for the record (ENOSPC): nothing was launched, nothing is charged.
+                self.unnote(folder, worker, unit)
+                return "unlaunched"
             try:
                 rc, out = self.run(rec, argv, timeout=x86.DETACH_START, token=token, conf=conf,
                                    detach=(unit, limit + 1))
@@ -259,13 +277,20 @@ class LaneRoute(x86_general.Route):
             return self.settle(folder, worker, rec, unit, rc, out, limit, row)
         return "started"
 
+    def discard(self, rec, unit):
+        """Remove a unit's files on the host. Only after its verdict is kept: until then the host holds
+        the one copy of the receipt. Best effort (the relay prunes old files itself)."""
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            x86.long_call(rec, "discard", unit, timeout=40, run=self.run)
+
     def poll(self, rec, unit, started, limits):
-        """One look at a detached unit. None while it runs; (status, receipt bytes) when it ended.
+        """One look at a detached unit. None while it runs; (status, receipt bytes) when it ended. It only
+        reads: the files stay on the host until `discard`.
         Route.collect's rules, one poll at a time: Lost after contact failed for x86.contact_budget()
         seconds or the unit was inactive without a result for x86.GONE_SECONDS; OSError when it ran
         x86.DETACH_GRACE s past RuntimeMaxSec or its receipt did not arrive whole."""
         seconds = limits["timeout_seconds"]
-        memo = self.memo.setdefault(unit, dict(blind=None, gone=None, due=0.0))
+        memo = self.memo.setdefault(unit, dict(blind=None, gone=None, due=0.0, seen=False))
         now = self.clock()
         if now < memo["due"]:
             return None
@@ -288,8 +313,11 @@ class LaneRoute(x86_general.Route):
             return None
         memo["blind"] = None
         if state["rc"] is None:
+            memo["seen"] = memo["seen"] or bool(state["active"])
             memo["gone"] = (None if state["active"] else now if memo["gone"] is None else memo["gone"])
             if memo["gone"] is not None and now - memo["gone"] >= x86.GONE_SECONDS:
+                if not memo["seen"]:
+                    raise NeverStarted("A detached slot never started")
                 raise x86_general.Lost("A detached slot ended without a result")
             if now > began + seconds + ends + x86.DETACH_GRACE:
                 raise Outlived("A detached slot outlived its limits")
@@ -299,7 +327,6 @@ class LaneRoute(x86_general.Route):
             code, data = x86.long_call(rec, "fetch", unit, timeout=120, run=self.run)
             if code != 0 or len(data) != state["size"]:
                 raise OSError("Could not fetch a detached receipt whole")     # Retried: the host still holds the files.
-        x86.long_call(rec, "discard", unit, timeout=40, run=self.run)
         status = state["rc"]
         if not data and status not in x86_general.KNOWN_STATUS and now - began >= seconds + ends - 5:
             status = x86.UNIT_TIMEOUT
@@ -308,7 +335,6 @@ class LaneRoute(x86_general.Route):
 
 def forget(unit):
     (inflight_dir() / (unit + ".json")).unlink(missing_ok=True)
-    HELD.pop(unit, None)
 
 
 # ---------------------------------------------------------------- per-slot and per-batch results
@@ -398,136 +424,157 @@ def adopt(route, root, folder, worker, row, note):
     return True
 
 
+def host_of(name):
+    return {r["name"]: r for r in x86_hosts.records()}.get(name)
+
+
+def settled(route, entry):
+    """A unit whose verdict is kept: the host's files go (the receipt is durable here), then its entry."""
+    rec = host_of(entry["host"])
+    if rec is not None:
+        route.discard(rec, entry["unit"])
+    forget(entry["unit"])
+    route.memo.pop(entry["unit"], None)
+    FAILS.pop(entry["unit"], None)
+
+
 def service(route, root, spec, bundle):
     """Poll every unit in flight for this request, settle and judge the ones that ended, close the
-    batches that are whole. Returns the number of units still running. An unexpected error in one batch
-    folder or one unit is logged and deferred to the next step (guard, failing); the ledger and the units
-    are left as they are."""
-    waves = sorted(q.parent for q in root.glob("wave-*/plan"))
+    batches that are whole. Returns the number of units still running.
+
+    Three phases: classify what each open batch has (a receipt on disk is judged at once; a note is a unit
+    to poll; nothing means the launch was cut off), poll every unit of every batch in one pool, settle the
+    ones that ended. An unexpected error in one folder or one unit is logged and deferred (failing): the
+    ledger and the units stay, the next step tries again, and a receipt stays on the host until its
+    verdict is kept. A verifier outage is not counted: the receipt is on disk and is judged when it is back."""
     running = 0
     try:
         for entry in inflight().values():       # A unit whose verdict is kept is settled: a crash left its entry.
             if entry["request"] == root.name and (Path(entry["folder"]) / (entry["worker"] + ".result")).is_file():
-                forget(entry["unit"])
+                settled(route, entry)
     except Exception as exc:    # noqa: BLE001
         deferred("sweep", exc)
-    for folder in waves:
+    open_batches, pending = [], []
+    for folder in sorted(q.parent for q in root.glob("wave-*/plan")):
         if (folder / "checked").exists():
             continue
         try:
-            running += service_folder(route, root, spec, bundle, folder)
-            FAILS.pop(str(folder), None)
+            plan = general_job.read(folder / "plan")
+            found = classify(route, root, spec, bundle, folder, plan)
+            open_batches.append((folder, plan))
+            pending += [(folder,) + item for item in found]
         except Exception as exc:    # noqa: BLE001  deferred: the next step tries this folder again
-            if failing(str(folder), exc):
-                try:
-                    give_up(route, root, spec, bundle, folder)
-                    FAILS.pop(str(folder), None)
-                except Exception as again:    # noqa: BLE001
-                    deferred("give up " + str(folder), again)
+            folder_failed(route, root, spec, bundle, folder, exc)
+
+    def one(item):
+        folder, worker, row, note = item
+        rec = host_of(note["host"])
+        if rec is None:
+            return "lost"       # The host is no longer a record: nothing can be polled.
+        try:
+            return route.poll(rec, note["unit"], float(note["started"]), row["limits"])
+        except NeverStarted:
+            return "never"
+        except x86_general.Lost:
+            return "lost"
+        except Outlived:
+            x86.stop(route.run, rec, note["unit"])
+            return "lost"
+        except Exception as exc:    # noqa: BLE001  anything else is unexpected: kept, counted, tried again
+            return exc
+    with concurrent.futures.ThreadPoolExecutor(max_workers=STEP_THREADS) as pool:
+        polled = list(pool.map(one, pending))
+    limit = (spec["resources"]["output_mib"] + 1) * general_job.MIB
+    for (folder, worker, row, note), got in zip(pending, polled):
+        unit = note["unit"]
+        entry = dict(unit=unit, host=note["host"])
+        try:
+            if got is None:
+                running += 1
+                FAILS.pop(unit, None)
+                continue
+            if isinstance(got, Exception):
+                raise got
+            if got in ("lost", "never"):
+                finish(root, folder, spec, bundle, worker, row, "lost", False, lost=got == "never")
             else:
-                running += sum(1 for e in inflight().values() if e["folder"] == str(folder))
+                outcome = route.settle(folder, worker, host_of(note["host"]), unit, got[0], got[1] or b"", limit, row)
+                finish(root, folder, spec, bundle, worker, row, outcome, outcome == "refused")
+            settled(route, entry)       # After the verdict, and only then: the host held the one copy.
+        except Exception as exc:    # noqa: BLE001
+            if failing(unit, exc):
+                rec = host_of(note["host"])
+                if rec is not None:
+                    x86.stop(route.run, rec, unit)
+                try:
+                    finish(root, folder, spec, bundle, worker, row, "lost", False, lost=True)
+                    settled(route, entry)
+                except Exception as again:    # noqa: BLE001
+                    deferred("give up " + unit, again)
+            else:
+                running += 1
+    for folder, plan in open_batches:
+        try:
+            close_if_whole(folder, plan)
+            FAILS.pop(str(folder), None)
+        except Exception as exc:    # noqa: BLE001
+            folder_failed(route, root, spec, bundle, folder, exc)
     return running
+
+
+def folder_failed(route, root, spec, bundle, folder, exc):
+    """An unexpected error handling a whole batch folder: deferred; RETRY_LIMIT in a row gives it up."""
+    if failing(str(folder), exc):
+        try:
+            give_up(route, root, spec, bundle, folder)
+            FAILS.pop(str(folder), None)
+        except Exception as again:    # noqa: BLE001
+            deferred("give up " + str(folder), again)
 
 
 def give_up(route, root, spec, bundle, folder):
     """The same folder raised RETRY_LIMIT steps in a row: stop its units and close what has no result as
     lost, with no attempt charged."""
     plan = general_job.read(folder / "plan")
-    hosts = {r["name"]: r for r in x86_hosts.records()}
     for unit, entry in inflight().items():
         if entry["folder"] == str(folder):
-            if entry["host"] in hosts:
-                x86.stop(route.run, hosts[entry["host"]], unit)
+            rec = host_of(entry["host"])
+            if rec is not None:
+                x86.stop(route.run, rec, unit)
             forget(unit)
             route.memo.pop(unit, None)
-            HELD.pop(unit, None)
     for worker, row in plan["assignments"].items():
         if not (folder / (worker + ".result")).is_file():
             finish(root, folder, spec, bundle, worker, row, "lost", False, lost=True)
     close_if_whole(folder, plan)
 
 
-def service_folder(route, root, spec, bundle, folder):
-    plan = general_job.read(folder / "plan")
-    rows = plan["assignments"]
-    running = 0
+def classify(route, root, spec, bundle, folder, plan):
+    """The units of one open batch that need a poll: [(worker, row, note)]. A slot with a receipt on disk
+    is judged here, before anything else (the receipt is durable whatever the ledger says); a note with no
+    ledger entry is an earlier blocking controller's unit and is adopted; a slot with nothing refused
+    before it detached, or its launch was cut off."""
+    found = []
     mine = inflight()
-    pending = []
-    for worker, row in rows.items():
+    for worker, row in plan["assignments"].items():
         if (folder / (worker + ".result")).is_file():
             continue
         note = general_job.read(folder / (worker + ".detached")) if (folder / (worker + ".detached")).is_file() else None
-        has_zip = (folder / (worker + ".zip")).exists()
+        if (folder / (worker + ".zip")).exists():
+            finish(root, folder, spec, bundle, worker, row, "receipt", False)   # Kept before a crash or an outage.
+            if note is not None and note.get("unit") in mine:
+                settled(route, mine[note["unit"]])      # The verdict is kept: the host's copy can go.
+            continue
         if note is not None and note.get("unit") in mine:
-            pending.append((worker, row, note))
+            found.append((worker, row, note))
             continue
-        if note is not None and not has_zip and adopt(route, root, folder, worker, row, note):
-            pending.append((worker, row, note))
+        if note is not None and adopt(route, root, folder, worker, row, note):
+            found.append((worker, row, note))
             continue
-        if has_zip:
-            finish(root, folder, spec, bundle, worker, row, "receipt", False)   # Collected before a crash.
-            continue
-        # No unit in flight and no receipt: it refused before it detached, or a launch was cut off.
         refused = worker in set(general_job.refused(folder))
         finish(root, folder, spec, bundle, worker, row, "refused" if refused else "lost", refused,
                lost=not refused)
-
-    def one(item):
-        worker, row, note = item
-        rec = {r["name"]: r for r in x86_hosts.records()}.get(note["host"])
-        if rec is None:
-            return worker, ("lost", None)       # The host is no longer a record: nothing can be polled.
-        if note["unit"] in HELD:
-            return worker, HELD[note["unit"]]
-        try:
-            got = route.poll(rec, note["unit"], float(note["started"]), row["limits"])
-            if got is not None:
-                HELD[note["unit"]] = got
-            return worker, got
-        except x86_general.Lost:
-            return worker, ("lost", None)
-        except Outlived:
-            x86.stop(route.run, rec, note["unit"])
-            return worker, ("lost", None)
-        except Exception as exc:    # noqa: BLE001  anything else is unexpected: kept, counted, tried again
-            return worker, ("error", exc)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=STEP_THREADS) as pool:
-        polled = dict(pool.map(one, pending))
-    limit = (spec["resources"]["output_mib"] + 1) * general_job.MIB
-    for worker, row, note in pending:
-        unit = note["unit"]
-        got = polled[worker]
-        try:
-            if got is None:
-                running += 1
-                FAILS.pop(unit, None)
-                continue
-            if got[0] == "error":
-                raise got[1]
-            rec = {r["name"]: r for r in x86_hosts.records()}.get(note["host"])
-            if got[0] == "lost":
-                outcome = "lost"
-            else:
-                outcome = route.settle(folder, worker, rec, unit, got[0], got[1] or b"", limit, row)
-            finish(root, folder, spec, bundle, worker, row, outcome, outcome == "refused")
-            forget(unit)        # After the verdict: a crash in between is swept at the next step.
-            route.memo.pop(unit, None)
-            FAILS.pop(unit, None)
-            HELD.pop(unit, None)
-        except Exception as exc:    # noqa: BLE001
-            if failing(unit, exc):
-                rec = {r["name"]: r for r in x86_hosts.records()}.get(note["host"])
-                if rec is not None:
-                    x86.stop(route.run, rec, unit)
-                finish(root, folder, spec, bundle, worker, row, "lost", False, lost=True)
-                forget(unit)
-                route.memo.pop(unit, None)
-                FAILS.pop(unit, None)
-                HELD.pop(unit, None)
-            else:
-                running += 1
-    close_if_whole(folder, plan)
-    return running
+    return found
 
 
 def finish(root, folder, spec, bundle, worker, row, outcome, refused, lost=False):
@@ -578,18 +625,34 @@ def ledger(waves):
     return attempts, previous, used, refusals, timed_out, running, verified
 
 
-def prepare(folder_name, name):
+BUNDLES = {}        # path, stat identity -> sha256 matched: the ZIP is hashed again only when it changed
+
+
+def staged_bundle_ok(bundle, spec):
+    key = x86_general.stat_key(bundle) + (spec["bundle"]["sha256"],)
+    if key not in BUNDLES:
+        general_job.require(general_job.digest(bundle) == spec["bundle"]["sha256"], "Staged bundle changed")
+        BUNDLES.clear()
+        BUNDLES[key] = True
+
+
+def prepare(folder_name, name, judging=False):
     """The preamble of general_job.submit: the reviewed spec, the staged bundle, the request's folder
-    and its context. (spec, pin, bundle, root)."""
+    and its context. (spec, pin, bundle, root). With judging, the receipts of earlier units are about to be
+    judged under this spec, so the request's context must name the same manifest pin and bundle."""
     general_job.require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."),
                         "Invalid request path")
     spec, pin = general_job.approved(name)
     bundle = general_job.bundle_path(name, spec)
-    general_job.require(general_job.digest(bundle) == spec["bundle"]["sha256"], "Staged bundle changed")
+    staged_bundle_ok(bundle, spec)
     general_job.preflight()
     root = general_job.POOL / "jobs" / folder_name
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     (root / "accepted").mkdir(exist_ok=True)
+    if judging and (root / "context").is_file():
+        context = general_job.read(root / "context")
+        if context.get("manifest") != pin or context.get("bundle") != spec["bundle"]["sha256"]:
+            raise general_job.RegistryError("The workload changed since the units were launched")
     return spec, pin, bundle, root
 
 
@@ -618,6 +681,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
 
 
 def step(route, spec, pin, bundle, root, name, low=None):
+    route.sync_reservations()       # First: a restarted manager's bookings must see the units already out.
     others(root.name)
     running = service(route, root, spec, bundle)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
@@ -700,11 +764,15 @@ def others(request):
 
 
 def whole_failed(waves):
-    """A batch that closed with no accepted receipt and more than one failure: general_job.wave's rule."""
+    """A batch that closed with no accepted receipt and more than one failure: general_job.wave's rule,
+    for a batch that is a wave. A timeout is not counted: it is a property of the task (the no-retry rule
+    already sets a task over an hour aside), so two short-lived timeouts in a small batch say nothing
+    about the build; invalid receipts, wrong boots and the like still do."""
     for folder in waves:
         if (folder / "checked").exists():
             done = general_job.read(folder / "checked")
-            if not done["accepted"] and len(done["failed"]) > 1:
+            bad = [w for w, why in done["failed"].items() if why[0] != general_job.TimedOut.__name__]
+            if not done["accepted"] and len(bad) > 1:
                 return True
     return False
 
@@ -730,8 +798,11 @@ def launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, car
         general_job.atomic(folder / "plan", json.dumps(general_job.options(
             root, spec["bundle"]["sha256"], plan, bundle, target=general_job.X86)))
         outcomes = route.launch(folder, plan)
+        route.close()           # The x86 lock is released before anything is verified or written.
     for worker, outcome in sorted(outcomes.items()):
-        if outcome != "started":
+        if outcome == "unlaunched":
+            finish(root, folder, spec, bundle, worker, plan[worker], "lost", False, lost=True)
+        elif outcome != "started":
             finish(root, folder, spec, bundle, worker, plan[worker], outcome, outcome == "refused")
     progress(root, spec, accepted, carried, len(flying) + sum(o == "started" for o in outcomes.values()),
              len(waves) + 1)
@@ -747,11 +818,15 @@ def drain(folder_name, name, route=None):
     them. Returns how many still run: the request ends when it is zero. When the reviewed spec can no
     longer be read, the receipts cannot be judged and the units are stopped (abandon)."""
     try:
-        spec, pin, bundle, root = prepare(folder_name, name)
+        spec, pin, bundle, root = prepare(folder_name, name, judging=True)
+    except RuntimeError as exc:     # The verifier is unreachable: nothing is judged, nothing is stopped.
+        deferred("drain " + folder_name, exc)
+        return max(1, sum(e["request"] == folder_name for e in inflight().values()))
     except (general_job.RegistryError, ValueError, OSError, KeyError):
         return abandon(folder_name, name)
     route = route or LaneRoute(name, spec, folder_name)
     try:
+        route.sync_reservations()
         left = service(route, root, spec, bundle)
         route.sync_reservations()
         return left
@@ -786,6 +861,41 @@ def abandon(folder_name, name=None):
 APPLY_WAIT = 300
 
 
+def unadopted(members, busy):
+    """`busy` plus the hosts with a unit the ledger does not list: one the host's last probe vouches for
+    (the row's lane units) that is not in inflight/, or one an unsettled `.detached` note names (a blocking
+    controller's wave that has not been adopted yet). Applying such a host would replace the runner under
+    a running task."""
+    known = {u for units in busy.values() for u in units}
+    out = {host: list(units) for host, units in busy.items()}
+    for host, (status, rec, row, found) in members.items():
+        try:
+            units = [u for u in row.get("lane", {}).get("units", ()) if u not in known]
+        except (AttributeError, TypeError):
+            units = ["unknown"]
+        if units:
+            out.setdefault(host, []).extend(units)
+    for note in glob_notes():
+        out.setdefault(note["host"], []).append(note["unit"])
+    return {host: sorted(set(units)) for host, units in out.items()}
+
+
+def glob_notes():
+    """The `.detached` notes of every request's batches that have no verdict and no ledger entry yet."""
+    known = set(inflight())
+    for path in sorted((general_job.POOL / "jobs").glob("*/wave-*/*.detached")):
+        worker = path.name[:-len(".detached")]
+        if (path.parent / (worker + ".result")).is_file() or (path.parent / "checked").is_file():
+            continue
+        try:
+            note = json.loads(path.read_bytes())
+            assert type(note["host"]) is str and type(note["unit"]) is str
+        except (OSError, ValueError, KeyError, TypeError, AssertionError):
+            continue
+        if note["unit"] not in known:
+            yield note
+
+
 def apply(run=None, wait=APPLY_WAIT, sleep=time.sleep, clock=time.monotonic):
     """`./fleet x86 apply` for a lane that holds its lock only between steps.
 
@@ -798,7 +908,8 @@ def apply(run=None, wait=APPLY_WAIT, sleep=time.sleep, clock=time.monotonic):
     real, seen = x86.state, {}
 
     def state(now=None):
-        members, busy = real(now), running_hosts()
+        members = real(now)
+        busy = unadopted(members, running_hosts())
         seen.update(busy)
         return {n: (("held" if n in busy and s in ("pending", "ready") else s), rec, row, found)
                 for n, (s, rec, row, found) in members.items()}

@@ -1340,6 +1340,7 @@ class X86Staged(Staged):
         stage = self.root / "stage"
         stage.mkdir()
         for p in (patch.object(x86_hosts, "POOL", self.root), patch.object(manage, "POOL", self.root),
+                  patch.object(x86_hosts, "command", side_effect=AssertionError("A test reached a real ssh to a host")),
                   patch.object(job, "STAGE", stage), patch.object(job, "sandbox", return_value=0),
                   patch.object(job, "preflight"), patch("subprocess.check_output", return_value="rev"),
                   patch.object(manage, "play", side_effect=AssertionError("Pi play for an x86 manifest"))):

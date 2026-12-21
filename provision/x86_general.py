@@ -89,11 +89,34 @@ def manifest(archive, binaries):
     return raw, hashlib.sha256(raw).hexdigest(), blobs
 
 
+_DIGESTS = {}       # (path, stat identity, pins) -> the manifest digest: the lane builds a route every step
+
+
+def stat_key(path):
+    info = Path(path).stat()
+    return (str(path), info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def bundle_digest(name, spec):
-    """The manifest SHA-256 of a registered x86 workload's staged ZIP."""
+    """The manifest SHA-256 of a registered x86 workload's staged ZIP. The ZIP is hashed again only when
+    its file changed (inode, size, mtime or ctime), not at every step of the lane."""
     path = general_job.bundle_path(name, spec)
-    general_job.require(general_job.digest(path) == spec["bundle"]["sha256"], "Staged bundle changed")
-    return manifest(path, spec["build"]["binaries"])[1]
+    key = stat_key(path) + (spec["bundle"]["sha256"], json.dumps(spec["build"]["binaries"], sort_keys=True))
+    if key not in _DIGESTS:
+        general_job.require(general_job.digest(path) == spec["bundle"]["sha256"], "Staged bundle changed")
+        _DIGESTS.clear()
+        _DIGESTS[key] = manifest(path, spec["build"]["binaries"])[1]
+    return _DIGESTS[key]
+
+
+def write_whole(path, data):
+    """A file that is whole or absent: written beside it, flushed to disk, then renamed into place."""
+    part = Path(str(path) + ".part")
+    with open(part, "wb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(part, path)
 
 
 def folder():
@@ -434,14 +457,17 @@ class Route:
             # no-retry rule treats the same. A receipt that says so, for reconcile to judge.
             metrics = {k: row.get(k) for k in ("name", "boot", "task", "key", "argv", "bundle")}
             metrics.update(arch="x86_64", failure="ValueError", reason="Timeout", samples=[])
-            with zipfile.ZipFile(root / (worker + ".zip"), "w") as z:
+            import io
+            blob = io.BytesIO()
+            with zipfile.ZipFile(blob, "w") as z:
                 z.writestr("metrics.json", json.dumps(metrics))
+            write_whole(root / (worker + ".zip"), blob.getvalue())
             return "receipt"
         if not out:
             return "refused" if rc == 70 else "lost"
         if len(out) > limit:
             return "oversize"
-        (root / (worker + ".zip")).write_bytes(out)
+        write_whole(root / (worker + ".zip"), out)
         return "receipt"
 
     def play(self, folder_path, plan):
