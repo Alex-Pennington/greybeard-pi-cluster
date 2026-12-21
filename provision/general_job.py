@@ -56,6 +56,20 @@ CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
 MIB = 1 << 20
 ATTEMPTS = 3
 REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request stops for review.
+# Target architectures: the job file's name -> the receipt's platform.machine(). An arm64 manifest
+# runs only on the Pi boards and an x86_64 manifest only on the confined x86 slots, never both and
+# never one in place of the other.
+ARM64, X86 = "arm64", "x86_64"
+MACHINE = {ARM64: "aarch64", X86: "x86_64"}
+# What one x86 slot can honour (x86.CONFINEMENT: MemoryMax=512M with the launcher in the same
+# cgroup, RuntimeMaxSec=240 including staging). An x86 manifest above either is refused at load.
+X86_PEAK_RAM_MIB = 448
+X86_TIMEOUT_SECONDS = 200
+X86_HOST_RESERVE_KIB = 4 << 20   # The x86 host keeps 4 GiB for its own services.
+PI_TEMP_LIMIT = 75000           # The Pi class limit, millidegrees.
+X86_TEMP_LIMIT = 90000          # x86_task.TEMP_LIMIT, the x86 class source; a test keeps them equal.
+X86_MIN_LANDLOCK = 6             # x86_slot.MIN_ABI: the ABI that carries the signal scope.
+X86_SCOPE = "signal"             # x86_task.SCOPE, recorded once the task's scope is in force.
 # This controller process. A wave plan records it, so a wave left unchecked by an earlier
 # process (a manager restart or controller reboot) is told apart from a worker failure.
 RUN_ID = secrets.token_hex(8)
@@ -118,12 +132,18 @@ def load(raw):
             "Pinned source commit")
     bundle, build = spec["bundle"], spec["build"]
     require(isinstance(bundle, dict) and HEX64.fullmatch(str(bundle.get("sha256"))), "Bundle hash")
-    require(isinstance(build, dict) and build.get("architecture") == "arm64"
+    require(isinstance(build, dict) and build.get("architecture") in MACHINE
             and type(build.get("command")) is str and isinstance(build.get("binaries"), dict)
             and all(relative(k) and HEX64.fullmatch(str(v)) for k, v in build["binaries"].items()),
-            "ARM64 build with pinned binaries")
+            "ARM64 or x86_64 build with pinned binaries")
     target = spec["target"]
-    require(isinstance(target, dict) and target.get("architecture") == "arm64", "ARM64 target")
+    require(isinstance(target, dict) and target.get("architecture") == build["architecture"],
+            "Target architecture must equal the build architecture")
+    # Optional: an x86 bundle whose binaries are all static may drop the slot's EXECUTE right on
+    # the ELF interpreter (x86_slot.rules_for). Travels in the assignment, which the gate compares.
+    require(type(build.get("static_only", False)) is bool
+            and (build["architecture"] == X86 or not build.get("static_only", False)),
+            "build.static_only is a boolean, for x86_64 only")
     tasks = spec["tasks"]
     require(type(tasks) is list and 1 <= len(tasks) <= 100000, "Task list")
     seen, groups = set(), set()
@@ -163,7 +183,27 @@ def load(raw):
             and all(limit(res.get(k), *bounds) for k, bounds in LIMITS.items()), "Resource limits")
     require(spec["constraints"] == CONSTRAINTS, "Offline, no RF, unprivileged")
     require(type(spec["outputs"]) is list, "Outputs")
+    if target["architecture"] == X86:
+        require(res["peak_ram_mib"] <= X86_PEAK_RAM_MIB and res["timeout_seconds"] <= X86_TIMEOUT_SECONDS,
+                "An x86 slot honours peak_ram_mib <= %d and timeout_seconds <= %d"
+                % (X86_PEAK_RAM_MIB, X86_TIMEOUT_SECONDS))
     return spec
+
+
+def arch(spec):
+    """The manifest's target architecture: ARM64 (the Pi boards) or X86 (the x86 slots)."""
+    return spec.get("target", {}).get("architecture", ARM64)
+
+
+def on_pis(name):
+    """True when a registered workload runs on the Pi boards, False when on the x86 slots."""
+    return arch(approved(name)[0]) == ARM64
+
+
+def x86_class():
+    """The x86 slot route, loaded only for an x86_64 manifest. The Pi path never imports it."""
+    import x86_general
+    return x86_general
 
 
 def approved(name):
@@ -200,7 +240,8 @@ def fingerprint(policy, name):
     bundle = spec["bundle"]["sha256"]
     require(digest(bundle_path(name, spec)) == bundle, "Staged bundle changed")
     h = hashlib.sha256((policy + name + pin + bundle).encode())
-    for filename in CODE:
+    files = CODE + (x86_class().PIN_FILES if arch(spec) == X86 else ())
+    for filename in files:
         h.update(hashlib.sha256((HERE / filename).read_bytes()).digest())
     return h.hexdigest()
 
@@ -236,18 +277,30 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+# The task's working directory is the bundle root. On a Pi the attempt and scratch folders are its
+# siblings; in an x86 slot they live in work/, the slot's only writable directory.
+PATHS = {ARM64: dict(attempt_dir="../attempt", work_dir="../scratch"),
+         X86: dict(attempt_dir="../work/attempt", work_dir="../work/scratch")}
+
+
 def assignment(name, task, spec, facts, tolerate=False):
-    argv = expand(spec["commands"][task["group"]]["argv"],
-                  values(task, attempt_dir="../attempt", work_dir="../scratch"))
-    return dict(name=name, boot=facts["boot"], task=task["id"], key=key(task["id"]), argv=argv,
-                exit_codes=spec["commands"][task["group"]]["exit_codes"],
-                limits={k: spec["resources"][k] for k in LIMITS}, tolerate_power=bool(tolerate))
+    argv = expand(spec["commands"][task["group"]]["argv"], values(task, **PATHS[arch(spec)]))
+    out = dict(name=name, boot=facts["boot"], task=task["id"], key=key(task["id"]), argv=argv,
+               exit_codes=spec["commands"][task["group"]]["exit_codes"],
+               limits={k: spec["resources"][k] for k in LIMITS}, tolerate_power=bool(tolerate))
+    if arch(spec) == X86:   # The slot has no transport digest of its own; it reports this one.
+        out.update(bundle=spec["bundle"]["sha256"], tolerate_power=False)
+        if spec["build"].get("static_only") is True:
+            out["static_only"] = True   # Only when set, so every other x86 argv is unchanged.
+    return out
 
 
-def options(root, artifact, assignments, bundle, cleanup=False):
+def options(root, artifact, assignments, bundle, cleanup=False, target=ARM64):
     token = sha(str(root).encode())[:32]
     out = dict(ticket=token, assignments=assignments, artifact=artifact,
                bundle=str(bundle), action="cleanup" if cleanup else "reserve")
+    if target != ARM64:
+        out["arch"] = target   # An x86 slot removes its own scratch: nothing to release.
     return out if cleanup else dict(out, run=RUN_ID)
 
 
@@ -274,19 +327,29 @@ def release(folder_name):
     if not plans:
         return 0
     last = read(plans[-1])
+    if last.get("arch", ARM64) != ARM64:
+        return 0   # Each x86 slot removed its scratch when it exited; there is no RAM cache.
     used = {w for f in plans for w in read(f)["assignments"]}
     return cleanup(root, last["artifact"], last["bundle"], used, play)
 
 
-def sample_ok(point, tolerate):
-    return (point.get("swap") == 0 and 0 < point.get("temp", 0) < 75000
+def sample_ok(point, tolerate, target=ARM64):
+    if target == X86:   # x86_task.healthy(): no swap, carrier or power policy on the x86 class.
+        temp = point.get("temp")
+        return ((temp is None or (type(temp) is int and 0 < temp < X86_TEMP_LIMIT))
+                and point.get("available", 0) > X86_HOST_RESERVE_KIB)
+    return (point.get("swap") == 0 and 0 < point.get("temp", 0) < PI_TEMP_LIMIT
             and point.get("available", 0) > 131072 and point.get("carrier") == 1
             and (power_ok(point) or (bool(tolerate) and power_tolerable(point))))
 
 
+def peak_temp(samples):
+    return max((s["temp"] for s in samples if s.get("temp") is not None), default=0) / 1000
+
+
 def metrics(row, spec_row, spec):
     require(not row.get("failure") and row["bundle"] == spec["bundle"]["sha256"]
-            and row["arch"] == "aarch64" and row["exit"] in spec_row["exit_codes"]
+            and row["arch"] == MACHINE[arch(spec)] and row["exit"] in spec_row["exit_codes"]
             and all(row[k] == spec_row[k] for k in ("name", "boot", "task", "key", "argv")),
             "Wrong boot, assignment or exit")
     require(row["task"] != spec["smoke"]["task"] or row["exit"] == spec["smoke"]["expect_exit"],
@@ -296,8 +359,11 @@ def metrics(row, spec_row, spec):
             and 0 < row["wall"] <= res["timeout_seconds"] and row["polls"] > 0
             and len(row["samples"]) >= 2 and row["output_bytes"] <= res["output_mib"] * MIB,
             "Resource or time limit")
+    if arch(spec) == X86:   # A slot below ABI 6, or a task that ran without its signal scope.
+        require(type(row.get("landlock_abi")) is int and row["landlock_abi"] >= X86_MIN_LANDLOCK
+                and row.get("scope") == X86_SCOPE, "Landlock ABI or signal scope")
     for s in row["samples"]:
-        require(sample_ok(s, spec_row.get("tolerate_power")), "Operating limits")
+        require(sample_ok(s, spec_row.get("tolerate_power"), arch(spec)), "Operating limits")
 
 
 class VerifierUnreachable(RuntimeError):
@@ -410,12 +476,17 @@ def accept(root, file, task_key):
 
 
 def refused(folder):
-    """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there."""
+    """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there.
+    An x86 wave lists the slots that refused before running anything in slot-refused."""
+    out = set()
+    try:
+        out |= set(read(folder / "slot-refused"))
+    except (OSError, ValueError, TypeError):
+        pass
     try:
         text = (folder / "log").read_text(errors="replace")
     except OSError:
-        return set()
-    out = set()
+        return out
     for line in text.splitlines():
         m = re.match(r"^(\S+)\s+:\s+ok=", line)
         if m:
@@ -454,8 +525,7 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False):
         if accept(root, folder / (name + ".zip"), spec_row["key"]):
             result["accepted"].append(spec_row["key"])
         result["tolerated"] += sum(bool(s.get("power_tolerated")) for s in row["samples"])
-        for k, v in (("rss_kib", row["rss_kib"]),
-                     ("temperature_c", max(s["temp"] for s in row["samples"]) / 1000)):
+        for k, v in (("rss_kib", row["rss_kib"]), ("temperature_c", peak_temp(row["samples"]))):
             result["peaks"][k] = max(v, result["peaks"].get(k, 0))
     atomic(folder / "checked", json.dumps(result))
     return result
@@ -473,7 +543,7 @@ def summarize(name, pin, spec, root, waves, extra):
                 failed_attempts=sum(len(read(f / "checked")["failed"]) for f in waves),
                 power_tolerated_samples=sum(bool(s.get("power_tolerated")) for s in samples),
                 peak_rss_kib=max(r["rss_kib"] for r in receipts),
-                peak_c=max(s["temp"] for s in samples) / 1000,
+                peak_c=peak_temp(samples),
                 min_available_kib=min(s["available"] for s in samples),
                 worker_seconds=sum(r["wall"] for r in receipts), **extra)
 
@@ -507,8 +577,12 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done):
     return tasks
 
 
-def submit(state, audit, folder_name, name, tolerated=frozenset()):
-    """Execute one managed wave and yield. None means resume at the next wave."""
+def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
+    """Execute one managed wave and yield. None means resume at the next wave.
+
+    An arm64 manifest runs on the Pi boards in state, audited by audit. An x86_64 manifest runs
+    only on the x86 slots through x86_general.Route; state, audit and tolerance are not used.
+    """
     from manage import play
     require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."), "Invalid request path")
     spec, pin = approved(name)
@@ -551,18 +625,37 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    target = arch(spec)
     if not pending and smoke_done:
-        return complete(name, pin, spec, root, bundle, audit, waves, used, play)
+        return complete(name, pin, spec, root, bundle, audit, waves, used, play, target)
     if any(attempts[t] >= ATTEMPTS for t in pending) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
         raise ValueError("Repeated invalid evidence, retained for review")  # spool releases the cache
     if any(refusals[t] >= REFUSALS for t in pending):
         raise ValueError("Repeated board refusals, retained for review")
-    ready = sorted(n for n, (s, _) in state.items() if s == "ready")
-    if not ready:
+    if target == X86:
+        route = route or x86_class().Route(name, spec)
+        try:
+            require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
+                    "(./fleet x86 apply) after registering the workload, then resubmit")
+            facts = route.ready()
+            return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
+                        route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target)
+        finally:
+            route.close()
+    facts = {n: f for n, (s, f) in state.items() if s == "ready"}
+    return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit,
+                lambda folder, plan: play("general", sorted(plan), folder, ("-e", "@" + str(folder / "plan"))),
+                tolerated, target)
+
+
+def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
+         tolerated, target):
+    """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts})."""
+    if not facts:
         return None
     floor = spec["resources"]["min_available_mib"] * 1024
-    ready = [n for n in ready if state[n][1].get("available", 0) >= floor]
+    ready = sorted(n for n in facts if facts[n].get("available", 0) >= floor)
     tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done)
     if not tasks:
         return None
@@ -573,11 +666,11 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     by_id = {t["id"]: t for t in spec["tasks"]}
     folder = root / f"wave-{len(waves):04d}"
     folder.mkdir(exist_ok=True)
-    plan = {n: assignment(n, by_id[t], spec, state[n][1], n in tolerated) for n, t in tasks.items()}
-    atomic(folder / "plan", json.dumps(options(root, spec["bundle"]["sha256"], plan, bundle)))
+    plan = {n: assignment(n, by_id[t], spec, facts[n], n in tolerated) for n, t in tasks.items()}
+    atomic(folder / "plan", json.dumps(options(root, spec["bundle"]["sha256"], plan, bundle, target=target)))
     atomic(root / "progress", json.dumps(dict(completed=len(accepted), wave=len(waves) + 1,
                                              assigned=len(tasks), total=len(spec["tasks"]))))
-    play("general", sorted(tasks), folder, ("-e", "@" + str(folder / "plan")))
+    dispatch(folder, plan)
     result = reconcile_wave(root, folder, spec, bundle)
     atomic(root / "progress", json.dumps(dict(completed=len(accepted) + len(result["accepted"]),
                                              wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
@@ -597,9 +690,12 @@ def pause(folder_name, name):
     return left
 
 
-def complete(name, pin, spec, root, bundle, audit, waves, used, play):
-    unconfirmed = cleanup(root, spec["bundle"]["sha256"], bundle, used, play)
-    after, healthy = audit(sorted(used))
+def complete(name, pin, spec, root, bundle, audit, waves, used, play, target=ARM64):
+    if target == X86:   # Each slot removed its own scratch; the next probe re-admits each host.
+        unconfirmed, after, healthy = 0, "x86 slots", used
+    else:
+        unconfirmed = cleanup(root, spec["bundle"]["sha256"], bundle, used, play)
+        after, healthy = audit(sorted(used))
     atomic(root / "after", str(after))
     for task in spec["tasks"]:
         require((root / "accepted" / (key(task["id"]) + ".zip")).is_file(), "Missing accepted task")

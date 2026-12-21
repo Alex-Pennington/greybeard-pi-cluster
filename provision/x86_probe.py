@@ -24,7 +24,7 @@ root-owned ~/.config/systemd/user that are not masks, the user manager's environ
 account's crontab, active units of the user manager besides dbus and running slot services,
 any slot-prefixed unit that is not a service, and processes of the account outside its user
 manager and this probe's own session. No listing exempts the slot prefix. Admission requires
-x86.expected_hooks(). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
+x86.expected_hooks(name). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
 it too. These are tripwires for an earlier escape or a tampered host, not a boundary.
 """
 import fcntl
@@ -61,7 +61,7 @@ ALLOWED_UNITS = ("dbus.service", "dbus.socket")
 # user.control (which must be absent or empty) and transient (slots only).
 GENERATED = ("generator", "generator.early", "generator.late")
 # Order matters: the controller hashes the same files in the same order.
-CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py")
+CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py", "x86_task.py")
 # One systemd property per argument, and one syscall or syscall group per SystemCallFilter=.
 PROPERTY = re.compile(r"[A-Z][A-Za-z]+=[~@A-Za-z0-9_%.-]+")
 LAYOUT = (".", ".ssh", ".ssh/authorized_keys", ".ssh/rc", ".config", ".config/systemd",
@@ -369,6 +369,7 @@ def probe(launcher="", properties=()):
         manager=manager(),
         linger=query("/usr/bin/loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
         delegated=delegated.split(),
+        yama=read("/proc/sys/kernel/yama/ptrace_scope"),
         running=len([line for line in units.splitlines() if line.strip()]),
         confinement=confinement(launcher, properties),
         home=layout(),

@@ -28,6 +28,7 @@ import tempfile
 import time
 
 import x86_hosts
+from x86_task import TEMP_LIMIT
 from x86_hosts import HW_CLASS, SLOT_CPU_QUOTA, SLOT_MEMORY_MAX, records
 
 HERE = Path(__file__).resolve().parent
@@ -40,12 +41,13 @@ ARCH = "x86_64"
 WORKLOAD = "synthetic-BPSK-AWGN-1024-v1/x86"
 # Every file that shapes what an x86 host runs or how it is reached. `x86 activate` approves it.
 ROLE = ("x86_role.yml", "x86_worker.py", "x86_probe.py", "x86_slot.py", "x86_gate.py", "x86_hosts.py",
-        "x86_inventory.py",
+        "x86_inventory.py", "x86_task.py", "x86_general.py",
         "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
 # Staged on the host by the role, hashed there by x86_probe.code() and, before every slot, by
 # x86_slot.verified() against code_hash(). Same order on both sides.
-CODE = ("x86_worker.py", "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
-TEMP_LIMIT = 75000          # The Pi limit, applied only when the host exposes a sensor.
+CODE = ("x86_worker.py", "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py",
+        "x86_task.py")
+# TEMP_LIMIT (x86_task, 90 °C) is the x86 class limit, applied only when the host exposes a sensor.
 MIN_MBPS = 100
 FRESH_SECONDS = 1000
 HOST_RESERVE_KIB = 4 << 20  # 4 GiB kept for the host's own services.
@@ -77,6 +79,9 @@ SLOT_TASKS_MAX = 32
 # gate_faults) compares the user manager's view of the exact slot unit with these properties
 # before the launcher may start, and the launcher verifies them from inside (x86_slot.selfcheck)
 # and refuses with x86_slot.REFUSED.
+# process_vm_readv and process_vm_writev come in through @system-service's @ipc; they are denied
+# outright, so cross-process memory access never rests on Yama alone (checks() still requires
+# ptrace_scope >= 1 for ptrace itself).
 # RuntimeMaxSec ends a slot the controller has lost (an SSH drop leaves a --wait unit running);
 # dispatch also stops the unit when its call fails or times out.
 SLOT_RUNTIME_MAX = 240
@@ -90,7 +95,8 @@ CONFINEMENT = (
     "SystemCallFilter=~io_uring_setup", "SystemCallFilter=~io_uring_enter",
     "SystemCallFilter=~io_uring_register", "SystemCallFilter=~shmget",
     "SystemCallFilter=~msgget", "SystemCallFilter=~semget", "SystemCallFilter=~mq_open",
-    "SystemCallFilter=~userfaultfd", "SystemCallErrorNumber=EPERM",
+    "SystemCallFilter=~userfaultfd", "SystemCallFilter=~process_vm_readv",
+    "SystemCallFilter=~process_vm_writev", "SystemCallErrorNumber=EPERM",
     "MemoryDenyWriteExecute=yes", "RestrictSUIDSGID=yes", "KeyringMode=private",
     "LockPersonality=yes", "UnsetEnvironment=LD_PRELOAD", "UnsetEnvironment=LD_LIBRARY_PATH",
     "UnsetEnvironment=LD_AUDIT", "UnsetEnvironment=GLIBC_TUNABLES",
@@ -120,7 +126,8 @@ HOME_LAYOUT = {".": "root", ".ssh": "root", ".ssh/authorized_keys": "root", ".ss
 # The slot account's user manager environment, as `systemctl --user show-environment` reports it
 # on Munin after host setup. The probe writes the account's own home, name and uid as {home},
 # {user} and {uid}. Anything added (`systemctl --user set-environment`, an import from a desktop
-# service) holds the host: the manager's environment reaches every slot.
+# service) holds the host: the manager's environment reaches every slot. Another host's exact
+# expectation is manager_env(name): this, changed only by its MANAGER_ENV_DIFFERENCES entry.
 MANAGER_ENV = {
     "HOME": "{home}", "LANG": "en_US.UTF-8", "LOGNAME": "{user}", "USER": "{user}",
     "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
@@ -131,6 +138,37 @@ MANAGER_ENV = {
     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus",
     "GSM_SKIP_SSH_AGENT_WORKAROUND": "true",
     "SSH_AUTH_SOCK": "/run/user/{uid}/gnupg/S.gpg-agent.ssh"}
+# Reviewed differences from MANAGER_ENV, keyed by record name. "adds" holds each variable the host's
+# manager has and Munin's lacks, with its exact value; "omits" holds each MANAGER_ENV variable the
+# host's manager lacks. Exact names and values only: no wildcard, no value pattern. Anything else
+# the host's manager differs by still holds it. role_fingerprint() hashes this map, so a change
+# re-runs `x86 activate`, and differences() refuses the whole map if any entry names a variable in
+# ENV_FORBIDDEN or matching ENV_FORBIDDEN_PATTERN, or adds one in ENV_NO_ADD. Those stay exactly
+# as MANAGER_ENV has them on every host. PATH is one of them: Saga's equals Munin's.
+MANAGER_ENV_DIFFERENCES = {
+    "x86-saga": dict(
+        adds={"QTWEBENGINE_DICTIONARIES_PATH": "/usr/share/hunspell-bdic/"},
+        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "GTK_MODULES", "SSH_AUTH_SOCK"),
+        reason="QTWEBENGINE_DICTIONARIES_PATH comes from root-owned /etc/environment.d "
+               "(libqt6webengine6-data), not from the account; it names QtWebEngine's hunspell "
+               "dictionary data, which no loader reads for code. Saga's fresh manager has no "
+               "accessibility module, session-manager flag or agent socket."),
+}
+# Variables that decide who a slot's processes are, where they find code or how they reach the
+# manager. None may appear in MANAGER_ENV_DIFFERENCES, as an addition or an omission.
+ENV_FORBIDDEN = frozenset((
+    "PATH", "HOME", "SHELL", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    "GLIBC_TUNABLES", "LOCPATH", "NLSPATH", "BASH_ENV", "ENV",
+    # *PATH variables a loader reads for code.
+    "GI_TYPELIB_PATH", "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0", "GTK_PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QML2_IMPORT_PATH", "QML_IMPORT_PATH", "LIBRARY_PATH", "NODE_PATH", "LUA_PATH", "LUA_CPATH",
+    "CLASSPATH", "PERL5LIB", "PERLLIB",
+    "RUBYLIB"))
+# Module lists a library loads code from. Never an addition; an omission only narrows what loads.
+ENV_NO_ADD = frozenset(("GTK_MODULES", "GTK3_MODULES", "GIO_EXTRA_MODULES", "GIO_MODULE_DIR"))
+ENV_FORBIDDEN_PATTERN = re.compile(r"LD_.*|PYTHON.*|GCONV.*|.*_PRELOAD")
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # The only service, socket, path or timer units the slot account's manager may have active,
 # besides greybeard-x86-slot-* (counted as `running`). Host setup masks the desktop units.
 USER_UNITS = ("dbus.service", "dbus.socket")
@@ -165,7 +203,42 @@ def role_fingerprint():
         h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
     h.update(hashlib.sha256("\n".join(CONFINEMENT).encode()).digest())
     h.update(hashlib.sha256("\n".join(UNIT).encode()).digest())
+    h.update(hashlib.sha256(json.dumps([MANAGER_ENV, differences()], sort_keys=True).encode()).digest())
     return h.hexdigest()
+
+
+def differences():
+    """MANAGER_ENV_DIFFERENCES, checked whole. Raises ValueError on any entry that is not an exact,
+    reviewed difference or that names a forbidden variable."""
+    for name, entry in MANAGER_ENV_DIFFERENCES.items():
+        require(type(name) is str and x86_hosts.NAME.fullmatch(name),
+                "Invalid record name in the environment map")
+        require(type(entry) is dict and set(entry) == {"adds", "omits", "reason"}
+                and type(entry["adds"]) is dict and type(entry["omits"]) is tuple
+                and type(entry["reason"]) is str and entry["reason"].strip(),
+                "Invalid environment map entry for " + name)
+        names = list(entry["adds"]) + list(entry["omits"])
+        require(len(set(names)) == len(names), "Repeated variable in the environment map for " + name)
+        for var in names:
+            require(type(var) is str and ENV_NAME.fullmatch(var),
+                    "Invalid variable name in the environment map")
+            require(var not in ENV_FORBIDDEN and not ENV_FORBIDDEN_PATTERN.fullmatch(var),
+                    f"The environment map may not name {var} ({name})")
+        require(not set(entry["adds"]) & ENV_NO_ADD,
+                "The environment map may not add a module list: " + name)
+        require(all(type(v) is str for v in entry["adds"].values()), "Invalid value in the environment map")
+        require(not set(entry["adds"]) & set(MANAGER_ENV),
+                "An addition replaces a MANAGER_ENV value: " + name)
+        require(set(entry["omits"]) <= set(MANAGER_ENV), "An omission is not in MANAGER_ENV: " + name)
+    return MANAGER_ENV_DIFFERENCES
+
+
+def manager_env(name):
+    """The exact manager environment the probe and the gate must find on this record's host."""
+    entry = differences().get(name, dict(adds={}, omits=()))
+    env = {k: v for k, v in MANAGER_ENV.items() if k not in entry["omits"]}
+    env.update(entry["adds"])
+    return env
 
 
 def expected_confinement():
@@ -176,16 +249,17 @@ def expected_confinement():
     return dict(landlock=True, selfcheck=[], scratch_write=True, code_readonly=True,
                 outside_write=True, devnull=True, proc_self=True, signal=True, landlock_tcp=True,
                 socket=True, network=True, io_uring=True, ipc=True, personality=True, x32=True,
-                keyring=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
+                keyring=True, process_vm=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
                 suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
                 memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
 
 
-def expected_hooks():
-    """What the probe must find in the slot account's user manager: nothing an unconfined
-    process of the account could have left to strip a slot's confinement before it starts."""
+def expected_hooks(name):
+    """What the probe must find in the slot account's user manager on the named record's host:
+    nothing an unconfined process of the account could have left to strip a slot's confinement
+    before it starts, and the manager environment manager_env(name)."""
     return dict(dropins=[], runtime=[], control=[], transient=[], user_config=[],
-                environment=dict(MANAGER_ENV), cron="denied", units=[], processes=[])
+                environment=manager_env(name), cron="denied", units=[], processes=[])
 
 
 def fault_path(name):
@@ -288,7 +362,7 @@ def foreign(names):
             and not (name.startswith("/usr/") and not name.endswith(" (deleted)"))]
 
 
-def gate_faults(found, argv):
+def gate_faults(found, argv, name):
     """Every way the gate's facts about one slot unit differ from what the controller started
     with argv. Empty only on an exact match; the gate token is sent only then."""
     try:
@@ -321,7 +395,7 @@ def gate_faults(found, argv):
             faults.append("maps")
         if main.get("environ") is None or any(re.fullmatch(r"LD_.*|GLIBC_TUNABLES", n) for n in main["environ"]):
             faults.append("environ")
-        if found["manager_env"] != MANAGER_ENV:
+        if found["manager_env"] != manager_env(name):
             faults.append("manager_env")
         if found["early_output"] is not False or found["exited"] is not None:
             faults.append("early")
@@ -392,7 +466,7 @@ def gated(rec, argv, token, timeout, pins):
             return proc.wait(timeout=max(1, deadline - time.monotonic())), b""
         first, _, rest = bytes(buffer).partition(b"\n")
         try:
-            faults = gate_faults(json.loads(first), argv) + (["early"] if rest else [])
+            faults = gate_faults(json.loads(first), argv, rec["name"]) + (["early"] if rest else [])
         except ValueError:
             faults = ["facts"]
         if faults:
@@ -491,12 +565,14 @@ def checks(rec, row, receipt, release, now):
         slots=test(lambda: row["running"] == 0 and 0 < rec["slots"] <= max(1, row["cpus"] // 2)),
         manager=test(lambda: row["manager"] in ("running", "degraded")),
         cgroup=test(lambda: {"cpu", "memory", "pids"} <= set(row["delegated"])),
+        # Yama ptrace_scope 1 or more: a slot process may ptrace only its own descendants.
+        yama=test(lambda: int(row["yama"]) >= 1),
         # Every confinement property observed in force. One missing property holds the host.
         confined=test(lambda: row["confinement"] == expected_confinement()),
         # The slot account's home is root-owned where a write could persist or reach a login.
         home=test(lambda: row["home"] == HOME_LAYOUT),
         # No drop-in, runtime unit, manager environment change, crontab or desktop service.
-        hooks=test(lambda: row["hooks"] == expected_hooks()),
+        hooks=test(lambda: row["hooks"] == expected_hooks(rec["name"])),
         # No slot on this host has refused its confinement since the operator last cleared it.
         fault=test(lambda: not fault_path(rec["name"]).exists()),
     )
@@ -565,12 +641,22 @@ def new_dir(label):
     return Path(tempfile.mkdtemp(prefix=label + "-", dir=parent))
 
 
-def play(names, folder):
+def bundles():
+    """The registered x86 general-runner bundles staged on this controller, verified and
+    extracted (x86_general.staged). Loaded lazily: the synthetic campaign never needs it."""
+    import x86_general
+    return x86_general.staged()
+
+
+def play(names, folder, staged=()):
     """Run the x86 role on the named enabled hosts. Returns the hosts Ansible reports clean.
     The role stages files only; the smoke slot runs afterwards, from the controller, behind the
-    gate like every slot (apply)."""
+    gate like every slot (apply). staged lists the general-runner bundles the role copies to
+    the staging directory's bundles/ (untrusted storage, reverified by every bundle slot)."""
     selected = folder / "selected"
     selected.write_text("\n".join(sorted(names)) + "\n")
+    extra = folder / "bundles.json"
+    extra.write_text(json.dumps(dict(x86_bundles=list(staged))))
     pool = x86_hosts.POOL
     env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"),
                ANSIBLE_HOME=str(pool / "ansible-home"),
@@ -579,7 +665,7 @@ def play(names, folder):
                ANSIBLE_HOST_KEY_CHECKING="True")  # Overrides whatever the caller exported.
     env["PATH"] = str(pool / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(pool / "venv/bin/ansible-playbook"), "-i", str(HERE / "x86_inventory.py"),
-           str(HERE / "x86_role.yml"), "--limit", "@" + str(selected),
+           str(HERE / "x86_role.yml"), "--limit", "@" + str(selected), "-e", "@" + str(extra),
            "--forks", str(len(names))]
     with (folder / "log").open("wb") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
@@ -704,11 +790,12 @@ def apply(run=None):
         for name in names:
             groups[members[name][2]["python"]].append(name)
         confirmed = []
+        staged = bundles()
         for python, group in groups.items():
             spec = spec_for(python)
             mid = pilot.digest(pilot.canonical(spec))
             folder = new_dir("apply")
-            for name in play(group, folder):
+            for name in play(group, folder, staged):
                 rec, before = members[name][1], members[name][2]
                 try:
                     out = smoke(rec, mid, before["boot"], folder, run)
@@ -726,7 +813,7 @@ def apply(run=None):
                     continue
                 atomic(base() / "managed" / (name + ".json"), json.dumps(dict(
                     boot=before["boot"], role=release["role"], slots=rec["slots"], user=rec["user"],
-                    utc=time.time(), evidence=str(folder),
+                    utc=time.time(), evidence=str(folder), bundles=[b["sha"] for b in staged],
                     smoke=dict(conditions=4, bits=400000, source=mid))))
                 confirmed.append(name)
         return dict(configured=len(confirmed), failed=len(names) - len(confirmed))

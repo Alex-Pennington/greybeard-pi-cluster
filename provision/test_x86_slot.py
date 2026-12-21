@@ -4,12 +4,15 @@ Offline. Landlock is never applied to the test process: the syscalls are recorde
 the check and the self-check run unconfined in a child process only to show they report every
 field and that an unconfined process passes none of the confinement tests.
 """
+import ctypes
+import errno
 import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import signal
 import struct
 import subprocess
 import sys
@@ -48,13 +51,15 @@ class Area(unittest.TestCase):
         for path in (self.stage, self.scratch, self.runtime):
             path.mkdir(parents=True)
         self.files = {"x86_worker.py": FAKE_WORKER, "rehearse.py": b"import pilot\n",
-                      "pilot.py": b"import audit\n", "audit.py": b"import json\n"}
+                      "pilot.py": b"import audit\n", "audit.py": b"import json\n",
+                      "x86_task.py": b"import json\n"}
         for name, blob in self.files.items():
             (self.stage / name).write_bytes(blob)
         (self.stage / "slots").write_text("2\n")
         self.code = hashlib.sha256(b"".join(self.files[n] for n in slot.CODE)).hexdigest()
         for name, value in (("HOME", str(self.home)), ("STAGE", str(self.stage)),
-                            ("SCRATCH", str(self.scratch)), ("RUNTIME", str(self.runtime))):
+                            ("SCRATCH", str(self.scratch)), ("RUNTIME", str(self.runtime)),
+                            ("BUNDLES", str(self.stage / "bundles"))):
             override = patch.object(slot, name, value)
             override.start()
             self.addCleanup(override.stop)
@@ -296,6 +301,33 @@ class Watch(unittest.TestCase):
             Path(folder, "cgroup.procs").write_text("10\n11\n12\n")
             self.assertEqual(slot.watch_faults(fds, [10, 11]), ["memory.max", "cgroup.procs"])
 
+    def test_a_running_unit_may_hold_only_this_process_and_its_descendants(self):
+        # pids None: the over-limit check before the kill (R2).
+        me = os.getpid()
+        child = subprocess.Popen([sys.executable, "-I", "-c",
+                                  "import subprocess, sys; p = subprocess.Popen(['/usr/bin/sleep', '30']);"
+                                  "print(p.pid, flush=True); p.wait()"], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        grandchild = int(child.stdout.readline())
+        self.addCleanup(os.kill, grandchild, signal.SIGKILL)
+        with tempfile.TemporaryDirectory() as folder:
+            for name, value in slot.LIMITS.items():
+                Path(folder, name).write_text(value + "\n")
+            Path(folder, "cgroup.procs").write_text("%d\n" % me)
+            fds = slot.open_watch(folder)
+            self.addCleanup(slot.close_watch, fds)
+            for listed, want in (([me], []), ([me, child.pid, grandchild], []),
+                                 ([me, 2 ** 22 + 7], []),                 # Exited: nothing to report.
+                                 ([me, os.getppid()], ["cgroup.procs"]),  # Not a descendant.
+                                 ([me, 1], ["cgroup.procs"])):
+                with self.subTest(listed=listed):
+                    Path(folder, "cgroup.procs").write_text("".join("%d\n" % p for p in listed))
+                    self.assertEqual(slot.watch_faults(fds, None), want)
+            Path(folder, "cpu.max").write_text("max 100000\n")
+            Path(folder, "cgroup.procs").write_text("%d\n" % me)
+            self.assertEqual(slot.watch_faults(fds, None), ["cpu.max"])
+
 
 class Supervisor(Area):
     """The worker runs in a child that holds no descriptor of the slot lock."""
@@ -350,8 +382,38 @@ class SelfCheck(unittest.TestCase):
         # Each added call is shaped so the kernel fails it with another errno when unfiltered, and
         # W+X and setuid succeed unconfined: all must be faults here.
         for name in ("unshare:user", "unshare:mount", "unshare:net", "ptrace", "mount", "bpf",
-                     "userfaultfd", "add_key", "request_key", "x32", "wx", "suid"):
+                     "userfaultfd", "add_key", "request_key", "x32", "wx", "suid",
+                     "process_vm_readv", "process_vm_writev"):
             self.assertIn(name, faults)
+
+    def test_process_vm_calls_unfiltered_fail_with_esrch(self):
+        # Allowed, each call names no process and fails ESRCH, so only the filter answers EPERM.
+        for number in (slot.SYS_PROCESS_VM_READV, slot.SYS_PROCESS_VM_WRITEV):
+            local = ctypes.create_string_buffer(1)
+            iov = slot.IOVec(ctypes.cast(local, ctypes.c_void_p), 1)
+            remote = slot.IOVec(ctypes.c_void_p(4096), 1)
+            self.assertEqual(slot.denied_errno(number, ctypes.c_long(slot.NO_PID), ctypes.byref(iov),
+                                               ctypes.c_ulong(1), ctypes.byref(remote), ctypes.c_ulong(1),
+                                               ctypes.c_ulong(0)), errno.ESRCH)
+
+    def test_process_vm_calls_under_the_filter_answer_eperm(self):
+        # A real seccomp filter from the same CONFINEMENT entries, in a transient user unit here.
+        props = [p for p in x86.CONFINEMENT if "process_vm" in p] + ["SystemCallErrorNumber=EPERM"]
+        self.assertEqual(len(props), 3)
+        program = ("import json, sys\n"
+                   "ns = {'__name__': 'x86_slot'}\n"
+                   "exec(open(sys.argv[1]).read(), ns)\n"
+                   "print(json.dumps(ns['vm_denied']()))\n")
+        try:
+            proc = subprocess.run(["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect",
+                                   *("-p" + p for p in props), "--", sys.executable, "-I", "-B", "-c", program,
+                                   str(HERE / "x86_slot.py")], capture_output=True, text=True, timeout=60,
+                                  stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            self.skipTest("no user manager")
+        if proc.returncode != 0:
+            self.skipTest("no user manager")
+        self.assertEqual(json.loads(proc.stdout), [])
 
     def test_a_loader_variable_fails_the_self_check(self):
         self.assertIn("environment", self.run_selfcheck(LD_GREYBEARD_TEST="1"))
@@ -394,11 +456,13 @@ class SelfCheck(unittest.TestCase):
 class Ruleset(Area):
     """The Landlock ruleset, from the recorded syscalls. Nothing is restricted for real."""
 
-    def record(self, version=8):
+    def record(self, version=8, bundle=False, interpreter=True):
         calls, rules = [], {}
         real_close = os.close
         (self.scratch / "0" / "code").mkdir(parents=True, exist_ok=True)
         (self.scratch / "0" / "work").mkdir(exist_ok=True)
+        (self.scratch / "0" / "bundle").mkdir(exist_ok=True)
+        extra = (str(self.scratch / "0" / "bundle"),) if bundle else ()
 
         def syscall(number, *args):
             calls.append((number, args))
@@ -412,8 +476,8 @@ class Ruleset(Area):
                 real_close(fd)
         with patch.object(slot, "abi", return_value=version), patch.object(slot, "syscall", syscall), \
                 patch.object(slot.os, "close", close):
-            self.assertEqual(slot.landlock(str(self.scratch / "0" / "work"), str(self.scratch / "0" / "code")),
-                             version)
+            self.assertEqual(slot.landlock(str(self.scratch / "0" / "work"), str(self.scratch / "0" / "code"),
+                                           *extra, interpreter=interpreter), version)
         return calls, rules
 
     def test_handled_rights_follow_the_abi(self):
@@ -449,8 +513,44 @@ class Ruleset(Area):
         self.assertEqual(slot.DEVICES, ("/dev/null",))
         self.assertEqual(slot.MIN_ABI, 6)
 
-    def test_the_bundle_rule_is_not_enabled(self):
-        self.assertIsNone(slot.BUNDLE_ACCESS)
+    def test_bundle_access_is_read_and_execute_only(self):
+        self.assertEqual(slot.BUNDLE_ACCESS, slot.FS_EXECUTE | slot.FS_READ_FILE | slot.FS_READ_DIR)
+        self.assertEqual(slot.BUNDLE_READ_FILES, ("/proc/cpuinfo",))
+        self.assertEqual(slot.INTERPRETER, "/lib64/ld-linux-x86-64.so.2")
+
+    def test_bundle_run_executes_only_the_bundle_and_the_interpreter_file(self):
+        _, rules = self.record(bundle=True)
+        work, code = str(self.scratch / "0" / "work"), str(self.scratch / "0" / "code")
+        bundle = str(self.scratch / "0" / "bundle")
+        executable = {path for path, access in rules.items() if access & slot.FS_EXECUTE}
+        expected = {bundle}
+        if os.path.exists(slot.INTERPRETER):    # Resolved: the one file, never its directory.
+            expected.add(os.path.realpath(slot.INTERPRETER))
+            self.assertEqual(rules[os.path.realpath(slot.INTERPRETER)], slot.FS_EXECUTE)
+            self.assertTrue(os.path.isfile(os.path.realpath(slot.INTERPRETER)))
+        self.assertEqual(executable, expected)
+        self.assertEqual(rules[bundle], slot.FS_EXECUTE | slot.FS_READ_FILE | slot.FS_READ_DIR)
+        self.assertEqual(rules[work], slot.fs_rights(8) & ~slot.FS_EXECUTE)
+        self.assertEqual(rules[code], slot.FS_READ_FILE | slot.FS_READ_DIR)
+        writers = {path for path, access in rules.items() if access & ~(slot.FS_READ_FILE | slot.FS_READ_DIR
+                                                                         | slot.FS_EXECUTE)}
+        self.assertEqual(writers, {work, "/dev/null"})
+        if os.path.exists("/proc/cpuinfo"):
+            self.assertEqual(rules["/proc/cpuinfo"], slot.FS_READ_FILE)
+        self.assertFalse(any(path.startswith("/proc/self") for path in rules))
+
+    def test_static_only_executes_the_bundle_alone(self):
+        _, rules = self.record(bundle=True, interpreter=False)
+        bundle = str(self.scratch / "0" / "bundle")
+        self.assertEqual({path for path, access in rules.items() if access & slot.FS_EXECUTE}, {bundle})
+        self.assertNotIn(os.path.realpath(slot.INTERPRETER), rules)
+        self.assertNotIn((slot.INTERPRETER, slot.FS_EXECUTE), slot.rules_for("w", "c", "b", interpreter=False))
+        self.assertIn((slot.INTERPRETER, slot.FS_EXECUTE), slot.rules_for("w", "c", "b"))
+
+    def test_a_synthetic_slot_gains_nothing_from_the_bundle_interface(self):
+        _, rules = self.record(bundle=False)
+        self.assertNotIn("/proc/cpuinfo", rules)
+        self.assertFalse(any(access & slot.FS_EXECUTE for access in rules.values()))
 
     def test_a_failed_rule_refuses(self):
         def syscall(number, *args):
