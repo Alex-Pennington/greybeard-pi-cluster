@@ -881,7 +881,11 @@ def state(now=None):
             status = "stale"
         elif passing(found):
             status = "ready"
-        elif passing(found, skip=ROLE_CHECKS):
+        elif passing(found, skip=ROLE_CHECKS) or (
+                (found.get("role") is not True or found.get("code") is not True)
+                and passing(found, skip=ROLE_CHECKS + ("loopback",))):
+            # The loopback check runs in the role's own probe, so a host whose role or code is not yet
+            # applied cannot pass it: it is pending (apply may run), never admitted for tasks.
             status = "pending"
         else:
             status = "held"
