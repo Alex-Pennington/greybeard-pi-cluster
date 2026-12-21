@@ -7,6 +7,7 @@
   <title>Cluster watch · Greybeard</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
+  <script src="/runs.js" defer></script>
 </head>
 <body>
   <header>
@@ -34,7 +35,75 @@
       <button type="button" data-view="dispatch" aria-pressed="false">Dispatch</button>
     </div>
     <p id="notice" role="alert" hidden></p>
-    <section data-view="cluster" id="work" class="panel" aria-labelledby="title">
+    <!-- Run view (runs.js, /api/runs). Shown only once /api/runs answers; otherwise the panels below render as before. -->
+    <section data-view="cluster" id="pulse" class="new-only rv-tiles" aria-label="Summary"></section>
+    <section data-view="cluster" id="attention" class="new-only rv-attention" aria-labelledby="attention-heading" hidden>
+      <h2 id="attention-heading">Needs a look</h2>
+      <ul id="attention-items"></ul>
+    </section>
+    <div data-view="cluster" id="lanes" class="new-only rv-lanes"></div>
+    <section data-view="cluster" id="soak-runs" class="panel new-only rv-wide" aria-labelledby="soak-runs-heading">
+      <div class="head">
+        <h2 id="soak-runs-heading">Soak queue</h2>
+        <span class="hint">Scheduler order per lane. Priority orders only each entry's first pass; after that, round robin.</span>
+      </div>
+      <p id="soak-runs-problem" class="hint" hidden></p>
+      <div id="soak-runs-lanes"></div>
+      <p class="hint rv-legend">Pass cells, oldest to newest: <i class="cell completed">&#10003;</i>completed
+        <i class="cell running">&#9654;</i>running <i class="cell interrupted">&#8635;</i>interrupted (a restart, build change or
+        operator stop, not a failed pass) <i class="cell failed">&#10005;</i>failed <i class="cell queued">&#8230;</i>waiting.
+        Hover a cell for its pass.</p>
+    </section>
+    <section data-view="cluster" id="runs" class="panel new-only rv-wide" aria-labelledby="runs-heading">
+      <div class="head">
+        <h2 id="runs-heading">Runs</h2>
+        <div class="rv-filters">
+          <div class="switch" id="run-kind" role="group" aria-label="Rows">
+            <button type="button" data-kind="primary" aria-pressed="true">Primaries</button>
+            <button type="button" data-kind="soak" aria-pressed="false">Soak passes</button>
+            <button type="button" data-kind="" aria-pressed="false">All</button>
+          </div>
+          <select id="run-lane" aria-label="Filter runs by lane">
+            <option value="">All lanes</option>
+            <option value="arm64">arm64</option>
+            <option value="x86_64">x86_64</option>
+          </select>
+          <select id="run-status" aria-label="Filter runs by status">
+            <option value="">All statuses</option>
+            <option value="running">Running</option>
+            <option value="queued">Queued</option>
+            <option value="completed">Completed</option>
+            <option value="interrupted">Interrupted</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+      </div>
+      <p class="hint">One row per logical run: a primary and every requeue or resubmission that continued it. Verified counts distinct tasks across its links under the current pin. Select a row for its links.</p>
+      <table class="rv-runs">
+        <thead><tr><th></th><th>Workload</th><th>Lane</th><th>Status</th><th>Verified, cumulative</th><th>Links</th><th>Started → finished (UTC)</th><th>Span</th></tr></thead>
+        <tbody id="run-rows"></tbody>
+      </table>
+      <p id="runs-empty" class="muted" hidden></p>
+      <p id="runs-ledger" class="hint"></p>
+    </section>
+    <div data-view="cluster" class="new-only rv-pair">
+      <section class="panel" aria-labelledby="tp-heading">
+        <div class="head">
+          <h2 id="tp-heading">Throughput</h2>
+          <span class="hint">Verified receipts per UTC hour, both lanes, last 24 h</span>
+        </div>
+        <div id="tp-chart"></div>
+        <p class="hint"><span class="sw ok"></span>verified <span class="sw bad"></span>failed or lost</p>
+      </section>
+      <section class="panel" aria-labelledby="hw-heading">
+        <div class="head">
+          <h2 id="hw-heading">Hardware</h2>
+          <span class="hint">Board grid and x86 hosts below</span>
+        </div>
+        <dl id="hw-facts" class="rv-facts"></dl>
+      </section>
+    </div>
+    <section data-view="cluster" id="work" class="panel old-only" aria-labelledby="title">
       <div class="head">
         <div class="tags">
           <span id="job-state" class="badge" hidden></span>
@@ -116,7 +185,7 @@
       <div id="chart-empty" class="empty">Waiting for wave data…</div>
     </section>
 
-    <section data-view="cluster" class="panel" aria-labelledby="health-heading">
+    <section data-view="cluster" class="panel old-only" aria-labelledby="health-heading">
       <h2 id="health-heading">Worker health</h2>
       <dl class="health">
         <div>
@@ -143,7 +212,7 @@
       <p class="hint">Recovered boards can retain historical warnings.</p>
     </section>
 
-    <section data-view="cluster" id="queue" class="panel" aria-labelledby="queue-heading">
+    <section data-view="cluster" id="queue" class="panel old-only" aria-labelledby="queue-heading">
       <div class="head">
         <h2 id="queue-heading">Recent jobs</h2>
         <select id="filter" aria-label="Filter recent jobs by status">
@@ -163,7 +232,7 @@
       <p id="table-empty" class="muted" hidden></p>
     </section>
 
-    <section data-view="cluster" id="soak" class="panel" aria-labelledby="soak-heading" hidden>
+    <section data-view="cluster" id="soak" class="panel old-only" aria-labelledby="soak-heading" hidden>
       <div class="head">
         <h2 id="soak-heading">Soak queue</h2>
         <span class="hint">Scheduler order, by lane</span>

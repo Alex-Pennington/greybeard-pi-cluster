@@ -30,7 +30,7 @@ JOBS = {
     spool.SYNTHETIC: (None, "Synthetic BPSK control", 1024, "tasks"),
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-          "/style.css": ("style.css", "text/css")}
+          "/style.css": ("style.css", "text/css"), "/runs.js": ("runs.js", "text/javascript")}
 
 
 def number(value, maximum, minimum=0):

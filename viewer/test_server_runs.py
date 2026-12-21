@@ -18,6 +18,7 @@ import server
 FULL = "mars-suite/modem-110-full-x86"   # x86 lane
 SHORT = "mars-suite/modem-110-short"     # arm64 lane
 SWEEP = "rhizomatica/mercury-rung-sweep"
+HERE = Path(__file__).resolve().parent
 PIN = dict(workload=FULL, manifest="m" * 64, bundle="b" * 64, worker="w1")
 STATUS_KEYS = ["fleet", "general", "generated_at", "job", "queue", "recent", "soak_queue", "stale",
                "throughput", "version", "waves", "x86", "yielded"]
@@ -296,6 +297,19 @@ class SoakAndLanes(Ledger):
         self.assertEqual(lanes["primary"]["title"], SWEEP)
 
 
+class Page(unittest.TestCase):
+    def test_the_page_loads_the_run_view_and_keeps_the_old_panels_for_fallback(self):
+        page = (HERE / "index.html").read_text()
+        self.assertIn('<script src="/runs.js" defer></script>', page)
+        for panel in ('id="work" class="panel old-only"', 'id="queue" class="panel old-only"',
+                      'id="soak" class="panel old-only"', 'id="runs" class="panel new-only'):
+            self.assertIn(panel, page)
+        script = (HERE / "runs.js").read_text()
+        for unsupported in ("?.", "??", "async ", "await ", "fetch(", "replaceChildren", "padStart"):
+            self.assertNotIn(unsupported, script)  # older engines (wkhtmltoimage) must parse it
+        self.assertEqual(server.ASSETS["/runs.js"], ("runs.js", "text/javascript"))
+
+
 class StatusUntouched(Ledger):
     def test_api_status_and_the_feed_are_unchanged_by_the_run_view(self):
         a = entry(SHORT, 1)
@@ -320,6 +334,7 @@ class StatusUntouched(Ledger):
     def test_api_runs_is_served_on_its_own_route(self):
         self.request(status="running", total=3)
         (self.pool / "index.html").write_bytes(b"fixed")
+        (self.pool / "runs.js").write_bytes(b"script")
         with patch.object(server, "HERE", self.pool), server.Viewer(port=0) as httpd:
             thread = threading.Thread(target=httpd.serve_forever, args=(0.02,), daemon=True)
             thread.start()
@@ -343,6 +358,7 @@ class StatusUntouched(Ledger):
                 fetch("/api/runs", 403, **{"Sec-Fetch-Site": "cross-site"})
                 fetch("/api/runs?x", 404)
                 self.assertNotIn("runs", json.loads(fetch("/api/status", 200)))
+                self.assertEqual(fetch("/runs.js", 200), b"script")
             finally:
                 httpd.shutdown()
 
