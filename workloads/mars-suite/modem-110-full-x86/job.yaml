@@ -7,10 +7,10 @@ project: mars-suite
 job_name: modem-110-full-x86
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: 43cab0e08bcdcf8626726642620363b92f30bfa4
+  git_commit: 5c4f4722a19e0683be2f62ba05fc14476335211d
   working_directory: .
 bundle:
-  sha256: 29b809a1ce1c50ebcfb0245a9cd15b9fdae2327ac40ac788817b7a7187a22fb0
+  sha256: d8a89f1c29db648c71ef21b86cd3065b61daa6e1515970c128454e411860121a
 build:
   architecture: x86_64
   command: native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (m110-modem
