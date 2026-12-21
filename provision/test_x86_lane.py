@@ -128,7 +128,11 @@ class Lane(base.X86Staged):
         x86_hosts.update("x86-munin", mem_budget=24576, max_tasks=self.cap)
         x86_general.extract(NAME)
         x86_lane.MEMO.clear()
+        x86_lane.FAILS.clear()
+        x86_lane.HELD.clear()
+        self.addCleanup(x86_lane.HELD.clear)
         self.addCleanup(x86_lane.MEMO.clear)
+        self.addCleanup(x86_lane.FAILS.clear)
         self.sim, self.now, self.available = Sim(), [0.0], 20 << 20
         self.ids = [t["id"] for t in self.spec["tasks"]]
         self.digest = x86_general.Route(NAME, job.approved(NAME)[0], wait=0).digest
@@ -554,15 +558,15 @@ class Drain(Lane):
         batch = next(p.parent for p in self.batches())
         self.assertEqual(json.loads((batch / "checked").read_bytes())["lost"], ["x86-munin.0"])
 
-    def test_a_request_that_ends_on_an_error_stops_its_units(self):
+    def test_a_request_that_ends_on_an_error_leaves_its_units_for_the_next_step(self):
         self.step()
         unit = self.sim.running()[0]
         item = dict(id="req", runner="general", lane=spool.X86, attempts=1, workload=NAME)
         with patch.object(job, "release", return_value=0), patch.object(x86, "remote", self.sim), \
                 patch.object(spool, "save"), patch.object(spool.stow, "stow", return_value=0):
             spool.release_general(item)
-        self.assertEqual(self.sim.stopped, [unit])
-        self.assertEqual(x86_lane.inflight(), {})
+        self.assertEqual(self.sim.stopped, [])            # Nothing is abandoned on an error.
+        self.assertIn(unit, x86_lane.inflight())
 
     def test_a_paused_soaks_units_are_collected_by_the_next_request(self):
         self.step()
@@ -634,8 +638,7 @@ class Restart(Lane):
         self.sim.finish(unit)
         self.now[0] += 100
         with patch.object(x86_lane, "finish", side_effect=RuntimeError("crash")):
-            with self.assertRaises(RuntimeError):
-                self.step()
+            self.step()                                  # Deferred, not raised.
         self.assertIn(unit, x86_lane.inflight())        # Still counted: the verdict was never kept.
 
     def test_a_lost_slot_costs_no_attempt_and_a_refusal_is_counted(self):
@@ -925,6 +928,124 @@ class Progress(Lane):
         with patch.object(job, "reserved", spying):
             self.step()
         self.assertEqual(seen, [2 * (1 + 1) * job.MIB])         # The new smoke task's receipt and nothing before.
+
+
+class Guard(Lane):
+    """An unexpected error in a step is logged and deferred: the units and the ledger stay."""
+
+    def unit(self):
+        return self.sim.running()[0]
+
+    def test_an_error_while_settling_keeps_the_unit_and_it_completes_next_step(self):
+        self.step()
+        unit = self.unit()
+        self.sim.finish(unit)
+        real = REAL.settle
+        with patch.object(REAL, "settle", side_effect=OSError("disk")):
+            self.step()
+        self.assertIn(unit, x86_lane.inflight())
+        self.assertEqual(self.accepted(), [])
+        self.step()
+        self.assertEqual(len(self.accepted()), 1)
+        self.assertNotIn(unit, x86_lane.inflight())
+        self.assertEqual(x86_lane.FAILS, {})
+
+    def test_an_error_in_a_poll_keeps_the_unit(self):
+        self.step()
+        unit = self.unit()
+        with patch.object(REAL, "poll", side_effect=AttributeError("bug")):
+            self.step()
+        self.assertEqual((self.sim.stopped, list(x86_lane.inflight())), ([], [unit]))
+        self.finish_task(0)
+        self.step()
+        self.assertEqual(len(self.accepted()), 1)
+
+    def test_a_receipt_that_does_not_arrive_whole_is_fetched_again(self):
+        self.step()
+        unit = self.unit()
+        self.sim.finish(unit)
+        with patch.object(REAL, "poll", side_effect=OSError("Could not fetch a detached receipt whole")):
+            self.step()
+        self.assertEqual(self.sim.stopped, [])
+        self.step()
+        self.assertEqual(len(self.accepted()), 1)
+
+    def test_a_unit_that_keeps_failing_is_lost_without_an_attempt_and_the_request_goes_on(self):
+        self.step()
+        unit = self.unit()
+        with patch.object(REAL, "poll", side_effect=AttributeError("bug")):
+            for _ in range(x86_lane.RETRY_LIMIT - 1):
+                self.step()
+                self.assertIn(unit, x86_lane.inflight())
+            self.step()
+        self.assertNotIn(unit, x86_lane.inflight())
+        self.assertIn(unit, self.sim.stopped)
+        batch = next(p.parent for p in self.batches())
+        self.assertEqual(json.loads((batch / "checked").read_bytes())["lost"], ["x86-munin.0"])
+        self.assertEqual(x86_lane.FAILS, {})
+        attempts = x86_lane.ledger([p.parent for p in self.batches()])[0]
+        self.assertEqual(sum(attempts.values()), 0)
+        self.step()                                         # The smoke task goes out again.
+        self.assertEqual(len(self.sim.running()), 1)
+
+    def test_a_good_step_resets_the_count(self):
+        self.step()
+        with patch.object(REAL, "poll", side_effect=AttributeError("bug")):
+            for _ in range(x86_lane.RETRY_LIMIT - 1):
+                self.step()
+        self.step()
+        self.assertEqual(x86_lane.FAILS, {})
+        with patch.object(REAL, "poll", side_effect=AttributeError("bug")):
+            for _ in range(x86_lane.RETRY_LIMIT - 1):
+                self.step()
+        self.assertEqual(len(x86_lane.inflight()), 1)
+
+    def test_an_error_in_a_whole_batch_folder_defers_then_gives_it_up(self):
+        self.step()
+        unit = self.unit()
+        with patch.object(x86_lane, "service_folder", side_effect=RuntimeError("bug")):
+            for _ in range(x86_lane.RETRY_LIMIT - 1):
+                self.step()
+            self.assertIn(unit, x86_lane.inflight())
+            self.assertEqual(self.sim.stopped, [])
+            self.step()
+        self.assertNotIn(unit, x86_lane.inflight())
+        self.assertIn(unit, self.sim.stopped)
+        batch = next(p.parent for p in self.batches()[:1])
+        self.assertEqual(json.loads((batch / "checked").read_bytes())["lost"], ["x86-munin.0"])
+
+    def test_a_good_step_resets_the_folders_count_too(self):
+        self.step()
+        unit = self.unit()
+        with patch.object(x86_lane, "service_folder", side_effect=RuntimeError("bug")):
+            for _ in range(x86_lane.RETRY_LIMIT - 1):
+                self.step()
+        self.step()
+        with patch.object(x86_lane, "service_folder", side_effect=RuntimeError("bug")):
+            for _ in range(x86_lane.RETRY_LIMIT - 1):
+                self.step()
+        self.assertIn(unit, x86_lane.inflight())
+
+    def test_a_launch_error_with_units_out_defers_and_without_any_raises(self):
+        with patch.object(REAL, "audit", side_effect=RuntimeError("bug")):
+            with self.assertRaises(RuntimeError):
+                self.step()
+        self.step()
+        self.finish_task(0)
+        self.step()
+        self.assertEqual(len(self.sim.running()), 2)
+        self.finish_task(2)
+        with patch.object(REAL, "audit", side_effect=RuntimeError("bug")):
+            self.assertIsNone(self.step())                 # The long unit still runs: deferred.
+        self.assertEqual(self.tasks_running(), [self.ids[1]])
+        self.assertEqual(len(self.accepted()), 2)
+
+    def test_the_known_stops_still_raise_with_units_out(self):
+        self.step()
+        self.finish_task(0)
+        self.step()
+        with patch.object(job, "reserve_ok", side_effect=ValueError("Controller storage low")):
+            self.assertIsNone(self.step())
 
 
 class Evidence(Lane):

@@ -508,8 +508,3 @@ def drain(folder_name, name):
     import x86_lane
     return x86_lane.drain(folder_name, name)
 
-
-def abandon(folder_name):
-    """Stop the units an ended x86 request left running (x86_lane.abandon)."""
-    import x86_lane
-    return x86_lane.abandon(folder_name, None)
