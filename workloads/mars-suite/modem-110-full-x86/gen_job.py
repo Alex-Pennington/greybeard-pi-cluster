@@ -25,7 +25,7 @@ HEADER = """# Review manifest, never a shell script (schema_version 2, provision
 # One task = one table row at full length on one receive path (<row>: file decoders, <row>__stream: live stream receivers),
 # seed 1 (data and channel). Per-task limits are each task's resources (README "Limits").
 """
-BUILD_COMMAND = ("native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (-O3 -DNDEBUG) and "
+BUILD_COMMAND = ("native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (m110-modem CMakeLists.txt sets CMAKE_CXX_FLAGS_RELEASE to -O2, without -DNDEBUG) and "
                  "-static, per conformance/cluster.md and README 'Build the bundle'; the bundle also carries the "
                  "pinned NumPy 2.1.3 cp312 manylinux x86_64 wheel under pylib/")
 DEPENDENCIES = ["python3.12 (the Ubuntu 24.04 system interpreter, run as /usr/bin/python3 -I)",
@@ -33,8 +33,24 @@ DEPENDENCIES = ["python3.12 (the Ubuntu 24.04 system interpreter, run as /usr/bi
                 "every binary is static: no libstdc++ or other shared library is needed beyond the kernel"]
 
 
+def order(lim):
+    """Dispatch order. The general runner starts tasks in job.yaml order (after the smoke task).
+    First a canary: the first Poor (longest-duration) row of each family on each path, so a failure
+    in an 18,000 s row shows early. Then every other task longest first (est_wall_s), since the
+    Poor rows set the pace (one per host at a time). Ties keep rows.txt order (stable sort)."""
+    longest = max(r["duration_s"] for r in lim)
+    canary, seen = [], set()
+    for r in lim:
+        key = (r["family"], r["rx_path"])
+        if r["duration_s"] == longest and key not in seen:
+            seen.add(key)
+            canary.append(r)
+    rest = sorted((r for r in lim if r not in canary), key=lambda r: -r["est_wall_s"])
+    return canary + rest
+
+
 def spec(pins):
-    lim = L.rows()
+    lim = order(L.rows())
     tasks = []
     for r in lim:
         tasks.append(dict(id=f"conformance/{r['task']}/d1c1", group="conformance", seed=1,

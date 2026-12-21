@@ -13,9 +13,10 @@ bundle:
   sha256: 29b809a1ce1c50ebcfb0245a9cd15b9fdae2327ac40ac788817b7a7187a22fb0
 build:
   architecture: x86_64
-  command: native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (-O3 -DNDEBUG)
-    and -static, per conformance/cluster.md and README 'Build the bundle'; the bundle also carries the
-    pinned NumPy 2.1.3 cp312 manylinux x86_64 wheel under pylib/
+  command: native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (m110-modem
+    CMakeLists.txt sets CMAKE_CXX_FLAGS_RELEASE to -O2, without -DNDEBUG) and -static, per conformance/cluster.md
+    and README 'Build the bundle'; the bundle also carries the pinned NumPy 2.1.3 cp312 manylinux x86_64
+    wheel under pylib/
   binaries:
     build/bM/bin/modem_tx_wav: a2b6c3dd903345baa415b0302050d06c66dc803c99c408e8ea2e4f74b54e814a
     build/bM/bin/m110a_rx: 8686e37483d49dbbce99b0f5f4a16ca415e05ad0b3540e4251bfc338075c938b
@@ -35,51 +36,251 @@ target:
     is needed
   - 'every binary is static: no libstdc++ or other shared library is needed beyond the kernel'
 tasks:
-- id: conformance/110A-4800Z-1fixed/d1c1
+- id: conformance/110B-C-9600VL-poor/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110A-4800Z-1fixed
+    row: 110B-C-9600VL-poor
     rx_path: file
   resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 1860
-    scratch_mib: 640
-- id: conformance/110A-4800Z-2f-2ms-0p5hz/d1c1
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110D-D-wid0L-poor/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110A-4800Z-2f-2ms-0p5hz
+    row: 110D-D-wid0L-poor
     rx_path: file
   resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 2220
-    scratch_mib: 640
-- id: conformance/110A-2400L-1fixed/d1c1
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110B-C-9600VL-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110A-2400L-1fixed
-    rx_path: file
+    row: 110B-C-9600VL-poor
+    rx_path: stream
   resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 3060
-    scratch_mib: 640
-- id: conformance/110A-2400L-2f-2ms-1hz/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110D-D-wid0L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110A-2400L-2f-2ms-1hz
+    row: 110D-D-wid0L-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110B-C-8000VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-8000VL-poor
     rx_path: file
   resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6360
-    scratch_mib: 640
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110B-C-6400VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-6400VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110B-C-4800VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-4800VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110B-C-3200VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-3200VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110D-C-9600VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110D-C-8000VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-8000VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110D-C-6400VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110D-C-4800VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-4800VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110D-C-3200VL-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 36000
+    scratch_mib: 1088
+- id: conformance/110B-C-8000VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-8000VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110B-C-6400VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-6400VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110B-C-4800VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-4800VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110B-C-3200VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-3200VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110D-C-9600VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110D-C-8000VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-8000VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110D-C-6400VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110D-C-4800VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-4800VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
+- id: conformance/110D-C-3200VL-poor__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    rx_path: stream
+  resources:
+    peak_ram_mib: 16384
+    timeout_seconds: 16260
+    scratch_mib: 3072
 - id: conformance/110A-2400L-2f-2ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
     row: 110A-2400L-2f-2ms-5hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 12120
+    scratch_mib: 640
+- id: conformance/110B-2400L-2f-2ms-5hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-5hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 12120
+    scratch_mib: 640
+- id: conformance/110D-2400L-2f-2ms-5hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-5hz
     rx_path: file
   resources:
     peak_ram_mib: 8000
@@ -95,106 +296,6 @@ tasks:
     peak_ram_mib: 8000
     timeout_seconds: 9600
     scratch_mib: 640
-- id: conformance/110A-1200L-2f-2ms-1hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110A-1200L-2f-2ms-1hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6780
-    scratch_mib: 640
-- id: conformance/110A-600L-2f-2ms-1hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110A-600L-2f-2ms-1hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 4980
-    scratch_mib: 640
-- id: conformance/110A-300L-2f-5ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110A-300L-2f-5ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6600
-    scratch_mib: 640
-- id: conformance/110A-150L-2f-5ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110A-150L-2f-5ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6660
-    scratch_mib: 640
-- id: conformance/110A-75L-2f-5ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110A-75L-2f-5ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 1080
-    scratch_mib: 640
-- id: conformance/110B-4800Z-1fixed/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-4800Z-1fixed
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 1860
-    scratch_mib: 640
-- id: conformance/110B-4800Z-2f-2ms-0p5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-4800Z-2f-2ms-0p5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 2220
-    scratch_mib: 640
-- id: conformance/110B-2400L-1fixed/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-2400L-1fixed
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 3060
-    scratch_mib: 640
-- id: conformance/110B-2400L-2f-2ms-1hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-2400L-2f-2ms-1hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6360
-    scratch_mib: 640
-- id: conformance/110B-2400L-2f-2ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-2400L-2f-2ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 12120
-    scratch_mib: 640
 - id: conformance/110B-2400L-2f-5ms-1hz/d1c1
   group: conformance
   seed: 1
@@ -204,236 +305,6 @@ tasks:
   resources:
     peak_ram_mib: 8000
     timeout_seconds: 9600
-    scratch_mib: 640
-- id: conformance/110B-1200L-2f-2ms-1hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-1200L-2f-2ms-1hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6780
-    scratch_mib: 640
-- id: conformance/110B-600L-2f-2ms-1hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-600L-2f-2ms-1hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 4980
-    scratch_mib: 640
-- id: conformance/110B-300L-2f-5ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-300L-2f-5ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6600
-    scratch_mib: 640
-- id: conformance/110B-150L-2f-5ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-150L-2f-5ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6660
-    scratch_mib: 640
-- id: conformance/110B-75L-2f-5ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-75L-2f-5ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 1080
-    scratch_mib: 640
-- id: conformance/110B-C-9600VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110B-C-9600VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110B-C-8000VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-8000VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110B-C-8000VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-8000VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110B-C-6400VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-6400VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110B-C-6400VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-6400VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110B-C-4800VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-4800VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110B-C-4800VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-4800VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110B-C-3200VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-3200VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110B-C-3200VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-3200VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110B-C-9600VL-doppler-shift-p75/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-doppler-shift-p75
-    rx_path: file
-  resources:
-    peak_ram_mib: 384
-    timeout_seconds: 600
-    scratch_mib: 64
-- id: conformance/110B-C-9600VL-doppler-shift-m75/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-doppler-shift-m75
-    rx_path: file
-  resources:
-    peak_ram_mib: 384
-    timeout_seconds: 600
-    scratch_mib: 64
-- id: conformance/110B-C-9600VL-doppler-sweep/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-doppler-sweep
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 6180
-    scratch_mib: 256
-- id: conformance/110D-4800Z-1fixed/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-4800Z-1fixed
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 1860
-    scratch_mib: 640
-- id: conformance/110D-4800Z-2f-2ms-0p5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-4800Z-2f-2ms-0p5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 2220
-    scratch_mib: 640
-- id: conformance/110D-2400L-1fixed/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-2400L-1fixed
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 3060
-    scratch_mib: 640
-- id: conformance/110D-2400L-2f-2ms-1hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-2400L-2f-2ms-1hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 6360
-    scratch_mib: 640
-- id: conformance/110D-2400L-2f-2ms-5hz/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-2400L-2f-2ms-5hz
-    rx_path: file
-  resources:
-    peak_ram_mib: 8000
-    timeout_seconds: 12120
     scratch_mib: 640
 - id: conformance/110D-2400L-2f-5ms-1hz/d1c1
   group: conformance
@@ -445,6 +316,136 @@ tasks:
     peak_ram_mib: 8000
     timeout_seconds: 9600
     scratch_mib: 640
+- id: conformance/110D-D-wid1L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid1L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid2L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid2L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid3L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid3L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid4L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid4L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid5L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid5L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid6L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid6L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid7L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid8L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid8L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid9L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid9L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid10L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110D-D-wid13L-poor/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    rx_path: file
+  resources:
+    peak_ram_mib: 14208
+    timeout_seconds: 7260
+    scratch_mib: 1088
+- id: conformance/110A-1200L-2f-2ms-1hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110A-1200L-2f-2ms-1hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 6780
+    scratch_mib: 640
+- id: conformance/110B-1200L-2f-2ms-1hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-1200L-2f-2ms-1hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 6780
+    scratch_mib: 640
 - id: conformance/110D-1200L-2f-2ms-1hz/d1c1
   group: conformance
   seed: 1
@@ -455,25 +456,25 @@ tasks:
     peak_ram_mib: 8000
     timeout_seconds: 6780
     scratch_mib: 640
-- id: conformance/110D-600L-2f-2ms-1hz/d1c1
+- id: conformance/110A-150L-2f-5ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-600L-2f-2ms-1hz
+    row: 110A-150L-2f-5ms-5hz
     rx_path: file
   resources:
     peak_ram_mib: 8000
-    timeout_seconds: 4980
+    timeout_seconds: 6660
     scratch_mib: 640
-- id: conformance/110D-300L-2f-5ms-5hz/d1c1
+- id: conformance/110B-150L-2f-5ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-300L-2f-5ms-5hz
+    row: 110B-150L-2f-5ms-5hz
     rx_path: file
   resources:
     peak_ram_mib: 8000
-    timeout_seconds: 6600
+    timeout_seconds: 6660
     scratch_mib: 640
 - id: conformance/110D-150L-2f-5ms-5hz/d1c1
   group: conformance
@@ -485,136 +486,76 @@ tasks:
     peak_ram_mib: 8000
     timeout_seconds: 6660
     scratch_mib: 640
-- id: conformance/110D-75L-2f-5ms-5hz/d1c1
+- id: conformance/110A-300L-2f-5ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-75L-2f-5ms-5hz
+    row: 110A-300L-2f-5ms-5hz
     rx_path: file
   resources:
     peak_ram_mib: 8000
-    timeout_seconds: 1080
+    timeout_seconds: 6600
     scratch_mib: 640
-- id: conformance/110D-C-9600VL-awgn/d1c1
+- id: conformance/110B-300L-2f-5ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-C-9600VL-awgn
+    row: 110B-300L-2f-5ms-5hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 6600
+    scratch_mib: 640
+- id: conformance/110D-300L-2f-5ms-5hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 6600
+    scratch_mib: 640
+- id: conformance/110A-2400L-2f-2ms-1hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110A-2400L-2f-2ms-1hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 6360
+    scratch_mib: 640
+- id: conformance/110B-2400L-2f-2ms-1hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-2400L-2f-2ms-1hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 6360
+    scratch_mib: 640
+- id: conformance/110D-2400L-2f-2ms-1hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 6360
+    scratch_mib: 640
+- id: conformance/110B-C-9600VL-doppler-sweep/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-sweep
     rx_path: file
   resources:
     peak_ram_mib: 2944
-    timeout_seconds: 1500
+    timeout_seconds: 6180
     scratch_mib: 256
-- id: conformance/110D-C-9600VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-9600VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110D-C-8000VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-8000VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-C-8000VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-8000VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110D-C-6400VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-6400VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-C-6400VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-6400VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110D-C-4800VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-4800VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-C-4800VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-4800VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110D-C-3200VL-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-3200VL-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-C-3200VL-poor/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-3200VL-poor
-    rx_path: file
-  resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 36000
-    scratch_mib: 1088
-- id: conformance/110D-C-9600VL-doppler-shift-p75/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-9600VL-doppler-shift-p75
-    rx_path: file
-  resources:
-    peak_ram_mib: 384
-    timeout_seconds: 600
-    scratch_mib: 64
-- id: conformance/110D-C-9600VL-doppler-shift-m75/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-9600VL-doppler-shift-m75
-    rx_path: file
-  resources:
-    peak_ram_mib: 384
-    timeout_seconds: 600
-    scratch_mib: 64
 - id: conformance/110D-C-9600VL-doppler-sweep/d1c1
   group: conformance
   seed: 1
@@ -625,326 +566,146 @@ tasks:
     peak_ram_mib: 2944
     timeout_seconds: 6180
     scratch_mib: 256
-- id: conformance/110D-D-wid0L-awgn/d1c1
+- id: conformance/110A-600L-2f-2ms-1hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-D-wid0L-awgn
+    row: 110A-600L-2f-2ms-1hz
     rx_path: file
   resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid0L-poor/d1c1
+    peak_ram_mib: 8000
+    timeout_seconds: 4980
+    scratch_mib: 640
+- id: conformance/110B-600L-2f-2ms-1hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-D-wid0L-poor
+    row: 110B-600L-2f-2ms-1hz
     rx_path: file
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid1L-awgn/d1c1
+    peak_ram_mib: 8000
+    timeout_seconds: 4980
+    scratch_mib: 640
+- id: conformance/110D-600L-2f-2ms-1hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-D-wid1L-awgn
+    row: 110D-600L-2f-2ms-1hz
     rx_path: file
   resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid1L-poor/d1c1
+    peak_ram_mib: 8000
+    timeout_seconds: 4980
+    scratch_mib: 640
+- id: conformance/110D-D-wid1L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid1L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid2L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid2L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid2L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid2L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid2L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid3L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid3L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid3L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid3L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid3L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid4L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid4L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid4L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid4L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid4L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid5L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid5L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid5L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid5L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid5L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid6L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid6L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid6L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid6L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid6L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid7L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid7L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid7L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid7L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid7L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid8L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid8L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid8L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid8L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid8L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid9L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid9L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid9L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid9L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid9L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid10L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid10L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid10L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid10L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid10L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-wid11L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid11L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid12L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid12L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid13L-awgn/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid13L-awgn
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
-- id: conformance/110D-D-wid13L-poor/d1c1
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
+- id: conformance/110D-D-wid13L-poor__stream/d1c1
   group: conformance
   seed: 1
   params:
     row: 110D-D-wid13L-poor
-    rx_path: file
+    rx_path: stream
   resources:
-    peak_ram_mib: 14208
-    timeout_seconds: 7260
-    scratch_mib: 1088
-- id: conformance/110D-D-static-3k-wid2L/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-static-3k-wid2L
-    rx_path: file
-  resources:
-    peak_ram_mib: 640
-    timeout_seconds: 300
-    scratch_mib: 64
-- id: conformance/110D-D-static-3k-wid10L/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-static-3k-wid10L
-    rx_path: file
-  resources:
-    peak_ram_mib: 640
-    timeout_seconds: 300
-    scratch_mib: 64
-- id: conformance/110D-D-static-3k-wid12L/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-static-3k-wid12L
-    rx_path: file
-  resources:
-    peak_ram_mib: 640
-    timeout_seconds: 300
-    scratch_mib: 64
-- id: conformance/110D-D-wid10L-doppler-shift-p75/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid10L-doppler-shift-p75
-    rx_path: file
-  resources:
-    peak_ram_mib: 384
-    timeout_seconds: 180
-    scratch_mib: 64
-- id: conformance/110D-D-wid10L-doppler-shift-m75/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid10L-doppler-shift-m75
-    rx_path: file
-  resources:
-    peak_ram_mib: 384
-    timeout_seconds: 180
-    scratch_mib: 64
-- id: conformance/110D-D-wid10L-doppler-sweep/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid10L-doppler-sweep
-    rx_path: file
-  resources:
-    peak_ram_mib: 2944
-    timeout_seconds: 1500
-    scratch_mib: 256
+    peak_ram_mib: 16384
+    timeout_seconds: 3660
+    scratch_mib: 3072
 - id: conformance/110A-4800Z-1fixed__stream/d1c1
   group: conformance
   seed: 1
@@ -1187,126 +948,6 @@ tasks:
     timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
-- id: conformance/110B-C-9600VL-awgn__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-awgn
-    rx_path: stream
-  resources:
-    peak_ram_mib: 3392
-    timeout_seconds: 1140
-    scratch_mib: 640
-- id: conformance/110B-C-9600VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
-- id: conformance/110B-C-8000VL-awgn__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-8000VL-awgn
-    rx_path: stream
-  resources:
-    peak_ram_mib: 3392
-    timeout_seconds: 1140
-    scratch_mib: 640
-- id: conformance/110B-C-8000VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-8000VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
-- id: conformance/110B-C-6400VL-awgn__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-6400VL-awgn
-    rx_path: stream
-  resources:
-    peak_ram_mib: 3392
-    timeout_seconds: 1140
-    scratch_mib: 640
-- id: conformance/110B-C-6400VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-6400VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
-- id: conformance/110B-C-4800VL-awgn__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-4800VL-awgn
-    rx_path: stream
-  resources:
-    peak_ram_mib: 3392
-    timeout_seconds: 1140
-    scratch_mib: 640
-- id: conformance/110B-C-4800VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-4800VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
-- id: conformance/110B-C-3200VL-awgn__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-3200VL-awgn
-    rx_path: stream
-  resources:
-    peak_ram_mib: 3392
-    timeout_seconds: 1140
-    scratch_mib: 640
-- id: conformance/110B-C-3200VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-3200VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
-- id: conformance/110B-C-9600VL-doppler-shift-p75__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-doppler-shift-p75
-    rx_path: stream
-  resources:
-    peak_ram_mib: 448
-    timeout_seconds: 660
-    scratch_mib: 64
-- id: conformance/110B-C-9600VL-doppler-shift-m75__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110B-C-9600VL-doppler-shift-m75
-    rx_path: stream
-  resources:
-    peak_ram_mib: 448
-    timeout_seconds: 660
-    scratch_mib: 64
 - id: conformance/110B-C-9600VL-doppler-sweep__stream/d1c1
   group: conformance
   seed: 1
@@ -1438,6 +1079,406 @@ tasks:
     timeout_seconds: 3300
     scratch_mib: 640
   network: loopback
+- id: conformance/110D-C-9600VL-doppler-sweep__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-sweep
+    rx_path: stream
+  resources:
+    peak_ram_mib: 3392
+    timeout_seconds: 3300
+    scratch_mib: 640
+- id: conformance/110A-2400L-1fixed/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110A-2400L-1fixed
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 3060
+    scratch_mib: 640
+- id: conformance/110B-2400L-1fixed/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-2400L-1fixed
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 3060
+    scratch_mib: 640
+- id: conformance/110D-2400L-1fixed/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-2400L-1fixed
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 3060
+    scratch_mib: 640
+- id: conformance/110A-4800Z-2f-2ms-0p5hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110A-4800Z-2f-2ms-0p5hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 2220
+    scratch_mib: 640
+- id: conformance/110B-4800Z-2f-2ms-0p5hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-4800Z-2f-2ms-0p5hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 2220
+    scratch_mib: 640
+- id: conformance/110D-4800Z-2f-2ms-0p5hz/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 2220
+    scratch_mib: 640
+- id: conformance/110A-4800Z-1fixed/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110A-4800Z-1fixed
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 1860
+    scratch_mib: 640
+- id: conformance/110B-4800Z-1fixed/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-4800Z-1fixed
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 1860
+    scratch_mib: 640
+- id: conformance/110D-4800Z-1fixed/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-4800Z-1fixed
+    rx_path: file
+  resources:
+    peak_ram_mib: 8000
+    timeout_seconds: 1860
+    scratch_mib: 640
+- id: conformance/110B-C-9600VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-9600VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110B-C-8000VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-8000VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110B-C-6400VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-6400VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110B-C-4800VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-4800VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110B-C-3200VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-3200VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-C-9600VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-C-8000VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-8000VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-C-6400VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-6400VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-C-4800VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-4800VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-C-3200VL-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-3200VL-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid0L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid0L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid1L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid1L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid2L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid2L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid3L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid3L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid4L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid4L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid5L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid5L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid6L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid6L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid7L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid7L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid8L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid8L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid9L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid9L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid10L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid10L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid11L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid11L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid12L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid12L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid13L-awgn/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid13L-awgn
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110D-D-wid10L-doppler-sweep/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-sweep
+    rx_path: file
+  resources:
+    peak_ram_mib: 2944
+    timeout_seconds: 1500
+    scratch_mib: 256
+- id: conformance/110B-C-9600VL-awgn__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-9600VL-awgn
+    rx_path: stream
+  resources:
+    peak_ram_mib: 3392
+    timeout_seconds: 1140
+    scratch_mib: 640
+- id: conformance/110B-C-8000VL-awgn__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-8000VL-awgn
+    rx_path: stream
+  resources:
+    peak_ram_mib: 3392
+    timeout_seconds: 1140
+    scratch_mib: 640
+- id: conformance/110B-C-6400VL-awgn__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-6400VL-awgn
+    rx_path: stream
+  resources:
+    peak_ram_mib: 3392
+    timeout_seconds: 1140
+    scratch_mib: 640
+- id: conformance/110B-C-4800VL-awgn__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-4800VL-awgn
+    rx_path: stream
+  resources:
+    peak_ram_mib: 3392
+    timeout_seconds: 1140
+    scratch_mib: 640
+- id: conformance/110B-C-3200VL-awgn__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-3200VL-awgn
+    rx_path: stream
+  resources:
+    peak_ram_mib: 3392
+    timeout_seconds: 1140
+    scratch_mib: 640
 - id: conformance/110D-C-9600VL-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1448,16 +1489,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 1140
     scratch_mib: 640
-- id: conformance/110D-C-9600VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-9600VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
 - id: conformance/110D-C-8000VL-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1468,16 +1499,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 1140
     scratch_mib: 640
-- id: conformance/110D-C-8000VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-8000VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
 - id: conformance/110D-C-6400VL-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1488,16 +1509,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 1140
     scratch_mib: 640
-- id: conformance/110D-C-6400VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-6400VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
 - id: conformance/110D-C-4800VL-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1508,16 +1519,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 1140
     scratch_mib: 640
-- id: conformance/110D-C-4800VL-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-4800VL-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
 - id: conformance/110D-C-3200VL-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1528,45 +1529,35 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 1140
     scratch_mib: 640
-- id: conformance/110D-C-3200VL-poor__stream/d1c1
+- id: conformance/110A-75L-2f-5ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-C-3200VL-poor
-    rx_path: stream
+    row: 110A-75L-2f-5ms-5hz
+    rx_path: file
   resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 16260
-    scratch_mib: 3072
-- id: conformance/110D-C-9600VL-doppler-shift-p75__stream/d1c1
+    peak_ram_mib: 8000
+    timeout_seconds: 1080
+    scratch_mib: 640
+- id: conformance/110B-75L-2f-5ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-C-9600VL-doppler-shift-p75
-    rx_path: stream
+    row: 110B-75L-2f-5ms-5hz
+    rx_path: file
   resources:
-    peak_ram_mib: 448
-    timeout_seconds: 660
-    scratch_mib: 64
-- id: conformance/110D-C-9600VL-doppler-shift-m75__stream/d1c1
+    peak_ram_mib: 8000
+    timeout_seconds: 1080
+    scratch_mib: 640
+- id: conformance/110D-75L-2f-5ms-5hz/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-C-9600VL-doppler-shift-m75
-    rx_path: stream
+    row: 110D-75L-2f-5ms-5hz
+    rx_path: file
   resources:
-    peak_ram_mib: 448
-    timeout_seconds: 660
-    scratch_mib: 64
-- id: conformance/110D-C-9600VL-doppler-sweep__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-C-9600VL-doppler-sweep
-    rx_path: stream
-  resources:
-    peak_ram_mib: 3392
-    timeout_seconds: 3300
+    peak_ram_mib: 8000
+    timeout_seconds: 1080
     scratch_mib: 640
 - id: conformance/110D-D-wid0L-awgn__stream/d1c1
   group: conformance
@@ -1578,16 +1569,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid0L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid0L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid1L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1598,16 +1579,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid1L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid1L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid2L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1618,16 +1589,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid2L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid2L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid3L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1638,16 +1599,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid3L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid3L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid4L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1658,16 +1609,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid4L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid4L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid5L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1678,16 +1619,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid5L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid5L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid6L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1698,16 +1629,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid6L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid6L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid7L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1718,16 +1639,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid7L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid7L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid8L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1738,16 +1649,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid8L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid8L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid9L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1758,16 +1659,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid9L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid9L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid10L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1778,16 +1669,6 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid10L-poor__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid10L-poor
-    rx_path: stream
-  resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
 - id: conformance/110D-D-wid11L-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1818,16 +1699,126 @@ tasks:
     peak_ram_mib: 3392
     timeout_seconds: 780
     scratch_mib: 640
-- id: conformance/110D-D-wid13L-poor__stream/d1c1
+- id: conformance/110D-D-wid10L-doppler-sweep__stream/d1c1
   group: conformance
   seed: 1
   params:
-    row: 110D-D-wid13L-poor
+    row: 110D-D-wid10L-doppler-sweep
     rx_path: stream
   resources:
-    peak_ram_mib: 16384
-    timeout_seconds: 3660
-    scratch_mib: 3072
+    peak_ram_mib: 3392
+    timeout_seconds: 780
+    scratch_mib: 640
+- id: conformance/110B-C-9600VL-doppler-shift-p75__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-p75
+    rx_path: stream
+  resources:
+    peak_ram_mib: 448
+    timeout_seconds: 660
+    scratch_mib: 64
+- id: conformance/110B-C-9600VL-doppler-shift-m75__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-m75
+    rx_path: stream
+  resources:
+    peak_ram_mib: 448
+    timeout_seconds: 660
+    scratch_mib: 64
+- id: conformance/110D-C-9600VL-doppler-shift-p75__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-p75
+    rx_path: stream
+  resources:
+    peak_ram_mib: 448
+    timeout_seconds: 660
+    scratch_mib: 64
+- id: conformance/110D-C-9600VL-doppler-shift-m75__stream/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-m75
+    rx_path: stream
+  resources:
+    peak_ram_mib: 448
+    timeout_seconds: 660
+    scratch_mib: 64
+- id: conformance/110B-C-9600VL-doppler-shift-p75/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-p75
+    rx_path: file
+  resources:
+    peak_ram_mib: 384
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: conformance/110B-C-9600VL-doppler-shift-m75/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110B-C-9600VL-doppler-shift-m75
+    rx_path: file
+  resources:
+    peak_ram_mib: 384
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: conformance/110D-C-9600VL-doppler-shift-p75/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-p75
+    rx_path: file
+  resources:
+    peak_ram_mib: 384
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: conformance/110D-C-9600VL-doppler-shift-m75/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-C-9600VL-doppler-shift-m75
+    rx_path: file
+  resources:
+    peak_ram_mib: 384
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: conformance/110D-D-static-3k-wid2L/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid2L
+    rx_path: file
+  resources:
+    peak_ram_mib: 640
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: conformance/110D-D-static-3k-wid10L/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid10L
+    rx_path: file
+  resources:
+    peak_ram_mib: 640
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: conformance/110D-D-static-3k-wid12L/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-static-3k-wid12L
+    rx_path: file
+  resources:
+    peak_ram_mib: 640
+    timeout_seconds: 300
+    scratch_mib: 64
 - id: conformance/110D-D-static-3k-wid2L__stream/d1c1
   group: conformance
   seed: 1
@@ -1858,6 +1849,26 @@ tasks:
     peak_ram_mib: 704
     timeout_seconds: 180
     scratch_mib: 128
+- id: conformance/110D-D-wid10L-doppler-shift-p75/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-p75
+    rx_path: file
+  resources:
+    peak_ram_mib: 384
+    timeout_seconds: 180
+    scratch_mib: 64
+- id: conformance/110D-D-wid10L-doppler-shift-m75/d1c1
+  group: conformance
+  seed: 1
+  params:
+    row: 110D-D-wid10L-doppler-shift-m75
+    rx_path: file
+  resources:
+    peak_ram_mib: 384
+    timeout_seconds: 180
+    scratch_mib: 64
 - id: conformance/110D-D-wid10L-doppler-shift-p75__stream/d1c1
   group: conformance
   seed: 1
@@ -1878,16 +1889,6 @@ tasks:
     peak_ram_mib: 448
     timeout_seconds: 120
     scratch_mib: 64
-- id: conformance/110D-D-wid10L-doppler-sweep__stream/d1c1
-  group: conformance
-  seed: 1
-  params:
-    row: 110D-D-wid10L-doppler-sweep
-    rx_path: stream
-  resources:
-    peak_ram_mib: 3392
-    timeout_seconds: 780
-    scratch_mib: 640
 commands:
   conformance:
     argv:

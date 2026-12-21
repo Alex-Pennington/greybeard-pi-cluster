@@ -27,7 +27,18 @@ class Job(unittest.TestCase):
     def test_182_tasks_two_per_row_seed_1(self):
         s = self.spec
         want = [(r, "file") for r in self.rows] + [(r, "stream") for r in self.rows]
-        self.assertEqual([(t["params"]["row"], t["params"]["rx_path"]) for t in s["tasks"]], want)
+        got = [(t["params"]["row"], t["params"]["rx_path"]) for t in s["tasks"]]
+        self.assertEqual(sorted(got), sorted(want))                  # every row on both paths, once
+        # Dispatch order: a canary (the first longest-duration row of each family on each path),
+        # then the rest longest first by est_wall_s (gen_job.order).
+        lim = {(l["row"], l["rx_path"]): l for l in self.lim.values()}
+        longest = max(int(l["duration_s"]) for l in self.lim.values())
+        keys = {(l["family"], l["rx_path"]) for l in self.lim.values() if int(l["duration_s"]) == longest}
+        head = got[:len(keys)]
+        self.assertEqual({(lim[k]["family"], lim[k]["rx_path"]) for k in head}, keys)
+        self.assertTrue(all(int(lim[k]["duration_s"]) == longest for k in head))
+        walls = [float(lim[k]["est_wall_s"]) for k in got[len(keys):]]
+        self.assertEqual(walls, sorted(walls, reverse=True))
         self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 182, 182))
         for t in s["tasks"]:
             name = t["params"]["row"] + ("__stream" if t["params"]["rx_path"] == "stream" else "")
