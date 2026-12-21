@@ -40,11 +40,17 @@
         mode: '0600'
 
     # General-runner bundles (MANAGEMENT.md, PR #19 bundle interface). The controller passes
-    # x86_bundles: each registered x86 workload's files, extracted from its registry-pinned ZIP and
-    # verified, and its canonical manifest. Both land under bundles/ as untrusted storage: every
-    # bundle slot re-reads each file once and refuses unless the manifest hashes to the digest in
-    # its argv and every file to its entry, with no extra file, link or traversal. Modes here do
-    # not matter; the launcher applies the manifest's modes to its verified copy.
+    # x86_bundles: each registered x86 workload's registry-pinned ZIP, its canonical manifest and
+    # its binary pins. A bundle costs a fixed number of tasks whatever its file count: one check
+    # and, for a bundle without a current stage, two uploads (ZIP, manifest) and one unpack.
+    # x86_stage.py runs as the slot account with the host's python3 and writes only beneath
+    # bundles/. The check hashes every staged file against the manifest, so a tampered or partial
+    # stage reads as stale and is staged again, and a current one costs no upload. The unpack
+    # verifies every member against the manifest and the pins before it renames the tree into
+    # place; a refusal leaves the earlier stage as it was. The result is untrusted storage all the
+    # same: every bundle slot re-reads each file once and refuses unless the manifest hashes to the
+    # digest in its argv and every file to its entry, with no extra file, link or traversal. Modes
+    # here do not matter; the launcher applies the manifest's modes to its verified copy.
     - name: Require the bundle staging directory
       ansible.builtin.file:
         path: .local/lib/greybeard-x86/bundles
@@ -52,17 +58,41 @@
         mode: '0700'
       when: x86_bundles | length > 0
 
-    - name: Stage each registered x86 bundle's verified files
-      ansible.builtin.copy:
-        src: "{{ item.dir }}/"
-        dest: ".local/lib/greybeard-x86/bundles/{{ item.sha }}/"
-        mode: '0600'
-        directory_mode: '0700'
+    - name: Check each registered x86 bundle's stage against its manifest
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/x86_stage.py check .local/lib/greybeard-x86/bundles
+          {{ item.sha }} {{ item.zip_sha }} {{ item.binaries | quote }}
+        executable: /usr/bin/python3 -I -B
       loop: "{{ x86_bundles }}"
+      register: bundle_check
+      changed_when: false
+      check_mode: false
 
-    - name: Stage each registered x86 bundle's canonical manifest
+    - name: Choose the bundles that need staging
+      ansible.builtin.set_fact:
+        bundles_to_stage: "{{ bundle_check.results | rejectattr('stdout', 'match', 'current') | map(attribute='item') | list }}"
+
+    - name: Upload each such bundle's pinned ZIP
+      ansible.builtin.copy:
+        src: "{{ item.zip }}"
+        dest: ".local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.zip"
+        mode: '0600'
+      loop: "{{ bundles_to_stage }}"
+
+    - name: Upload each such bundle's canonical manifest
       ansible.builtin.copy:
         src: "{{ item.manifest }}"
-        dest: ".local/lib/greybeard-x86/bundles/{{ item.sha }}.json"
+        dest: ".local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.json"
         mode: '0600'
-      loop: "{{ x86_bundles }}"
+      loop: "{{ bundles_to_stage }}"
+
+    - name: Unpack, verify and rename each such bundle into place
+      ansible.builtin.script:
+        cmd: >-
+          {{ playbook_dir }}/x86_stage.py stage .local/lib/greybeard-x86/bundles
+          {{ item.sha }} {{ item.zip_sha }} {{ item.binaries | quote }}
+          .local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.zip
+          .local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.json
+        executable: /usr/bin/python3 -I -B
+      loop: "{{ bundles_to_stage }}"

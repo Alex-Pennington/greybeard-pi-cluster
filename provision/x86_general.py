@@ -128,8 +128,11 @@ def extract(name):
 
 
 def staged():
-    """[{sha, dir, manifest}] for every registered x86 workload whose ZIP is staged here. The role
-    copies each to the hosts; a workload whose ZIP is not staged is left out."""
+    """[{sha, dir, manifest, zip, zip_sha, binaries}] for every registered x86 workload whose ZIP is
+    staged here. The role uploads each ZIP and manifest to a host that lacks a current stage and
+    unpacks it there (x86_stage.py), checking it against the same manifest and the binary pins; dir
+    is the controller's verified copy of the same files. A workload whose ZIP is not staged is left
+    out."""
     out = []
     for name in sorted(general_job.REGISTRY):
         try:
@@ -139,7 +142,9 @@ def staged():
             digest = extract(name)
         except (OSError, ValueError, KeyError, zipfile.BadZipFile):
             continue
-        out.append(dict(sha=digest, dir=str(folder() / digest), manifest=str(folder() / (digest + ".json"))))
+        out.append(dict(sha=digest, dir=str(folder() / digest), manifest=str(folder() / (digest + ".json")),
+                        zip=str(general_job.bundle_path(name, spec)), zip_sha=spec["bundle"]["sha256"],
+                        binaries=json.dumps(spec["build"]["binaries"], sort_keys=True, separators=(",", ":"))))
     return out
 
 
