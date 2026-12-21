@@ -1276,6 +1276,40 @@ class LongTasks(LongBase):
         self.assertNotIsInstance(error.exception, x86_general.Lost)
         self.assertNotIn("discard", [e[0] for e in script.log])
 
+    def test_the_deadline_is_exact(self):
+        lim = dict(self.LIMITS, timeout_seconds=1850)           # 1,850 + 40 + 120 = 2,010 s: 67 polls of 30 s.
+        script = Script([state()] * 67 + [state(rc=0, size=10)])
+        self.assertEqual(self.long(script, lim)[0], 0)
+        self.now[0] = 0
+        with self.assertRaises(OSError) as error:
+            self.long(Script([state()] * 69 + [state(rc=0, size=10)]), lim)    # Still running at 2,040 s.
+        self.assertNotIsInstance(error.exception, x86_general.Lost)
+        self.assertEqual(self.now[0], 2040)
+
+    def test_the_deadline_grows_with_the_runtime_margin(self):
+        long12 = dict(self.LIMITS, timeout_seconds=43200)       # RuntimeMaxSec 44,064; the grace ends it at 44,184.
+        self.assertEqual(self.long(Script([state()] * 729 + [state(rc=0, size=10)]), long12)[0], 0)   # 43,740 s.
+        self.now[0] = 0
+        with self.assertRaises(OSError):
+            self.long(Script([state()] * 740 + [state(rc=0, size=10)]), long12)                       # 44,400 s.
+
+    def test_the_timeout_inference_waits_for_the_whole_runtime(self):
+        killed = state(rc=1, size=None, active=False)
+        lim = dict(self.LIMITS, timeout_seconds=1795)           # 1,795 + 40 - 5 = 1,830 s: the 61st poll.
+        self.assertEqual(self.long(Script([state()] * 59 + [killed]), lim), (1, b""))             # 1,800 s: early.
+        self.now[0] = 0
+        self.assertEqual(self.long(Script([state()] * 60 + [killed]), lim), (x86.UNIT_TIMEOUT, b""))
+        self.now[0] = 0
+        lim = dict(self.LIMITS, timeout_seconds=1790)           # 1,825 s: between the 60th and the 61st.
+        self.assertEqual(self.long(Script([state()] * 59 + [killed]), lim), (1, b""))
+        self.now[0] = 0
+        self.assertEqual(self.long(Script([state()] * 60 + [killed]), lim), (x86.UNIT_TIMEOUT, b""))
+
+    def test_a_failed_fetch_status_is_not_the_receipt_even_when_whole(self):
+        script = Script([state(rc=0, size=10)], fetch=(255, b"PK-receipt"))
+        with self.assertRaises(OSError):
+            self.long(script)
+
     def test_a_short_or_long_fetch_is_not_the_receipt(self):
         for data in (b"PK", b"PK-receipt-and-more", b""):
             script = Script([state(rc=0, size=10)], fetch=(0, data))
@@ -1376,6 +1410,40 @@ class Recovery(LongBase):
         self.note()
         self.plan = {}                                                                  # Not in this wave's plan.
         self.assertEqual(self.recover(Script([])), [])
+
+    def settle(self, rc, out, limit=100):
+        route = self.route(Script([]))
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        result = route.settle(self.wave, "x86-munin.0", rec, "unit-u", rc, out, limit, self.row)
+        return result, self.wave / "x86-munin.0.zip"
+
+    def test_the_slots_end_is_classified(self):
+        for rc, out, want in ((0, b"x" * 100, "receipt"), (0, b"x" * 101, "oversize"), (0, b"", "lost"),
+                              (70, b"", "refused"), (2, b"", "lost"), (x86_general.SCRATCH_EXCEEDED, b"", "scratch"),
+                              (x86.RELAY_FAILED, b"", "lost"), (255, b"", "lost")):
+            with self.subTest(rc=rc, size=len(out)):
+                self.assertEqual(self.settle(rc, out)[0], want)
+        # A receipt with the timeout status is still the receipt.
+        result, path = self.settle(x86.UNIT_TIMEOUT, b"PK-real")
+        self.assertEqual((result, path.read_bytes()), ("receipt", b"PK-real"))
+        result, path = self.settle(x86.UNIT_TIMEOUT, b"")
+        self.assertEqual(result, "receipt")
+        with zipfile.ZipFile(path) as z:
+            metrics = json.loads(z.read("metrics.json"))
+        self.assertEqual(metrics["arch"], "x86_64")
+        for key in ("name", "boot", "task", "key", "argv", "bundle"):
+            self.assertEqual(metrics[key], self.row.get(key), key)
+        self.assertEqual(metrics["samples"], [])
+
+    def test_a_status_255_stops_the_unit(self):
+        script = Script([])
+        route = self.route(script)
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        route.settle(self.wave, "x86-munin.0", rec, "unit-u", 255, b"", 100, self.row)
+        self.assertEqual(script.stopped, ["unit-u"])
+        script = Script([])
+        self.route(script).settle(self.wave, "x86-munin.0", rec, "unit-u", 2, b"", 100, self.row)
+        self.assertEqual(script.stopped, [])
 
     def test_a_wave_with_no_detached_slot_is_left_alone(self):
         self.assertEqual(self.recover(Script([])), [])
