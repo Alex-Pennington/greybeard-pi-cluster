@@ -147,7 +147,7 @@ def writer():
     """Hold both controller locks, and refuse while any wave is in flight."""
     with contextlib.ExitStack() as stack:
         try:
-            for name in ("configure", "workload"):
+            for name in ("configure", "workload", "workload-x86"):
                 stack.enter_context(manage.exclusive(name))
         except BlockingIOError:
             raise Refused("Another controller writer holds the lock") from None

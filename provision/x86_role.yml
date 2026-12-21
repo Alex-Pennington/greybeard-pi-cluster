@@ -28,9 +28,41 @@
         - ../cluster/rehearse.py
         - ../reference/pilot.py
         - ../reference/audit.py
+        - x86_task.py
 
+    # The cap is the larger of the record's slot cap and the general runner's task cap
+    # (x86.cap); the controller passes it in x86_caps. The launcher takes the lower of this and
+    # the count each run names.
     - name: Install this host's slot cap, which the launcher enforces
       ansible.builtin.copy:
-        content: "{{ x86_slots }}\n"
+        content: "{{ (x86_caps | default({}))[inventory_hostname] | default(x86_slots) }}\n"
         dest: .local/lib/greybeard-x86/slots
         mode: '0600'
+
+    # General-runner bundles (MANAGEMENT.md, PR #19 bundle interface). The controller passes
+    # x86_bundles: each registered x86 workload's files, extracted from its registry-pinned ZIP and
+    # verified, and its canonical manifest. Both land under bundles/ as untrusted storage: every
+    # bundle slot re-reads each file once and refuses unless the manifest hashes to the digest in
+    # its argv and every file to its entry, with no extra file, link or traversal. Modes here do
+    # not matter; the launcher applies the manifest's modes to its verified copy.
+    - name: Require the bundle staging directory
+      ansible.builtin.file:
+        path: .local/lib/greybeard-x86/bundles
+        state: directory
+        mode: '0700'
+      when: x86_bundles | length > 0
+
+    - name: Stage each registered x86 bundle's verified files
+      ansible.builtin.copy:
+        src: "{{ item.dir }}/"
+        dest: ".local/lib/greybeard-x86/bundles/{{ item.sha }}/"
+        mode: '0600'
+        directory_mode: '0700'
+      loop: "{{ x86_bundles }}"
+
+    - name: Stage each registered x86 bundle's canonical manifest
+      ansible.builtin.copy:
+        src: "{{ item.manifest }}"
+        dest: ".local/lib/greybeard-x86/bundles/{{ item.sha }}.json"
+        mode: '0600'
+      loop: "{{ x86_bundles }}"

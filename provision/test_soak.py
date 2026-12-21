@@ -152,6 +152,26 @@ class Soaks(Staged):
         self.assertEqual(spool.get(primary)["status"], "completed")
         self.assertIsNotNone(spool.soak_due("policy"))
 
+    def test_code_change_mid_pass_fails_the_ticket_and_a_fresh_pass_follows(self):
+        """general_job.CODE changing under a running until-removed soak is a policy release:
+        the ticket fails, the entry is not halted, and the next idle consume starts pass 2."""
+        primary = self.finish_primary()
+        self.approve(self.entry())
+        self.consume()
+        first = next(k for k in spool.ids() if spool.get(k).get("soak"))
+        self.assertEqual(spool.get(first)["status"], "running")
+        with patch.object(job, "CODE", job.CODE + ("test_soak.py",)):
+            self.consume()
+            self.assertEqual(spool.get(first)["status"], "interrupted")
+            self.assertEqual(spool.get(first)["failure"], "reviewed build changed")
+            self.consume()
+            second = [k for k in spool.ids() if spool.get(k).get("soak") and k != first]
+            self.assertEqual(len(second), 1)
+            self.assertEqual((spool.get(second[0])["soak_pass"], spool.get(second[0])["status"]), (2, "running"))
+            self.assertEqual(self.status()["0:" + NAME], "eligible")
+            self.run_until(second[0])
+        self.assertEqual(spool.get(primary)["status"], "completed")
+
     def test_failed_pass_halts_until_entry_changes_and_deadline(self):
         self.finish_primary()
         self.approve(self.entry())
@@ -168,3 +188,111 @@ class Soaks(Staged):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Chains(Soaks):
+    """A requeued primary is the same request resumed: the entry and the yielding follow it."""
+
+    def requeued(self, original, successor, **fields):
+        spool.save(dict(spool.get(original), requeued_to=successor, **fields))
+        spool.save(dict(spool.get(successor), requeued_from=original))
+
+    def test_an_entry_naming_the_original_is_satisfied_by_its_requeue(self):
+        original = spool.enqueue("policy", workload=NAME)["id"]
+        spool.save(dict(spool.get(original), status="interrupted", failure="reviewed build changed"))
+        later = spool.enqueue("policy", workload=NAME, after=original, requeued_from=original)["id"]
+        spool.save(dict(spool.get(original), requeued_to=later))
+        self.approve(self.entry(primary=original))
+        jobs = [spool.get(k) for k in spool.ids()]
+        self.assertEqual(spool.soak_decision("policy", self.entry(primary=original), jobs)[1],
+                         "awaiting a completed primary request for this workload and manifest")
+        self.run_until(later)
+        fields = spool.soak_due("policy")
+        self.assertEqual(fields["primary"], later)
+
+    def test_an_entry_naming_the_requeue_is_satisfied_by_a_later_link(self):
+        first = spool.enqueue("policy", workload=NAME)["id"]
+        second = spool.enqueue("policy", workload=NAME, after=first)["id"]
+        third = spool.enqueue("policy", workload=NAME, after=second)["id"]
+        self.requeued(first, second)
+        self.requeued(second, third)
+        for ident in (first, second):
+            spool.save(dict(spool.get(ident), status="interrupted", failure="controller restart limit"))
+        self.run_until(third)
+        for named in (first, second, third):
+            self.approve(self.entry(primary=named))
+            self.assertEqual(spool.soak_due("policy")["primary"], third, named)
+
+    def test_either_side_of_a_link_alone_is_enough(self):
+        # A crash can leave only one of the two records written: each field alone joins the chain.
+        a = spool.enqueue("policy", workload=NAME)["id"]
+        b = spool.enqueue("policy", workload=NAME, after=a)["id"]
+        c = spool.enqueue("policy", workload=NAME, after=b)["id"]
+        spool.save(dict(spool.get(a), requeued_to=b))        # a -> b recorded on a only
+        spool.save(dict(spool.get(c), requeued_from=b))      # b -> c recorded on c only
+        jobs = [spool.get(k) for k in (a, b, c)]
+        for named in (a, b, c):
+            self.assertEqual(spool.lineage(named, jobs), {a, b, c}, named)
+
+    def test_an_unrelated_primary_does_not_satisfy_the_entry(self):
+        done = self.finish_primary()
+        stranger = spool.enqueue("policy", workload=NAME)["id"]
+        spool.save(dict(spool.get(stranger), status="interrupted", failure="operator stop"))
+        self.approve(self.entry(primary=stranger))
+        self.assertIsNone(spool.soak_due("policy"))
+        self.assertNotEqual(stranger, done)
+        self.approve(self.entry(primary=done))
+        self.assertEqual(spool.soak_due("policy")["primary"], done)
+
+    def test_a_cyclic_chain_terminates(self):
+        a = spool.enqueue("policy", workload=NAME)["id"]
+        b = spool.enqueue("policy", workload=NAME, after=a)["id"]
+        self.requeued(a, b)
+        self.requeued(b, a)
+        self.assertEqual(spool.lineage(a, [spool.get(a), spool.get(b)]), {a, b})
+
+    def soak_running(self):
+        self.finish_primary()
+        self.approve(self.entry())
+        self.consume()
+        soak = next(k for k in spool.ids() if spool.get(k).get("soak"))
+        self.assertEqual(spool.get(soak)["status"], "running")
+        return soak
+
+    def test_a_queued_primary_pauses_the_running_soak_after_a_restart(self):
+        soak = self.soak_running()
+        primary = spool.enqueue("policy", workload=NAME)["id"]
+        job.staged_bundle.cache_clear()              # A fresh controller process: nothing carried over.
+        self.consume()
+        self.assertEqual((spool.get(soak)["paused"], spool.get(soak)["paused_for"]), (True, primary))
+        self.assertEqual(spool.get(soak)["attempts"], 1)
+        self.assertEqual(spool.get(primary)["status"], "running")
+
+    def test_a_primary_cut_off_between_its_stop_and_its_requeue_is_queued_again(self):
+        # consume saves "interrupted" and queues the successor afterwards; a restart in between must not
+        # leave the lane with no primary, or a soak starts in its place.
+        soak = self.soak_running()
+        cut = spool.enqueue("policy", workload=NAME)["id"]
+        spool.save(dict(spool.get(cut), status="interrupted", failure="reviewed build changed"))
+        self.assertEqual([i for i in spool.unfinished() if not i.get("soak")], [])   # No primary left: a soak could start.
+        self.consume()
+        record = spool.get(cut)
+        successor = record["requeued_to"]
+        self.assertEqual(spool.get(successor)["requeued_from"], cut)
+        self.assertEqual(spool.get(successor)["status"], "running")
+        self.assertEqual((spool.get(soak)["paused"], spool.get(soak)["paused_for"]), (True, successor))
+        self.assertEqual(spool.get(soak)["attempts"], 1)
+        self.assertEqual(len([k for k in spool.ids() if spool.get(k).get("soak")]), 1)
+
+    def test_a_stop_with_a_recorded_reason_is_not_queued_again(self):
+        self.finish_primary()
+        refused = spool.enqueue("policy", workload=NAME)["id"]
+        spool.save(dict(spool.get(refused), status="interrupted", failure="reviewed build changed",
+                        not_requeued="the workload is not registered"))
+        operator = spool.enqueue("policy", workload=NAME)["id"]
+        spool.save(dict(spool.get(operator), status="interrupted", failure="operator stop"))
+        count = len(spool.ids())
+        spool.recover_requeues("policy")
+        self.assertEqual(len(spool.ids()), count)
+        self.assertNotIn("requeued_to", spool.get(refused))
+        self.assertNotIn("requeued_to", spool.get(operator))

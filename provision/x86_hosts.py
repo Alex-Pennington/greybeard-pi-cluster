@@ -28,6 +28,17 @@ MAX_SLOTS = 16
 SLOT_CPU_QUOTA = "100%"
 SLOT_MEMORY_MAX = "512M"
 FIELDS = {"name", "hw_class", "host", "user", "identity", "ssh", "digest", "slots", "enabled"}
+# Optional record fields for the general runner's per-task memory admission (MANAGEMENT.md, x86
+# worker class). Absent means "derive from the latest probe snapshot" (effective()).
+OPTIONAL = {"mem_budget_mib", "max_tasks", "controller"}
+# controller: true marks a host that also runs the controller and the estate (Saga). It derives
+# no budget and no task cap: it stays held on the capacity check until both are set explicitly.
+# What a host keeps for itself when its budget is derived: the larger of this and a fifth of
+# MemTotal. An operator-set mem_budget_mib replaces it. A budget must also leave HOST_FLOOR_MIB
+# of MemTotal free (x86.HOST_RESERVE_KIB: the host's own services).
+BUDGET_RESERVE_MIB = 4096
+HOST_FLOOR_MIB = 4096
+BUDGET_MAX_MIB = 1 << 20
 
 
 def folder(pool=None):
@@ -46,7 +57,7 @@ def fingerprint(key):
 
 
 def check(rec, stem=None):
-    if set(rec) != FIELDS:
+    if not FIELDS <= set(rec) <= FIELDS | OPTIONAL:
         raise ValueError("Unexpected x86 record fields")
     if not NAME.fullmatch(rec["name"]) or (stem is not None and stem != rec["name"]):
         raise ValueError("Invalid x86 host label")
@@ -62,7 +73,34 @@ def check(rec, stem=None):
         raise ValueError("Invalid slot cap")
     if type(rec["enabled"]) is not bool:
         raise ValueError("enabled must be true or false")
+    budget, tasks = rec.get("mem_budget_mib"), rec.get("max_tasks")
+    if "mem_budget_mib" in rec and (type(budget) is not int or not 256 <= budget <= BUDGET_MAX_MIB):
+        raise ValueError("Invalid memory budget")
+    if "max_tasks" in rec and (type(tasks) is not int or not 1 <= tasks <= MAX_SLOTS):
+        raise ValueError("Invalid task cap")
+    if "controller" in rec and rec["controller"] is not True:
+        raise ValueError("controller is true or absent")
     return rec
+
+
+def effective(rec, row=None):
+    """(mem_budget_mib, max_tasks) the general runner may use on this host. A value the record
+    sets wins. Otherwise the memory budget is MemTotal less a reserve (the larger of
+    BUDGET_RESERVE_MIB and a fifth of MemTotal) and the task cap is CPUs less 2, at least 1 and
+    at most MAX_SLOTS, both from the latest probe snapshot row. No snapshot means no derived
+    budget (0): nothing is admitted until a probe has read the host."""
+    row = row or {}
+    try:
+        total, cpus = int(row.get("kib") or 0) >> 10, int(row.get("cpus") or 0)
+    except (TypeError, ValueError):
+        total, cpus = 0, 0
+    budget = rec.get("mem_budget_mib")
+    if budget is None:
+        budget = 0 if rec.get("controller") else max(0, total - max(BUDGET_RESERVE_MIB, total // 5))
+    tasks = rec.get("max_tasks")
+    if tasks is None:
+        tasks = 0 if rec.get("controller") else max(1, min(MAX_SLOTS, cpus - 2))
+    return budget, tasks
 
 
 def records(pool=None):
@@ -137,8 +175,11 @@ def add(name, host, user, identity, slots, enable, key=None, known_hosts=None, p
     return dict(rec, ssh="<pinned>")
 
 
-def update(name, slots=None, enable=None, pool=None, user=None, identity=None):
-    """Change the slot cap, enabled flag, account or key only. The host and pin stay as recorded."""
+def update(name, slots=None, enable=None, pool=None, user=None, identity=None,
+           mem_budget=None, max_tasks=None, controller=None):
+    """Change the slot cap, enabled flag, account, key, memory budget or task cap only. The host
+    and pin stay as recorded. The string "auto" for mem_budget or max_tasks removes the field, so
+    the value derives from the probe again."""
     current = {rec["name"]: rec for rec in records(pool)}
     if name not in current:
         raise ValueError("No such x86 record")
@@ -149,6 +190,16 @@ def update(name, slots=None, enable=None, pool=None, user=None, identity=None):
         rec["enabled"] = enable
     if user is not None:
         rec["user"] = user
+    for field, value in (("mem_budget_mib", mem_budget), ("max_tasks", max_tasks)):
+        if value == "auto":
+            rec.pop(field, None)
+        elif value is not None:
+            rec[field] = value
+    if controller is not None:
+        if controller:
+            rec["controller"] = True
+        else:
+            rec.pop("controller", None)
     if identity is not None:
         rec["identity"] = str(Path(identity).expanduser())
         if not Path(rec["identity"]).is_file():

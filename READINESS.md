@@ -1,6 +1,10 @@
-# Readiness review · updated 2026-12-20 UTC
+# Readiness review · updated 2026-12-21 UTC
 
 **80 worker cards released.** The five trays supplied 32 stock cards and 47 earlier copies. One of the earlier 48 copies was missing. Its original board checked in with a different card. The operator supplied a separate replacement for worker 80. The original development pilot was preserved. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
+
+## General runner stop and resume · 2026-12-21 UTC
+
+A stopped or failed general-runner primary now keeps its verified receipts for a later request of the same workload, manifest pin, bundle, worker code and architecture. [Stop, stow and resume](MANAGEMENT.md#stop-stow-and-resume) gives the rules. Every carried receipt is verified again under the current code before it counts. The smoke task always runs fresh. Soak passes never carry. Requests that stopped for invalid evidence are never a source. Evidence so far is the offline test suite and a mutation pass over the credit path. No resumed request has run on the fleet yet. Requests started before this release record no worker digest, so they carry nothing.
 
 ## Controller handoff · 2026-12-20 UTC
 

@@ -9,7 +9,7 @@ function memory(mib) {
   if (mib > 0 && mib < 0.01) return "<0.01 MiB";
   return number(mib < 1 ? Math.round(mib * 100) / 100 : Math.round(mib)) + " MiB";
 }
-const statuses = ["running", "queued", "completed", "failed"];
+const statuses = ["running", "queued", "completed", "failed", "interrupted"];
 const label = key => key.charAt(0).toUpperCase() + key.slice(1);
 const state = job => statuses.includes(job.status) ? job.status : "unknown";
 const units = job => ({bases: "base cases", cases: "cases", tasks: "tasks"})[job.unit] || "";

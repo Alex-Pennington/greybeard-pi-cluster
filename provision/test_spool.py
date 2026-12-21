@@ -61,11 +61,11 @@ class Requests(unittest.TestCase):
     def test_changed_build_and_restart_limit(self):
         key = spool.enqueue("changed")["id"]
         self.consume()
-        self.assertEqual(spool.report(key)["status"], "failed")
+        self.assertEqual(spool.report(key)["status"], "interrupted")
         key = spool.enqueue("review")["id"]
         spool.save(dict(spool.get(key), status="running", attempts=3))
         self.consume()
-        self.assertEqual(spool.report(key)["status"], "failed")
+        self.assertEqual(spool.report(key)["status"], "interrupted")
         self.assertFalse(self.finished)
 
     def test_no_arbitrary_requests(self):

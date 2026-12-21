@@ -112,7 +112,7 @@ class Confinement(unittest.TestCase):
         self.assertEqual(x86.expected_confinement(), dict(
             landlock=True, selfcheck=[], scratch_write=True, code_readonly=True, outside_write=True,
             devnull=True, proc_self=True, signal=True, landlock_tcp=True, socket=True, network=True,
-            io_uring=True, ipc=True, personality=True, x32=True, keyring=True,
+            io_uring=True, ipc=True, personality=True, x32=True, keyring=True, process_vm=True,
             namespaces=True, no_new_privs=True, seccomp=True, wx=True, suid=True,
             users=True, cpu="100000 100000", memory=str(512 << 20), swap="0", tasks="32"))
         # The launcher checks the same limits from inside the unit.
@@ -331,7 +331,7 @@ class Hooks(unittest.TestCase):
             return x86_probe.hooks()
 
     def test_a_clean_account_matches_the_expectation(self):
-        self.assertEqual(self.hooks(), x86.expected_hooks())
+        self.assertEqual(self.hooks(), x86.expected_hooks("x86-munin"))
         helper = next(c for c in self.calls if c[0] == "/usr/bin/systemd-run")
         unit = next(a for a in helper if a.startswith("--unit="))[len("--unit="):]
         self.assertTrue(unit.startswith("greybeard-x86-slot-check-"))
@@ -368,7 +368,7 @@ class Hooks(unittest.TestCase):
         self.assertEqual(found["units"], ["pipewire.service"])
         self.assertEqual(found["cron"], "empty")
         for key in set(found) - {"processes"}:    # processes: its own test below.
-            self.assertNotEqual(found[key], x86.expected_hooks()[key], key)
+            self.assertNotEqual(found[key], x86.expected_hooks("x86-munin")[key], key)
 
     def test_the_slot_prefix_exempts_nothing_in_the_transient_directory(self):
         # B3: a slot-named timer, a drop-in directory and a stale unit file were all invisible.
@@ -504,7 +504,7 @@ class Admission(Pool):
         self.assertEqual(x86.state()["x86-munin"][0], "pending")
 
     def test_any_hook_holds_the_host(self):
-        expected = x86.expected_hooks()
+        expected = x86.expected_hooks("x86-munin")
         broken = dict(dropins=["x.conf"], runtime=["x"], control=["x"], transient=["x"], user_config=["x"],
                       environment=dict(expected["environment"], LD_PRELOAD="/x.so"), cron="empty",
                       units=["pipewire.service"], processes=["session-9.scope"])
@@ -613,7 +613,10 @@ class Admission(Pool):
         folder.mkdir()
         with patch.object(subprocess, "Popen", Proc):
             x86.play(["x86-munin"], folder)
-        self.assertNotIn("-e", captured["cmd"])
+        # The only extra vars are the general-runner bundles to stage: none here.
+        cmd = captured["cmd"]
+        self.assertEqual([cmd[i + 1] for i, a in enumerate(cmd) if a == "-e"], ["@" + str(folder / "bundles.json")])
+        self.assertEqual(json.loads((folder / "bundles.json").read_text()), dict(x86_bundles=[], x86_caps={}))
         self.assertFalse(any(x86.launcher() in a for a in captured["cmd"]))
 
 

@@ -86,7 +86,7 @@ class Replay(unittest.TestCase):
         with patch.object(replay, "submit") as submit:
             spool.consume("policy", self.ready, None, self.fail)
             submit.assert_not_called()
-        self.assertEqual(spool.report(key)["status"], "failed")
+        self.assertEqual(spool.report(key)["status"], "interrupted")
 
     def test_valid_miss_is_evidence(self):
         summary = self.summary()

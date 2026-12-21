@@ -95,7 +95,7 @@ class LayoutTest(unittest.TestCase):
                 self.assertTrue(mode & 0o040, "%s must be group-readable for sshd and the manager" % rel)
 
     def test_hooks_expect_masks_only_and_cron_denied(self):
-        hooks = x86.expected_hooks()
+        hooks = x86.expected_hooks("x86-munin")
         self.assertEqual(hooks["user_config"], [])
         self.assertEqual(hooks["cron"], "denied")
         self.assertEqual(setup.KEEP, {"dbus.socket", "dbus.service"})

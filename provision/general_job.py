@@ -1,10 +1,12 @@
 """Reviewed general runner: one named adapter for registered job files.
 
 A job file declares; only this code executes. A workload runs only when its
-job.yaml hashes to the pin in REGISTRY and its staged bundle and binaries hash
+job.yaml hashes to the pin in registry.json and its staged bundle and binaries hash
 to the pins in that job file.
 """
 import collections
+import contextlib
+import collections.abc
 import functools
 import hashlib
 import json
@@ -16,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -27,19 +30,15 @@ from power_window import power_ok, power_tolerable
 HERE = Path(__file__).resolve().parent
 WORKLOADS = ROOT / "workloads"
 STORE = POOL / "workloads" / "general"
-# Approved workloads: "project/job-name" -> SHA-256 of workloads/project/job-name/job.yaml.
-# An entry is added only by a reviewed change to this file.
-REGISTRY = {
-    "mars-suite/modem-110-short": "3d12e63afcbbe3d3cd8d2905189937e0bba7d2060c0620f5f71cbb52ba8c1411",
-    "mars-suite/hf-primer": "5882480905bd9053380f806414bd590c27fa716af539bbf263728bc19c31775b",
-    "mars-suite/modem-110-peak": "30c46388b075482839072b26d92b8519872161311e6dc233db84b069cc7a6e81",
-    "rhizomatica/mercury-rung-peak": "8bcdbff2d18c20605d6f513b479d311d4bc5c6b4fd4b1370277b9680f75e2f04",
-    "rhizomatica/mercury-rung-sweep": "b7be9c1b1bdd66d0deb1e869737073c109ff9bf80dab492a3b302c8f833526cc",
-}
+REGISTRY_FILE = HERE / "registry.json"
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
-        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py")
+        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py")
+# The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
+# and the health checks. A request records this digest so stow.py credits a receipt only to a request
+# whose worker code is the same. A controller-only change leaves it unchanged.
+WORKER = ("general.yml", "general_worker.py", "power_window.py", "worker_health.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -55,7 +54,30 @@ TOP = {"schema_version", "project", "job_name", "source", "bundle", "build", "ta
 CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
 MIB = 1 << 20
 ATTEMPTS = 3
-REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request stops for review.
+REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request ends interrupted (BoardRefusals).
+# Target architectures: the job file's name -> the receipt's platform.machine(). An arm64 manifest
+# runs only on the Pi boards and an x86_64 manifest only on the confined x86 slots, never both and
+# never one in place of the other.
+ARM64, X86 = "arm64", "x86_64"
+MACHINE = {ARM64: "aarch64", X86: "x86_64"}
+# What an x86 manifest may declare, for its top-level resources (the envelope) and for each task's
+# own resources. The slot sizes its transient unit from the task (x86.confinement), so these are
+# ceilings on a manifest, not a slot constant. peak_ram_mib: the largest memory budget planned for
+# an x86 host (Munin, 24 GiB); a task over the budget of every enabled host fails the request at
+# submit, and the gate refuses a unit over its host's budget. scratch_mib: a task's work/ lives on
+# the host's one filesystem (Munin 115 GiB free, Saga 124 GiB free, measured 2026-12-21), and at most
+# max_tasks (6 on Munin) run at once, so 8 GiB each is at most 48 GiB, under half of it.
+# timeout_seconds: 12 h.
+X86_LIMITS = dict(peak_ram_mib=(16, 24576), scratch_mib=(1, 8192), timeout_seconds=(1, 43200),
+                  output_mib=(1, 16), min_available_mib=(128, 900))
+# The three keys a task's own resources may set; every other resource stays global.
+TASK_RESOURCES = ("peak_ram_mib", "timeout_seconds", "scratch_mib")
+NO_RETRY_SECONDS = 3600   # An attempt that times out at a limit above this is not retried.
+X86_HOST_RESERVE_KIB = 4 << 20   # The x86 host keeps 4 GiB for its own services.
+PI_TEMP_LIMIT = 75000           # The Pi class limit, millidegrees.
+X86_TEMP_LIMIT = 90000          # x86_task.TEMP_LIMIT, the x86 class source; a test keeps them equal.
+X86_MIN_LANDLOCK = 6             # x86_slot.MIN_ABI: the ABI that carries the signal scope.
+X86_SCOPE = "signal"             # x86_task.SCOPE, recorded once the task's scope is in force.
 # This controller process. A wave plan records it, so a wave left unchecked by an earlier
 # process (a manager restart or controller reboot) is told apart from a worker failure.
 RUN_ID = secrets.token_hex(8)
@@ -68,6 +90,72 @@ def require(ok, why):
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+class RegistryError(ValueError):
+    """The approved-workload file is missing or malformed. Nothing is approved while it is."""
+
+
+def load_registry(raw):
+    """Parse registry.json strictly: an object of "PROJECT/JOB": "64 hex" in canonical form
+    (sorted keys, two-space indent, one trailing newline, no duplicate keys). Refuse anything else."""
+    def pairs(items):
+        keys = [k for k, _ in items]
+        if len(set(keys)) != len(keys):
+            raise RegistryError("Registry has a duplicate key")
+        return dict(items)
+
+    def refuse(_):
+        raise RegistryError("Registry has a non-JSON constant")
+    if type(raw) is not bytes or len(raw) > 1 << 16:
+        raise RegistryError("Registry file is not bytes or is too large")
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs, parse_constant=refuse)
+    except RegistryError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise RegistryError("Registry is not valid JSON") from exc
+    if type(data) is not dict:
+        raise RegistryError("Registry is not an object")
+    for name, pin in data.items():
+        if not (type(name) is str and NAME.fullmatch(name) and type(pin) is str and HEX64.fullmatch(pin)):
+            raise RegistryError("Registry entry is not a workload name and a SHA-256 pin")
+    if raw != (json.dumps(data, indent=2, sort_keys=True) + "\n").encode():
+        raise RegistryError("Registry is not in canonical form")
+    return data
+
+
+class Registry(collections.abc.Mapping):
+    """The approved workloads, read from REGISTRY_FILE on every use so a registration takes effect
+    without a restart. The file is data outside CODE: editing it changes no request fingerprint. A
+    request still carries its own workload name, manifest pin and bundle in its fingerprint, and
+    approved() rechecks the pin, so changing or removing that entry fails the request while any other
+    entry does not touch it. A bad file raises RegistryError, so nothing is approved until it is fixed."""
+
+    @staticmethod
+    def snapshot():
+        try:
+            raw = Path(REGISTRY_FILE).read_bytes()
+        except OSError as exc:
+            raise RegistryError("Registry file cannot be read") from exc
+        return load_registry(raw)
+
+    def __getitem__(self, name):
+        return self.snapshot()[name]
+
+    def __iter__(self):
+        return iter(self.snapshot())
+
+    def __len__(self):
+        return len(self.snapshot())
+
+    def items(self):
+        return self.snapshot().items()
+
+
+# Approved workloads: "project/job-name" -> SHA-256 of workloads/project/job-name/job.yaml, kept in
+# provision/registry.json. An entry is added only by a reviewed change to that file.
+REGISTRY = Registry()
 
 
 def digest(path):
@@ -118,17 +206,26 @@ def load(raw):
             "Pinned source commit")
     bundle, build = spec["bundle"], spec["build"]
     require(isinstance(bundle, dict) and HEX64.fullmatch(str(bundle.get("sha256"))), "Bundle hash")
-    require(isinstance(build, dict) and build.get("architecture") == "arm64"
+    require(isinstance(build, dict) and build.get("architecture") in MACHINE
             and type(build.get("command")) is str and isinstance(build.get("binaries"), dict)
             and all(relative(k) and HEX64.fullmatch(str(v)) for k, v in build["binaries"].items()),
-            "ARM64 build with pinned binaries")
+            "ARM64 or x86_64 build with pinned binaries")
     target = spec["target"]
-    require(isinstance(target, dict) and target.get("architecture") == "arm64", "ARM64 target")
+    require(isinstance(target, dict) and target.get("architecture") == build["architecture"],
+            "Target architecture must equal the build architecture")
+    # Optional: an x86 bundle whose binaries are all static may drop the slot's EXECUTE right on
+    # the ELF interpreter (x86_slot.rules_for). Travels in the assignment, which the gate compares.
+    require(type(build.get("static_only", False)) is bool
+            and (build["architecture"] == X86 or not build.get("static_only", False)),
+            "build.static_only is a boolean, for x86_64 only")
     tasks = spec["tasks"]
     require(type(tasks) is list and 1 <= len(tasks) <= 100000, "Task list")
     seen, groups = set(), set()
     for task in tasks:
+        require(not (isinstance(task, dict) and "resources" in task) or target["architecture"] == X86,
+                "Per-task resources are for x86_64 manifests")
         require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params"}
+                | ({"resources"} if target["architecture"] == X86 else set())
                 and type(task.get("id")) is str and TASK.fullmatch(task["id"])
                 and ".." not in task["id"].split("/") and task["id"] not in seen, "Stable unique task ID")
         seed = task.get("seed")
@@ -159,20 +256,52 @@ def load(raw):
             and limit(ver["timeout_seconds"], 1, 600) and limit(ver["memory_mib"], 16, 1024), "Verifier")
     check_template(ver["argv"], VERIFY_VARS, {}, verifier=True)
     res = spec["resources"]
+    bounds = X86_LIMITS if target["architecture"] == X86 else LIMITS
     require(isinstance(res, dict) and res.get("cpus") == 1
-            and all(limit(res.get(k), *bounds) for k, bounds in LIMITS.items()), "Resource limits")
+            and all(limit(res.get(k), *bounds[k]) for k in LIMITS), "Resource limits")
     require(spec["constraints"] == CONSTRAINTS, "Offline, no RF, unprivileged")
     require(type(spec["outputs"]) is list, "Outputs")
+    for task in tasks:   # x86 only: the key is refused above for an arm64 manifest.
+        own = task.get("resources")
+        require("resources" not in task or (isinstance(own, dict) and set(own) == set(TASK_RESOURCES)
+                                and all(limit(own[k], bounds[k][0], res[k]) for k in TASK_RESOURCES)),
+                "Per-task resources: exactly %s, each within the top-level resources" % ", ".join(TASK_RESOURCES))
     return spec
 
 
+def task_limits(spec, task):
+    """The five limits one task runs under: its own peak_ram_mib, timeout_seconds and scratch_mib
+    when it declares them, the top-level resources otherwise. Every other limit stays global."""
+    own = task.get("resources", {})
+    return {k: own.get(k, spec["resources"][k]) for k in LIMITS}
+
+
+def arch(spec):
+    """The manifest's target architecture: ARM64 (the Pi boards) or X86 (the x86 slots)."""
+    return spec.get("target", {}).get("architecture", ARM64)
+
+
+def on_pis(name):
+    """True when a registered workload runs on the Pi boards, False when on the x86 slots."""
+    return arch(approved(name)[0]) == ARM64
+
+
+def x86_class():
+    """The x86 slot route, loaded only for an x86_64 manifest. The Pi path never imports it."""
+    import x86_general
+    return x86_general
+
+
 def approved(name):
-    require(type(name) is str and NAME.fullmatch(name) and name in REGISTRY, "No reviewed runner for workload")
+    require(type(name) is str and NAME.fullmatch(name), "No reviewed runner for workload")
+    registry = dict(REGISTRY.items())  # One read: the pin checked is the pin returned.
+    require(name in registry, "No reviewed runner for workload")
+    pin = registry[name]
     raw = (WORKLOADS / name / "job.yaml").read_bytes()
-    require(sha(raw) == REGISTRY[name], "Job file differs from its reviewed pin")
+    require(sha(raw) == pin, "Job file differs from its reviewed pin")
     spec = load(raw)
     require(spec["project"] + "/" + spec["job_name"] == name, "Job file names another workload")
-    return spec, REGISTRY[name]
+    return spec, pin
 
 
 def bundle_path(name, spec):
@@ -200,9 +329,35 @@ def fingerprint(policy, name):
     bundle = spec["bundle"]["sha256"]
     require(digest(bundle_path(name, spec)) == bundle, "Staged bundle changed")
     h = hashlib.sha256((policy + name + pin + bundle).encode())
-    for filename in CODE:
+    files = CODE + (x86_class().PIN_FILES if arch(spec) == X86 else ())
+    for filename in files:
         h.update(hashlib.sha256((HERE / filename).read_bytes()).digest())
     return h.hexdigest()
+
+
+def worker_digest(target=ARM64):
+    """The digest of the code that produces a receipt on this target. The target is part of the digest."""
+    h = hashlib.sha256(b"" if target == ARM64 else target.encode() + b"\0")
+    for filename in (WORKER if target == ARM64 else x86_class().WORKER_FILES):
+        h.update(filename.encode() + b"\0" + hashlib.sha256((HERE / filename).read_bytes()).digest())
+    return h.hexdigest()
+
+
+class Unplaceable(ValueError):
+    """A task no enabled x86 host can ever hold (its peak_ram_mib is above every host's memory budget).
+    A refusal, not an interruption: stow.py never resumes it, and the request ends failed."""
+
+
+class InvalidEvidence(ValueError):
+    """A request stopped because its evidence failed review. stow.py never credits its receipts."""
+
+
+class BoardRefusals(ValueError):
+    """A task was refused by REFUSALS different workers before any of them staged or ran it. A refusal
+    has no receipt, so it is no evidence of any kind: the boards were busy (a wave a restart orphaned
+    still holds the worker lock), short of memory, not ready or of another identity. The request ends
+    interrupted and resumable (stow.py credits its receipts); it is not an evidence failure and is
+    never requeued by itself."""
 
 
 def check_zip(z, total):
@@ -236,18 +391,30 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+# The task's working directory is the bundle root. On a Pi the attempt and scratch folders are its
+# siblings; in an x86 slot they live in work/, the slot's only writable directory.
+PATHS = {ARM64: dict(attempt_dir="../attempt", work_dir="../scratch"),
+         X86: dict(attempt_dir="../work/attempt", work_dir="../work/scratch")}
+
+
 def assignment(name, task, spec, facts, tolerate=False):
-    argv = expand(spec["commands"][task["group"]]["argv"],
-                  values(task, attempt_dir="../attempt", work_dir="../scratch"))
-    return dict(name=name, boot=facts["boot"], task=task["id"], key=key(task["id"]), argv=argv,
-                exit_codes=spec["commands"][task["group"]]["exit_codes"],
-                limits={k: spec["resources"][k] for k in LIMITS}, tolerate_power=bool(tolerate))
+    argv = expand(spec["commands"][task["group"]]["argv"], values(task, **PATHS[arch(spec)]))
+    out = dict(name=name, boot=facts["boot"], task=task["id"], key=key(task["id"]), argv=argv,
+               exit_codes=spec["commands"][task["group"]]["exit_codes"],
+               limits=task_limits(spec, task), tolerate_power=bool(tolerate))
+    if arch(spec) == X86:   # The slot has no transport digest of its own; it reports this one.
+        out.update(bundle=spec["bundle"]["sha256"], tolerate_power=False)
+        if spec["build"].get("static_only") is True:
+            out["static_only"] = True   # Only when set, so every other x86 argv is unchanged.
+    return out
 
 
-def options(root, artifact, assignments, bundle, cleanup=False):
+def options(root, artifact, assignments, bundle, cleanup=False, target=ARM64):
     token = sha(str(root).encode())[:32]
     out = dict(ticket=token, assignments=assignments, artifact=artifact,
                bundle=str(bundle), action="cleanup" if cleanup else "reserve")
+    if target != ARM64:
+        out["arch"] = target   # An x86 slot removes its own scratch: nothing to release.
     return out if cleanup else dict(out, run=RUN_ID)
 
 
@@ -274,30 +441,66 @@ def release(folder_name):
     if not plans:
         return 0
     last = read(plans[-1])
+    if last.get("arch", ARM64) != ARM64:
+        return 0   # Each x86 slot removed its scratch when it exited; there is no RAM cache.
     used = {w for f in plans for w in read(f)["assignments"]}
     return cleanup(root, last["artifact"], last["bundle"], used, play)
 
 
-def sample_ok(point, tolerate):
-    return (point.get("swap") == 0 and 0 < point.get("temp", 0) < 75000
+def sample_ok(point, tolerate, target=ARM64):
+    if target == X86:   # x86_task.healthy(): no swap, carrier or power policy on the x86 class.
+        temp = point.get("temp")
+        return ((temp is None or (type(temp) is int and 0 < temp < X86_TEMP_LIMIT))
+                and point.get("available", 0) > X86_HOST_RESERVE_KIB)
+    return (point.get("swap") == 0 and 0 < point.get("temp", 0) < PI_TEMP_LIMIT
             and point.get("available", 0) > 131072 and point.get("carrier") == 1
             and (power_ok(point) or (bool(tolerate) and power_tolerable(point))))
 
 
+def peak_temp(samples):
+    return max((s["temp"] for s in samples if s.get("temp") is not None), default=0) / 1000
+
+
+class TimedOut(ValueError):
+    """An x86 attempt stopped at its own timeout and said so in its receipt (x86_task: "Timeout"),
+    or that systemd killed at RuntimeMaxSec (the controller writes that receipt). A limit above
+    NO_RETRY_SECONDS is not retried: the task is set aside and the rest of the request runs."""
+
+
+class TaskTimeout(ValueError):
+    """Raised once nothing else is left to run: every task that could run has been accepted and
+    the tasks listed (tasks, sorted) timed out under a limit too long to repeat. The class name is
+    the stop reason, "task timeout": a runner that resumes stopped requests (stow.py) treats it as
+    resumable and not as invalid evidence, and a requeue starts a new request folder, whose waves
+    know nothing of the timeouts, so it runs exactly those tasks."""
+
+    def __init__(self, tasks, limits):
+        self.tasks = list(tasks)
+        super().__init__("task timeout: %s timed out at their limit (%s s, over %d s, not retried; "
+                         "the receipts stay in their wave folders)"
+                         % (", ".join(self.tasks), ", ".join(str(l) for l in limits), NO_RETRY_SECONDS))
+
+
 def metrics(row, spec_row, spec):
+    if (arch(spec) == X86 and row.get("failure") and row.get("reason") == "Timeout"
+            and row.get("task") == spec_row["task"] and row.get("key") == spec_row["key"]):
+        raise TimedOut("Timeout")
     require(not row.get("failure") and row["bundle"] == spec["bundle"]["sha256"]
-            and row["arch"] == "aarch64" and row["exit"] in spec_row["exit_codes"]
+            and row["arch"] == MACHINE[arch(spec)] and row["exit"] in spec_row["exit_codes"]
             and all(row[k] == spec_row[k] for k in ("name", "boot", "task", "key", "argv")),
             "Wrong boot, assignment or exit")
     require(row["task"] != spec["smoke"]["task"] or row["exit"] == spec["smoke"]["expect_exit"],
             "Smoke exit differs from expect_exit")
-    res = spec["resources"]
+    res = spec_row["limits"]   # This task's own (verify() checks them against the manifest).
     require(len(row["affinity"]) == 1 and 0 < row["rss_kib"] <= res["peak_ram_mib"] * 1024
             and 0 < row["wall"] <= res["timeout_seconds"] and row["polls"] > 0
             and len(row["samples"]) >= 2 and row["output_bytes"] <= res["output_mib"] * MIB,
             "Resource or time limit")
+    if arch(spec) == X86:   # A slot below ABI 6, or a task that ran without its signal scope.
+        require(type(row.get("landlock_abi")) is int and row["landlock_abi"] >= X86_MIN_LANDLOCK
+                and row.get("scope") == X86_SCOPE, "Landlock ABI or signal scope")
     for s in row["samples"]:
-        require(sample_ok(s, spec_row.get("tolerate_power")), "Operating limits")
+        require(sample_ok(s, spec_row.get("tolerate_power"), arch(spec)), "Operating limits")
 
 
 class VerifierUnreachable(RuntimeError):
@@ -375,13 +578,14 @@ def verify(file, spec_row, spec, bundle):
     with zipfile.ZipFile(file) as z:
         check_zip(z, (res["output_mib"] + 1) * MIB)
         row = json.loads(z.read("metrics.json"))
+        task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
+        require(spec_row["limits"] == task_limits(spec, task), "Limits differ from the manifest")
         metrics(row, spec_row, spec)
         names = [n for n in z.namelist() if n.startswith("attempt/")]
         require("attempt/exit" in names and z.read("attempt/exit").strip() == str(row["exit"]).encode(),
                 "Exit record")
         attempt = Path(tempfile.mkdtemp(prefix="a", dir=STAGE))
         try:
-            task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
             argv = expand(spec["verifier"]["argv"], values(task, attempt_dir="/verify/attempt", exit=row["exit"]))
             atomic(attempt / "argv.json", json.dumps(argv))
             for n in names:
@@ -410,12 +614,17 @@ def accept(root, file, task_key):
 
 
 def refused(folder):
-    """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there."""
+    """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there.
+    An x86 wave lists the slots that refused before running anything in slot-refused."""
+    out = set()
+    try:
+        out |= set(read(folder / "slot-refused"))
+    except (OSError, ValueError, TypeError):
+        pass
     try:
         text = (folder / "log").read_text(errors="replace")
     except OSError:
-        return set()
-    out = set()
+        return out
     for line in text.splitlines():
         m = re.match(r"^(\S+)\s+:\s+ok=", line)
         if m:
@@ -454,8 +663,7 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False):
         if accept(root, folder / (name + ".zip"), spec_row["key"]):
             result["accepted"].append(spec_row["key"])
         result["tolerated"] += sum(bool(s.get("power_tolerated")) for s in row["samples"])
-        for k, v in (("rss_kib", row["rss_kib"]),
-                     ("temperature_c", max(s["temp"] for s in row["samples"]) / 1000)):
+        for k, v in (("rss_kib", row["rss_kib"]), ("temperature_c", peak_temp(row["samples"]))):
             result["peaks"][k] = max(v, result["peaks"].get(k, 0))
     atomic(folder / "checked", json.dumps(result))
     return result
@@ -473,7 +681,7 @@ def summarize(name, pin, spec, root, waves, extra):
                 failed_attempts=sum(len(read(f / "checked")["failed"]) for f in waves),
                 power_tolerated_samples=sum(bool(s.get("power_tolerated")) for s in samples),
                 peak_rss_kib=max(r["rss_kib"] for r in receipts),
-                peak_c=max(s["temp"] for s in samples) / 1000,
+                peak_c=peak_temp(samples),
                 min_available_kib=min(s["available"] for s in samples),
                 worker_seconds=sum(r["wall"] for r in receipts), **extra)
 
@@ -487,28 +695,78 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def plan_wave(spec, accepted, attempts, previous, available, smoke_done):
-    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all."""
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset()):
+    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all.
+
+    The ramp counts only receipts this request ran: carried receipts (stow.py) do not skip it.
+    pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
+    order (the host with the most free budget first), pack.rank orders the pending tasks and
+    pack.admit(worker, task_id, chosen) says whether a worker may take a task given the tasks
+    already chosen for this wave. The Pi path passes none, and plans exactly as before."""
     smoke = spec["smoke"]["task"]
+    admit = pack.admit if pack else (lambda worker, task, chosen: True)
     if not smoke_done:
-        free = sorted(n for n in available if n not in previous[smoke])
+        free = [n for n in (available if pack else sorted(available)) if n not in previous[smoke]]
+        free = [n for n in free if admit(n, smoke, {})]
         return {free[0]: smoke} if free else {}
-    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
-    done = len(accepted)
+    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in skip]
+    if pack:
+        pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
+    done = len(set(accepted) - set(carried))
     size = 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available)
-    free, tasks = sorted(available), {}
+    free, tasks = (list(available) if pack else sorted(available)), {}
     for task in pending:
         if len(tasks) >= size:
             break
-        pick = [n for n in free if n not in previous[task]]
+        pick = [n for n in free if n not in previous[task] and admit(n, task, tasks)]
         if pick:
             tasks[pick[0]] = task
             free.remove(pick[0])
     return tasks
 
 
-def submit(state, audit, folder_name, name, tolerated=frozenset()):
-    """Execute one managed wave and yield. None means resume at the next wave."""
+STORAGE_RESERVE = 20 * 2**30
+_reserve = threading.Lock()
+_held = {}      # token -> bytes: what each running wave may still write to the controller
+
+
+def reserve_ok(root):
+    """Before a request starts: the controller has the reserve free, less what running waves still hold."""
+    with _reserve:
+        require(shutil.disk_usage(root).free - sum(_held.values()) >= STORAGE_RESERVE, "Controller storage low")
+
+
+def write_budget(tasks, spec):
+    """What a wave may write to the controller: for each task, the receipt it may return (its
+    output_mib limit, which the verifier allows one MiB over). Scratch lives on the worker (the Pi's
+    scratch folder, the x86 slot's work/), so it is not counted here."""
+    by_id = {t["id"]: t for t in spec["tasks"]}
+    return sum((task_limits(spec, by_id[t])["output_mib"] + 1) * MIB for t in tasks.values())
+
+
+@contextlib.contextmanager
+def reserved(root, nbytes):
+    """Hold nbytes of the controller's free space for one wave, against the free space less the reserve
+    and less every other lane's hold. Taken and released under one lock, so two lanes near the
+    threshold cannot both be admitted into room only one of them has. Released on every exit."""
+    token = object()
+    with _reserve:
+        free = shutil.disk_usage(root).free - sum(_held.values())
+        require(free - nbytes >= STORAGE_RESERVE, "Controller storage low")
+        _held[token] = nbytes
+    try:
+        yield
+    finally:
+        with _reserve:
+            _held.pop(token, None)
+
+
+def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
+    """Execute one managed wave and yield. None means resume at the next wave.
+
+    An arm64 manifest runs on the Pi boards in state, audited by audit. An x86_64 manifest runs
+    only on the x86 slots through x86_general.Route; state, audit and tolerance are not used.
+    """
     from manage import play
     require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."), "Invalid request path")
     spec, pin = approved(name)
@@ -518,20 +776,26 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     root = POOL / "jobs" / folder_name
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     (root / "accepted").mkdir(exist_ok=True)
-    require(shutil.disk_usage(root).free >= 20 * 2**30, "Controller storage low")
+    reserve_ok(root)
     if not (root / "context").exists():
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         atomic(root / "context", json.dumps(dict(started=time.time(), revision=revision, workload=name,
-                                                 manifest=pin, bundle=spec["bundle"]["sha256"])))
+                                                 manifest=pin, bundle=spec["bundle"]["sha256"],
+                                                 worker=worker_digest(arch(spec)))))
     context = read(root / "context")
     require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"], "Workload changed")
     (root / "paused").unlink(missing_ok=True)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
-    refusals = collections.Counter()
+    refusals, timed_out = collections.Counter(), set()
+    target = arch(spec)
+    if target == X86:
+        route = route or x86_class().Route(name, spec)
     for folder in waves:
         plan = read(folder / "plan")
         if not (folder / "checked").exists():
+            if target == X86:   # Detached slots a dead run left: collect what they published.
+                route.recover(folder, plan["assignments"])
             reconcile_wave(root, folder, spec, bundle, interrupted=plan.get("run") != RUN_ID)
         lost = set(read(folder / "checked").get("lost", ()))
         turned = set(read(folder / "checked").get("refused", ()))
@@ -546,67 +810,125 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
                 continue  # Lost to a controller restart: neither an attempt nor a refusal.
             attempts[row["task"]] += 1
             previous[row["task"]].add(worker)
+            # An x86 attempt that ended at its own timeout, under a limit too long to repeat.
+            if (read(folder / "checked")["failed"].get(worker, [""])[0] == TimedOut.__name__
+                    and row["limits"]["timeout_seconds"] > NO_RETRY_SECONDS):
+                timed_out.add(row["task"])
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+    carried = set(read(root / "carried")["tasks"]) if (root / "carried").is_file() else set()
+    stuck = sorted(t for t in timed_out if key(t) not in accepted)
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    runnable = [t for t in pending if t not in stuck]
+    if stuck and (not runnable or spec["smoke"]["task"] in stuck):
+        # The other tasks are done (or cannot start without the smoke task): stop here, naming
+        # the tasks that timed out. Not an invalid-evidence failure.
+        by_id = {t["id"]: t for t in spec["tasks"]}
+        raise TaskTimeout(stuck, [task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
     if not pending and smoke_done:
-        return complete(name, pin, spec, root, bundle, audit, waves, used, play)
-    if any(attempts[t] >= ATTEMPTS for t in pending) or (
+        return complete(name, pin, spec, root, bundle, audit, waves, used, play, target)
+    if any(attempts[t] >= ATTEMPTS for t in runnable) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
-        raise ValueError("Repeated invalid evidence, retained for review")  # spool releases the cache
+        raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
     if any(refusals[t] >= REFUSALS for t in pending):
-        raise ValueError("Repeated board refusals, retained for review")
-    ready = sorted(n for n, (s, _) in state.items() if s == "ready")
-    if not ready:
+        raise BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
+                            "resume by submitting the workload again")
+    if target == X86:
+        try:
+            require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
+                    "(./fleet x86 apply) after registering the workload, then resubmit")
+            route.fits()   # A task over every enabled host's memory budget fails the request here.
+            facts = route.ready()
+            return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
+                        route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target,
+                        pack=route, skip=stuck, carried=carried)
+        finally:
+            route.close()
+    facts = {n: f for n, (s, f) in state.items() if s == "ready"}
+    return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit,
+                lambda folder, plan: play("general", sorted(plan), folder, ("-e", "@" + str(folder / "plan"))),
+                tolerated, target, carried=carried)
+
+
+def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
+         tolerated, target, pack=None, skip=(), carried=frozenset()):
+    """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts}).
+    pack (the x86 route) orders the workers, ranks the tasks and admits each by memory."""
+    if not facts:
         return None
     floor = spec["resources"]["min_available_mib"] * 1024
-    ready = [n for n in ready if state[n][1].get("available", 0) >= floor]
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done)
+    ready = [n for n in facts if facts[n].get("available", 0) >= floor]
+    ready = pack.order(ready) if pack else sorted(ready)
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, skip, carried)
     if not tasks:
         return None
-    _, admitted = audit(sorted(tasks))  # Identity and health immediately before dispatch.
+    # Identity and health immediately before dispatch. The x86 route also needs the tasks, to
+    # re-check each host's memory budget against its live free memory.
+    _, admitted = audit(sorted(tasks), tasks) if pack else audit(sorted(tasks))
     tasks = {n: t for n, t in tasks.items() if n in admitted}
     if not tasks:
         return None
     by_id = {t["id"]: t for t in spec["tasks"]}
     folder = root / f"wave-{len(waves):04d}"
     folder.mkdir(exist_ok=True)
-    plan = {n: assignment(n, by_id[t], spec, state[n][1], n in tolerated) for n, t in tasks.items()}
-    atomic(folder / "plan", json.dumps(options(root, spec["bundle"]["sha256"], plan, bundle)))
+    plan = {n: assignment(n, by_id[t], spec, facts[n], n in tolerated) for n, t in tasks.items()}
+    atomic(folder / "plan", json.dumps(options(root, spec["bundle"]["sha256"], plan, bundle, target=target)))
     atomic(root / "progress", json.dumps(dict(completed=len(accepted), wave=len(waves) + 1,
-                                             assigned=len(tasks), total=len(spec["tasks"]))))
-    play("general", sorted(tasks), folder, ("-e", "@" + str(folder / "plan")))
-    result = reconcile_wave(root, folder, spec, bundle)
+                                             assigned=len(tasks), total=len(spec["tasks"]),
+                                             carried=len(carried))))
+    with reserved(root, write_budget(tasks, spec)):
+        dispatch(folder, plan)
+        result = reconcile_wave(root, folder, spec, bundle)
     atomic(root / "progress", json.dumps(dict(completed=len(accepted) + len(result["accepted"]),
                                              wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
-                                             last_failed=len(result["failed"]))))
+                                             last_failed=len(result["failed"]), carried=len(carried))))
     if not result["accepted"] and len(result["failed"]) > 1:
         raise ValueError("Whole wave failed")  # spool releases the cache on every terminal path
     return None
 
 
+PAUSE_RETRY_SECONDS = 300   # An unconfirmed pause cleanup is tried again after this long, at most.
+
+
 def pause(folder_name, name):
-    """A soak yields to a primary request: clear its RAM cache once, keep its ledger."""
+    """A soak yields to a primary request: clear its RAM cache, keep its ledger.
+
+    The marker records how many boards did not confirm the cleanup. A pause that left none is done
+    once. A pause that left some (a board busy with a wave a restart orphaned, or unreachable) is
+    tried again, at most every PAUSE_RETRY_SECONDS, until every board confirms: a cache that stays in
+    a board's RAM starves the primary that the soak yielded to."""
     root = POOL / "jobs" / folder_name
-    if not (root / "context").is_file() or (root / "paused").exists():
+    if not (root / "context").is_file():
         return 0
+    marker = root / "paused"
+    if marker.exists():
+        try:
+            held = read(marker)
+            if not held.get("unconfirmed_cleanup") or time.time() - held["utc"] < PAUSE_RETRY_SECONDS:
+                return 0
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
     left = release(folder_name)  # Needs no approved spec: a changed pin must not keep the cache.
-    atomic(root / "paused", json.dumps(dict(utc=time.time(), unconfirmed_cleanup=left)))
+    atomic(marker, json.dumps(dict(utc=time.time(), unconfirmed_cleanup=left)))
     return left
 
 
-def complete(name, pin, spec, root, bundle, audit, waves, used, play):
-    unconfirmed = cleanup(root, spec["bundle"]["sha256"], bundle, used, play)
-    after, healthy = audit(sorted(used))
+def complete(name, pin, spec, root, bundle, audit, waves, used, play, target=ARM64):
+    if target == X86:   # Each slot removed its own scratch; the next probe re-admits each host.
+        unconfirmed, after, healthy = 0, "x86 slots", used
+    else:
+        unconfirmed = cleanup(root, spec["bundle"]["sha256"], bundle, used, play)
+        after, healthy = audit(sorted(used))
     atomic(root / "after", str(after))
     for task in spec["tasks"]:
         require((root / "accepted" / (key(task["id"]) + ".zip")).is_file(), "Missing accepted task")
     ctx = read(root / "context")
+    import stow  # Carried, carried_from and fresh; stow imports this module, so not at the top.
     out = summarize(name, pin, spec, root, waves, dict(
         seconds=time.time() - ctx["started"], postflight_workers=len(healthy),
-        unconfirmed_cleanup=unconfirmed))
+        unconfirmed_cleanup=unconfirmed, **stow.summary(root, len(spec["tasks"]))))
     validate(out, name)
     atomic(root / "summary", json.dumps(out, sort_keys=True, allow_nan=False))
     return out

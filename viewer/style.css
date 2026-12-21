@@ -89,7 +89,7 @@ main {
 }
 .running, .ready { --accent: var(--mint); }
 .completed { --accent: var(--blue); }
-.queued, .held { --accent: var(--amber); }
+.queued, .held, .interrupted { --accent: var(--amber); }
 .failed, .offline { --accent: var(--red); }
 .pending { --accent: #94b7f3; }
 .drained { --accent: #b19ce7; }

@@ -14,7 +14,10 @@ RestartSec=12
 # unable to elevate. That is the only privilege path; the wrapper sandboxes the verifier.
 UMask=0077
 LimitNOFILE=512
-TasksMax=256
+# TasksMax covers the manager's two lane threads plus, at the same time, up to 80 Ansible forks (each
+# fork is a process, and with their ssh children several tasks each) from the Pi lane and the x86
+# lane's gated ssh sessions and verifier subprocesses. 256 was sized for one Pi wave at a time.
+TasksMax=1024
 
 [Install]
 WantedBy=default.target

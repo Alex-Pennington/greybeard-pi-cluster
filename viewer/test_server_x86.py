@@ -30,12 +30,14 @@ def key():
 
 def good_row(**changes):
     row = dict(hw_class="x86", name="munin", arch="x86_64", boot="boot-1", machine="m",
-               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20,
+               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20, scratch_kib=100 << 20, scratch_total_kib=200 << 20,
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
-               manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
-               code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT), hooks=x86.expected_hooks(), power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
+               manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0, yama="1",
+               code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT), hooks=None, power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)
+    if row["hooks"] is None:       # The named record's own manager environment.
+        row["hooks"] = x86.expected_hooks("x86-" + row["name"])
     return row
 
 
@@ -55,7 +57,8 @@ class X86Tests(unittest.TestCase):
         row = good_row(**changes)
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
         x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(
-            boot=row["boot"], role=x86.role_fingerprint(), slots=4, user="op", smoke=dict(conditions=4))))
+            boot=row["boot"], role=x86.role_fingerprint(), slots=4, user="op", smoke=dict(conditions=4),
+            cap=x86.cap({r["name"]: r for r in x86_hosts.records()}["x86-munin"], row))))
         return row
 
     def hosts(self, group=None):

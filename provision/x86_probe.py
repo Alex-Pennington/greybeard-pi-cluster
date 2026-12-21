@@ -24,7 +24,7 @@ root-owned ~/.config/systemd/user that are not masks, the user manager's environ
 account's crontab, active units of the user manager besides dbus and running slot services,
 any slot-prefixed unit that is not a service, and processes of the account outside its user
 manager and this probe's own session. No listing exempts the slot prefix. Admission requires
-x86.expected_hooks(). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
+x86.expected_hooks(name). The check unit carries the slot prefix, so a slot-prefix drop-in reaches
 it too. These are tripwires for an earlier escape or a tampered host, not a boundary.
 """
 import fcntl
@@ -61,7 +61,7 @@ ALLOWED_UNITS = ("dbus.service", "dbus.socket")
 # user.control (which must be absent or empty) and transient (slots only).
 GENERATED = ("generator", "generator.early", "generator.late")
 # Order matters: the controller hashes the same files in the same order.
-CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py")
+CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py", "x86_task.py")
 # One systemd property per argument, and one syscall or syscall group per SystemCallFilter=.
 PROPERTY = re.compile(r"[A-Z][A-Za-z]+=[~@A-Za-z0-9_%.-]+")
 LAYOUT = (".", ".ssh", ".ssh/authorized_keys", ".ssh/rc", ".config", ".config/systemd",
@@ -341,6 +341,18 @@ def code():
     return hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
 
 
+def scratch_space():
+    """The probe's scratch_kib (available) and scratch_total_kib of the filesystem under the slot
+    account's scratch directory: what the general runner's disk admission measures. Both 0 when
+    it cannot be read."""
+    try:
+        stat = os.statvfs(os.path.expanduser("~"))
+    except OSError:
+        return dict(scratch_kib=0, scratch_total_kib=0)
+    return dict(scratch_kib=stat.f_bavail * stat.f_frsize >> 10,
+                scratch_total_kib=stat.f_blocks * stat.f_frsize >> 10)
+
+
 def probe(launcher="", properties=()):
     # Hooks first: a drop-in directory in the transient directory applies to the next slot-named
     # transient unit, and systemd deletes it when that unit is collected (measured on Munin), so
@@ -360,6 +372,7 @@ def probe(launcher="", properties=()):
         python=platform.python_version(), kernel=platform.release(),
         os=read("/etc/os-release").splitlines()[0] if read("/etc/os-release") else "",
         cpus=os.cpu_count(), kib=info.get("MemTotal", 0), available=info.get("MemAvailable", 0),
+        **scratch_space(),
         swap=info.get("SwapTotal", 0) - info.get("SwapFree", 0),
         synced=query("/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"),
         now=time.time(), load=read("/proc/loadavg").split()[:3],
@@ -369,6 +382,7 @@ def probe(launcher="", properties=()):
         manager=manager(),
         linger=query("/usr/bin/loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
         delegated=delegated.split(),
+        yama=read("/proc/sys/kernel/yama/ptrace_scope"),
         running=len([line for line in units.splitlines() if line.strip()]),
         confinement=confinement(launcher, properties),
         home=layout(),

@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import re
 import secrets
+import threading
 import time
 
 from inventory import POOL, atomic
 import functools
 
 import general_job
+import stow
 import tolerance
 from power_window import power_ok
 import kg7hf
@@ -18,7 +20,23 @@ import matrix_job
 
 HERE = Path(__file__).resolve().parent
 REQUEST = re.compile(r"\d{19}-[a-f0-9]{12}")
-DONE = {"completed", "failed"}
+DONE = {"completed", "failed", "interrupted"}
+INTERRUPTED = "interrupted"
+# Stops of a non-general request that a later request can start again from: a changed build and the
+# restart limit. Only a general request has other resumable stops (stow.py).
+BUILD_STOPS = ("reviewed build changed", "controller restart limit")
+
+
+def stop_status(job, failure):
+    """"interrupted" for a stop the work can resume from, "failed" for a refusal or a genuine fault.
+
+    A general request is interrupted by anything stow.py would credit, which is everything except
+    evidence the controller judged invalid. The other runners are interrupted by a build change or
+    the restart limit only; any other error on them stays failed.
+    """
+    if job.get("runner") == "general":
+        return "failed" if failure in stow.REFUSED else INTERRUPTED
+    return INTERRUPTED if failure in BUILD_STOPS else "failed"
 SYNTHETIC = "synthetic-BPSK-AWGN-1024-v1"
 
 
@@ -71,6 +89,13 @@ def report(identifier):
             public["progress"] = json.loads(progress.read_bytes())
     if job.get("failure"):
         public["failure"] = job["failure"]
+    if "stowed" in job:
+        public["stowed"] = job["stowed"]
+    for field in ("requeued_from", "requeued_to", "not_requeued"):
+        if job.get(field):
+            public[field] = job[field]
+    if job["status"] not in DONE and (path(identifier) / "stop").is_file():
+        public["stop_requested"] = True
     if job["status"] == "completed":
         summary = json.loads((path(identifier) / "result").read_bytes())
         summary.pop("manifest", None)
@@ -79,13 +104,38 @@ def report(identifier):
     return public
 
 
-def enqueue(policy, issue=None, workload=None):
+def refuse_unplaceable(workload):
+    """At submit: refuse an x86 workload with a task no enabled host that holds its bundle can ever
+    take (general_job.Unplaceable). Nothing is checked until some host has the bundle staged, and
+    anything else that goes wrong here is left for the manager, which checks again before each wave."""
+    if general_job.on_pis(workload):
+        return
+    spec, _ = general_job.approved(workload)
+    try:
+        route = general_job.x86_class().Route(workload, spec)
+    except (OSError, ValueError, KeyError):
+        return
+    try:
+        if route.staged_anywhere():
+            route.fits()
+    except general_job.Unplaceable:
+        raise
+    except (OSError, ValueError, KeyError):
+        pass
+    finally:
+        route.close()
+
+
+def enqueue(policy, issue=None, workload=None, after=None, **more):
+    """Queue a request. `after` (a request ID) puts it right behind that request's place in the FIFO
+    instead of at the tail: requeue() uses it. `more` are extra record fields, also requeue()'s."""
     extra = {}
     if workload is not None:
         if issue is not None:
             raise ValueError("Choose an issue or a workload")
         pin = general_job.fingerprint(policy, workload)
-        extra = dict(runner="general")
+        extra = dict(runner="general", manifest=general_job.approved(workload)[1], lane=workload_lane(workload))
+        refuse_unplaceable(workload)
     elif issue is None:
         workload, pin = SYNTHETIC, build(policy)
     elif issue == 5:
@@ -97,19 +147,189 @@ def enqueue(policy, issue=None, workload=None):
     parent = POOL / "requests"
     parent.mkdir(mode=0o700, exist_ok=True)
     identifier = str(time.time_ns()) + "-" + secrets.token_hex(6)
+    if after is not None:
+        # The original's own place: its stamp plus a nanosecond, so only requests queued after it follow.
+        stamp = int(path(after).name[:19]) + 1
+        while any(p.name.startswith("%019d-" % stamp) for p in parent.glob("*")):
+            stamp += 1
+        identifier = "%019d-%s" % (stamp, secrets.token_hex(6))
     path(identifier).mkdir(mode=0o700)
     save(dict(id=identifier, status="queued", created=time.time(), build=pin,
-              attempts=0, workload=workload, **extra))
+              attempts=0, workload=workload, **extra, **more))
     return report(identifier)
 
 
-def unfinished():
-    return [item for item in map(get, ids()) if item["status"] not in DONE]
+# Stops that a restart or a code change caused: the controller queues the work again by itself.
+# An operator stop is not among them (the operator meant it), nor a timeout, low storage, a failed
+# wave or any other fault, and the other runners are never requeued. A detached x86 slot lost on a
+# restart does not end its request at all (the wave is reconciled as lost and the request goes on),
+# so it needs no requeue; only the restart limit, which does end it, is here.
+REQUEUE = ("reviewed build changed", "controller restart limit")
+REQUEUE_IDLE_LIMIT = 3   # consecutive restart stops that carried no new receipt, then the chain stops
 
 
-def next_job():
-    """Primary requests first in FIFO order; a soak ticket only when no primary is unfinished."""
-    items = unfinished()
+def requeue_log(job, outcome, why=None):
+    line = dict(utc=time.time(), request=job["id"], workload=job["workload"], outcome=outcome, why=why)
+    with (POOL / "requeue-log.jsonl").open("a") as out:
+        out.write(json.dumps(line, sort_keys=True) + "\n")
+    print("Requeue", job["id"], outcome, why or "", flush=True)
+
+
+def new_receipts(job):
+    """Receipts the last attempt accepted itself: its accepted files less the ones it carried in."""
+    if not job.get("attempts"):
+        return 0
+    root = POOL / "jobs" / (job["id"] + "-" + str(job["attempts"]))
+    accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+    carried = stow.credited(root) if (root / "carried").is_file() else {}
+    return len(accepted - set(carried))
+
+
+def requeue(policy, job):
+    """Queue an interrupted general primary again, once, in its own place. Returns the new ID or None.
+
+    The new request is an ordinary resume: stow.credit re-verifies every receipt it can take. It runs
+    under the registry as it is now, so a workload that was unregistered or re-registered under another
+    manifest pin is not requeued. The reason is recorded on the request and in requeue-log.jsonl.
+    """
+    def skip(why):
+        job.update(not_requeued=why)
+        save(job)
+        requeue_log(job, "not requeued", why)
+
+    if job.get("runner") != "general" or job.get("soak") or job.get("failure") not in REQUEUE:
+        return None   # A soak pass is started again by the soak scheduler; the other runners are not requeued.
+    name = job["workload"]
+    try:
+        registered = dict(general_job.REGISTRY.items())
+    except general_job.RegistryError:
+        skip("the registry file is invalid")
+        return None
+    if name not in registered:
+        skip("the workload is not registered")
+        return None
+    current = registered[name]
+    recorded = job.get("manifest")
+    if recorded is None and job.get("attempts"):
+        try:
+            recorded = json.loads((POOL / "jobs" / (job["id"] + "-1") / "context").read_bytes())["manifest"]
+        except (OSError, ValueError, KeyError):
+            recorded = None
+    if recorded is not None and recorded != current:
+        skip("the workload's manifest pin changed")
+        return None
+    try:
+        general_job.approved(name)
+    except (general_job.RegistryError, ValueError, KeyError, OSError):
+        skip("the workload is not approved: its job file differs from the pin")
+        return None
+    idle = job.get("idle_restarts", 0) + 1 if not new_receipts(job) else 0
+    if idle >= REQUEUE_IDLE_LIMIT:
+        skip("%d restart stops in a row carried no new receipt" % idle)
+        return None
+    try:
+        fresh = enqueue(policy, workload=name, after=job["id"], requeued_from=job["id"], idle_restarts=idle)
+    except (general_job.RegistryError, ValueError, KeyError, OSError):
+        skip("the workload cannot be queued: not approved or its bundle is not staged")
+        return None
+    job.update(requeued_to=fresh["id"])
+    save(job)
+    requeue_log(job, "requeued", fresh["id"])
+    return fresh["id"]
+
+
+def recover_requeues(policy, lane=None):
+    """Queue again an interrupted primary that a restart cut off between its stop and its requeue.
+
+    consume saves the interrupted status first and queues the new request after, so a controller killed
+    in between leaves a primary that stopped for a restart reason with no successor and no recorded
+    reason for none. With no unfinished primary left in the lane, a soak would start in its place. The
+    same rules as requeue(): a refusal is recorded on the request, so this runs at most once."""
+    for item in map(get, ids()):
+        if (item["status"] == INTERRUPTED and item.get("runner") == "general" and not item.get("soak")
+                and item.get("failure") in REQUEUE and not item.get("requeued_to")
+                and not item.get("not_requeued")):
+            try:
+                if lane is not None and lane_of(item, owner=lane) != lane:
+                    continue
+            except LaneUnknown:
+                continue
+            requeue(policy, item)
+
+
+# One lane per hardware class. The manager runs at most one request per lane at a time, each lane in
+# FIFO order within the shared spool. A general request is in the lane of its manifest's target
+# (arm64 Pi boards, or x86 slots); synthetic, issue 5 and issue 6 requests are always in the arm64
+# lane. lane=None means no lane filter: every request, as one FIFO (tests and the single-lane callers).
+ARM64, X86 = general_job.ARM64, general_job.X86
+LANES = (ARM64, X86)
+
+
+class LaneUnknown(ValueError):
+    """The lane of a request cannot be worked out now: its workload is not readable, so it is not placed."""
+
+
+def workload_lane(workload):
+    """The lane of a registered general workload, or LaneUnknown. It is never guessed: an error here
+    must not move a request to the other class's lane."""
+    try:
+        return ARM64 if general_job.on_pis(workload) else X86
+    except (ValueError, KeyError, OSError) as error:
+        raise LaneUnknown("The lane of %s cannot be read: %s" % (workload, type(error).__name__)) from error
+
+
+_pin = threading.Lock()
+
+
+def lane_of(item, owner=None):
+    """The lane a request runs in. A request queued with a lane keeps it. Any other non-general request
+    is arm64. A legacy general request (queued before lanes) is worked out from its manifest, and pinned
+    once: only the lane it belongs to saves it, under a lock and after reading the record again, so no
+    request is ever written by both lanes and its lane never changes. A manifest that cannot be read is
+    LaneUnknown, except that the arm64 lane, which ends a request whose build it cannot pin, pins it
+    arm64 (owner=ARM64). Without an owner nothing is written."""
+    if item.get("lane") in LANES:
+        return item["lane"]
+    if item.get("runner") != "general":
+        return ARM64
+    try:
+        lane = workload_lane(item["workload"])
+    except LaneUnknown:
+        if owner != ARM64:
+            raise
+        lane = ARM64
+    if owner is None or lane != owner:
+        return lane
+    with _pin:
+        current = get(item["id"])
+        if current.get("lane") not in LANES:
+            save(dict(current, lane=lane))
+            return lane
+        return current["lane"]
+
+
+def unfinished(lane=None):
+    out = []
+    for item in map(get, ids()):
+        if item["status"] in DONE:
+            continue
+        if lane is not None:
+            try:
+                mine = lane_of(item, owner=lane)
+            except LaneUnknown:
+                continue    # Not placed: no lane but arm64 may end it, and only by pinning it there.
+            if mine != lane:
+                continue
+            if item.get("lane") not in LANES and item.get("runner") == "general":
+                item = get(item["id"])   # pinned just now: read the record that carries the lane
+        out.append(item)
+    return out
+
+
+def next_job(lane=None):
+    """Primary requests first in FIFO order; a soak ticket only when no primary is unfinished.
+    With a lane, only that lane's requests count: a primary in the other lane never holds a soak back."""
+    items = unfinished(lane)
     return (next((i for i in items if not i.get("soak")), None)
             or next((i for i in items if i.get("soak")), None))
 
@@ -137,6 +357,26 @@ def soak_entries():
     return [e for e in entries if isinstance(e, dict)], None
 
 
+def lineage(identifier, jobs):
+    """The request IDs of one requeue chain that contains identifier (itself alone when never requeued).
+    Followed both ways over requeued_to and requeued_from, so it does not matter which link a nomination
+    names or which one completed."""
+    links = {}
+    for j in jobs:
+        for field in ("requeued_to", "requeued_from"):
+            other = j.get(field)
+            if isinstance(other, str):
+                links.setdefault(j["id"], set()).add(other)
+                links.setdefault(other, set()).add(j["id"])
+    seen, todo = {identifier}, [identifier]
+    while todo:
+        for nxt in links.get(todo.pop(), ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                todo.append(nxt)
+    return seen
+
+
 def soak_decision(policy, entry, jobs):
     """Return (request fields, None) when a new pass may start, else (None, reason)."""
     try:
@@ -145,9 +385,13 @@ def soak_decision(policy, entry, jobs):
         return None, "entry lacks " + str(missing)
     if type(priority) is not int or type(issue) is not int or issue < 1:
         return None, "priority and issue must be integers"
-    if name not in general_job.REGISTRY:
+    try:
+        registered = dict(general_job.REGISTRY.items())
+    except general_job.RegistryError:
+        return None, "registry file is invalid"
+    if name not in registered:
         return None, "workload is not registered with the general runner"
-    if entry.get("manifest") != general_job.REGISTRY[name]:
+    if entry.get("manifest") != registered[name]:
         return None, "manifest differs from the reviewed registry pin"
     try:
         pin = general_job.fingerprint(policy, name)
@@ -157,12 +401,18 @@ def soak_decision(policy, entry, jobs):
     primary = [j for j in mine if not j.get("soak") and j["status"] == "completed"
                and json.loads((path(j["id"]) / "result").read_bytes()).get("manifest") == entry["manifest"]]
     if entry.get("primary") is not None:
-        primary = [j for j in primary if j["id"] == entry["primary"]]
+        # The entry names a request; a controller requeue of it (requeued_to / requeued_from) is the same
+        # request resumed, so the completion of any link of the chain satisfies the entry.
+        chain = lineage(entry["primary"], jobs)
+        primary = [j for j in primary if j["id"] in chain]
     if not primary:
         return None, "awaiting a completed primary request for this workload and manifest"
     key = nomination(entry)
     passes = [j for j in mine if j.get("soak") and j.get("nomination") == key]
-    if any(j["status"] == "failed" and j.get("failure") != "reviewed build changed" for j in passes):
+    # An interrupted pass is not a failed pass: it neither halts the entry nor counts as a pass, except
+    # that an operator stop of a soak pass halts its entry like the operator's other decisions.
+    if any((j["status"] == "failed" and j.get("failure") != "reviewed build changed")
+           or (j["status"] == INTERRUPTED and j.get("failure") == "operator stop") for j in passes):
         return None, "a pass failed; edit or remove the entry to approve again"
     if isinstance(stop, dict) and set(stop) == {"passes"} and type(stop["passes"]) is int and stop["passes"] > 0:
         if sum(j["status"] == "completed" for j in passes) >= stop["passes"]:
@@ -179,34 +429,44 @@ def soak_decision(policy, entry, jobs):
                 soak_pass=len(passes) + 1, stop=stop, paused=False), None
 
 
-def soak_due(policy):
-    """Pick the highest-priority approved soak. Log every skipped entry's reason on change."""
-    if any(not i.get("soak") for i in unfinished()):
+def soak_due(policy, lane=None):
+    """Pick the highest-priority approved soak of a lane. Log every skipped entry's reason on change.
+
+    Priority orders the entries within a lane, and a soak waits only for a primary in its own lane.
+    The status file reads the same whichever lane writes it: each entry is ranked among its own lane's.
+    """
+    if any(not i.get("soak") for i in unfinished(lane)):
         return None
     entries, problem = soak_entries()
     jobs = [get(k) for k in ids()]
-    status, chosen = {}, None
+    status, chosen = {}, {}
     if problem:
         status["file"] = problem
     for index, entry in sorted(enumerate(entries), key=lambda p: (
             p[1].get("priority") if type(p[1].get("priority")) is int else 2**31, p[0])):
         fields, reason = soak_decision(policy, entry, jobs)
         label = f"{index}:{entry.get('workload')}"
-        status[label] = reason or ("eligible" if chosen is None else "eligible, lower priority")
-        if fields and chosen is None:
-            chosen = fields
+        try:
+            own = workload_lane(entry.get("workload")) if isinstance(entry.get("workload"), str) else ARM64
+        except LaneUnknown:
+            own = ARM64     # Only the label of the status line: a soak of an unreadable workload is refused above.
+        status[label] = reason or ("eligible" if own not in chosen else "eligible, lower priority")
+        if fields and own not in chosen:
+            chosen[own] = dict(fields, lane=own)
     text = json.dumps(status, sort_keys=True)
     log = POOL / "soak-status.json"
     if not log.is_file() or log.read_text() != text:
         atomic(log, text)
         with (POOL / "soak-log.jsonl").open("a") as out:
             out.write(json.dumps(dict(utc=time.time(), status=status), sort_keys=True) + "\n")
-    return chosen
+    if lane is not None:
+        return chosen.get(lane)
+    return next(iter(sorted(chosen.values(), key=lambda f: f["priority"])), None)
 
 
-def start_soak(policy):
+def start_soak(policy, lane=None):
     """Each pass is a new request ID. A completed ticket is never run again."""
-    fields = soak_due(policy)
+    fields = soak_due(policy, lane)
     if not fields:
         return None
     (POOL / "requests").mkdir(mode=0o700, exist_ok=True)
@@ -217,7 +477,12 @@ def start_soak(policy):
 
 
 def pause_soaks(current):
-    for item in unfinished():
+    """A primary holds back the soaks of its own lane only: the other lane's boards are not its."""
+    try:
+        mine = lane_of(current)
+    except LaneUnknown:
+        return
+    for item in unfinished(mine):
         if item.get("soak") and item["status"] == "running" and item["id"] != current["id"]:
             if not item.get("paused"):
                 item.update(paused=True, paused_at=time.time(), paused_for=current["id"])
@@ -260,12 +525,37 @@ def release_general(job):
     except Exception as error:  # Recorded; the failure verdict stands either way.
         left = type(error).__name__
     job["unconfirmed_cleanup"] = left
+    try:
+        job["stowed"] = stow.stow(job)  # Receipts stay in place, indexed for a later resume.
+    except Exception as error:  # Never masks the verdict; a resume rebuilds the index from the ledger.
+        job["stowed"] = type(error).__name__
     save(job)
 
 
-def consume(policy, state, audit, run):
-    """Called under the workload lock. No request can choose code or a target."""
-    job = next_job() or start_soak(policy)
+def apply_stops(lane=None):
+    """End every request the operator stopped. Runs at a wave boundary, under the lane's lock."""
+    for item in unfinished(lane):
+        marker = path(item["id"]) / "stop"
+        if not marker.is_file():
+            continue
+        if item.get("runner") != "general":
+            marker.unlink(missing_ok=True)  # ./fleet stop refuses these; a stray marker is not a stop.
+            print("Ignored a stop marker on a non-general request", item["id"], flush=True)
+            continue
+        if item["status"] == "running" and (POOL / "jobs" / (item["id"] + "-" + str(item["attempts"]))
+                                            / "summary").is_file():
+            continue  # Already complete: consume publishes it.
+        item.update(status=INTERRUPTED, failure="operator stop", finished=time.time())
+        save(item)
+        release_general(item)
+
+
+def consume(policy, state, audit, run, lane=None):
+    """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
+    With a lane, only that lane's requests are considered."""
+    apply_stops(lane)
+    recover_requeues(policy, lane)
+    job = next_job(lane) or start_soak(policy, lane)
     if not job:
         return
     if not job.get("soak"):
@@ -287,47 +577,65 @@ def consume(policy, state, audit, run):
         pin = (general_job.fingerprint(policy, job["workload"]) if general else
                matrix_job.fingerprint(policy) if matrix else
                kg7hf.fingerprint(policy) if replay else build(policy))
+    except general_job.RegistryError:
+        raise  # A bad registry file is not a build change: defer, leave the request as it is.
     except (OSError, ValueError, KeyError):
         pin = None
     known = general or job["workload"] in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD)
     if not pin or job["build"] != pin or not known:
-        job.update(status="failed", failure="reviewed build changed")
+        # A workload the controller does not know is a refusal; a known one whose build moved is interrupted.
+        job.update(status=stop_status(job, "reviewed build changed") if known else "failed",
+                   failure="reviewed build changed")
         save(job)
         release_general(job)
+        if known:
+            requeue(policy, job)
         return
     if job["attempts"] >= 3:
-        job.update(status="failed", failure="controller restart limit")
+        job.update(status=stop_status(job, "controller restart limit"), failure="controller restart limit")
         save(job)
         release_general(job)
+        requeue(policy, job)
         return
     if not general:
         # Only the general runner carries power tolerance to its worker and verifier.
         # Other workloads never see a marked board that is admitted only by tolerance.
         state = {n: v for n, v in state.items() if not tolerance.tolerated(n) or power_ok(v[1])}
     ready = sum(s == "ready" for s, _ in state.values())
+    # A general workload whose manifest targets another architecture runs only on that class's
+    # slots, which its route admits itself; Pi readiness and power tolerance do not apply.
+    pis = not general or general_job.on_pis(job["workload"])
     if replay:
         if ready < 8 or ready != len(state):
             return
         run = kg7hf.submit
-    elif ready < 2:
+    elif pis and ready < 2:
         return
     if matrix:
         run = matrix_job.submit
-    if general:
+    if general and pis:
         tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
         run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
+    elif general:
+        run = functools.partial(general_job.submit, name=job["workload"])
     waves = matrix or general
     if not waves or job["status"] != "running":
         job.update(status="running", attempts=job["attempts"]+1, started=time.time())
         save(job)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
+        if general and not job.get("soak") and not stow.credit(job, folder, tolerated=tolerance.marked()):
+            return  # Still re-verifying stowed receipts; continue at the next call.
         result = run(state, audit, folder_name=folder.name)
         if waves and result is None:
             return  # Resume at the next wave with the same private ledger.
         publish(job, folder)
+    except general_job.RegistryError:
+        raise  # A bad registry file refuses work but does not fail the request; it resumes once fixed.
     except Exception as error:
-        job.update(status="failed", failure=type(error).__name__, finished=time.time())
+        # The class name tells stow.py an evidence failure (InvalidEvidence) from any other stop.
+        job.update(status=stop_status(job, type(error).__name__), failure=type(error).__name__,
+                   failure_reason=str(error)[:140], finished=time.time())
         save(job)
         release_general(job)
         raise

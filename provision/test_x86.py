@@ -32,6 +32,7 @@ import x86
 import x86_hosts
 import x86_probe
 import x86_worker
+from test_x86_gate import argv as GATE_ARGV, clean_facts as GATE_FACTS  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -43,7 +44,8 @@ PIN_DEFINITION = re.compile(r"^def (?:policy\(\)|(?:fingerprint|build)\(policy\b
 SYNTHETIC_X86_INPUTS = {"x86_synthetic.py", "x86.py", "x86_hosts.py", "x86_worker.py"}
 # The only places a Pi module may name the x86 class: the synthetic pin's file list and the
 # function that lazily loads the x86 share. Never a module-level import.
-SCOPED = {"spool.py": "def build(policy):", "campaign.py": "def x86_class():"}
+SCOPED = {"spool.py": "def build(policy):", "campaign.py": "def x86_class():",
+          "general_job.py": "def x86_class():"}
 
 
 def unscoped(path):
@@ -70,14 +72,17 @@ def key():
 
 def good_row(**changes):
     row = dict(hw_class="x86", name="munin", arch="x86_64", boot="boot-1", machine="m",
-               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20,
+               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20, scratch_kib=100 << 20, scratch_total_kib=200 << 20,
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
+               yama="1",
                code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT),
-               hooks=x86.expected_hooks(),
+               hooks=None,
                power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)
+    if row["hooks"] is None:       # The named record's own manager environment.
+        row["hooks"] = x86.expected_hooks("x86-" + row["name"])
     return row
 
 
@@ -102,11 +107,12 @@ class Pool(unittest.TestCase):
     def admit(self, name="x86-munin", **changes):
         """Store a passing snapshot and a current-boot role receipt for one host."""
         x86.activate()
-        row = good_row(**changes)
+        row = good_row(**dict(dict(hooks=x86.expected_hooks(name)), **changes))
         x86.atomic(x86.base() / "snapshots" / (name + ".json"), json.dumps(row))
+        rec = {r["name"]: r for r in x86_hosts.records()}[name]
         x86.atomic(x86.base() / "managed" / (name + ".json"), json.dumps(dict(
-            boot=row["boot"], role=x86.role_fingerprint(), slots={r["name"]: r for r in x86_hosts.records()}[name]["slots"],
-            user={r["name"]: r for r in x86_hosts.records()}[name]["user"], smoke=dict(conditions=4))))
+            boot=row["boot"], role=x86.role_fingerprint(), slots=rec["slots"], user=rec["user"],
+            cap=x86.cap(rec, row), smoke=dict(conditions=4))))
         return row
 
 
@@ -194,6 +200,25 @@ class PinsExcludeX86(Pool):
                 else:
                     self.assertEqual(self.pin_values[label], value)
 
+    def test_an_x86_general_request_pin_reads_exactly_the_x86_route(self):
+        """An x86_64 manifest runs on x86 slots, so its general pin reads the route, the dispatch,
+        the launcher, the gate and the slot-side task runner. An arm64 manifest's pin reads none."""
+        import x86_general
+        original, seen = Path.read_bytes, set()
+        spec = dict(bundle=dict(sha256="b" * 64), target=dict(architecture="x86_64"))
+
+        def recording(path):
+            seen.add(Path(path).resolve())
+            return original(path)
+        with patch.object(general_job, "approved", return_value=(spec, "p" * 64)), \
+                patch.object(general_job, "digest", return_value="b" * 64), \
+                patch.object(Path, "read_bytes", recording):
+            general_job.fingerprint("policy", "project/job")
+        self.assertEqual({p.name for p in seen & x86_class_files()}, set(x86_general.PIN_FILES))
+        self.assertEqual(set(x86_general.PIN_FILES), {"x86_general.py", "x86.py", "x86_hosts.py",
+                                                      "x86_slot.py", "x86_gate.py", "x86_task.py"})
+        self.assertEqual(self.reads()["general"] & x86_class_files(), set())
+
     def test_adding_x86_to_a_pin_is_caught(self):
         with patch.object(manage, "POLICY", manage.POLICY + ("x86.py",)):
             self.assertTrue(self.reads()["policy"] & x86_class_files())
@@ -243,6 +268,196 @@ class PinsExcludeX86(Pool):
         self.assertTrue(role)
         self.assertLessEqual(role, x86_class_files())
         self.assertFalse({Path(name).name for name in manage.POLICY} & {p.name for p in role})
+
+
+# Munin's manager environment after host setup, as MANAGER_ENV records it. Pinned here so a change
+# to the baseline is a visible test change.
+MUNIN_ENV = {
+    "HOME": "{home}", "LANG": "en_US.UTF-8", "LOGNAME": "{user}", "USER": "{user}",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+            "/usr/local/games:/snap/bin:/snap/bin",
+    "SHELL": "/bin/sh", "XDG_RUNTIME_DIR": "/run/user/{uid}",
+    "GTK_MODULES": "gail:atk-bridge", "QT_ACCESSIBILITY": "1",
+    "XDG_DATA_DIRS": "/usr/local/share/:/usr/share/:/var/lib/snapd/desktop",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus",
+    "GSM_SKIP_SSH_AGENT_WORKAROUND": "true",
+    "SSH_AUTH_SOCK": "/run/user/{uid}/gnupg/S.gpg-agent.ssh"}
+# Saga's fresh slot-account manager, as its probe reported it (hooks.environment, placeholders).
+SAGA_ENV = {
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus", "HOME": "{home}",
+    "LANG": "en_US.UTF-8", "LOGNAME": "{user}",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+            "/usr/local/games:/snap/bin:/snap/bin",
+    "QTWEBENGINE_DICTIONARIES_PATH": "/usr/share/hunspell-bdic/", "QT_ACCESSIBILITY": "1",
+    "SHELL": "/bin/sh", "USER": "{user}",
+    "XDG_DATA_DIRS": "/usr/local/share/:/usr/share/:/var/lib/snapd/desktop",
+    "XDG_RUNTIME_DIR": "/run/user/{uid}"}
+# Gangleri's fresh slot-account manager, as its probe reported it (hooks.environment, placeholders).
+GANGLERI_ENV = {
+    "HOME": "{home}", "LANG": "en_US.UTF-8", "LOGNAME": "{user}",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+            "/usr/local/games:/snap/bin",
+    "SHELL": "/bin/sh", "USER": "{user}",
+    "XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:"
+                     "/usr/local/share/:/usr/share/",
+    "XDG_RUNTIME_DIR": "/run/user/{uid}", "GTK_MODULES": "gail:atk-bridge", "QT_ACCESSIBILITY": "1",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus"}
+
+
+class ManagerEnvironment(Pool):
+    """The per-host manager environment: MANAGER_ENV plus a reviewed MANAGER_ENV_DIFFERENCES entry."""
+
+    def admit_saga(self, env):
+        x86_hosts.update("x86-saga", enable=True)
+        self.admit("x86-saga", hooks=dict(x86.expected_hooks("x86-munin"), environment=env))
+        return x86.state()["x86-saga"]
+
+    def test_munin_is_unchanged(self):
+        self.assertEqual(x86.MANAGER_ENV, MUNIN_ENV)
+        self.assertEqual(x86.manager_env("x86-munin"), MUNIN_ENV)
+        self.assertNotIn("x86-munin", x86.MANAGER_ENV_DIFFERENCES)
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+
+    def test_saga_passes_with_its_map_and_fails_without(self):
+        self.assertEqual(x86.manager_env("x86-saga"), SAGA_ENV)
+        self.assertEqual(x86.expected_hooks("x86-saga")["environment"], SAGA_ENV)
+        status, _, _, found = self.admit_saga(SAGA_ENV)
+        self.assertEqual((status, found["hooks"]), ("ready", True))
+        self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=SAGA_ENV), GATE_ARGV(), "x86-saga"), [])
+        with patch.dict(x86.MANAGER_ENV_DIFFERENCES, clear=True):
+            self.assertNotEqual(x86.manager_env("x86-saga"), SAGA_ENV)
+            status, _, _, found = self.admit_saga(SAGA_ENV)
+            self.assertEqual((status, found["hooks"]), ("held", False))
+            self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=SAGA_ENV), GATE_ARGV(), "x86-saga"),
+                             ["manager_env"])
+        # Munin's environment is not Saga's, and Saga's is not Munin's.
+        self.assertEqual(self.admit_saga(MUNIN_ENV)[0], "held")
+        self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=SAGA_ENV), GATE_ARGV(), "x86-munin"),
+                         ["manager_env"])
+
+    def test_gangleri_environment_is_exact_and_the_others_are_unchanged(self):
+        self.assertEqual(x86.manager_env("x86-gangleri"), GANGLERI_ENV)
+        self.assertEqual(x86.expected_hooks("x86-gangleri")["environment"], GANGLERI_ENV)
+        self.assertEqual(x86.manager_env("x86-saga"), SAGA_ENV)
+        self.assertEqual(x86.manager_env("x86-munin"), MUNIN_ENV)
+        self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=GANGLERI_ENV), GATE_ARGV(),
+                                         "x86-gangleri"), [])
+        for env in (MUNIN_ENV, SAGA_ENV, dict(GANGLERI_ENV, PATH=MUNIN_ENV["PATH"]),
+                    dict(GANGLERI_ENV, PATH="/tmp:" + GANGLERI_ENV["PATH"]),
+                    dict(GANGLERI_ENV, XDG_DATA_DIRS=MUNIN_ENV["XDG_DATA_DIRS"]),
+                    dict(GANGLERI_ENV, SSH_AUTH_SOCK=MUNIN_ENV["SSH_AUTH_SOCK"])):
+            with self.subTest(env=sorted(set(env.items()) ^ set(GANGLERI_ENV.items()))):
+                self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=env), GATE_ARGV(),
+                                                 "x86-gangleri"), ["manager_env"])
+        self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=GANGLERI_ENV), GATE_ARGV(), "x86-saga"),
+                         ["manager_env"])
+
+    def test_path_and_replaces_are_refused_when_they_widen(self):
+        base = MUNIN_ENV["PATH"].split(":")
+        bad = dict(
+            new_dir=self.entry(path=MUNIN_ENV["PATH"] + ":/tmp"),
+            new_dir_first=self.entry(path="/opt/x:" + MUNIN_ENV["PATH"]),
+            reordered=self.entry(path=":".join([base[1], base[0]] + base[2:])),
+            relative=self.entry(path="/usr/bin:bin"),
+            dot=self.entry(path="/usr/bin:."),
+            empty=self.entry(path=""),
+            empty_entry=self.entry(path="/usr/bin::/bin"),
+            traversal=self.entry(path="/usr/bin/../../tmp"),
+            extra_copy=self.entry(path=MUNIN_ENV["PATH"] + ":/usr/bin"),
+            not_text=self.entry(path=["/usr/bin"]),
+            replace_path=self.entry(replaces={"PATH": "/usr/bin"}),
+            replace_home=self.entry(replaces={"HOME": "/x"}),
+            replace_preload=self.entry(replaces={"LD_PRELOAD": "/x.so"}),
+            replace_module=self.entry(replaces={"GTK_MODULES": "x"}),
+            replace_not_in_base=self.entry(replaces={"FOO": "1"}),
+            replace_not_text=self.entry(replaces={"XDG_DATA_DIRS": 1}),
+            replace_and_add=self.entry(adds={"FOO": "1"}, replaces={"FOO": "2"}),
+            replace_and_omit=self.entry(omits=("XDG_DATA_DIRS",), replaces={"XDG_DATA_DIRS": "/usr/share/"}),
+            replaces_list=self.entry(replaces=[("XDG_DATA_DIRS", "/usr/share/")]),
+            replaces_empty_list=self.entry(replaces=[]), replaces_none=self.entry(replaces=None),
+            unknown_key=self.entry(prepend="/x"))
+        for label, entry in bad.items():
+            with self.subTest(label), patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                for load in (x86.differences, lambda: x86.manager_env("x86-saga"), x86.role_fingerprint):
+                    self.assertRaises(ValueError, load)
+        for label, entry in dict(narrow=self.entry(path="/usr/bin:/bin"), same=self.entry(path=MUNIN_ENV["PATH"]),
+                                 xdg=self.entry(replaces={"XDG_DATA_DIRS": "/usr/share/"})).items():
+            with self.subTest(label), patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                self.assertEqual(x86.manager_env("x86-munin")["PATH" if "path" in entry else "XDG_DATA_DIRS"],
+                                 entry.get("path") or "/usr/share/")
+
+    def test_a_relative_entry_is_refused_even_if_the_baseline_had_one(self):
+        with patch.dict(x86.MANAGER_ENV, PATH="/usr/bin:bin"), \
+                patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": self.entry()}, clear=True):
+            self.assertEqual(x86.differences(), {"x86-munin": self.entry()})
+            x86.MANAGER_ENV_DIFFERENCES["x86-munin"] = self.entry(path="/usr/bin:bin")
+            self.assertRaises(ValueError, x86.differences)
+
+    def test_path_and_replaces_change_the_role_fingerprint(self):
+        before = x86.role_fingerprint()
+        for entry in (self.entry(path="/usr/bin:/bin"), self.entry(replaces={"XDG_DATA_DIRS": "/usr/share/"})):
+            with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                self.assertNotEqual(x86.role_fingerprint(), before)
+        gangleri = dict(x86.MANAGER_ENV_DIFFERENCES["x86-gangleri"])
+        for key, value in (("path", "/usr/bin"), ("replaces", {"XDG_DATA_DIRS": "/usr/share/"})):
+            with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-gangleri": dict(gangleri, **{key: value})}):
+                self.assertNotEqual(x86.role_fingerprint(), before)
+
+    def test_saga_with_any_further_difference_is_held(self):
+        for env in (dict(SAGA_ENV, LD_PRELOAD="/x.so"), dict(SAGA_ENV, SSH_AUTH_SOCK=MUNIN_ENV["SSH_AUTH_SOCK"]),
+                    dict(SAGA_ENV, QTWEBENGINE_DICTIONARIES_PATH="/tmp/x"),
+                    dict(SAGA_ENV, PATH="/tmp:" + SAGA_ENV["PATH"]),
+                    {k: v for k, v in SAGA_ENV.items() if k != "QTWEBENGINE_DICTIONARIES_PATH"}):
+            with self.subTest(env=sorted(set(env.items()) ^ set(SAGA_ENV.items()))):
+                self.assertEqual(self.admit_saga(env)[0], "held")
+
+    def entry(self, **changes):
+        entry = dict(adds={}, omits=(), reason="reviewed")
+        entry.update(changes)
+        return entry
+
+    def test_a_forbidden_variable_in_the_map_is_refused(self):
+        for var in ("PATH", "HOME", "SHELL", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+                    "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "PYTHONPATH", "PYTHONSTARTUP", "GCONV_PATH",
+                    "MY_PRELOAD", "GLIBC_TUNABLES", "GI_TYPELIB_PATH", "QT_PLUGIN_PATH", "GTK_PATH"):
+            for entry in (self.entry(adds={var: "/x"}),
+                          *((self.entry(omits=(var,)),) if var in x86.MANAGER_ENV else ())):
+                with self.subTest(var=var, entry=entry), \
+                        patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                    for load in (x86.differences, lambda: x86.manager_env("x86-saga"),
+                                 lambda: x86.expected_hooks("x86-munin"), x86.role_fingerprint):
+                        self.assertRaises(ValueError, load)
+        row = self.admit()
+        with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": self.entry(adds={"LD_PRELOAD": "/x.so"})}):
+            self.assertRaises(ValueError, x86.activate)
+            # Admission refuses outright: no host of any name is checked against a refused map.
+            self.assertRaises(ValueError, x86.checks, {"name": "x86-munin", "slots": 4, "user": "op"},
+                              row, {}, {}, time.time())
+            self.assertRaises(ValueError, x86.state)
+
+    def test_the_map_holds_only_exact_reviewed_differences(self):
+        bad = dict(module=self.entry(adds={"GTK3_MODULES": "x"}), gio=self.entry(adds={"GIO_EXTRA_MODULES": "/x"}),
+                   wildcard=self.entry(adds={"QT_*": "1"}), lower=self.entry(adds={"qt": "1"}),
+                   replaces=self.entry(adds={"LANG": "C"}), absent=self.entry(omits=("NOT_THERE",)),
+                   repeated=self.entry(omits=("GTK_MODULES", "GTK_MODULES")), value=self.entry(adds={"FOO": 1}),
+                   reason=self.entry(reason=" "), keys=dict(adds={}, omits=()),
+                   omits_list=self.entry(omits=["GTK_MODULES"]))
+        for label, entry in bad.items():
+            with self.subTest(label), patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": entry}):
+                self.assertRaises(ValueError, x86.differences)
+        with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"saga": self.entry()}):
+            self.assertRaises(ValueError, x86.differences)
+        with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": self.entry(omits=("GTK_MODULES",))}):
+            self.assertNotIn("GTK_MODULES", x86.manager_env("x86-munin"))   # Omitting a module list narrows.
+
+    def test_a_map_change_changes_the_role_fingerprint(self):
+        before = x86.role_fingerprint()
+        with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-munin": self.entry(adds={"FOO": "1"})}):
+            self.assertNotEqual(x86.role_fingerprint(), before)
+        with patch.dict(x86.MANAGER_ENV, LANG="C"):
+            self.assertNotEqual(x86.role_fingerprint(), before)
+        self.assertEqual(x86.role_fingerprint(), before)
 
 
 class Records(Pool):
@@ -450,6 +665,13 @@ class Admission(Pool):
         self.assertEqual(summary["hosts"]["x86-munin"]["not_applicable"],
                          ["gpio", "led", "power", "sd_card"])
 
+    def test_an_x86_package_temperature_under_90_admits(self):
+        self.admit(temp="86000")
+        status, _, _, found = x86.state()["x86-munin"]
+        self.assertEqual((status, found["temperature"]), ("ready", True))
+        self.admit(temp="90000")
+        self.assertEqual(x86.state()["x86-munin"][3]["temperature"], False)
+
     def test_host_without_sensor_still_admits(self):
         self.admit(temp="")
         status, _, _, found = x86.state()["x86-munin"]
@@ -458,9 +680,10 @@ class Admission(Pool):
     def test_each_requirement_holds_the_host(self):
         cases = dict(arch=dict(arch="aarch64"), clock=dict(synced="no"), busy=dict(running=1),
                      link=dict(speed="10"), carrier=dict(carrier="0"), operstate=dict(operstate="down"),
-                     memory=dict(available=(4 << 20) + 100), temperature=dict(temp="80000"),
+                     memory=dict(available=(4 << 20) + 100), temperature=dict(temp="90000"),
                      slots=dict(running=5), cores=dict(cpus=6), manager=dict(manager="offline"),
-                     cgroup=dict(delegated=["pids"]), garbage=dict(speed="fast"))
+                     cgroup=dict(delegated=["pids"]), garbage=dict(speed="fast"),
+                     yama_off=dict(yama="0"), yama_missing=dict(yama=""))
         for label, change in cases.items():
             with self.subTest(label):
                 self.admit(**change)
@@ -783,9 +1006,12 @@ class Campaign(Pool):
         worker = dict(host="munin", boot="b", slots=4)
         x86.check_row(row, task, mid, worker)
         for change in (dict(hw_class="pi4"), dict(arch="aarch64"), dict(slot=4), dict(boot="c"),
-                       dict(rss_KiB=1 << 30), dict(after=dict(sample, temp=90000))):
+                       dict(rss_KiB=1 << 30), dict(after=dict(sample, temp=90000)),
+                       dict(before=dict(sample, temp=95000))):
             with self.subTest(change), self.assertRaises(ValueError):
                 x86.check_row(dict(row, **change), task, mid, worker)
+        x86.check_row(dict(row, before=dict(sample, temp=86000), after=dict(sample, temp=89999)),
+                      task, mid, worker)
 
 
 class Apply(Pool):
@@ -810,7 +1036,7 @@ class Apply(Pool):
                                      after=sample, slot=0, rss_KiB=1, cpu=0, hw_class="x86",
                                      arch="x86_64")) for t in spec["tasks"][start:start + count]]
             return 0, ("\n".join(lines) + "\n").encode()
-        with patch.object(x86, "play", side_effect=lambda names, folder: list(names)), \
+        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(), caps=None: list(names)), \
                 patch.object(x86, "probe", return_value=row), \
                 patch.object(x86.pilot, "simulate", side_effect=lambda t: 0 if t["eb_n0_db"] is None else 7):
             self.assertEqual(x86.apply(run=run), dict(configured=1, failed=0))
@@ -825,7 +1051,7 @@ class Apply(Pool):
         x86.activate()
         row = good_row()
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
-        with patch.object(x86, "play", side_effect=lambda names, folder: list(names)), \
+        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(), caps=None: list(names)), \
                 patch.object(x86, "probe", return_value=row), patch("sys.stderr"):
             self.assertEqual(x86.apply(run=lambda rec, argv, timeout=60, token=None: (x86.GATED, b"[]")),
                              dict(configured=0, failed=1))
@@ -967,7 +1193,7 @@ class RoleAndControl(Pool):
     def test_role_installs_the_slot_cap_and_runs_no_slot(self):
         text = (HERE / "x86_role.yml").read_text()
         self.assertIn("dest: .local/lib/greybeard-x86/slots", text)
-        self.assertIn('content: "{{ x86_slots }}', text)
+        self.assertIn('x86_caps | default({}))[inventory_hostname] | default(x86_slots)', text)
         self.assertNotIn("systemd-run", text)
 
     def test_smoke_unit_name_is_unique_per_run(self):

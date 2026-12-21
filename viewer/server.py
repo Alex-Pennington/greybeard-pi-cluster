@@ -196,6 +196,7 @@ GENERAL_ISSUES = {
     "mars-suite/hf-primer": 21,
     "rhizomatica/mercury-rung-sweep": 7,
     "rhizomatica/mercury-rung-peak": 7,
+    "mars-suite/kg7hf-110a-x86": 19,
 }
 
 
@@ -267,6 +268,15 @@ def yielded_soak(item):
     return bool(item.get("soak")) and item.get("paused") is True and item["status"] == "running"
 
 
+def shown_lane(item):
+    """The lane to show for a request. Display only: nothing is written, and a request whose lane cannot
+    be read shows as arm64, the lane that ends it."""
+    try:
+        return spool.lane_of(item)
+    except spool.LaneUnknown:
+        return spool.ARM64
+
+
 def shown_status(item):
     """The status a page shows. A yielded soak waits for the boards, so it reads "queued"."""
     return "queued" if yielded_soak(item) else item["status"]
@@ -298,11 +308,11 @@ def describe(item, detail=False):
     else:
         issue, title, total, unit = JOBS[item["workload"]]
     status = item["status"]
-    job = dict(issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
+    job = dict(lane=shown_lane(item), issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
                completed=0, soak=bool(item.get("soak")))
-    if status == "failed" and job["finished"] is None:
-        # e.g. spool.py marks "reviewed build changed" failed without a finished stamp.
+    if status in ("failed", "interrupted") and job["finished"] is None:
+        # e.g. spool.py marks "reviewed build changed" without a finished stamp.
         changed = last_changed(item)
         started = job["started"]
         job["finished"] = changed if changed is None or started is None else max(changed, started)
@@ -332,7 +342,7 @@ def describe(item, detail=False):
         job["completed"] = total
         if issue == 6 and detail:
             extra["outcome"] = outcome(result)
-    if attempt and (detail or status in ("failed", "running")):
+    if attempt and (detail or status in ("failed", "interrupted", "running")):
         # spool.get() validates the identifier, and attempts are bounded integers.
         root = spool.POOL / "jobs" / f'{item["id"]}-{attempt}'
         if root.is_symlink():
@@ -585,7 +595,7 @@ def x86_group():
 
 
 def snapshot():
-    queue = dict.fromkeys(("queued", "running", "completed", "failed"), 0)
+    queue = dict.fromkeys(("queued", "running", "completed", "failed", "interrupted"), 0)
     general = dict(queue)
     jobs = [spool.get(key) for key in spool.ids()]
     yielded = 0
@@ -597,14 +607,17 @@ def snapshot():
         if item.get("runner") == "general":
             general[shown] += 1  # The public feed counts these but cannot show them.
     # A primary that preempts a soak runs while the paused soak is still "running".
-    current = next((j for j in jobs if j["status"] == "running" and not j.get("soak")), None)
-    current = current or next((j for j in jobs if j["status"] == "running"), None)
+    # One shown job. Each hardware class runs one request (spool lanes), so two can be running: the arm64
+    # lane's first, then the x86 lane's. The other running request still sits in recent[] and the counts.
+    ranked = sorted(jobs, key=lambda j: spool.LANES.index(shown_lane(j)))
+    current = next((j for j in ranked if j["status"] == "running" and not j.get("soak")), None)
+    current = current or next((j for j in ranked if j["status"] == "running"), None)
     current = current or next((j for j in jobs if j["status"] == "queued"), None)
     current = current or (jobs[-1] if jobs else None)
     job, waves = describe(current, True) if current else (None, [])
     recent = []
     if current:
-        recent.append({key: job[key] for key in ("issue", "title", "status", "started", "finished",
+        recent.append({key: job[key] for key in ("lane", "issue", "title", "status", "started", "finished",
                                                   "completed", "total", "unit", "soak")})
         recent[0].update({key: job[key] for key in ("declared_unit", "soak_info") if key in job})
         for item in reversed(jobs):

@@ -6,7 +6,7 @@ What should this experiment establish? State the implementation, versioned test 
 
 ## Reproduce one task
 
-Give the source commit, dependency versions, input locations, parameters, seed derivation and commands for a clean ARM64 checkout. Describe scratch and output directories. Keep application changes in the source repository.
+Give the source commit, dependency versions, input locations, parameters, seed derivation and commands for a clean ARM64 checkout (or x86_64, for a workload that targets the x86 slots). Describe scratch and output directories. Keep application changes in the source repository.
 
 ## Verify the result
 

@@ -28,6 +28,7 @@ import tempfile
 import time
 
 import x86_hosts
+from x86_task import TEMP_LIMIT
 from x86_hosts import HW_CLASS, SLOT_CPU_QUOTA, SLOT_MEMORY_MAX, records
 
 HERE = Path(__file__).resolve().parent
@@ -40,12 +41,13 @@ ARCH = "x86_64"
 WORKLOAD = "synthetic-BPSK-AWGN-1024-v1/x86"
 # Every file that shapes what an x86 host runs or how it is reached. `x86 activate` approves it.
 ROLE = ("x86_role.yml", "x86_worker.py", "x86_probe.py", "x86_slot.py", "x86_gate.py", "x86_hosts.py",
-        "x86_inventory.py",
+        "x86_inventory.py", "x86_task.py", "x86_general.py",
         "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
 # Staged on the host by the role, hashed there by x86_probe.code() and, before every slot, by
 # x86_slot.verified() against code_hash(). Same order on both sides.
-CODE = ("x86_worker.py", "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
-TEMP_LIMIT = 75000          # The Pi limit, applied only when the host exposes a sensor.
+CODE = ("x86_worker.py", "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py",
+        "x86_task.py")
+# TEMP_LIMIT (x86_task, 90 °C) is the x86 class limit, applied only when the host exposes a sensor.
 MIN_MBPS = 100
 FRESH_SECONDS = 1000
 HOST_RESERVE_KIB = 4 << 20  # 4 GiB kept for the host's own services.
@@ -77,10 +79,46 @@ SLOT_TASKS_MAX = 32
 # gate_faults) compares the user manager's view of the exact slot unit with these properties
 # before the launcher may start, and the launcher verifies them from inside (x86_slot.selfcheck)
 # and refuses with x86_slot.REFUSED.
+# process_vm_readv and process_vm_writev come in through @system-service's @ipc; they are denied
+# outright, so cross-process memory access never rests on Yama alone (checks() still requires
+# ptrace_scope >= 1 for ptrace itself).
 # RuntimeMaxSec ends a slot the controller has lost (an SSH drop leaves a --wait unit running);
 # dispatch also stops the unit when its call fails or times out.
 SLOT_RUNTIME_MAX = 240
 SLOT_TIMEOUT = 300           # The controller's SSH wait for one slot. Longer than RuntimeMaxSec.
+# A general-runner task sizes its own unit (confinement()): MemoryMax is its peak_ram_mib plus
+# MARGIN_MIB, which holds the launcher and the runner that share the unit's cgroup (x86_slot.MARGIN_MIB,
+# a test keeps them equal), and RuntimeMaxSec is its timeout_seconds plus RUNTIME_MARGIN for staging.
+# A task of 448 MiB and 200 s gets exactly the constants above: 512M and 240.
+MARGIN_MIB = 64
+RUNTIME_MARGIN = SLOT_RUNTIME_MAX - 200
+
+
+def runtime_margin(seconds):
+    """RuntimeMaxSec less timeout_seconds: at least RUNTIME_MARGIN, and 2% of a long task's
+    timeout, so a 12 h task has 864 s for staging and teardown."""
+    return max(RUNTIME_MARGIN, seconds // 50)
+
+# A task whose timeout_seconds is at most this runs attached: one SSH session holds the gate and
+# the receipt, as for every slot before. A longer task runs detached (x86_gate.py --detach): the
+# controller's session ends once the gate releases the launcher, the receipt goes to a file on the
+# host and the controller polls with short sessions. POLL_SECONDS is the gap between polls (a task
+# over an hour polls every LONG_POLL_SECONDS). Contact lost for contact_budget() seconds of
+# polls failing in a row, a unit inactive with no result for GONE_SECONDS in a row, or a unit
+# still running DETACH_GRACE seconds past its RuntimeMaxSec, ends the attempt as lost. Losing
+# contact never stops the unit: RuntimeMaxSec and the grace bound it.
+ATTACHED_MAX_SECONDS = 200
+POLL_SECONDS, LONG_POLL_SECONDS = 30, 60
+DETACH_GRACE, DETACH_START, GONE_SECONDS = 120, 60, 120
+CONTACT_MIN_SECONDS = 1800
+# The relay's marker when it could not keep the receipt (write or fsync failed), and the status
+# the controller gives a unit that systemd killed at RuntimeMaxSec with no receipt (a timeout).
+RELAY_FAILED, UNIT_TIMEOUT = 74, 75
+
+
+def contact_budget(seconds):
+    """Wall time of polls failing in a row before a detached slot is given up as lost."""
+    return max(CONTACT_MIN_SECONDS, seconds // 10)
 CONFINEMENT = (
     "PrivateUsers=yes", "NoNewPrivileges=yes", "RestrictNamespaces=yes",
     "RestrictAddressFamilies=AF_UNIX", "SystemCallArchitectures=native",
@@ -90,13 +128,17 @@ CONFINEMENT = (
     "SystemCallFilter=~io_uring_setup", "SystemCallFilter=~io_uring_enter",
     "SystemCallFilter=~io_uring_register", "SystemCallFilter=~shmget",
     "SystemCallFilter=~msgget", "SystemCallFilter=~semget", "SystemCallFilter=~mq_open",
-    "SystemCallFilter=~userfaultfd", "SystemCallErrorNumber=EPERM",
+    "SystemCallFilter=~userfaultfd", "SystemCallFilter=~process_vm_readv",
+    "SystemCallFilter=~process_vm_writev", "SystemCallErrorNumber=EPERM",
     "MemoryDenyWriteExecute=yes", "RestrictSUIDSGID=yes", "KeyringMode=private",
     "LockPersonality=yes", "UnsetEnvironment=LD_PRELOAD", "UnsetEnvironment=LD_LIBRARY_PATH",
     "UnsetEnvironment=LD_AUDIT", "UnsetEnvironment=GLIBC_TUNABLES",
     "CPUQuota=" + SLOT_CPU_QUOTA, "MemoryMax=" + SLOT_MEMORY_MAX, "MemorySwapMax=0",
     "TasksMax=" + str(SLOT_TASKS_MAX), "RuntimeMaxSec=" + str(SLOT_RUNTIME_MAX),
-    "TimeoutStopSec=10")
+    "TimeoutStopSec=10",
+    # The estate wins under contention: a slot is the first thing the kernel's OOM killer takes
+    # and gets a fifth of the default CPU weight (cgroup v2, 100 by default).
+    "OOMScoreAdjust=500", "CPUWeight=20")
 # The launcher's exit status when the unit's confinement differs from CONFINEMENT. A slot that
 # exits with it marks its host faulted: the host is held until `./fleet x86 clear NAME`.
 REFUSED = 71
@@ -120,7 +162,8 @@ HOME_LAYOUT = {".": "root", ".ssh": "root", ".ssh/authorized_keys": "root", ".ss
 # The slot account's user manager environment, as `systemctl --user show-environment` reports it
 # on Munin after host setup. The probe writes the account's own home, name and uid as {home},
 # {user} and {uid}. Anything added (`systemctl --user set-environment`, an import from a desktop
-# service) holds the host: the manager's environment reaches every slot.
+# service) holds the host: the manager's environment reaches every slot. Another host's exact
+# expectation is manager_env(name): this, changed only by its MANAGER_ENV_DIFFERENCES entry.
 MANAGER_ENV = {
     "HOME": "{home}", "LANG": "en_US.UTF-8", "LOGNAME": "{user}", "USER": "{user}",
     "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
@@ -131,6 +174,59 @@ MANAGER_ENV = {
     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus",
     "GSM_SKIP_SSH_AGENT_WORKAROUND": "true",
     "SSH_AUTH_SOCK": "/run/user/{uid}/gnupg/S.gpg-agent.ssh"}
+# Reviewed differences from MANAGER_ENV, keyed by record name. "adds" holds each variable the host's
+# manager has and Munin's lacks, with its exact value; "omits" holds each MANAGER_ENV variable the
+# host's manager lacks. Exact names and values only: no wildcard, no value pattern. Anything else
+# the host's manager differs by still holds it. role_fingerprint() hashes this map, so a change
+# re-runs `x86 activate`, and differences() refuses the whole map if any entry names a variable in
+# ENV_FORBIDDEN or matching ENV_FORBIDDEN_PATTERN, or adds one in ENV_NO_ADD. Those stay exactly
+# as MANAGER_ENV has them on every host, with one exception: the optional key "path" gives PATH
+# exactly, and is accepted only if its entries are absolute and are MANAGER_ENV["PATH"]'s entries
+# in order with some left out (no new directory, nothing reordered), so it only narrows where code
+# is found. The optional key "replaces" holds exact new values for MANAGER_ENV variables that are
+# none of ENV_FORBIDDEN, ENV_NO_ADD or ENV_FORBIDDEN_PATTERN; a "replaces" variable is not also an
+# addition or an omission. Saga's PATH equals Munin's, so it has no "path".
+MANAGER_ENV_DIFFERENCES = {
+    "x86-saga": dict(
+        adds={"QTWEBENGINE_DICTIONARIES_PATH": "/usr/share/hunspell-bdic/"},
+        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "GTK_MODULES", "SSH_AUTH_SOCK"),
+        reason="QTWEBENGINE_DICTIONARIES_PATH comes from root-owned /etc/environment.d "
+               "(libqt6webengine6-data), not from the account; it names QtWebEngine's hunspell "
+               "dictionary data, which no loader reads for code. Saga's fresh manager has no "
+               "accessibility module, session-manager flag or agent socket."),
+    "x86-gangleri": dict(
+        adds={},
+        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "SSH_AUTH_SOCK"),
+        path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+             "/usr/local/games:/snap/bin",
+        replaces={"XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:"
+                                   "/var/lib/flatpak/exports/share:/usr/local/share/:/usr/share/"},
+        reason="Linux Mint 22.3's fresh manager differs from Munin's in four ways, each narrower or "
+               "equal. PATH lists /snap/bin once where Munin's lists it twice: the same directories "
+               "in the same order, so no new place to find code. XDG_DATA_DIRS names the "
+               "account's flatpak export directory and the system's, in place of snapd's: an "
+               "XDG_DATA_DIRS entry is searched for data files (desktop entries, schemas, icons, "
+               "MIME types), and neither python3 -I nor the bundle's binaries search it for code. "
+               "The account cannot plant data there: /home/gbx86/.local/share is root-owned and "
+               "0750 under setup-x86-account's LAYOUT, which the probe checks (HOME_LAYOUT), so "
+               "flatpak/ cannot be created by the account. The fresh manager has no "
+               "session-manager flag and no agent socket."),
+}
+# Variables that decide who a slot's processes are, where they find code or how they reach the
+# manager. None may appear in MANAGER_ENV_DIFFERENCES, as an addition or an omission.
+ENV_FORBIDDEN = frozenset((
+    "PATH", "HOME", "SHELL", "USER", "LOGNAME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    "GLIBC_TUNABLES", "LOCPATH", "NLSPATH", "BASH_ENV", "ENV",
+    # *PATH variables a loader reads for code.
+    "GI_TYPELIB_PATH", "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0", "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0", "GTK_PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QML2_IMPORT_PATH", "QML_IMPORT_PATH", "LIBRARY_PATH", "NODE_PATH", "LUA_PATH", "LUA_CPATH",
+    "CLASSPATH", "PERL5LIB", "PERLLIB",
+    "RUBYLIB"))
+# Module lists a library loads code from. Never an addition; an omission only narrows what loads.
+ENV_NO_ADD = frozenset(("GTK_MODULES", "GTK3_MODULES", "GIO_EXTRA_MODULES", "GIO_MODULE_DIR"))
+ENV_FORBIDDEN_PATTERN = re.compile(r"LD_.*|PYTHON.*|GCONV.*|.*_PRELOAD")
+ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # The only service, socket, path or timer units the slot account's manager may have active,
 # besides greybeard-x86-slot-* (counted as `running`). Host setup masks the desktop units.
 USER_UNITS = ("dbus.service", "dbus.socket")
@@ -165,7 +261,79 @@ def role_fingerprint():
         h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
     h.update(hashlib.sha256("\n".join(CONFINEMENT).encode()).digest())
     h.update(hashlib.sha256("\n".join(UNIT).encode()).digest())
+    h.update(hashlib.sha256(json.dumps([MANAGER_ENV, differences()], sort_keys=True).encode()).digest())
     return h.hexdigest()
+
+
+def narrower_path(path):
+    """True if path is a PATH made only of MANAGER_ENV["PATH"]'s absolute entries, in their order,
+    with none added and none reordered. It can only narrow where code is found."""
+    if type(path) is not str:
+        return False
+    entries = path.split(":")
+    if not all(e.startswith("/") for e in entries):
+        return False
+    remaining = iter(MANAGER_ENV["PATH"].split(":"))
+    return all(e in remaining for e in entries)
+
+
+def differences():
+    """MANAGER_ENV_DIFFERENCES, checked whole. Raises ValueError on any entry that is not an exact,
+    reviewed difference or that names a forbidden variable."""
+    for name, entry in MANAGER_ENV_DIFFERENCES.items():
+        require(type(name) is str and x86_hosts.NAME.fullmatch(name),
+                "Invalid record name in the environment map")
+        require(type(entry) is dict and {"adds", "omits", "reason"} <= set(entry)
+                <= {"adds", "omits", "reason", "path", "replaces"}
+                and type(entry["adds"]) is dict and type(entry["omits"]) is tuple
+                and type(entry["reason"]) is str and entry["reason"].strip()
+                and type(entry.get("replaces", {})) is dict,
+                "Invalid environment map entry for " + name)
+        names = list(entry["adds"]) + list(entry["omits"]) + list(entry.get("replaces", {}))
+        require(len(set(names)) == len(names), "Repeated variable in the environment map for " + name)
+        for var in names:
+            require(type(var) is str and ENV_NAME.fullmatch(var),
+                    "Invalid variable name in the environment map")
+            require(var not in ENV_FORBIDDEN and not ENV_FORBIDDEN_PATTERN.fullmatch(var),
+                    f"The environment map may not name {var} ({name})")
+        require(not (set(entry["adds"]) | set(entry.get("replaces", {}))) & ENV_NO_ADD,
+                "The environment map may not add or replace a module list: " + name)
+        require(all(type(v) is str for v in entry["adds"].values())
+                and all(type(v) is str for v in entry.get("replaces", {}).values()),
+                "Invalid value in the environment map")
+        require(not set(entry["adds"]) & set(MANAGER_ENV),
+                "An addition replaces a MANAGER_ENV value: " + name)
+        require(set(entry["omits"]) <= set(MANAGER_ENV), "An omission is not in MANAGER_ENV: " + name)
+        require(set(entry.get("replaces", {})) <= set(MANAGER_ENV),
+                "A replacement is not of a MANAGER_ENV variable: " + name)
+        if "path" in entry:
+            require(narrower_path(entry["path"]), "The path is not a narrowing of MANAGER_ENV's PATH: " + name)
+    return MANAGER_ENV_DIFFERENCES
+
+
+def manager_env(name):
+    """The exact manager environment the probe and the gate must find on this record's host."""
+    entry = differences().get(name, dict(adds={}, omits=()))
+    env = {k: v for k, v in MANAGER_ENV.items() if k not in entry["omits"]}
+    env.update(entry.get("replaces", {}))
+    env.update(entry["adds"])
+    if "path" in entry:
+        env["PATH"] = entry["path"]
+    return env
+
+
+def confinement(limits=None, budget=None):
+    """CONFINEMENT with one task's MemoryMax and RuntimeMaxSec. limits is the assignment's limits
+    (peak_ram_mib and timeout_seconds); none gives the constant tuple. A peak_ram_mib above the
+    host's memory budget (MiB) is refused here, before any unit starts."""
+    if limits is None:
+        return CONFINEMENT
+    peak, seconds = limits["peak_ram_mib"], limits["timeout_seconds"]
+    if budget is not None and peak > budget:
+        raise ValueError(f"peak_ram_mib {peak} is above the host's memory budget {budget}")
+    size = {"MemoryMax": f"{peak + MARGIN_MIB}M", "RuntimeMaxSec": str(seconds + runtime_margin(seconds))}
+    return tuple(f"{key}={size[key]}" if (key := prop.partition("=")[0]) in size else prop
+                 for prop in CONFINEMENT)
 
 
 def expected_confinement():
@@ -176,16 +344,17 @@ def expected_confinement():
     return dict(landlock=True, selfcheck=[], scratch_write=True, code_readonly=True,
                 outside_write=True, devnull=True, proc_self=True, signal=True, landlock_tcp=True,
                 socket=True, network=True, io_uring=True, ipc=True, personality=True, x32=True,
-                keyring=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
+                keyring=True, process_vm=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
                 suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
                 memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
 
 
-def expected_hooks():
-    """What the probe must find in the slot account's user manager: nothing an unconfined
-    process of the account could have left to strip a slot's confinement before it starts."""
+def expected_hooks(name):
+    """What the probe must find in the slot account's user manager on the named record's host:
+    nothing an unconfined process of the account could have left to strip a slot's confinement
+    before it starts, and the manager environment manager_env(name)."""
     return dict(dropins=[], runtime=[], control=[], transient=[], user_config=[],
-                environment=dict(MANAGER_ENV), cron="denied", units=[], processes=[])
+                environment=manager_env(name), cron="denied", units=[], processes=[])
 
 
 def fault_path(name):
@@ -220,17 +389,18 @@ def timespan(seconds):
     return " ".join(parts) or "0"
 
 
-def gate_expected():
-    """CONFINEMENT and the slot unit's state as the user manager's `systemctl show` reports them
-    (systemd 255, measured on Munin). SystemCallFilter is compared separately (filter_faults).
-    A test keeps every CONFINEMENT property covered here or in filter_faults."""
+def gate_expected(conf=CONFINEMENT):
+    """The unit's properties (conf, CONFINEMENT unless a task sized its own) and the slot unit's
+    state as the user manager's `systemctl show` reports them (systemd 255, measured on Munin).
+    SystemCallFilter is compared separately (filter_faults). A test keeps every CONFINEMENT
+    property covered here or in filter_faults."""
     props = collections.defaultdict(list)
-    for prop in CONFINEMENT:
+    for prop in conf:
         key, _, value = prop.partition("=")
         props[key].append(value)
     same = ("PrivateUsers", "NoNewPrivileges", "RestrictNamespaces", "RestrictAddressFamilies",
             "SystemCallArchitectures", "MemoryDenyWriteExecute", "RestrictSUIDSGID", "KeyringMode",
-            "LockPersonality", "MemorySwapMax", "TasksMax")
+            "LockPersonality", "MemorySwapMax", "TasksMax", "OOMScoreAdjust", "CPUWeight")
     quota = int(props["CPUQuota"][0].rstrip("%"))
     size = props["MemoryMax"][0]
     expected = {key: props[key][0] for key in same}
@@ -288,14 +458,20 @@ def foreign(names):
             and not (name.startswith("/usr/") and not name.endswith(" (deleted)"))]
 
 
-def gate_faults(found, argv):
+def gate_faults(found, argv, name, conf=CONFINEMENT, budget=None):
     """Every way the gate's facts about one slot unit differ from what the controller started
-    with argv. Empty only on an exact match; the gate token is sent only then."""
+    with argv. Empty only on an exact match; the gate token is sent only then. conf is the
+    unit's properties (a task's own sizes) and budget the host's memory budget in MiB: a unit
+    whose MemoryMax less MARGIN_MIB is above it is refused (`budget`)."""
     try:
         unit = next(a[len("--unit="):] for a in argv if a.startswith("--unit=")) + ".service"
         command = argv[argv.index("--") + 1:]
         shown, uid = found["show"], int(found["uid"])
-        faults = [key for key, value in gate_expected().items() if shown.get(key, "") != value]
+        faults = [key for key, value in gate_expected(conf).items() if shown.get(key, "") != value]
+        if budget is not None:
+            size = shown.get("MemoryMax", "")
+            if not size.isdigit() or (int(size) >> 20) - MARGIN_MIB > budget:
+                faults.append("budget")
         if found["unit"] != unit:
             faults.append("unit")
         if shown.get("FragmentPath") != f"/run/user/{uid}/systemd/transient/{unit}":
@@ -321,7 +497,7 @@ def gate_faults(found, argv):
             faults.append("maps")
         if main.get("environ") is None or any(re.fullmatch(r"LD_.*|GLIBC_TUNABLES", n) for n in main["environ"]):
             faults.append("environ")
-        if found["manager_env"] != MANAGER_ENV:
+        if found["manager_env"] != manager_env(name):
             faults.append("manager_env")
         if found["early_output"] is not False or found["exited"] is not None:
             faults.append("early")
@@ -347,13 +523,14 @@ def exclusive():
         yield
 
 
-def remote(rec, argv, stdin=b"", timeout=60, token=None):
+def remote(rec, argv, stdin=b"", timeout=60, token=None, conf=None, detach=None):
     """Run one argv on a host over its pinned SSH route. Output is data, never a command.
-    With a token, argv is a slot unit and runs behind the gate (gated)."""
+    With a token, argv is a slot unit and runs behind the gate (gated), whose properties are
+    conf (a task's own, default CONFINEMENT) and which detaches when detach is (name, max bytes)."""
     pins = base() / "pins"
     pins.mkdir(mode=0o700, parents=True, exist_ok=True)
     if token is not None:
-        return gated(rec, argv, token, timeout, pins)
+        return gated(rec, argv, token, timeout, pins, conf, detach)
     # One quoted string, so the remote shell passes each argument through unchanged, behind a
     # fixed prefix that empties the environment before any program the argv names runs.
     proc = subprocess.run(x86_hosts.command(rec, pins) + [CLEAN_ENV + shlex.join(argv)], input=stdin,
@@ -375,11 +552,14 @@ def read_until(proc, buffer, deadline, line):
             buffer += chunk
 
 
-def gated(rec, argv, token, timeout, pins):
+def gated(rec, argv, token, timeout, pins, conf=None, detach=None):
     """One slot behind the manager-side gate, in one SSH session (x86_gate.py). Returns (rc, out).
     The token is written only when gate_faults() finds nothing; otherwise (GATED, the faults as
-    JSON). Raises subprocess.TimeoutExpired, after killing ssh, so the caller stops the unit."""
-    command = ["/usr/bin/python3", "-I", "-B", "-c", gate_source(), *argv]
+    JSON). Raises subprocess.TimeoutExpired, after killing ssh, so the caller stops the unit.
+    With detach (name, max bytes) the gate forks once the launcher is released, the session ends
+    and out is one JSON line naming the file the receipt will land in (long_call polls it)."""
+    command = ["/usr/bin/python3", "-I", "-B", "-c", gate_source(),
+               *(["--detach", detach[0], str(detach[1])] if detach else []), *argv]
     deadline = time.monotonic() + timeout
     proc = subprocess.Popen(x86_hosts.command(rec, pins) + [CLEAN_ENV + shlex.join(command)],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -392,7 +572,8 @@ def gated(rec, argv, token, timeout, pins):
             return proc.wait(timeout=max(1, deadline - time.monotonic())), b""
         first, _, rest = bytes(buffer).partition(b"\n")
         try:
-            faults = gate_faults(json.loads(first), argv) + (["early"] if rest else [])
+            faults = gate_faults(json.loads(first), argv, rec["name"], conf or CONFINEMENT,
+                                 rec.get("mem_budget_mib") if conf else None) + (["early"] if rest else [])
         except ValueError:
             faults = ["facts"]
         if faults:
@@ -479,7 +660,8 @@ def checks(rec, row, receipt, release, now):
         # The receipt also records the slot cap installed on the host and the account the role
         # ran as, so `set --slots` or `set --user` re-applies before the host is admitted.
         role=test(lambda: receipt.get("role") == role == release.get("role")
-                  and receipt.get("slots") == rec["slots"] and receipt.get("user") == rec["user"]),
+                  and receipt.get("slots") == rec["slots"] and receipt.get("user") == rec["user"]
+                  and receipt.get("cap") == cap(rec, row)),
         code=test(lambda: row["code"] == code_hash()),
         smoke=test(lambda: receipt["smoke"]["conditions"] == 4),
         clock=test(lambda: row["synced"] == "yes"),
@@ -491,17 +673,36 @@ def checks(rec, row, receipt, release, now):
         slots=test(lambda: row["running"] == 0 and 0 < rec["slots"] <= max(1, row["cpus"] // 2)),
         manager=test(lambda: row["manager"] in ("running", "degraded")),
         cgroup=test(lambda: {"cpu", "memory", "pids"} <= set(row["delegated"])),
+        # The memory budget leaves the host its floor and the task cap fits its cores.
+        # The scratch filesystem was measured: disk admission has nothing to go on without it.
+        capacity=test(lambda: 0 < effective(rec, row)[0] <= (int(row["kib"]) >> 10) - x86_hosts.HOST_FLOOR_MIB
+                      and 0 < effective(rec, row)[1] <= int(row["cpus"])
+                      and 0 < int(row["scratch_kib"]) <= int(row["scratch_total_kib"])),
+        # Yama ptrace_scope 1 or more: a slot process may ptrace only its own descendants.
+        yama=test(lambda: int(row["yama"]) >= 1),
         # Every confinement property observed in force. One missing property holds the host.
         confined=test(lambda: row["confinement"] == expected_confinement()),
         # The slot account's home is root-owned where a write could persist or reach a login.
         home=test(lambda: row["home"] == HOME_LAYOUT),
         # No drop-in, runtime unit, manager environment change, crontab or desktop service.
-        hooks=test(lambda: row["hooks"] == expected_hooks()),
+        hooks=test(lambda: row["hooks"] == expected_hooks(rec["name"])),
         # No slot on this host has refused its confinement since the operator last cleared it.
         fault=test(lambda: not fault_path(rec["name"]).exists()),
     )
     result.update({key: "n/a" for key in NOT_APPLICABLE})
     return result
+
+
+def effective(rec, row):
+    """(mem_budget_mib, max_tasks) for the general runner: the record's, else derived from row."""
+    return x86_hosts.effective(rec, row)
+
+
+def cap(rec, row):
+    """The slot count the host installs: at least the record's slot cap (the synthetic campaign)
+    and at least the general runner's task cap. The launcher enforces the lower of this and the
+    count each run names."""
+    return max(rec["slots"], effective(rec, row)[1])
 
 
 def passing(result, skip=()):
@@ -549,6 +750,7 @@ def status():
         **{key: counts[key] for key in ("pending", "held", "stale", "offline", "disabled")},
         released_role=bool(release) and release.get("role") == role_fingerprint(),
         hosts={name: dict(state=s, enabled=rec["enabled"], slots=rec["slots"],
+                          mem_budget_mib=effective(rec, row)[0], max_tasks=effective(rec, row)[1],
                           arch=row.get("arch"), failed=sorted(k for k, v in found.items() if v is False),
                           not_applicable=sorted(k for k, v in found.items() if v == "n/a"))
                for name, (s, rec, row, found) in members.items()})
@@ -565,12 +767,22 @@ def new_dir(label):
     return Path(tempfile.mkdtemp(prefix=label + "-", dir=parent))
 
 
-def play(names, folder):
+def bundles():
+    """The registered x86 general-runner bundles staged on this controller, verified and
+    extracted (x86_general.staged). Loaded lazily: the synthetic campaign never needs it."""
+    import x86_general
+    return x86_general.staged()
+
+
+def play(names, folder, staged=(), caps=None):
     """Run the x86 role on the named enabled hosts. Returns the hosts Ansible reports clean.
     The role stages files only; the smoke slot runs afterwards, from the controller, behind the
-    gate like every slot (apply)."""
+    gate like every slot (apply). staged lists the general-runner bundles the role copies to
+    the staging directory's bundles/ (untrusted storage, reverified by every bundle slot)."""
     selected = folder / "selected"
     selected.write_text("\n".join(sorted(names)) + "\n")
+    extra = folder / "bundles.json"
+    extra.write_text(json.dumps(dict(x86_bundles=list(staged), x86_caps=dict(caps or {}))))
     pool = x86_hosts.POOL
     env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"),
                ANSIBLE_HOME=str(pool / "ansible-home"),
@@ -579,7 +791,7 @@ def play(names, folder):
                ANSIBLE_HOST_KEY_CHECKING="True")  # Overrides whatever the caller exported.
     env["PATH"] = str(pool / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(pool / "venv/bin/ansible-playbook"), "-i", str(HERE / "x86_inventory.py"),
-           str(HERE / "x86_role.yml"), "--limit", "@" + str(selected),
+           str(HERE / "x86_role.yml"), "--limit", "@" + str(selected), "-e", "@" + str(extra),
            "--forks", str(len(names))]
     with (folder / "log").open("wb") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
@@ -672,6 +884,13 @@ def clear(name):
     return dict(cleared=held)
 
 
+def long_call(rec, mode, name, unit="", timeout=60, run=None):
+    """One short session of the gate's detached-task modes (x86_gate.long_main): poll answers a
+    JSON line {rc, size, active}, fetch writes the receipt file, discard removes both files."""
+    return (run or remote)(rec, ["/usr/bin/python3", "-I", "-B", "-c", gate_source(), mode, name, unit],
+                           timeout=timeout)
+
+
 def stop(run, rec, unit):
     """Stop a slot unit the controller lost. Best effort: RuntimeMaxSec is the backstop."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -704,11 +923,13 @@ def apply(run=None):
         for name in names:
             groups[members[name][2]["python"]].append(name)
         confirmed = []
+        staged = bundles()
         for python, group in groups.items():
             spec = spec_for(python)
             mid = pilot.digest(pilot.canonical(spec))
             folder = new_dir("apply")
-            for name in play(group, folder):
+            caps = {n: cap(members[n][1], members[n][2]) for n in group}
+            for name in play(group, folder, staged, caps):
                 rec, before = members[name][1], members[name][2]
                 try:
                     out = smoke(rec, mid, before["boot"], folder, run)
@@ -726,7 +947,8 @@ def apply(run=None):
                     continue
                 atomic(base() / "managed" / (name + ".json"), json.dumps(dict(
                     boot=before["boot"], role=release["role"], slots=rec["slots"], user=rec["user"],
-                    utc=time.time(), evidence=str(folder),
+                    cap=caps[name],
+                    utc=time.time(), evidence=str(folder), bundles=[b["sha"] for b in staged],
                     smoke=dict(conditions=4, bits=400000, source=mid))))
                 confirmed.append(name)
         return dict(configured=len(confirmed), failed=len(names) - len(confirmed))
@@ -836,6 +1058,10 @@ def campaign(run=None, probe_fn=None):
         return result
 
 
+def auto_or_int(text):
+    return "auto" if text == "auto" else int(text)
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="fleet x86", description=__doc__)
@@ -856,6 +1082,13 @@ def main(argv=None):
     change = sub.add_parser("set", help="Change a record's slot cap, enabled flag or account")
     change.add_argument("name")
     change.add_argument("--slots", type=int)
+    change.add_argument("--mem-budget", type=auto_or_int, metavar="MIB|auto",
+                        help="Memory the general runner may commit on this host, in MiB; auto derives it")
+    change.add_argument("--max-tasks", type=auto_or_int, metavar="N|auto",
+                        help="Tasks the general runner may run at once on this host; auto derives it")
+    change.add_argument("--controller", dest="controller", action="store_true", default=None,
+                        help="This host also runs the controller: no derived budget or task cap")
+    change.add_argument("--not-controller", dest="controller", action="store_false")
     change.add_argument("--user", help="Account the slots run under on that host")
     change.add_argument("--identity", help="Controller private key for that account. Must exist")
     toggle = change.add_mutually_exclusive_group()
@@ -877,7 +1110,9 @@ def main(argv=None):
                                args.enable, key=args.key, known_hosts=known)
     elif args.action == "set":
         result = x86_hosts.update(args.name, slots=args.slots, enable=args.enable,
-                                  user=args.user, identity=args.identity)
+                                  user=args.user, identity=args.identity,
+                                  mem_budget=args.mem_budget, max_tasks=args.max_tasks,
+                                  controller=args.controller)
     elif args.action == "list":
         result = {"hosts": [dict(rec, ssh="<pinned>") for rec in records()]}
     elif args.action == "probe":

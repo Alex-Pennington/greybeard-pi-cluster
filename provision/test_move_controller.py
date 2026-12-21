@@ -212,7 +212,7 @@ class Move(unittest.TestCase):
         (self.here / "inventory.py").write_text("changed")
         with patch.object(matrix_job, "submit") as submit:
             spool.consume(manage.policy(), {"a": ("ready", {}), "b": ("ready", {})}, None, None)
-        self.assertEqual(spool.get(TICKET)["status"], "failed")
+        self.assertEqual(spool.get(TICKET)["status"], "interrupted")
         submit.assert_not_called()
 
     def test_endpoints_must_name_this_controller(self):
