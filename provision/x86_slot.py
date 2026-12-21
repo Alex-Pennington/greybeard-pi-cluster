@@ -1027,17 +1027,48 @@ def reap_children():
             return
 
 
-def exited(pid, members=None):
-    """True when a pid that refused its /proc/PID files holds none to count: it is gone, it is a zombie
-    (Z) or dead (X) whose parent has not reaped it, or (with members, a callable giving the unit's current
-    cgroup.procs) it is no longer in the unit. A zombie's /proc/PID/fd raises PermissionError, and so does a
-    live process that made itself non-dumpable: only /proc/PID/stat tells them apart."""
+PF_EXITING = 0x4            # In /proc/PID/stat flags (field 9): the task is in do_exit. Only the kernel sets it.
+
+
+def task_status(path):
+    """(state letter, PF_EXITING set) from a /proc stat file, or None when it cannot be read or parsed."""
     try:
-        with open("/proc/%d/stat" % pid) as fp:
-            state = fp.read().rpartition(")")[2].split()[0]
-    except (OSError, IndexError):
+        with open(path) as fp:
+            fields = fp.read().rpartition(")")[2].split()
+        return fields[0], bool(int(fields[6]) & PF_EXITING)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def leaving(status):
+    return status[0] in ("Z", "X") or status[1]
+
+
+def exited(pid, members=None):
+    """True when a pid that refused its /proc/PID files holds none to count, so this poll skips it (the
+    next poll measures again): it is gone; it is a zombie (Z) or dead (X) whose parent has not reaped it;
+    it is in do_exit (PF_EXITING, set before the zombie state, after the kernel has freed the address
+    space: on a big process that window lasted up to 0.4 s at 3 GiB, measured on Saga, with /proc/PID/fd
+    raising PermissionError and the state still R); or (with members, a callable giving the unit's current
+    cgroup.procs) it is no longer in the unit. A live process that made itself non-dumpable raises the
+    same PermissionError and is none of these.
+
+    A process that is leaving may still have another thread running (the leader can exit first), and that
+    thread holds the files: such a pid is not skipped. A thread whose own stat cannot be read is gone."""
+    mine = task_status("/proc/%d/stat" % pid)
+    if mine is None:
         return True
-    if state in ("Z", "X"):
+    if leaving(mine):
+        try:
+            threads = os.listdir("/proc/%d/task" % pid)
+        except OSError:
+            return True
+        for tid in threads:
+            if tid == str(pid):
+                continue
+            other = task_status("/proc/%d/task/%s/stat" % (pid, tid))
+            if other is not None and not leaving(other):
+                return False
         return True
     try:
         return members is not None and pid not in members()

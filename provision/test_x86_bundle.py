@@ -1759,12 +1759,97 @@ class ScratchMeasure(unittest.TestCase):
         def stat(state):
             def opening(path, *args, **kw):
                 if path == "/proc/4242/stat":
-                    return io.StringIO("4242 (a) b) %s 1 1 1\n" % state)
+                    return io.StringIO("4242 (a) b) %s 1 1 1 0 -1 4194304 0\n" % state)
                 return real(path, *args, **kw)
             return opening
         for state, expected in (("Z", True), ("X", True), ("S", False), ("R", False), ("D", False)):
             with patch("builtins.open", stat(state)):
                 self.assertEqual(slot.exited(4242), expected, state)
+
+    def proc(self, files, tasks):
+        """Fixture /proc: files {path: stat text}, tasks {pid: [tids]}."""
+        real_open, real_list = open, os.listdir
+
+        def opening(path, *args, **kw):
+            if path in files:
+                return io.StringIO(files[path])
+            return real_open(path, *args, **kw)
+
+        def listing(path):
+            for pid, tids in tasks.items():
+                if path == "/proc/%d/task" % pid:
+                    return [str(t) for t in tids]
+            return real_list(path)
+        stack = contextlib.ExitStack()
+        stack.enter_context(patch("builtins.open", opening))
+        stack.enter_context(patch.object(slot.os, "listdir", listing))
+        return stack
+
+    @staticmethod
+    def stat(pid, state, flags=4194304):
+        return "%d (a) b) %s 1 1 1 0 -1 %d 0\n" % (pid, state, flags)
+
+    def test_a_process_in_do_exit_is_skipped_though_its_state_still_reads_running(self):
+        files = {"/proc/4242/stat": self.stat(4242, "R", 4194304 | 0x4)}      # The kernel's PF_EXITING.
+        with self.proc(files, {4242: [4242]}):
+            self.assertTrue(slot.exited(4242))
+            self.assertTrue(slot.exited(4242, lambda: [4242]))           # Still listed by the cgroup (6.14).
+        files = {"/proc/4242/stat": self.stat(4242, "R")}
+        with self.proc(files, {4242: [4242]}):
+            self.assertFalse(slot.exited(4242, lambda: [4242]))          # Running and not leaving.
+
+    def test_an_unparsable_stat_counts_as_gone(self):
+        files = {"/proc/4242/stat": "4242 (a) S 1 1 1 0 -1 notanumber 0\n"}
+        with self.proc(files, {}):
+            self.assertTrue(slot.exited(4242))
+
+    def test_an_exited_leader_with_a_running_thread_is_not_skipped(self):
+        files = {"/proc/4242/stat": self.stat(4242, "Z"),
+                 "/proc/4242/task/4242/stat": self.stat(4242, "Z"),
+                 "/proc/4242/task/4243/stat": self.stat(4243, "S")}
+        with self.proc(files, {4242: [4242, 4243]}):
+            self.assertFalse(slot.exited(4242))
+            self.assertFalse(slot.exited(4242, lambda: []))
+        files["/proc/4242/stat"] = self.stat(4242, "R", 4194304 | slot.PF_EXITING)
+        with self.proc(files, {4242: [4242, 4243]}):
+            self.assertFalse(slot.exited(4242))                          # In do_exit, thread still running.
+
+    def test_a_process_whose_threads_are_all_leaving_is_skipped(self):
+        files = {"/proc/4242/stat": self.stat(4242, "Z"),
+                 "/proc/4242/task/4243/stat": self.stat(4243, "R", 4194304 | slot.PF_EXITING),
+                 "/proc/4242/task/4244/stat": self.stat(4244, "Z")}
+        with self.proc(files, {4242: [4242, 4243, 4244]}):
+            self.assertTrue(slot.exited(4242))
+        files = {"/proc/4242/stat": self.stat(4242, "Z")}                  # A thread already gone.
+        with self.proc(files, {4242: [4242, 4243]}):
+            self.assertTrue(slot.exited(4242))
+
+    def test_a_big_process_exiting_while_it_is_sampled_never_reads_unbounded(self):
+        # The kernel frees the address space before the zombie state; /proc/PID/fd raises PermissionError
+        # in between while stat still reads R. The unit's cgroup.procs is held to still list the pid (6.14).
+        import mmap
+        ready_r, ready_w = os.pipe()
+        go_r, go_w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            mapping = mmap.mmap(-1, 200 << 20)     # Under the tests' 448 MiB peak: waited children raise RUSAGE_CHILDREN for the rest of the run.
+            for offset in range(0, len(mapping), 4096):
+                mapping[offset] = 1
+            os.write(ready_w, b"1")
+            os.read(go_r, 1)
+            os._exit(0)
+        self.addCleanup(lambda: (os.close(go_w), os.close(ready_r), os.close(go_r), os.close(ready_w)))
+        os.read(ready_r, 1)
+        os.write(go_w, b"1")
+        values, reaped = [], False
+        deadline = time.monotonic() + 20
+        while not reaped and time.monotonic() < deadline:
+            values.append(slot.scratch_measure(str(self.work), [pid], lambda: [pid])[0])
+            done, _ = os.waitpid(pid, os.WNOHANG)
+            reaped = bool(done)
+        self.assertTrue(reaped)
+        self.assertGreater(len(values), 3)
+        self.assertNotIn(float("inf"), values)
 
     def test_an_unreaped_child_is_skipped(self):
         pid = self.zombie()
