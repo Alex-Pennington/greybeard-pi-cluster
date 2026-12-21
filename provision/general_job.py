@@ -61,10 +61,19 @@ REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request stops
 # never one in place of the other.
 ARM64, X86 = "arm64", "x86_64"
 MACHINE = {ARM64: "aarch64", X86: "x86_64"}
-# What one x86 slot can honour (x86.CONFINEMENT: MemoryMax=512M with the launcher in the same
-# cgroup, RuntimeMaxSec=240 including staging). An x86 manifest above either is refused at load.
-X86_PEAK_RAM_MIB = 448
-X86_TIMEOUT_SECONDS = 200
+# What an x86 manifest may declare, for its top-level resources (the envelope) and for each task's
+# own resources. The slot sizes its transient unit from the task (x86.confinement), so these are
+# ceilings on a manifest, not a slot constant. peak_ram_mib: the largest memory budget planned for
+# an x86 host (Munin, 24 GiB); a task over the budget of every enabled host fails the request at
+# submit, and the gate refuses a unit over its host's budget. scratch_mib: a task's work/ lives on
+# the host's one filesystem (Munin 115 GiB free, Saga 124 GiB free, measured 2026-12-21), and at most
+# max_tasks (6 on Munin) run at once, so 8 GiB each is at most 48 GiB, under half of it.
+# timeout_seconds: 12 h.
+X86_LIMITS = dict(peak_ram_mib=(16, 24576), scratch_mib=(1, 8192), timeout_seconds=(1, 43200),
+                  output_mib=(1, 16), min_available_mib=(128, 900))
+# The three keys a task's own resources may set; every other resource stays global.
+TASK_RESOURCES = ("peak_ram_mib", "timeout_seconds", "scratch_mib")
+NO_RETRY_SECONDS = 3600   # An attempt that times out at a limit above this is not retried.
 X86_HOST_RESERVE_KIB = 4 << 20   # The x86 host keeps 4 GiB for its own services.
 PI_TEMP_LIMIT = 75000           # The Pi class limit, millidegrees.
 X86_TEMP_LIMIT = 90000          # x86_task.TEMP_LIMIT, the x86 class source; a test keeps them equal.
@@ -148,7 +157,10 @@ def load(raw):
     require(type(tasks) is list and 1 <= len(tasks) <= 100000, "Task list")
     seen, groups = set(), set()
     for task in tasks:
+        require(not (isinstance(task, dict) and "resources" in task) or target["architecture"] == X86,
+                "Per-task resources are for x86_64 manifests")
         require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params"}
+                | ({"resources"} if target["architecture"] == X86 else set())
                 and type(task.get("id")) is str and TASK.fullmatch(task["id"])
                 and ".." not in task["id"].split("/") and task["id"] not in seen, "Stable unique task ID")
         seed = task.get("seed")
@@ -179,15 +191,24 @@ def load(raw):
             and limit(ver["timeout_seconds"], 1, 600) and limit(ver["memory_mib"], 16, 1024), "Verifier")
     check_template(ver["argv"], VERIFY_VARS, {}, verifier=True)
     res = spec["resources"]
+    bounds = X86_LIMITS if target["architecture"] == X86 else LIMITS
     require(isinstance(res, dict) and res.get("cpus") == 1
-            and all(limit(res.get(k), *bounds) for k, bounds in LIMITS.items()), "Resource limits")
+            and all(limit(res.get(k), *bounds[k]) for k in LIMITS), "Resource limits")
     require(spec["constraints"] == CONSTRAINTS, "Offline, no RF, unprivileged")
     require(type(spec["outputs"]) is list, "Outputs")
-    if target["architecture"] == X86:
-        require(res["peak_ram_mib"] <= X86_PEAK_RAM_MIB and res["timeout_seconds"] <= X86_TIMEOUT_SECONDS,
-                "An x86 slot honours peak_ram_mib <= %d and timeout_seconds <= %d"
-                % (X86_PEAK_RAM_MIB, X86_TIMEOUT_SECONDS))
+    for task in tasks:   # x86 only: the key is refused above for an arm64 manifest.
+        own = task.get("resources")
+        require(own is None or (isinstance(own, dict) and set(own) == set(TASK_RESOURCES)
+                                and all(limit(own[k], bounds[k][0], res[k]) for k in TASK_RESOURCES)),
+                "Per-task resources: exactly %s, each within the top-level resources" % ", ".join(TASK_RESOURCES))
     return spec
+
+
+def task_limits(spec, task):
+    """The five limits one task runs under: its own peak_ram_mib, timeout_seconds and scratch_mib
+    when it declares them, the top-level resources otherwise. Every other limit stays global."""
+    own = task.get("resources", {})
+    return {k: own.get(k, spec["resources"][k]) for k in LIMITS}
 
 
 def arch(spec):
@@ -287,7 +308,7 @@ def assignment(name, task, spec, facts, tolerate=False):
     argv = expand(spec["commands"][task["group"]]["argv"], values(task, **PATHS[arch(spec)]))
     out = dict(name=name, boot=facts["boot"], task=task["id"], key=key(task["id"]), argv=argv,
                exit_codes=spec["commands"][task["group"]]["exit_codes"],
-               limits={k: spec["resources"][k] for k in LIMITS}, tolerate_power=bool(tolerate))
+               limits=task_limits(spec, task), tolerate_power=bool(tolerate))
     if arch(spec) == X86:   # The slot has no transport digest of its own; it reports this one.
         out.update(bundle=spec["bundle"]["sha256"], tolerate_power=False)
         if spec["build"].get("static_only") is True:
@@ -347,14 +368,22 @@ def peak_temp(samples):
     return max((s["temp"] for s in samples if s.get("temp") is not None), default=0) / 1000
 
 
+class TimedOut(ValueError):
+    """An x86 attempt stopped at its own timeout and said so in its receipt (x86_task: "Timeout").
+    A limit above NO_RETRY_SECONDS is not retried: the request fails with the receipt kept."""
+
+
 def metrics(row, spec_row, spec):
+    if (arch(spec) == X86 and row.get("failure") and row.get("reason") == "Timeout"
+            and row.get("task") == spec_row["task"] and row.get("key") == spec_row["key"]):
+        raise TimedOut("Timeout")
     require(not row.get("failure") and row["bundle"] == spec["bundle"]["sha256"]
             and row["arch"] == MACHINE[arch(spec)] and row["exit"] in spec_row["exit_codes"]
             and all(row[k] == spec_row[k] for k in ("name", "boot", "task", "key", "argv")),
             "Wrong boot, assignment or exit")
     require(row["task"] != spec["smoke"]["task"] or row["exit"] == spec["smoke"]["expect_exit"],
             "Smoke exit differs from expect_exit")
-    res = spec["resources"]
+    res = spec_row["limits"]   # This task's own (verify() checks them against the manifest).
     require(len(row["affinity"]) == 1 and 0 < row["rss_kib"] <= res["peak_ram_mib"] * 1024
             and 0 < row["wall"] <= res["timeout_seconds"] and row["polls"] > 0
             and len(row["samples"]) >= 2 and row["output_bytes"] <= res["output_mib"] * MIB,
@@ -441,13 +470,14 @@ def verify(file, spec_row, spec, bundle):
     with zipfile.ZipFile(file) as z:
         check_zip(z, (res["output_mib"] + 1) * MIB)
         row = json.loads(z.read("metrics.json"))
+        task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
+        require(spec_row["limits"] == task_limits(spec, task), "Limits differ from the manifest")
         metrics(row, spec_row, spec)
         names = [n for n in z.namelist() if n.startswith("attempt/")]
         require("attempt/exit" in names and z.read("attempt/exit").strip() == str(row["exit"]).encode(),
                 "Exit record")
         attempt = Path(tempfile.mkdtemp(prefix="a", dir=STAGE))
         try:
-            task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
             argv = expand(spec["verifier"]["argv"], values(task, attempt_dir="/verify/attempt", exit=row["exit"]))
             atomic(attempt / "argv.json", json.dumps(argv))
             for n in names:
@@ -557,20 +587,29 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def plan_wave(spec, accepted, attempts, previous, available, smoke_done):
-    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all."""
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None):
+    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all.
+
+    pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
+    order (the host with the most free budget first), pack.rank orders the pending tasks and
+    pack.admit(worker, task_id, chosen) says whether a worker may take a task given the tasks
+    already chosen for this wave. The Pi path passes none, and plans exactly as before."""
     smoke = spec["smoke"]["task"]
+    admit = pack.admit if pack else (lambda worker, task, chosen: True)
     if not smoke_done:
-        free = sorted(n for n in available if n not in previous[smoke])
+        free = [n for n in (available if pack else sorted(available)) if n not in previous[smoke]]
+        free = [n for n in free if admit(n, smoke, {})]
         return {free[0]: smoke} if free else {}
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    if pack:
+        pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
     done = len(accepted)
     size = 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available)
-    free, tasks = sorted(available), {}
+    free, tasks = (list(available) if pack else sorted(available)), {}
     for task in pending:
         if len(tasks) >= size:
             break
-        pick = [n for n in free if n not in previous[task]]
+        pick = [n for n in free if n not in previous[task] and admit(n, task, tasks)]
         if pick:
             tasks[pick[0]] = task
             free.remove(pick[0])
@@ -602,7 +641,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     (root / "paused").unlink(missing_ok=True)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
-    refusals = collections.Counter()
+    refusals, timed_out = collections.Counter(), set()
     for folder in waves:
         plan = read(folder / "plan")
         if not (folder / "checked").exists():
@@ -620,7 +659,17 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
                 continue  # Lost to a controller restart: neither an attempt nor a refusal.
             attempts[row["task"]] += 1
             previous[row["task"]].add(worker)
+            # An x86 attempt that ended at its own timeout, under a limit too long to repeat.
+            if (read(folder / "checked")["failed"].get(worker, [""])[0] == TimedOut.__name__
+                    and row["limits"]["timeout_seconds"] > NO_RETRY_SECONDS):
+                timed_out.add(row["task"])
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+    stuck = sorted(t for t in timed_out if key(t) not in accepted)
+    if stuck:
+        slow = next(t for t in spec["tasks"] if t["id"] == stuck[0])
+        raise ValueError("Task %s timed out at its %d s limit; a limit over %d s is not retried "
+                         "(the attempt's receipt stays in its wave folder)"
+                         % (stuck[0], task_limits(spec, slow)["timeout_seconds"], NO_RETRY_SECONDS))
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
@@ -638,9 +687,11 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
         try:
             require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
                     "(./fleet x86 apply) after registering the workload, then resubmit")
+            route.fits()   # A task over every enabled host's memory budget fails the request here.
             facts = route.ready()
             return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
-                        route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target)
+                        route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target,
+                        pack=route)
         finally:
             route.close()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
@@ -650,16 +701,20 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
 
 
 def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
-         tolerated, target):
-    """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts})."""
+         tolerated, target, pack=None):
+    """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts}).
+    pack (the x86 route) orders the workers, ranks the tasks and admits each by memory."""
     if not facts:
         return None
     floor = spec["resources"]["min_available_mib"] * 1024
-    ready = sorted(n for n in facts if facts[n].get("available", 0) >= floor)
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done)
+    ready = [n for n in facts if facts[n].get("available", 0) >= floor]
+    ready = pack.order(ready) if pack else sorted(ready)
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack)
     if not tasks:
         return None
-    _, admitted = audit(sorted(tasks))  # Identity and health immediately before dispatch.
+    # Identity and health immediately before dispatch. The x86 route also needs the tasks, to
+    # re-check each host's memory budget against its live free memory.
+    _, admitted = audit(sorted(tasks), tasks) if pack else audit(sorted(tasks))
     tasks = {n: t for n, t in tasks.items() if n in admitted}
     if not tasks:
         return None

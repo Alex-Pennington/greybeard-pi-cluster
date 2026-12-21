@@ -86,6 +86,22 @@ SLOT_TASKS_MAX = 32
 # dispatch also stops the unit when its call fails or times out.
 SLOT_RUNTIME_MAX = 240
 SLOT_TIMEOUT = 300           # The controller's SSH wait for one slot. Longer than RuntimeMaxSec.
+# A general-runner task sizes its own unit (confinement()): MemoryMax is its peak_ram_mib plus
+# MARGIN_MIB, which holds the launcher and the runner that share the unit's cgroup (x86_slot.MARGIN_MIB,
+# a test keeps them equal), and RuntimeMaxSec is its timeout_seconds plus RUNTIME_MARGIN for staging.
+# A task of 448 MiB and 200 s gets exactly the constants above: 512M and 240.
+MARGIN_MIB = 64
+RUNTIME_MARGIN = SLOT_RUNTIME_MAX - 200
+# A task whose timeout_seconds is at most this runs attached: one SSH session holds the gate and
+# the receipt, as for every slot before. A longer task runs detached (x86_gate.py --detach): the
+# controller's session ends once the gate releases the launcher, the receipt goes to a file on the
+# host and the controller polls with short sessions. POLL_SECONDS is the gap between polls (a task
+# over an hour polls every LONG_POLL_SECONDS); a poll that fails POLL_FAILURES times in a row, or
+# a unit that is gone twice with no result, or a unit still running DETACH_GRACE seconds past its
+# RuntimeMaxSec, ends the attempt as lost.
+ATTACHED_MAX_SECONDS = 200
+POLL_SECONDS, LONG_POLL_SECONDS = 30, 60
+POLL_FAILURES, DETACH_GRACE, DETACH_START = 10, 120, 60
 CONFINEMENT = (
     "PrivateUsers=yes", "NoNewPrivileges=yes", "RestrictNamespaces=yes",
     "RestrictAddressFamilies=AF_UNIX", "SystemCallArchitectures=native",
@@ -241,6 +257,20 @@ def manager_env(name):
     return env
 
 
+def confinement(limits=None, budget=None):
+    """CONFINEMENT with one task's MemoryMax and RuntimeMaxSec. limits is the assignment's limits
+    (peak_ram_mib and timeout_seconds); none gives the constant tuple. A peak_ram_mib above the
+    host's memory budget (MiB) is refused here, before any unit starts."""
+    if limits is None:
+        return CONFINEMENT
+    peak, seconds = limits["peak_ram_mib"], limits["timeout_seconds"]
+    if budget is not None and peak > budget:
+        raise ValueError(f"peak_ram_mib {peak} is above the host's memory budget {budget}")
+    size = {"MemoryMax": f"{peak + MARGIN_MIB}M", "RuntimeMaxSec": str(seconds + RUNTIME_MARGIN)}
+    return tuple(f"{key}={size[key]}" if (key := prop.partition("=")[0]) in size else prop
+                 for prop in CONFINEMENT)
+
+
 def expected_confinement():
     """What x86_slot.check() must observe inside a unit started under CONFINEMENT."""
     # selfcheck lists what x86_slot.selfcheck() and landlocked() found differing: a slot refuses
@@ -294,12 +324,13 @@ def timespan(seconds):
     return " ".join(parts) or "0"
 
 
-def gate_expected():
-    """CONFINEMENT and the slot unit's state as the user manager's `systemctl show` reports them
-    (systemd 255, measured on Munin). SystemCallFilter is compared separately (filter_faults).
-    A test keeps every CONFINEMENT property covered here or in filter_faults."""
+def gate_expected(conf=CONFINEMENT):
+    """The unit's properties (conf, CONFINEMENT unless a task sized its own) and the slot unit's
+    state as the user manager's `systemctl show` reports them (systemd 255, measured on Munin).
+    SystemCallFilter is compared separately (filter_faults). A test keeps every CONFINEMENT
+    property covered here or in filter_faults."""
     props = collections.defaultdict(list)
-    for prop in CONFINEMENT:
+    for prop in conf:
         key, _, value = prop.partition("=")
         props[key].append(value)
     same = ("PrivateUsers", "NoNewPrivileges", "RestrictNamespaces", "RestrictAddressFamilies",
@@ -362,14 +393,20 @@ def foreign(names):
             and not (name.startswith("/usr/") and not name.endswith(" (deleted)"))]
 
 
-def gate_faults(found, argv, name):
+def gate_faults(found, argv, name, conf=CONFINEMENT, budget=None):
     """Every way the gate's facts about one slot unit differ from what the controller started
-    with argv. Empty only on an exact match; the gate token is sent only then."""
+    with argv. Empty only on an exact match; the gate token is sent only then. conf is the
+    unit's properties (a task's own sizes) and budget the host's memory budget in MiB: a unit
+    whose MemoryMax less MARGIN_MIB is above it is refused (`budget`)."""
     try:
         unit = next(a[len("--unit="):] for a in argv if a.startswith("--unit=")) + ".service"
         command = argv[argv.index("--") + 1:]
         shown, uid = found["show"], int(found["uid"])
-        faults = [key for key, value in gate_expected().items() if shown.get(key, "") != value]
+        faults = [key for key, value in gate_expected(conf).items() if shown.get(key, "") != value]
+        if budget is not None:
+            size = shown.get("MemoryMax", "")
+            if not size.isdigit() or (int(size) >> 20) - MARGIN_MIB > budget:
+                faults.append("budget")
         if found["unit"] != unit:
             faults.append("unit")
         if shown.get("FragmentPath") != f"/run/user/{uid}/systemd/transient/{unit}":
@@ -421,13 +458,14 @@ def exclusive():
         yield
 
 
-def remote(rec, argv, stdin=b"", timeout=60, token=None):
+def remote(rec, argv, stdin=b"", timeout=60, token=None, conf=None, detach=None):
     """Run one argv on a host over its pinned SSH route. Output is data, never a command.
-    With a token, argv is a slot unit and runs behind the gate (gated)."""
+    With a token, argv is a slot unit and runs behind the gate (gated), whose properties are
+    conf (a task's own, default CONFINEMENT) and which detaches when detach is (name, max bytes)."""
     pins = base() / "pins"
     pins.mkdir(mode=0o700, parents=True, exist_ok=True)
     if token is not None:
-        return gated(rec, argv, token, timeout, pins)
+        return gated(rec, argv, token, timeout, pins, conf, detach)
     # One quoted string, so the remote shell passes each argument through unchanged, behind a
     # fixed prefix that empties the environment before any program the argv names runs.
     proc = subprocess.run(x86_hosts.command(rec, pins) + [CLEAN_ENV + shlex.join(argv)], input=stdin,
@@ -449,11 +487,14 @@ def read_until(proc, buffer, deadline, line):
             buffer += chunk
 
 
-def gated(rec, argv, token, timeout, pins):
+def gated(rec, argv, token, timeout, pins, conf=None, detach=None):
     """One slot behind the manager-side gate, in one SSH session (x86_gate.py). Returns (rc, out).
     The token is written only when gate_faults() finds nothing; otherwise (GATED, the faults as
-    JSON). Raises subprocess.TimeoutExpired, after killing ssh, so the caller stops the unit."""
-    command = ["/usr/bin/python3", "-I", "-B", "-c", gate_source(), *argv]
+    JSON). Raises subprocess.TimeoutExpired, after killing ssh, so the caller stops the unit.
+    With detach (name, max bytes) the gate forks once the launcher is released, the session ends
+    and out is one JSON line naming the file the receipt will land in (long_call polls it)."""
+    command = ["/usr/bin/python3", "-I", "-B", "-c", gate_source(),
+               *(["--detach", detach[0], str(detach[1])] if detach else []), *argv]
     deadline = time.monotonic() + timeout
     proc = subprocess.Popen(x86_hosts.command(rec, pins) + [CLEAN_ENV + shlex.join(command)],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -466,7 +507,8 @@ def gated(rec, argv, token, timeout, pins):
             return proc.wait(timeout=max(1, deadline - time.monotonic())), b""
         first, _, rest = bytes(buffer).partition(b"\n")
         try:
-            faults = gate_faults(json.loads(first), argv, rec["name"]) + (["early"] if rest else [])
+            faults = gate_faults(json.loads(first), argv, rec["name"], conf or CONFINEMENT,
+                                 rec.get("mem_budget_mib") if conf else None) + (["early"] if rest else [])
         except ValueError:
             faults = ["facts"]
         if faults:
@@ -553,7 +595,8 @@ def checks(rec, row, receipt, release, now):
         # The receipt also records the slot cap installed on the host and the account the role
         # ran as, so `set --slots` or `set --user` re-applies before the host is admitted.
         role=test(lambda: receipt.get("role") == role == release.get("role")
-                  and receipt.get("slots") == rec["slots"] and receipt.get("user") == rec["user"]),
+                  and receipt.get("slots") == rec["slots"] and receipt.get("user") == rec["user"]
+                  and receipt.get("cap") == cap(rec, row)),
         code=test(lambda: row["code"] == code_hash()),
         smoke=test(lambda: receipt["smoke"]["conditions"] == 4),
         clock=test(lambda: row["synced"] == "yes"),
@@ -565,6 +608,9 @@ def checks(rec, row, receipt, release, now):
         slots=test(lambda: row["running"] == 0 and 0 < rec["slots"] <= max(1, row["cpus"] // 2)),
         manager=test(lambda: row["manager"] in ("running", "degraded")),
         cgroup=test(lambda: {"cpu", "memory", "pids"} <= set(row["delegated"])),
+        # The memory budget leaves the host its floor and the task cap fits its cores.
+        capacity=test(lambda: 0 < effective(rec, row)[0] <= (int(row["kib"]) >> 10) - x86_hosts.HOST_FLOOR_MIB
+                      and 0 < effective(rec, row)[1] <= int(row["cpus"])),
         # Yama ptrace_scope 1 or more: a slot process may ptrace only its own descendants.
         yama=test(lambda: int(row["yama"]) >= 1),
         # Every confinement property observed in force. One missing property holds the host.
@@ -578,6 +624,18 @@ def checks(rec, row, receipt, release, now):
     )
     result.update({key: "n/a" for key in NOT_APPLICABLE})
     return result
+
+
+def effective(rec, row):
+    """(mem_budget_mib, max_tasks) for the general runner: the record's, else derived from row."""
+    return x86_hosts.effective(rec, row)
+
+
+def cap(rec, row):
+    """The slot count the host installs: at least the record's slot cap (the synthetic campaign)
+    and at least the general runner's task cap. The launcher enforces the lower of this and the
+    count each run names."""
+    return max(rec["slots"], effective(rec, row)[1])
 
 
 def passing(result, skip=()):
@@ -625,6 +683,7 @@ def status():
         **{key: counts[key] for key in ("pending", "held", "stale", "offline", "disabled")},
         released_role=bool(release) and release.get("role") == role_fingerprint(),
         hosts={name: dict(state=s, enabled=rec["enabled"], slots=rec["slots"],
+                          mem_budget_mib=effective(rec, row)[0], max_tasks=effective(rec, row)[1],
                           arch=row.get("arch"), failed=sorted(k for k, v in found.items() if v is False),
                           not_applicable=sorted(k for k, v in found.items() if v == "n/a"))
                for name, (s, rec, row, found) in members.items()})
@@ -648,7 +707,7 @@ def bundles():
     return x86_general.staged()
 
 
-def play(names, folder, staged=()):
+def play(names, folder, staged=(), caps=None):
     """Run the x86 role on the named enabled hosts. Returns the hosts Ansible reports clean.
     The role stages files only; the smoke slot runs afterwards, from the controller, behind the
     gate like every slot (apply). staged lists the general-runner bundles the role copies to
@@ -656,7 +715,7 @@ def play(names, folder, staged=()):
     selected = folder / "selected"
     selected.write_text("\n".join(sorted(names)) + "\n")
     extra = folder / "bundles.json"
-    extra.write_text(json.dumps(dict(x86_bundles=list(staged))))
+    extra.write_text(json.dumps(dict(x86_bundles=list(staged), x86_caps=dict(caps or {}))))
     pool = x86_hosts.POOL
     env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"),
                ANSIBLE_HOME=str(pool / "ansible-home"),
@@ -758,6 +817,13 @@ def clear(name):
     return dict(cleared=held)
 
 
+def long_call(rec, mode, name, unit="", timeout=60, run=None):
+    """One short session of the gate's detached-task modes (x86_gate.long_main): poll answers a
+    JSON line {rc, size, active}, fetch writes the receipt file, discard removes both files."""
+    return (run or remote)(rec, ["/usr/bin/python3", "-I", "-B", "-c", gate_source(), mode, name, unit],
+                           timeout=timeout)
+
+
 def stop(run, rec, unit):
     """Stop a slot unit the controller lost. Best effort: RuntimeMaxSec is the backstop."""
     with contextlib.suppress(OSError, subprocess.SubprocessError):
@@ -795,7 +861,8 @@ def apply(run=None):
             spec = spec_for(python)
             mid = pilot.digest(pilot.canonical(spec))
             folder = new_dir("apply")
-            for name in play(group, folder, staged):
+            caps = {n: cap(members[n][1], members[n][2]) for n in group}
+            for name in play(group, folder, staged, caps):
                 rec, before = members[name][1], members[name][2]
                 try:
                     out = smoke(rec, mid, before["boot"], folder, run)
@@ -813,6 +880,7 @@ def apply(run=None):
                     continue
                 atomic(base() / "managed" / (name + ".json"), json.dumps(dict(
                     boot=before["boot"], role=release["role"], slots=rec["slots"], user=rec["user"],
+                    cap=caps[name],
                     utc=time.time(), evidence=str(folder), bundles=[b["sha"] for b in staged],
                     smoke=dict(conditions=4, bits=400000, source=mid))))
                 confirmed.append(name)
@@ -923,6 +991,10 @@ def campaign(run=None, probe_fn=None):
         return result
 
 
+def auto_or_int(text):
+    return "auto" if text == "auto" else int(text)
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="fleet x86", description=__doc__)
@@ -943,6 +1015,10 @@ def main(argv=None):
     change = sub.add_parser("set", help="Change a record's slot cap, enabled flag or account")
     change.add_argument("name")
     change.add_argument("--slots", type=int)
+    change.add_argument("--mem-budget", type=auto_or_int, metavar="MIB|auto",
+                        help="Memory the general runner may commit on this host, in MiB; auto derives it")
+    change.add_argument("--max-tasks", type=auto_or_int, metavar="N|auto",
+                        help="Tasks the general runner may run at once on this host; auto derives it")
     change.add_argument("--user", help="Account the slots run under on that host")
     change.add_argument("--identity", help="Controller private key for that account. Must exist")
     toggle = change.add_mutually_exclusive_group()
@@ -964,7 +1040,8 @@ def main(argv=None):
                                args.enable, key=args.key, known_hosts=known)
     elif args.action == "set":
         result = x86_hosts.update(args.name, slots=args.slots, enable=args.enable,
-                                  user=args.user, identity=args.identity)
+                                  user=args.user, identity=args.identity,
+                                  mem_budget=args.mem_budget, max_tasks=args.max_tasks)
     elif args.action == "list":
         result = {"hosts": [dict(rec, ssh="<pinned>") for rec in records()]}
     elif args.action == "probe":

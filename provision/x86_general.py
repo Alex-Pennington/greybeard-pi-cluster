@@ -11,6 +11,14 @@ so the Pi path never imports it. It supplies:
 
 An x86 manifest's tasks go only to x86 slots and never fall back to a Pi. Every slot runs behind
 the x86 gate (x86.remote with a token), the launcher's self-check and its Landlock ruleset.
+
+Memory decides how many tasks share a host. Each task declares its peak_ram_mib (its own or the
+manifest's). A host takes tasks while the sum of their declared peaks fits min(its memory budget,
+its live free memory less the host floor); its slot names, HOST.0 to HOST.(max_tasks-1), bound the
+count. Hosts are filled in order of most free budget first. Each task's unit is sized to its own
+limits (x86.confinement), and a task whose timeout exceeds x86.ATTACHED_MAX_SECONDS runs detached
+(Route.long): the gate releases the launcher and the controller's session ends, the receipt lands
+in a file on the host and the controller polls with short sessions.
 """
 import concurrent.futures
 import hashlib
@@ -134,10 +142,11 @@ def unit_name(folder_path, worker):
     return f"greybeard-x86-slot-g{tag}-{host[4:]}-{index}-{secrets.token_hex(3)}"
 
 
-def bundle_argv(unit, gate, digest, slots, assignment):
+def bundle_argv(unit, gate, digest, slots, assignment, conf=x86.CONFINEMENT):
     """One confined bundle slot. The launcher, the code hash, the bundle manifest hash and the
-    assignment all travel in the argv, which the gate compares exactly."""
-    return [*x86.UNIT, "--unit=" + unit, *("-p" + p for p in x86.CONFINEMENT),
+    assignment all travel in the argv, which the gate compares exactly. conf is the unit's
+    properties: x86.confinement(assignment limits)."""
+    return [*x86.UNIT, "--unit=" + unit, *("-p" + p for p in conf),
             "--", "/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "bundle", unit, gate,
             x86.code_hash(), digest, str(slots), json.dumps(assignment, sort_keys=True, separators=(",", ":"))]
 
@@ -159,15 +168,20 @@ class Route:
     under the x86 lock, and dispatch through the gate. Slots are named HOST.INDEX for INDEX below
     the host's cap; the host's launcher claims whichever slot lock is free."""
 
-    def __init__(self, name, spec, run=None, probe=None, wait=LOCK_WAIT):
+    def __init__(self, name, spec, run=None, probe=None, wait=LOCK_WAIT, sleep=time.sleep,
+                 clock=time.monotonic):
         import contextlib
         self.name, self.spec = name, spec
         self.digest = bundle_digest(name, spec)
         self.run = run or x86.remote
         self.probe = probe or x86.probe
         self.wait = wait
+        self.sleep, self.clock = sleep, clock
         self.stack = contextlib.ExitStack()
         self.hosts = {}
+        # Each task's declared limits, by task ID: what packing and the units are sized from.
+        self.limits = {t["id"]: general_job.task_limits(spec, t) for t in spec["tasks"]}
+        self.info = {}      # host -> dict(budget, tasks, free), from the last ready() or audit().
 
     def close(self):
         self.stack.close()
@@ -181,18 +195,59 @@ class Route:
         ever become ready for it, and the request would wait forever."""
         return any(self.staged_on(rec["name"]) for rec in x86_hosts.enabled())
 
+    @staticmethod
+    def free(rec, row):
+        """(memory budget, task cap, free budget) in MiB and tasks: the record's or derived values,
+        and the budget capped by the host's live free memory less the host floor."""
+        budget, tasks = x86.effective(rec, row)
+        return budget, tasks, max(0, min(budget, (int(row["available"]) >> 10) - x86_hosts.HOST_FLOOR_MIB))
+
+    def fits(self):
+        """Fail the request when a task's peak_ram_mib is above the memory budget of every enabled
+        host that has this bundle. Nothing could ever run it, so it never waits."""
+        top = max((x86.effective(rec, row)[0] for name, (status, rec, row, _) in x86.state().items()
+                   if rec["enabled"] and self.staged_on(name)), default=0)
+        for task in self.spec["tasks"]:
+            peak = self.limits[task["id"]]["peak_ram_mib"]
+            general_job.require(
+                peak <= top, "Task %s declares peak_ram_mib %d, above the memory budget of every enabled "
+                "x86 host (the largest is %d MiB; ./fleet x86 set NAME --mem-budget MIB)" % (task["id"], peak, top))
+
     def ready(self):
-        """{slot: facts} for every slot of a ready host whose role receipt lists this bundle."""
-        out = {}
+        """{slot: facts} for every slot of a ready host whose role receipt lists this bundle. A
+        host offers max_tasks slots; its memory budget, not the slot count, limits what they hold."""
+        out, self.info = {}, {}
         for name, (status, rec, row, _) in sorted(x86.state().items()):
             if status != "ready" or not self.staged_on(name):
                 continue
-            for index in range(rec["slots"]):
+            budget, tasks, free = self.free(rec, row)
+            self.info[name] = dict(budget=budget, tasks=tasks, free=free)
+            for index in range(tasks):
                 out[f"{name}.{index}"] = dict(boot=row["boot"], available=row["available"])
         return out
 
-    def audit(self, workers):
-        """Take the x86 lock and re-probe each chosen host live. ({}, admitted slots)."""
+    def order(self, workers):
+        """The slots with the most free budget first (host name breaks a tie), then by index."""
+        def rank(worker):
+            host, index = SLOT.fullmatch(worker).groups()
+            return -self.info[host]["free"], host, int(index)
+        return sorted(workers, key=rank)
+
+    def rank(self, task):
+        """Longest timeout first, so a wave's tasks finish together (the sort is stable)."""
+        return -self.limits[task]["timeout_seconds"]
+
+    def admit(self, worker, task, chosen):
+        """A task starts on a host only if the declared peak_ram_mib of the tasks already chosen
+        for it plus this one fits its free budget."""
+        host = SLOT.fullmatch(worker)[1]
+        used = sum(self.limits[t]["peak_ram_mib"] for w, t in chosen.items() if SLOT.fullmatch(w)[1] == host)
+        return used + self.limits[task]["peak_ram_mib"] <= self.info[host]["free"]
+
+    def audit(self, workers, tasks=None):
+        """Take the x86 lock and re-probe each chosen host live. ({}, admitted slots). With the
+        planned tasks ({slot: task}), a host is admitted only if their declared peaks still fit
+        its budget against the memory it has free now."""
         if not wait_lock(self.stack, self.wait):
             return {}, set()
         members, release, now = x86.state(), x86.read(x86.base() / "release"), time.time()
@@ -201,16 +256,65 @@ class Route:
             status, rec, before, _ = members.get(host, ("missing", None, {}, {}))
             if status != "ready" or not self.staged_on(host):
                 continue
+            mine = [w for w in workers if SLOT.fullmatch(w)[1] == host]
             try:
                 row = self.probe(rec)
                 receipt = x86.read(x86.base() / "managed" / (host + ".json"))
                 ok = x86.passing(x86.checks(rec, row, receipt, release, now)) and row["boot"] == before["boot"]
+                budget, count, free = self.free(rec, row)
+                need = sum(self.limits[tasks[w]]["peak_ram_mib"] for w in mine) if tasks else 0
+                ok = ok and need <= free and len(mine) <= count
             except (OSError, ValueError, KeyError, TypeError):
                 ok = False
             if ok:
-                self.hosts[host] = (rec, row)
-                admitted |= {w for w in workers if SLOT.fullmatch(w)[1] == host}
+                self.hosts[host] = (dict(rec, mem_budget_mib=budget, max_tasks=count), row)
+                admitted |= set(mine)
         return {}, admitted
+
+    def long(self, rec, unit, argv, token, conf, limits, limit):
+        """One detached slot (limits' timeout_seconds above x86.ATTACHED_MAX_SECONDS). The first
+        session carries the gate, releases the launcher and ends. Short sessions then poll until
+        the launcher's exit status is published, fetch the receipt and remove the files. Returns
+        (rc, receipt bytes) like an attached slot. Raises OSError for a slot the controller lost
+        (the caller stops its unit): polls failing POLL_FAILURES times in a row, a unit gone twice
+        with no result, or a unit still running DETACH_GRACE s past its RuntimeMaxSec."""
+        run = self.run
+        rc, out = run(rec, argv, timeout=x86.DETACH_START, token=token, conf=conf, detach=(unit, limit + 1))
+        if rc != 0 or out.strip() != json.dumps(dict(detached=unit)).encode():
+            return rc, out      # Refused, gated or failed before it detached: classify as attached.
+        deadline = self.clock() + limits["timeout_seconds"] + x86.RUNTIME_MARGIN + x86.DETACH_GRACE
+        pause = x86.LONG_POLL_SECONDS if limits["timeout_seconds"] > general_job.NO_RETRY_SECONDS \
+            else x86.POLL_SECONDS
+        failed = gone = 0
+        while True:
+            self.sleep(pause)
+            try:
+                code, reply = x86.long_call(rec, "poll", unit, unit, timeout=40, run=run)
+                state = json.loads(reply) if code == 0 else None
+                if state is not None:
+                    state["rc"], state["active"]
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                state = None
+            if state is None:
+                failed += 1
+                if failed >= x86.POLL_FAILURES:
+                    raise OSError("Lost contact with a detached slot")
+            else:
+                failed = 0
+                if state["rc"] is not None:
+                    break
+                gone = 0 if state["active"] else gone + 1
+                if gone >= 2:
+                    raise OSError("A detached slot ended without a result")
+            if self.clock() > deadline:
+                raise OSError("A detached slot outlived its limits")
+        data = b""
+        if state["size"]:
+            code, data = x86.long_call(rec, "fetch", unit, timeout=120, run=run)
+            if code != 0:
+                raise OSError("Could not fetch a detached receipt")
+        x86.long_call(rec, "discard", unit, timeout=40, run=run)
+        return state["rc"], data
 
     def play(self, folder_path, plan):
         """Run every planned assignment in its own gated slot, at most the host's cap at once.
@@ -226,9 +330,17 @@ class Route:
                 return worker, "refused"
             unit = unit_name(root, worker)
             token = secrets.token_hex(16)
-            argv = bundle_argv(unit, x86.gate_digest(token), self.digest, rec["slots"], plan[worker])
+            limits = plan[worker]["limits"]
             try:
-                rc, out = self.run(rec, argv, timeout=x86.SLOT_TIMEOUT, token=token)
+                conf = x86.confinement(limits, rec["mem_budget_mib"])
+            except ValueError:
+                return worker, "refused"     # Above the host's budget: nothing started, no attempt.
+            argv = bundle_argv(unit, x86.gate_digest(token), self.digest, rec["max_tasks"], plan[worker], conf)
+            try:
+                if limits["timeout_seconds"] > x86.ATTACHED_MAX_SECONDS:
+                    rc, out = self.long(rec, unit, argv, token, conf, limits, limit)
+                else:
+                    rc, out = self.run(rec, argv, timeout=x86.SLOT_TIMEOUT, token=token, conf=conf)
             except (OSError, subprocess.SubprocessError):
                 x86.stop(self.run, rec, unit)
                 return worker, "lost"

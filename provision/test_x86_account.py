@@ -616,7 +616,7 @@ class Admission(Pool):
         # The only extra vars are the general-runner bundles to stage: none here.
         cmd = captured["cmd"]
         self.assertEqual([cmd[i + 1] for i, a in enumerate(cmd) if a == "-e"], ["@" + str(folder / "bundles.json")])
-        self.assertEqual(json.loads((folder / "bundles.json").read_text()), dict(x86_bundles=[]))
+        self.assertEqual(json.loads((folder / "bundles.json").read_text()), dict(x86_bundles=[], x86_caps={}))
         self.assertFalse(any(x86.launcher() in a for a in captured["cmd"]))
 
 
