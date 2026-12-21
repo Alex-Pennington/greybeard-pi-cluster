@@ -426,7 +426,9 @@ def loopback_state(rec, row):
       stale      flagged and everything but the helper's own check holds: the helper is no longer
                  identical to the host's python3 (an upgrade), altered or mis-owned. Only the loopback
                  class is held, ordinary slots keep running: re-run setup-x86-account --loopback-only;
-      faulted    flagged and anything else differs: the whole host is held."""
+      faulted    flagged and anything else differs: only the loopback class is held, ordinary slots
+                 keep running (the role, code and smoke checks prove them), and loopback tasks route
+                 elsewhere or wait."""
     if not rec.get("loopback"):
         present = row.get("loopback_present")
         return "off" if same(present, dict(helper=False, profile=False)) else "unexpected"
@@ -447,7 +449,8 @@ def loopback_ready(rec, row):
 LOOPBACK_NOTES = dict(stale="the loopback helper is not the host's python3 any more: re-run "
                             "setup-x86-account --loopback-only on the host",
                       unexpected="the loopback helper or profile is installed but the record has no loopback flag",
-                      faulted="the loopback check failed on a host recorded as loopback")
+                      faulted="the loopback check failed on a host recorded as loopback: loopback tasks are held, "
+                              "ordinary slots run")
 
 
 def expected_loopback():
@@ -836,8 +839,10 @@ def checks(rec, row, receipt, release, now):
         hooks=test(lambda: row["hooks"] == expected_hooks(rec["name"])),
         # A record that says loopback: the helper, its profile and a working namespace, observed in a
         # loopback-class unit (expected_loopback). A host without the flag has nothing to show.
-        # Held for anything but a stale helper (loopback_state), which holds only the loopback class.
-        loopback=test(lambda: loopback_state(rec, row) in ("off", "ready", "stale")),
+        # A loopback fault holds only the loopback class (Route admits loopback tasks on "ready" alone):
+        # ordinary slots are proven by role, code and smoke, which a failed loopback check does not touch.
+        # Only "unexpected", a helper or profile on a host never recorded for loopback, holds the host.
+        loopback=test(lambda: loopback_state(rec, row) in ("off", "ready", "stale", "faulted")),
         # No slot on this host has refused its confinement since the operator last cleared it.
         fault=test(lambda: not fault_path(rec["name"]).exists()),
     )

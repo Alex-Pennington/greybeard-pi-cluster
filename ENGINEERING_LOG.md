@@ -701,3 +701,9 @@ The site deployed the v6 receiver (greybeard-marscomap 66d0d19). The publisher t
 ## 2026-12-21 UTC · A loopback host is pending until its role is applied
 
 At deploy, Munin and Gangleri were held: the loopback check runs in the new role probe, which apply had not installed, and apply runs only on pending or ready hosts. A host whose role or code is not current, and which fails only role checks plus loopback, is now pending, so apply can install the probe. It is never admitted for tasks until every check passes.
+
+## 2026-12-21 UTC · A loopback fault holds only its class; the viewer parses each job file once
+
+A failed loopback check on a flagged host now holds only the loopback class, like a stale helper: ordinary slots are proven by role, code and smoke. Only a helper or profile on an unflagged host holds the whole host.
+
+The public feed froze from 09:21Z: /api/status took 9 to 22 s, almost all of it re-parsing every registered job file with the pure-Python YAML loader on each refresh, against the exporter's 5 s timeout. `general_job.approved` now parses a job file once per pin (the sha256 it checks on every call) and hands out copies. The export timeout is 30 s, so a slow refresh delays the feed rather than freezing it.

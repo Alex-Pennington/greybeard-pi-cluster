@@ -138,6 +138,19 @@ class Pins(Staged):
         self.assertEqual(job.fingerprint("policy", NAME), first)
         self.assertNotEqual(job.fingerprint("changed", NAME), first)
 
+    def test_approved_parses_each_pinned_file_once_and_returns_independent_copies(self):
+        from unittest import mock
+        job._SPECS.clear()
+        with mock.patch.object(job, "load", wraps=job.load) as load:
+            first, _ = job.approved(NAME)
+            second, _ = job.approved(NAME)
+        self.assertEqual(load.call_count, 1)
+        first["tasks"].clear()
+        self.assertTrue(second["tasks"])
+        self.assertTrue(job.approved(NAME)[0]["tasks"])
+        (self.root / "workloads" / NAME / "job.yaml").write_bytes(self.raw + b"# edited\n")
+        self.assertRaises(ValueError, job.approved, NAME)  # the pin is still checked on every call
+
     def test_bundle_and_binary_pins(self):
         bad = self.root / "bad.zip"
         with zipfile.ZipFile(bad, "w") as z:
