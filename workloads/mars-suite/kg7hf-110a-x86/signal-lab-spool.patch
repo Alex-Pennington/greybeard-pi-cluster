@@ -1,0 +1,46 @@
+--- a/host/render/stream_wav.hpp
++++ b/host/render/stream_wav.hpp
+@@ -18,6 +18,8 @@
+ #include <bit>
+ #include <cmath>
+ #include <cstdio>
++#include <cstdlib>
++#include <unistd.h>
+ #include <fstream>
+ #include <limits>
+ #include <memory>
+@@ -250,7 +252,7 @@
+ class WavSpool
+ {
+ public:
+-    // Owns the temporary stream; fclose removes it on every return path.
++    // Owns the unlinked temporary stream until fclose.
+     [[nodiscard]] m110::Status open()
+     {
+         if (mWriter.state() == artifact::Pcm24ArtifactState::active)
+@@ -258,10 +260,22 @@
+             return m110::Status{.code = m110::StatusCode::busy, .message = "the WAV spool is already active"};
+         }
+
+-        // tmpfile transfers ownership to the unique_ptr and its fclose deleter.
+-        mFile = std::unique_ptr<std::FILE, TemporaryFileCloser>{std::tmpfile()};
+-
++        // Linux workload adaptation, 2026-12-20. The caller sets the case
++        // scratch directory as cwd. Keep the spool anonymous until fclose.
++        char name[] = ".signal-lab-XXXXXX";
++        const int fd = ::mkstemp(name);
++        if (fd == -1)
++        {
++            return output_write_failed;
++        }
++        if (::unlink(name) != 0)
++        {
++            ::close(fd);
++            return output_write_failed;
++        }
++        mFile.reset(::fdopen(fd, "w+b"));
+         if (!mFile)
+         {
++            ::close(fd);
+             return output_write_failed;
+         }
