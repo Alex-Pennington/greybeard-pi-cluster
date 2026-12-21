@@ -417,25 +417,30 @@ class Route:
             if x86.fault_path(rec["name"]).exists():
                 return worker, "refused"
             unit = unit_name(root, worker)
-            token = secrets.token_hex(16)
             limits = plan[worker]["limits"]
             try:
                 conf = x86.confinement(limits, rec["mem_budget_mib"])
             except ValueError:
                 return worker, "refused"     # Above the host's budget: nothing started, no attempt.
-            argv = bundle_argv(unit, x86.gate_digest(token), self.digest, rec["max_tasks"], plan[worker], conf)
-            try:
-                if limits["timeout_seconds"] > x86.ATTACHED_MAX_SECONDS:
-                    rc, out = self.long(rec, unit, argv, token, conf, limits, limit,
-                                        lambda: x86.atomic(root / (worker + ".detached"), json.dumps(
-                                            dict(host=rec["name"], unit=unit, slot=worker, started=time.time()))))
-                else:
-                    rc, out = self.run(rec, argv, timeout=x86.SLOT_TIMEOUT, token=token, conf=conf)
-            except Lost:
-                return worker, "lost"        # The unit is left to RuntimeMaxSec: contact may be what failed.
-            except (OSError, subprocess.SubprocessError):
-                x86.stop(self.run, rec, unit)
-                return worker, "lost"
+            for again in (False, True):
+                token = secrets.token_hex(16)
+                argv = bundle_argv(unit, x86.gate_digest(token), self.digest, rec["max_tasks"], plan[worker], conf)
+                try:
+                    if limits["timeout_seconds"] > x86.ATTACHED_MAX_SECONDS:
+                        rc, out = self.long(rec, unit, argv, token, conf, limits, limit,
+                                            lambda: x86.atomic(root / (worker + ".detached"), json.dumps(
+                                                dict(host=rec["name"], unit=unit, slot=worker, started=time.time()))))
+                    else:
+                        rc, out = self.run(rec, argv, timeout=x86.SLOT_TIMEOUT, token=token, conf=conf)
+                except Lost:
+                    return worker, "lost"        # The unit is left to RuntimeMaxSec: contact may be what failed.
+                except (OSError, subprocess.SubprocessError):
+                    x86.stop(self.run, rec, unit)
+                    return worker, "lost"
+                if rc == x86.GATED and not again and x86.maps_only(out):
+                    unit += "-r"     # One fresh attempt under a new unit (x86.run_slot says why).
+                    continue
+                break
             return worker, self.settle(root, worker, rec, unit, rc, out, limit, plan[worker])
 
         workers = sorted(plan)

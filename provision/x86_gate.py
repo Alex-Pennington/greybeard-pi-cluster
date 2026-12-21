@@ -44,6 +44,8 @@ import time
 GATED = 72                   # x86.GATED: the gate refused or the slot wrote before release.
 RELAY_FAILED = 74            # x86.RELAY_FAILED: the relay could not keep the receipt.
 WAIT_SECONDS = 10
+MAPS_SETTLE = 2.0            # Seconds the gate keeps re-reading a slot's mappings that still look foreign.
+MAPS_SPECIAL = ("[heap]", "[stack]", "[vdso]", "[vvar]", "[vvar_vclock]", "[vsyscall]")
 ENV = dict(PATH="/usr/bin:/bin", XDG_RUNTIME_DIR="/run/user/%d" % os.getuid(), SYSTEMD_COLORS="0")
 FIELDS = ("LoadState", "ActiveState", "SubState", "Type", "MainPID", "ControlPID", "ControlGroup",
           "Transient", "FragmentPath", "DropInPaths", "SystemCallFilter", "SystemCallErrorNumber",
@@ -119,17 +121,34 @@ def groups():
     return found
 
 
+def read_maps(pid, settle=MAPS_SETTLE, step=0.02):
+    """The names in /proc/PID/maps, re-read until none is foreign or settle seconds have passed.
+    The slot is still in its launcher, waiting for the token, but the gate can read it while the
+    loader still has /etc/ld.so.cache mapped (measured: 0.4% of early reads) or before anything
+    is mapped. Only the last read is reported: a mapping that persists, as an injected one does,
+    is still there, and x86.foreign decides on it, not this filter, which only says when to look
+    again."""
+    deadline = time.monotonic() + settle
+    while True:
+        maps = set()
+        for line in (read("/proc/%s/maps" % pid) or "").splitlines():
+            parts = line.split(None, 5)
+            if len(parts) > 5:
+                maps.add(parts[5].strip())
+        looks_foreign = not maps or any(name not in MAPS_SPECIAL and not (
+            name.startswith("/usr/") and not name.endswith(" (deleted)")) for name in maps)
+        if not looks_foreign or time.monotonic() >= deadline:
+            return sorted(maps)
+        time.sleep(step)
+
+
 def main_process(pid):
     """The main process as the kernel reports it, read from outside the slot."""
     if not pid.isdigit() or pid == "0":
         return {}
     status = read("/proc/%s/status" % pid) or ""
     fields = dict(line.split(":\t", 1) for line in status.splitlines() if ":\t" in line)
-    maps = set()
-    for line in (read("/proc/%s/maps" % pid) or "").splitlines():
-        parts = line.split(None, 5)
-        if len(parts) > 5:
-            maps.add(parts[5].strip())
+    maps = read_maps(pid)
     environ = read("/proc/%s/environ" % pid, "rb") or b""
     try:
         exe = os.readlink("/proc/%s/exe" % pid)
@@ -137,7 +156,7 @@ def main_process(pid):
         exe = ""
     return dict(exe=exe, seccomp=fields.get("Seccomp", "").strip(),
                 no_new_privs=fields.get("NoNewPrivs", "").strip(), threads=fields.get("Threads", "").strip(),
-                maps=sorted(maps),
+                maps=maps,
                 environ=sorted({entry.split(b"=", 1)[0].decode(errors="replace")
                                 for entry in environ.split(b"\0") if entry}))
 
