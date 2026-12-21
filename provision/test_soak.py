@@ -185,6 +185,101 @@ class Soaks(Staged):
         self.approve(self.entry(stop="forever"))
         self.assertIsNone(spool.soak_due("policy"))
 
+    # Round robin (Alex, 2026-12-21): priority orders each entry's first pass only; then the lane rotates.
+    clock = 1000.0
+
+    def turn(self, finish="completed", lane=None):
+        """Start the lane's next soak pass, stamp a strictly later start and give it a final status.
+        Returns the entry's issue number, which names the entry in these tests."""
+        ticket = spool.start_soak("policy", lane)
+        self.assertIsNotNone(ticket, "no soak was due")
+        Soaks.clock += 10
+        spool.save(dict(spool.get(ticket["id"]), created=Soaks.clock, status=finish, attempts=1))
+        return ticket["issue"]
+
+    def rr(self, priority, issue, stop="until-removed"):
+        return self.entry(priority=priority, issue=issue, stop=stop)
+
+    def test_an_until_removed_priority_one_soak_no_longer_starves_the_others(self):
+        self.finish_primary()
+        self.approve(self.rr(1, 1), self.rr(2, 2), self.rr(100, 3))
+        order = [self.turn() for _ in range(9)]
+        self.assertEqual(order, [1, 2, 3, 1, 2, 3, 1, 2, 3])
+        spool.soak_due("policy")
+        self.assertEqual([self.status()[str(i) + ":" + NAME] for i in range(3)],
+                         ["eligible", "eligible, turn 2", "eligible, turn 3"])
+
+    def test_a_passes_entry_stops_after_its_passes_and_leaves_its_turn(self):
+        self.finish_primary()
+        self.approve(self.rr(1, 1, dict(passes=5)), self.rr(2, 2))
+        order = [self.turn() for _ in range(14)]
+        self.assertEqual(order[:10], [1, 2] * 5)
+        self.assertEqual(order[10:], [2] * 4)
+        self.assertEqual(self.status()["0:" + NAME], "stop condition reached: passes")
+
+    def test_priority_orders_only_the_first_pass_and_a_tie_goes_to_file_order(self):
+        self.finish_primary()
+        self.approve(self.rr(5, 1), self.rr(1, 2), self.rr(5, 3), self.rr(3, 4))
+        self.assertEqual([self.turn() for _ in range(4)], [2, 4, 1, 3])
+        self.assertEqual([self.turn() for _ in range(4)], [2, 4, 1, 3])
+        self.approve(self.rr(5, 1), self.rr(1, 2), self.rr(5, 3), self.rr(3, 4), self.rr(5000, 5))
+        self.assertEqual(self.turn(), 5)   # a new nomination has never had a pass: it goes first, even at a priority number above any clock value
+        self.assertEqual(self.turn(), 2)   # then the rotation continues by oldest last pass
+
+    def test_equal_last_pass_times_go_to_file_order(self):
+        self.finish_primary()
+        self.approve(self.rr(1, 1), self.rr(2, 2))
+        for issue in (1, 2):
+            ticket = spool.start_soak("policy")
+            self.assertEqual(ticket["issue"], issue)
+            spool.save(dict(spool.get(ticket["id"]), created=5.0, status="completed", attempts=1))
+        self.assertEqual(spool.soak_due("policy")["issue"], 1)
+
+    def test_an_interrupted_pass_counts_as_the_entrys_turn(self):
+        self.finish_primary()
+        self.approve(self.rr(1, 1), self.rr(2, 2))
+        self.assertEqual(self.turn(finish="interrupted"), 1)
+        self.assertEqual(self.turn(), 2)
+        self.assertEqual(self.turn(), 1)
+
+    def test_a_halted_entry_and_an_entry_awaiting_a_primary_hold_no_turn(self):
+        self.finish_primary()
+        other = dict(workload=OTHER, manifest="f" * 64, priority=1, issue=7, stop="until-removed")
+        self.approve(self.rr(1, 1), other, self.rr(2, 2))
+        self.assertEqual(self.turn(finish="failed"), 1)   # halts entry 1
+        self.assertEqual([self.turn() for _ in range(3)], [2, 2, 2])
+
+    def test_the_order_survives_a_restart_because_it_is_read_from_the_records(self):
+        import shutil
+        import tempfile
+        from pathlib import Path
+        self.finish_primary()
+        self.approve(self.rr(1, 1), self.rr(2, 2), self.rr(3, 3))
+        self.assertEqual([self.turn() for _ in range(5)], [1, 2, 3, 1, 2])
+        keep = Path(tempfile.mkdtemp(dir=self.root))
+        copy = keep / "pool"
+        shutil.copytree(self.root, copy, ignore=shutil.ignore_patterns("pool", keep.name))
+        with patch.object(spool, "POOL", copy), patch.object(job, "POOL", copy):
+            self.assertEqual(spool.soak_due("policy")["issue"], 3)   # a new process sees the same turn
+        self.assertEqual(self.turn(), 3)
+
+    def test_a_paused_pass_resumes_before_any_other_entry_starts(self):
+        self.finish_primary()
+        self.approve(self.rr(1, 1), self.rr(2, 2))
+        self.consume()                                   # entry 1's first pass runs one wave
+        soak = next(k for k in spool.ids() if spool.get(k).get("soak"))
+        primary = spool.enqueue("policy", workload=NAME)["id"]
+        self.consume()
+        self.assertTrue(spool.get(soak)["paused"])
+        self.run_until(primary)
+        self.consume()
+        self.assertFalse(spool.get(soak)["paused"])      # resumed, not replaced
+        self.assertEqual([k for k in spool.ids() if spool.get(k).get("soak")], [soak])
+        self.run_until(soak)
+        self.consume()
+        second = [k for k in spool.ids() if spool.get(k).get("soak") and k != soak]
+        self.assertEqual([spool.get(k)["issue"] for k in second], [2])   # then the other entry's first pass
+
 
 if __name__ == "__main__":
     unittest.main()

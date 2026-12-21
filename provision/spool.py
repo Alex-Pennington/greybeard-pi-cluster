@@ -429,30 +429,52 @@ def soak_decision(policy, entry, jobs):
                 soak_pass=len(passes) + 1, stop=stop, paused=False), None
 
 
-def soak_due(policy, lane=None):
-    """Pick the highest-priority approved soak of a lane. Log every skipped entry's reason on change.
+def soak_turn(fields, index, jobs):
+    """Where an eligible entry stands in its lane's soak order, from the request records alone.
 
-    Priority orders the entries within a lane, and a soak waits only for a primary in its own lane.
+    Priority orders only an entry's first pass in its nomination: an entry with no pass yet ranks
+    (0, priority, file order), before every entry that has had one. After that the lane is round robin:
+    (1, start of the entry's latest pass, file order), so the entry that has waited longest runs next and a
+    tie goes to soaks.json order. A pass of any status counts as the entry's turn, an interrupted one
+    included, and the latest pass is the newest request of the nomination. Nothing is held in memory: the
+    order survives a controller restart because the records are the state."""
+    started = [j["created"] for j in jobs if j.get("soak") and j.get("nomination") == fields["nomination"]]
+    if not started:
+        return (0, fields["priority"], index)
+    return (1, max(started), index)
+
+
+def soak_due(policy, lane=None):
+    """Pick the soak whose turn it is in a lane. Log every skipped entry's reason on change.
+
+    Within a lane, priority orders each entry's first pass and then the lane goes round robin (soak_turn).
+    A soak waits only for a primary in its own lane, and an entry in the other lane never takes its turn.
     The status file reads the same whichever lane writes it: each entry is ranked among its own lane's.
     """
     if any(not i.get("soak") for i in unfinished(lane)):
         return None
     entries, problem = soak_entries()
     jobs = [get(k) for k in ids()]
-    status, chosen = {}, {}
+    status, ranked = {}, {}
     if problem:
         status["file"] = problem
-    for index, entry in sorted(enumerate(entries), key=lambda p: (
-            p[1].get("priority") if type(p[1].get("priority")) is int else 2**31, p[0])):
+    for index, entry in enumerate(entries):
         fields, reason = soak_decision(policy, entry, jobs)
         label = f"{index}:{entry.get('workload')}"
         try:
             own = workload_lane(entry.get("workload")) if isinstance(entry.get("workload"), str) else ARM64
         except LaneUnknown:
             own = ARM64     # Only the label of the status line: a soak of an unreadable workload is refused above.
-        status[label] = reason or ("eligible" if own not in chosen else "eligible, lower priority")
-        if fields and own not in chosen:
-            chosen[own] = dict(fields, lane=own)
+        if reason:
+            status[label] = reason
+        else:
+            ranked.setdefault(own, []).append((soak_turn(fields, index, jobs), label, dict(fields, lane=own)))
+    chosen = {}
+    for own, queue in ranked.items():
+        queue.sort(key=lambda row: row[0])
+        chosen[own] = queue[0][2]
+        for place, (_, label, _) in enumerate(queue, 1):
+            status[label] = "eligible" if place == 1 else f"eligible, turn {place}"
     text = json.dumps(status, sort_keys=True)
     log = POOL / "soak-status.json"
     if not log.is_file() or log.read_text() != text:
