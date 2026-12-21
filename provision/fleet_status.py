@@ -19,6 +19,8 @@ def status():
     try:
         import x86
         result["x86"] = x86.status()
+        import x86_book
+        x86_book.annotate(result["x86"])      # Memory bookings: added keys only.
     except Exception as error:  # noqa: BLE001
         # Any x86 failure, including a bad import or deep JSON, must never hide the Pi report.
         result["x86"] = {"error": type(error).__name__ + ": " + str(error)}

@@ -677,7 +677,7 @@ class Packing(base.X86Staged):
 
     def test_free_disk_is_the_free_space_less_a_reserve(self):
         free = x86_general.Route.free
-        rec = dict(mem_budget_mib=24576, max_tasks=6)
+        rec = dict(name="x86-munin", mem_budget_mib=24576, max_tasks=6)
         row = dict(available=20 << 20, kib=32 << 20, cpus=8)
         # 200 GiB filesystem: the reserve is a tenth (20 GiB). 50 GiB free leaves 30 GiB.
         self.assertEqual(free(rec, dict(row, scratch_kib=50 << 20, scratch_total_kib=200 << 20))[3], 30 * 1024)

@@ -143,6 +143,10 @@ function renderX86(group) {
     fact("Slots ready", number(host.slots_ready) + " of " + number(host.slots));
     fact("Arch", typeof host.arch === "string" ? host.arch : "—");
     fact("Last probe", Number.isFinite(host.probe_age_s) ? sampleAge(host.probe_age_s) : "—");
+    if (Number.isFinite(host.booked_mib)) {
+      const owners = Array.isArray(host.booking_owners) ? host.booking_owners.map(String).join(", ") : "";
+      fact("Memory booked", number(host.booked_mib) + " MiB" + (owners ? " · " + owners : ""));
+    }
     fact("Not applicable", (host.not_applicable || []).map(key => x86Checks[key] || key).join(", ") || "—");
     tile.append(head, facts);
     return tile;

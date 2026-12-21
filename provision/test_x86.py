@@ -217,7 +217,8 @@ class PinsExcludeX86(Pool):
             general_job.fingerprint("policy", "project/job")
         self.assertEqual({p.name for p in seen & x86_class_files()}, set(x86_general.PIN_FILES))
         self.assertEqual(set(x86_general.PIN_FILES), {"x86_general.py", "x86.py", "x86_hosts.py",
-                                                      "x86_slot.py", "x86_gate.py", "x86_task.py"})
+                                                      "x86_slot.py", "x86_gate.py", "x86_task.py",
+                                                      "x86_book.py"})
         self.assertEqual(self.reads()["general"] & x86_class_files(), set())
 
     def test_adding_x86_to_a_pin_is_caught(self):
