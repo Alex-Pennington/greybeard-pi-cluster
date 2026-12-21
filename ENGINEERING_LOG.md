@@ -762,3 +762,7 @@ An x86 general-runner task exited 2 at once, and its slot receipt held `attempt/
 - Tests: `test_x86_bundle.TaskRunner` (a task that writes its own `attempt/runner.log`; a task that fails fast with one error line; each yields unique members and the declared-codes reason), `test_general_job.ArchiveMembers`.
 - Not changed: `general_worker.pack` (the Pi worker) has the same construction and the same latent collision. It is a Pi worker-digest file; left for a decision.
 - Pin effects: `x86_task.py` is in `x86_general.WORKER_FILES`, so the x86 worker digest changes: earlier x86 receipts are no longer credited at the new digest and x86 hosts need `./fleet x86 apply` after activation. `x86_slot.py` is untouched. `x86_task.py` is also in `PIN_FILES`, so queued x86 general requests are requeued. `general_job.py` is controller-side and in neither worker set, so the Pi worker digest does not move. Nothing was applied; no fleet command was run.
+
+## 2026-12-21 UTC · x86 waves go to full width after the smoke
+
+The modem-110-full-x86 primary passed its smoke in a Munin slot and then ran one 18,000 s Poor canary alone, with 10 of 11 slots idle, because the general ramp (1, 4, 16, all by accepted count) is built for minute-long Pi tasks. The x86 route now sets the wave size itself (`Route.ramp`): every admitted slot once the smoke has qualified the build. Admission still bounds each host by declared memory and disk. The Pi ramp is unchanged. `general_job.py` and `x86_general.py` change, so running general requests are interrupted and requeued.

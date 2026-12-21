@@ -749,7 +749,8 @@ def validate(summary, name):
 
 
 def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset()):
-    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all.
+    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all. A pack with a ramp
+    (the x86 route) sets the wave size itself.
 
     The ramp counts only receipts this request ran: carried receipts (stow.py) do not skip it.
     pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
@@ -766,7 +767,9 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     if pack:
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
     done = len(set(accepted) - set(carried))
-    size = 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available)
+    ramp = getattr(pack, "ramp", None)
+    size = ramp(done, len(available)) if ramp else (
+        1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available))
     free, tasks = (list(available) if pack else sorted(available)), {}
     for task in pending:
         if len(tasks) >= size:

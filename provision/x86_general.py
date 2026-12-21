@@ -274,6 +274,14 @@ class Route:
             return -self.info[host]["free"], host, int(index)
         return sorted(workers, key=rank)
 
+    @staticmethod
+    def ramp(done, available):
+        """Wave size after the smoke: every admitted slot. The smoke has already qualified the build
+        in a real slot, and an x86 task may run for hours, so a 1, 4, 16 ramp by task count would
+        leave the hosts idle behind its first long tasks. Admission (admit) still bounds each host
+        by memory and disk."""
+        return available
+
     def rank(self, task):
         """Longest timeout first, so a wave's tasks finish together (the sort is stable)."""
         return -self.limits[task]["timeout_seconds"]
