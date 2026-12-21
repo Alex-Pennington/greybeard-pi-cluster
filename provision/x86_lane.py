@@ -747,6 +747,7 @@ def inherit(root, spec, before, held):
 
 
 def step(route, spec, pin, bundle, root, name, low=None):
+    adopt_all()                     # Before everything: units no ledger knows are taken over first.
     route.sync_reservations()       # First: a restarted manager's bookings must see the units already out.
     held = chain_units(root, spec)  # Before others() lets those units land.
     others(root.name)
@@ -904,6 +905,7 @@ def drain(folder_name, name, route=None):
     pin, the restart limit). Receipts of tasks that finish are verified and accepted, so stow.py credits
     them. Returns how many still run: the request ends when it is zero. When the reviewed spec can no
     longer be read, the receipts cannot be judged and the units are stopped (abandon)."""
+    adopt_all()
     try:
         spec, pin, bundle, root = prepare(folder_name, name, judging=True)
     except RuntimeError as exc:     # The verifier is unreachable: nothing is judged, nothing is stopped.
@@ -966,8 +968,9 @@ def unadopted(members, busy):
     return {host: sorted(set(units)) for host, units in out.items()}
 
 
-def glob_notes():
-    """The `.detached` notes of every request's batches that have no verdict yet (listed or not in the ledger: a host is busy either way)."""
+def unsettled():
+    """(batch folder, worker, note) for every `.detached` note of every request's batches that has no verdict
+    yet: no result for its slot and no `checked` file for the batch."""
     for path in sorted((general_job.POOL / "jobs").glob("*/wave-*/*.detached")):
         worker = path.name[:-len(".detached")]
         if (path.parent / (worker + ".result")).is_file() or (path.parent / "checked").is_file():
@@ -977,7 +980,35 @@ def glob_notes():
             assert type(note["host"]) is str and type(note["unit"]) is str
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
             continue
+        yield path.parent, worker, note
+
+
+def glob_notes():
+    """The notes of `unsettled` (listed or not in the ledger: a host is busy either way)."""
+    for _, _, note in unsettled():
         yield note
+
+
+def adopt_all():
+    """Take every unsettled `.detached` note that has no ledger entry into inflight/, whatever request it
+    belongs to, before anything else in a step. A blocking controller wrote these notes and no ledger; a
+    request handed over (or ended) before one of its steps ran leaves them unmanaged, and its units would
+    run unseen by admission, the skip and the credit. The limits come from the batch's plan row and the
+    workload from the request's context, as `adopt` reads them. Never raises: a note that cannot be read
+    stays for the next step."""
+    try:
+        known = set(inflight())
+        for folder, worker, note in unsettled():
+            if note["unit"] in known:
+                continue
+            try:
+                row = general_job.read(folder / "plan")["assignments"][worker]
+                if adopt(None, folder.parent, folder, worker, row, note):
+                    known.add(note["unit"])
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                deferred("adopt " + note["unit"], exc)
+    except Exception as exc:    # noqa: BLE001
+        deferred("adopt", exc)
 
 
 def apply(run=None, wait=APPLY_WAIT, sleep=time.sleep, clock=time.monotonic):

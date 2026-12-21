@@ -5,6 +5,7 @@ discard sessions and finishes a unit when the test says so."""
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1205,6 +1206,132 @@ class Handover(Lane):
         self.assertTrue(spool.get(self.key).get("landed"), spool.get(self.key))
         stowed = json.loads((self.root / "jobs" / self.old_folder / "stowed").read_bytes())
         self.assertIn(job.key(self.ids[1]), stowed["tasks"])
+
+    def blocking_wave(self):
+        """What the old blocking controller leaves: notes in the batch folder, no ledger entry."""
+        self.key = spool.enqueue("policy", workload=NAME)["id"]
+        self.consume()
+        self.folder = self.key + "-1"
+        self.finish_task(0)
+        self.consume()                                    # The long task and a short one are out (cap 2).
+        self.units = {self.sim.task_of(u): u for u in self.sim.running()}
+        self.assertEqual(len(self.units), 2)
+        for path in x86_lane.inflight_dir().glob("*.json"):
+            path.unlink()                                 # The old controller wrote no ledger.
+        self.assertEqual(x86_lane.inflight(), {})
+        self.old_folder = self.folder
+        self.change_pin(self.key)
+        self.consume()                                    # First pass on the new code: handed over.
+        self.new = spool.get(self.key)["requeued_to"]
+
+    def test_a_blocking_wave_handed_over_on_the_first_pass_is_adopted_and_credited_once(self):
+        self.blocking_wave()
+        self.assertEqual(spool.get(self.key)["status"], spool.INTERRUPTED)
+        before = len(self.sim.tasks)
+        self.consume()                                    # The successor's first step adopts, then plans.
+        self.folder = self.new + "-1"
+        entries = x86_lane.inflight()
+        self.assertEqual(set(entries), set(self.units.values()))
+        self.assertEqual({e["request"] for e in entries.values()}, {self.old_folder})
+        self.assertEqual({e["workload"] for e in entries.values()}, {NAME})
+        self.consume(3)
+        self.assertEqual(len(self.sim.tasks), before)     # Admission counts them: both slots are held.
+        self.assertEqual(sorted(self.sim.tasks).count(self.ids[1]), 1)
+        short = next(u for t, u in self.units.items() if t != self.ids[1])
+        self.sim.finish(short)
+        self.consume(2)
+        self.assertEqual(self.sim.tasks.count(self.ids[1]), 1)
+        old = self.root / "jobs" / self.old_folder / "accepted"
+        self.assertEqual(len(list(old.glob("*.zip"))), 2)  # Judged and accepted in the old folder (and smoke).
+        self.sim.finish(self.units[self.ids[1]])
+        for _ in range(3):
+            self.consume()
+        key = job.key(self.ids[1])
+        carried = json.loads((self.root / "jobs" / (self.new + "-1") / "carried").read_bytes())
+        self.assertEqual(list(carried["tasks"]).count(key), 1)
+        self.assertEqual(carried["tasks"][key], self.key)
+        self.assertEqual(self.sim.stopped, [])
+
+    def test_the_adopt_pass_leaves_settled_notes_and_other_ledgered_units_alone(self):
+        self.blocking_wave()
+        old = self.root / "jobs" / self.old_folder / "wave-0001"
+        notes = sorted(old.glob("*.detached"))
+        self.assertTrue(notes)
+        (old / (notes[0].stem + ".result")).write_text("{}")
+        x86_lane.adopt_all()
+        self.assertEqual(len(x86_lane.inflight()), len(notes) - 1)
+        (old / "checked").write_text("{}")
+        for path in x86_lane.inflight_dir().glob("*.json"):
+            path.unlink()
+        x86_lane.adopt_all()
+        self.assertEqual(x86_lane.inflight(), {})
+
+    def test_a_note_with_an_unreadable_plan_is_deferred_not_fatal(self):
+        self.blocking_wave()
+        (self.root / "jobs" / self.old_folder / "wave-0001" / "plan").write_text("junk")
+        x86_lane.adopt_all()
+        self.assertEqual(x86_lane.inflight(), {})
+        self.consume()                                    # The step still runs.
+
+    def test_one_bad_note_does_not_keep_the_others_from_being_adopted(self):
+        self.blocking_wave()
+        plan = self.root / "jobs" / self.old_folder / "wave-0001" / "plan"
+        data = json.loads(plan.read_bytes())
+        broken = sorted(data["assignments"])[0]
+        del data["assignments"][broken]
+        plan.write_text(json.dumps(data))
+        x86_lane.adopt_all()
+        self.assertEqual(len(x86_lane.inflight()), 1)
+
+    def test_a_failure_reading_the_spool_never_stops_a_step(self):
+        self.blocking_wave()
+        with patch.object(x86_lane, "unsettled", side_effect=OSError("disk")):
+            x86_lane.adopt_all()
+        self.assertEqual(x86_lane.inflight(), {})
+
+    def test_a_ledgered_unit_is_not_adopted_again(self):
+        self.blocking_wave()
+        x86_lane.adopt_all()
+        unit = sorted(x86_lane.inflight())[0]
+        path = x86_lane.inflight_dir() / (unit + ".json")
+        entry = json.loads(path.read_bytes())
+        path.write_text(json.dumps(dict(entry, peak=999)))
+        x86_lane.adopt_all()
+        self.assertEqual(x86_lane.inflight()[unit]["peak"], 999)
+
+    def test_the_units_are_in_the_ledger_before_the_reservations_are_written(self):
+        for call in ("step", "drain"):
+            self.blocking_wave()
+            seen = []
+            route = self.route(folder=self.old_folder)
+            real = route.sync_reservations
+            route.sync_reservations = lambda: seen.append(len(x86_lane.inflight())) or real()
+            if call == "drain":
+                x86_lane.drain(self.old_folder, NAME, route=route)
+            else:
+                x86_lane.submit({}, None, self.old_folder, NAME, route=route)
+            self.assertEqual(seen[0], 2, call)
+            for path in x86_lane.inflight_dir().glob("*.json"):
+                path.unlink()
+            for path in (self.root / "jobs").glob("*"):
+                shutil.rmtree(path)
+            for item in spool.ids():
+                shutil.rmtree(spool.path(item))
+            self.sim.units.clear()
+            self.sim.tasks.clear()
+
+    def test_a_note_without_a_host_is_ignored_by_apply_and_adoption(self):
+        self.blocking_wave()
+        for path in (self.root / "jobs" / self.old_folder / "wave-0001").glob("*.detached"):
+            path.write_text(json.dumps(dict(unit="u-" + path.stem)))
+        self.assertEqual(list(x86_lane.glob_notes()), [])
+        x86_lane.adopt_all()
+        self.assertEqual(x86_lane.inflight(), {})
+
+    def test_a_drain_adopts_first_too(self):
+        self.blocking_wave()
+        self.assertEqual(x86_lane.drain(self.old_folder, NAME, route=self.route(folder=self.old_folder)), 2)
+        self.assertEqual(len(x86_lane.inflight()), 2)
 
     def test_the_smoke_task_runs_fresh_for_the_successor(self):
         self.key = spool.enqueue("policy", workload=NAME)["id"]
