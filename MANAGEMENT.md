@@ -306,6 +306,16 @@ Check with `systemctl --user list-timers greybeard-x86-refresh.timer`, `journalc
 
 **Hosts.** Saga is the controller and runs the estate's services. Its record was written `--disabled`; on 2026-12-20 Alex ruled Saga ready for cluster work, so its record leaves `disabled` through the [host setup](#x86-host-setup) sequence. Munin is written `--enabled --slots 4`, leaving half its cores for its own services.
 
+## Public feed
+
+The Cluster watch feed is made and sent once a minute by `cluster-watch-publish.timer` (templates in `viewer/systemd/`): `viewer/public_feed.py` exports the viewer's `/api/status` to `local/cluster-watch/`, then `viewer/publish_feed.py` sends it. The contract (versions 1 to 6) is unchanged by the guards below.
+
+- **Export timeout.** The exporter waits 30 s for `/api/status` (`public_feed.EXPORT_TIMEOUT_S`). A 5 s limit froze the feed from 09:21Z to 10:20Z on 2026-12-21 while a snapshot build took 9 to 22 s.
+- **Parse once.** `general_job.approved` parses each pinned job file once (keyed by its sha256, rechecked on every call), so `/api/status` no longer re-parses every registered manifest per refresh. `viewer/test_snapshot_cost.py` counts parses over 30 registered 5,000-task files.
+- **Slow builds.** When the viewer's snapshot build takes more than 5 s it logs one line, `cluster-viewer: slow snapshot build N.Ns (over 5s)`, to the viewer's journal (`journalctl --user -u <viewer unit> | grep "slow snapshot"`). The line is the early warning: the export fails only past 30 s.
+- **Freshness.** Each successful send writes `publish-state-v6.json.sent` beside the publisher's state (`seq`, `time`, and `since`, the first run). On every run, whatever else happened, the publisher checks the age of the last send (`since` while none was recorded). Older than three publish intervals (180 s, `viewer/feed_freshness.py`) it logs `cluster-publish: STALE last_sent=... age=...s` and exits 5, or keeps the code of an earlier failure, so the unit is failed and shows in `systemctl --user --failed`. A later successful send clears it. A snapshot that stops advancing (the exporter failing) reads as "nothing new" and goes stale the same way.
+- **Report.** `./fleet status` carries a `feed` key: `state` (`fresh`, `STALE` or `no publisher record`), `age_s`, `last_sent`, `last_seq`, `stale` and `limit_s`. It reads the file only and sends nothing.
+
 ## Controller installation and recovery
 
 The current controller already has these services. Keep the checkout at a stable path. Use Ubuntu 24.04 with Python 3.12, venv, OpenSSH, systemd user services, linger enabled for the operator, Perl, OpenSSL, iproute2, PyYAML and the [image tools](CLONING.md). Keep both the operator identity and `local/station` private. The existing station record provides the account and identity paths. Membership comes solely from the separate enrolled records.

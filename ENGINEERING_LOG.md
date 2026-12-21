@@ -717,3 +717,13 @@ At deploy, Munin and Gangleri were held: the loopback check runs in the new role
 A failed loopback check on a flagged host now holds only the loopback class, like a stale helper: ordinary slots are proven by role, code and smoke. Only a helper or profile on an unflagged host holds the whole host.
 
 The public feed froze from 09:21Z: /api/status took 9 to 22 s, almost all of it re-parsing every registered job file with the pure-Python YAML loader on each refresh, against the exporter's 5 s timeout. `general_job.approved` now parses a job file once per pin (the sha256 it checks on every call) and hands out copies. The export timeout is 30 s, so a slow refresh delays the feed rather than freezing it.
+
+## 2026-12-21 UTC · Feed freshness alarm and snapshot-cost guards
+
+The public feed froze 09:21Z to 10:20Z with "export refused check=none error=TimeoutError" on every run and nothing alerted: `/api/status` took 9 to 22 s against a 5 s export timeout. The fix (a parse cache, a 30 s timeout) was already in; this adds the guards.
+
+- `viewer/test_snapshot_cost.py`: 30 registered job files of 5,000 tasks; a snapshot parses each pin at most once and later snapshots parse nothing (counted, not timed, with a fast stand-in for the YAML parser). Mutation: removing the `_SPECS` check makes it fail.
+- `viewer/feed_freshness.py` and `publish_feed.py`: the last successful send (seq, time) is recorded in `publish-state-v6.json.sent`. A run with that older than 180 s (three timer intervals) logs `STALE last_sent=... age=...s` and exits 5 (an earlier failure keeps its code), so the unit fails visibly. A publisher that never sends is measured from its first run. The refused-run tests still leave no state file.
+- `./fleet status` reports `feed` (state, age_s, last_sent, last_seq, stale). `provision/test_fleet_feed.py`.
+- Viewer `Cache` logs one line when a snapshot build exceeds 5 s.
+- The feed contract (versions 1 to 6) is unchanged. Not done: the timer and units are templates and were not touched; the running publisher picks the check up when it next starts the new code. No live service was touched. Not done: a viewer page badge (the status report carries it instead).

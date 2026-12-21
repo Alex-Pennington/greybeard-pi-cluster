@@ -635,6 +635,9 @@ def snapshot():
                 x86=x86_group(), throughput=throughput)
 
 
+SLOW_BUILD_S = 5  # a snapshot build slower than this is logged
+
+
 class Cache:
     """Reuse a coherent response between polls. Never publish errors or refresh a stale timestamp."""
     def __init__(self):
@@ -645,6 +648,7 @@ class Cache:
     def status(self):
         with self.lock:
             if time.monotonic() >= self.until:
+                started = time.monotonic()
                 try:
                     data = snapshot()
                     body = json.dumps(data, allow_nan=False).encode()
@@ -655,6 +659,11 @@ class Cache:
                         self.response = (503, b'{"version":1,"stale":true}')
                     else:
                         self.response = (200, json.dumps(dict(self.good, stale=True)).encode())
+                took = time.monotonic() - started
+                if took > SLOW_BUILD_S:
+                    # One line per slow build, so a creeping snapshot shows before it outlasts the feed export's timeout.
+                    print("cluster-viewer: slow snapshot build %.1fs (over %ds)" % (took, SLOW_BUILD_S),
+                          file=sys.stderr, flush=True)
                 self.until = time.monotonic() + 5
             return self.response
 

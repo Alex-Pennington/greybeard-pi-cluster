@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = Path(__file__).resolve().parent
@@ -268,6 +269,72 @@ class Guards(Case):
                           "--state", str(self.state)])
         self.assertEqual(caught.exception.code, 0)
         self.assertNotIn(SECRET, err.getvalue())
+        self.assertEqual(len(stub.seen), 1)
+
+
+class Freshness(Case):
+    """The last successful send is recorded; a run that finds it older than three intervals says so and fails."""
+
+    def sent(self):
+        return json.loads(pub.feed_freshness.path_for(self.state).read_text())
+
+    def at(self, url, now):
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            code = pub.run(url, self.file, self.token, self.state, sleep=self.sleeps.append, clock=lambda: now)
+        self.output = out.getvalue()
+        return code
+
+    def test_a_successful_send_records_seq_and_time(self):
+        with Stub([(200, "{}")]) as stub:
+            self.assertEqual(self.go(stub.url), pub.OK)
+        self.assertEqual(self.sent(), {"seq": NOW, "time": NOW, "since": NOW})
+        self.assertNotIn("STALE", self.output)
+        self.assertEqual(pub.feed_freshness.path_for(self.state).stat().st_mode & 0o777, 0o600)
+
+    def test_a_rejected_or_undelivered_send_records_nothing_as_sent(self):
+        with Stub([(400, "bad")]) as stub:
+            self.assertEqual(self.go(stub.url), pub.REJECTED)
+        self.assertNotIn("time", self.sent())
+
+    def test_nothing_new_past_three_intervals_logs_stale_and_exits_nonzero(self):
+        with Stub([(200, "{}")]) as stub:
+            self.assertEqual(self.at(stub.url, NOW), pub.OK)
+            self.assertEqual(self.at(stub.url, NOW + 180), pub.OK)  # exactly three intervals is not yet stale
+            self.assertNotIn("STALE", self.output)
+            code = self.at(stub.url, NOW + 181)  # the same seq: the exporter has stopped
+        self.assertEqual(code, pub.STALE)
+        self.assertNotEqual(code, 0)
+        self.assertIn("cluster-publish: STALE last_sent=2026-01-01T00:00:00Z age=181s", self.output)
+        self.assertEqual(len(stub.seen), 1)
+
+    def test_a_new_send_clears_the_stale_state(self):
+        with Stub([(200, "{}")]) as stub:
+            self.at(stub.url, NOW)
+            self.assertEqual(self.at(stub.url, NOW + 600), pub.STALE)
+            self.file.write_bytes(snapshot(600))
+            self.assertEqual(self.at(stub.url, NOW + 600), pub.OK)
+        self.assertEqual(self.sent()["time"], NOW + 600)
+
+    def test_a_publisher_that_never_sends_goes_stale_from_its_first_run(self):
+        with Stub([(503, "")]) as stub:
+            self.assertEqual(self.at(stub.url, NOW), pub.UNDELIVERED)
+            self.assertNotIn("STALE", self.output)
+            code = self.at(stub.url, NOW + 200)
+        self.assertEqual(code, pub.UNDELIVERED)  # an earlier failure keeps its own code
+        self.assertIn("STALE last_sent=never age=200s", self.output)
+
+    def test_a_refused_run_leaves_no_state_file_but_still_reports_stale(self):
+        self.token.write_text("")
+        self.assertEqual(self.at("http://127.0.0.1:9/x", NOW), pub.REFUSED)
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.at("http://127.0.0.1:9/x", NOW + 500), pub.REFUSED)
+        self.assertIn("STALE", self.output)
+
+    def test_an_unwritable_freshness_file_does_not_stop_a_send(self):
+        with Stub([(200, "{}")]) as stub, unittest.mock.patch.object(
+                pub.feed_freshness, "write", side_effect=OSError("read-only")):
+            self.assertEqual(self.at(stub.url, NOW), pub.OK)
         self.assertEqual(len(stub.seen), 1)
 
 
