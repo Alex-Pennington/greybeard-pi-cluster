@@ -3,6 +3,7 @@
 
     sudo provision/setup-x86-account --controller-key KEY.pub --from ADDR [--from ADDR ...]
                                      [--account NAME] [--loopback] [--dry-run]
+    sudo provision/setup-x86-account --loopback-only [--account NAME] [--dry-run]
 
 It creates or completes the slot account (`gbx86` unless --account names another) exactly as
 MANAGEMENT.md's "Slot account and confinement", "Home layout" and "Account hooks" describe and as
@@ -28,6 +29,11 @@ on this host, and nothing else changes without the flag:
   `apparmor_parser -r`;
 - a check, run as the account, that the helper carries the profile and can create a user and a
   network namespace and raise lo there. The probe verifies the same, every time.
+
+--loopback-only does the loopback part and nothing else, for a host whose account was made by hand
+before this script existed and does not have its shape (Munin: home /var/lib/gbx86): it takes no key
+and no address, leaves the account, its home layout, keys and masks alone, and refuses unless the
+account, its group and its lingering user manager already exist.
 
 It plans everything first and changes nothing when any check refuses. It never deletes a file,
 removes a group membership or replaces another key: an existing account whose shape would need
@@ -738,17 +744,55 @@ class Applier:
             print("done: " + text)
 
 
+def loopback_only(host, account, dry_run, run=None):
+    """--loopback-only: the loopback helper and profile for an account that already exists in a
+    shape this script would not create. Nothing about the account is read beyond what loopback
+    needs (the user, its primary group and lingering) and nothing about it is changed."""
+    actions, refusals, notes = loopback_plan(host, account)
+    user = host.user(account)
+    if user is None:
+        refusals.insert(0, "account %s does not exist; --loopback-only never creates it" % account)
+    else:
+        if not any(gid == user["gid"] for _, gid, _ in host.groups()):
+            refusals.insert(0, "account %s has no primary group on this host" % account)
+        if not host.path("var/lib/systemd/linger/" + account).exists():
+            refusals.insert(0, "account %s is not lingering: its user manager would not be running" % account)
+    print("setup-x86-account --loopback-only: account %s on this host%s; the account, its home, keys and masks "
+          "are not touched" % (account, " (dry run)" if dry_run else ""))
+    print("plan (%d):" % len(actions))
+    for text, _, _ in actions:
+        print("  " + text)
+    for note in notes:
+        print("note: " + note)
+    if refusals:
+        for text in refusals:
+            print("refused: " + text, file=sys.stderr)
+        print("nothing changed", file=sys.stderr)
+        return 1
+    if dry_run:
+        print("dry run: nothing changed")
+        return 0
+    try:
+        Applier(host, account, **({"run": run} if run else {})).apply(actions)
+    except Refused as exc:
+        print("refused: %s" % exc, file=sys.stderr)
+        return 1
+    return 0
+
+
 # --- main --------------------------------------------------------------------------------------
 
-def main(argv=None, host=None):
+def main(argv=None, host=None, run=None):
     parser = argparse.ArgumentParser(prog="setup-x86-account", description=__doc__.split("\n")[0])
     parser.add_argument("--account", default=None, help="slot account name (default gbx86)")
-    parser.add_argument("--controller-key", required=True, metavar="KEY.pub",
+    parser.add_argument("--controller-key", default=None, metavar="KEY.pub",
                         help="the controller's ed25519 public key for this account")
     parser.add_argument("--from", dest="froms", action="append", default=[], metavar="ADDR",
                         help="an address or network for authorized_keys from=; repeat for each")
     parser.add_argument("--loopback", action="store_true",
                         help="also install the loopback helper and its AppArmor profile (worker hosts only)")
+    parser.add_argument("--loopback-only", action="store_true",
+                        help="only the loopback helper and profile, for an existing account of another shape")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     args = parser.parse_args(argv)
     account = args.account if args.account is not None else DEFAULT_ACCOUNT
@@ -758,6 +802,14 @@ def main(argv=None, host=None):
         return 2
     if os.getuid() != 0 and not args.dry_run:
         print("refused: run as root (or with --dry-run to plan)", file=sys.stderr)
+        return 2
+    if args.loopback_only:
+        if args.loopback or args.controller_key or args.froms:
+            print("refused: --loopback-only takes no --loopback, --controller-key or --from", file=sys.stderr)
+            return 2
+        return loopback_only(host, account, args.dry_run, run)
+    if not args.controller_key:
+        print("refused: --controller-key is required (or --loopback-only)", file=sys.stderr)
         return 2
     try:
         key = controller_key(args.controller_key)

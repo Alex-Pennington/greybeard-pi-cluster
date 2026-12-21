@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import x86
 
@@ -374,8 +375,10 @@ class MainTest(Base):
 class LoopbackTest(Base):
     """setup-x86-account --loopback: the helper interpreter, its AppArmor profile, the load and the check."""
 
-    def fake(self, account="gbx86"):
-        fake = FakeRoot(self.scratch, account=account)
+    def fake(self, account="gbx86", sub=""):
+        if sub:
+            os.mkdir(os.path.join(self.scratch, sub))
+        fake = FakeRoot(os.path.join(self.scratch, sub) if sub else self.scratch, account=account)
         unit(fake.root, "usr/bin/python3.12", "#!interpreter bytes\n")
         link(fake.root, "usr/bin/python3", "python3.12")
         unit(fake.root, "etc/apparmor.d/abi/4.0", "")
@@ -477,6 +480,76 @@ class LoopbackTest(Base):
         for label, namespace in ((setup.LABEL, False), ("unconfined", True)):
             with self.assertRaises(setup.Refused):
                 setup.Applier(fake.host, "gbx86", run=self.ran([], label, namespace)).apply(actions)
+
+
+    def only(self, fake, *extra, calls=None):
+        out, err = io.StringIO(), io.StringIO()
+        runner = self.ran(calls if calls is not None else [])
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                patch.object(setup.os, "getuid", return_value=0):
+            rc = setup.main(["--loopback-only", *extra], host=fake.host, run=runner)
+        return rc, out.getvalue(), err.getvalue()
+
+    def lingering(self, fake, account="gbx86"):
+        unit(fake.root, "var/lib/systemd/linger/" + account)
+
+    def test_loopback_only_needs_no_key_and_leaves_an_odd_account_alone(self):
+        """Munin's hand-made account has home /var/lib/gbx86: the full script refuses it, this does not."""
+        fake, calls = self.fake(), []
+        (fake.root / "etc/passwd").write_text(
+            "root:x:0:0:root:/root:/bin/bash\ngbx86:x:%d:%d::/var/lib/gbx86:/bin/bash\n" % (os.getuid(), os.getgid()))
+        self.lingering(fake)
+        before = sorted(str(p) for p in fake.root.rglob("*"))
+        rc, out, err = self.only(fake, "--dry-run")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(before, sorted(str(p) for p in fake.root.rglob("*")))
+        self.assertNotIn("masks (", out)
+        self.assertNotIn("mask ", out)
+        rc, out, err = self.only(fake, calls=calls)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue((fake.root / setup.HELPER.lstrip("/")).is_file())
+        self.assertTrue((fake.root / setup.PROFILE_PATH.lstrip("/")).is_file())
+        added = sorted(set(str(p) for p in fake.root.rglob("*")) - set(before))
+        self.assertTrue(all("libexec" in p or "apparmor.d" in p or "/usr/local" in p for p in added), added)
+        self.assertEqual(calls[0], ["/usr/sbin/apparmor_parser", "-r", setup.PROFILE_PATH])
+        self.assertFalse((fake.root / "var/lib/gbx86").exists())        # No home, no layout, no masks.
+        self.assertFalse((fake.root / "home/gbx86").exists())
+
+    def test_loopback_only_refuses_a_missing_account_group_or_linger(self):
+        fake = self.fake(account=None)
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertIn("does not exist", err)
+        self.assertIn("nothing changed", err)
+        self.assertFalse((fake.root / setup.HELPER.lstrip("/")).exists())
+        fake = self.fake(sub="b")
+        rc, out, err = self.only(fake)                                  # Account, no linger.
+        self.assertEqual(rc, 1)
+        self.assertIn("not lingering", err)
+        self.assertFalse((fake.root / setup.PROFILE_PATH.lstrip("/")).exists())
+        self.lingering(fake)
+        (fake.root / "etc/group").write_text("root:x:0:\n")            # Primary group gone.
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertIn("no primary group", err)
+
+    def test_loopback_only_refuses_a_bad_combination_and_a_missing_apparmor(self):
+        fake = self.fake()
+        self.lingering(fake)
+        for extra in (("--loopback",), ("--controller-key", self.key()), ("--from", "127.0.0.1")):
+            rc, out, err = self.only(fake, *extra)
+            self.assertEqual(rc, 2, extra)
+        (fake.root / "usr/sbin/apparmor_parser").unlink()
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertFalse((fake.root / setup.HELPER.lstrip("/")).exists())
+
+    def test_the_full_script_still_needs_its_key(self):
+        fake = self.fake()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = setup.main(["--dry-run"], host=fake.host)
+        self.assertEqual(rc, 2)
+        self.assertIn("--controller-key", err.getvalue())
 
     def test_a_missing_apparmor_or_a_linked_helper_refuses_before_changing_anything(self):
         fake = self.fake()
