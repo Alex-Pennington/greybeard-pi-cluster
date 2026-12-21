@@ -32,6 +32,10 @@ import x86_hosts
 # The files an x86 general request's pin reads besides general_job.CODE: this route, the x86
 # dispatch and records, the launcher, the gate and the slot-side task runner.
 PIN_FILES = ("x86_general.py", "x86.py", "x86_hosts.py", "x86_slot.py", "x86_gate.py", "x86_task.py")
+# The code an x86 slot runs to produce a receipt, for stow.py's worker digest: the launcher it streams,
+# the gate, the task runner, and x86.py with the confinement and the limits a slot honours. A change
+# to any of them leaves earlier x86 receipts uncredited.
+WORKER_FILES = ("x86_slot.py", "x86_gate.py", "x86_task.py", "x86.py")
 PART = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,159}")   # x86_slot.PART
 EXECUTABLE, DATA = 0o500, 0o400
 FILE_MAX, TOTAL_MAX, FILES_MAX = 128 << 20, 512 << 20, 20000   # x86_slot's bundle bounds.

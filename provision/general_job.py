@@ -37,10 +37,6 @@ CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py
 # and the health checks. A request records this digest so stow.py credits a receipt only to a request
 # whose worker code is the same. A controller-only change leaves it unchanged.
 WORKER = ("general.yml", "general_worker.py", "power_window.py", "worker_health.py")
-# The same for an x86 slot: the launcher it streams, the gate and the task runner it runs, and x86.py,
-# which holds the confinement properties and the host and temperature limits a slot honours.
-# A change to any of them leaves earlier x86 receipts uncredited.
-X86_WORKER = ("x86_slot.py", "x86_gate.py", "x86_task.py", "x86.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -319,7 +315,7 @@ def fingerprint(policy, name):
 def worker_digest(target=ARM64):
     """The digest of the code that produces a receipt on this target. The target is part of the digest."""
     h = hashlib.sha256(b"" if target == ARM64 else target.encode() + b"\0")
-    for filename in (WORKER if target == ARM64 else X86_WORKER):
+    for filename in (WORKER if target == ARM64 else x86_class().WORKER_FILES):
         h.update(filename.encode() + b"\0" + hashlib.sha256((HERE / filename).read_bytes()).digest())
     return h.hexdigest()
 
