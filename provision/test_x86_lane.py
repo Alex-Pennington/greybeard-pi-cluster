@@ -1378,6 +1378,43 @@ class Handover(Lane):
         self.assertEqual(os.stat(self.root / "jobs" / self.folder / "accepted" / (key + ".zip")).st_nlink, 3)
         self.assertEqual(carried["sources"], [self.key])
 
+    def test_an_earlier_source_of_a_carried_task_is_not_replaced(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        self.consume()
+        path = self.root / "jobs" / self.folder / "carried"
+        data = json.loads(path.read_bytes())
+        data["tasks"][job.key(self.ids[1])] = "1797880000000000000-origin00000"
+        path.write_text(json.dumps(data))
+        self.consume(2)
+        self.assertEqual(self.carried()["tasks"][job.key(self.ids[1])], "1797880000000000000-origin00000")
+
+    def test_only_what_a_predecessor_accepted_is_carried_never_the_requests_own_work(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        for _ in range(6):
+            self.consume()
+            for unit in list(self.sim.running()):
+                self.sim.finish(unit)
+        self.assertTrue(set(self.carried()["tasks"]) <= {job.key(self.ids[1]), job.key(self.ids[2])})
+        self.assertGreater(len(self.accepted()), 3)                 # It did run work of its own.
+
+    def test_a_predecessor_without_a_worker_digest_is_never_credited(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        for folder in (self.old_folder, self.folder):
+            context = self.root / "jobs" / folder / "context"
+            data = json.loads(context.read_bytes())
+            data.pop("worker", None)
+            context.write_text(json.dumps(data))
+        self.consume(2)
+        path = self.root / "jobs" / self.folder / "carried"
+        self.assertNotIn(job.key(self.ids[1]), json.loads(path.read_bytes())["tasks"] if path.is_file() else {})
+
+    def test_an_unreadable_predecessor_context_never_stops_the_step(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        (self.root / "jobs" / self.old_folder / "context").write_text("junk")
+        self.consume(2)
+        path = self.root / "jobs" / self.folder / "carried"
+        self.assertNotIn(job.key(self.ids[1]), json.loads(path.read_bytes())["tasks"] if path.is_file() else {})
+
     def test_the_old_smoke_receipt_is_not_credited_when_it_landed_unseen(self):
         self.land_in_the_old_folder_without_a_successor_step()
         self.assertIn(job.key(self.ids[0]), self.old_accepted)

@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import re
 import signal
 import struct
 import subprocess
@@ -476,10 +477,14 @@ class Launch(Home):
                         b"    time.sleep(30)\n")
         digest = self.put(self.good())
         start = time.monotonic()
-        with self.live_unit(), self.assertRaises(SystemExit) as stop:
+        log = io.StringIO()
+        with self.live_unit(), patch("sys.stderr", log), self.assertRaises(SystemExit) as stop:
             slot.bundle_slot(self.argv(digest))
         self.assertEqual(stop.exception.code, slot.SCRATCH_EXCEEDED)
         self.assertLess(time.monotonic() - start, 10)
+        message = log.getvalue()
+        self.assertRegex(message, r"\(\d+ bytes used, limit 2097152 bytes\)")   # The measured value, not "exceeded".
+        self.assertGreater(int(re.search(r"\((\d+) bytes used", message).group(1)), 2097152)
         self.assertEqual(descendants(os.getpid()), set())
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertIsNotNone(slot.lock("slot-0"))
@@ -525,6 +530,22 @@ class Launch(Home):
             slot.bundle_slot(self.argv(digest))
         self.assertEqual(events, ["watch", "kill", "remove"])
         slot.remove_scratch(str(self.scratch / "0"))
+
+    def test_the_over_limit_probe_gets_the_units_current_members(self):
+        digest = self.put(self.good())
+        seen = []
+
+        def measure(work, pids, members=None):
+            seen.append(members)
+            return 1 << 40, "x"
+        with self.quiet(), patch.object(slot, "scratch_measure", measure), \
+                patch.object(slot, "supervise", side_effect=lambda child, handle, over=None: over() and (_ for _ in ()).throw(slot.OverLimit())), \
+                patch.object(slot, "watch_faults", return_value=[]), patch.object(slot, "kill_unit", return_value=True), \
+                patch("sys.stderr", io.StringIO()) as err, self.assertRaises(SystemExit):
+            slot.bundle_slot(self.argv(digest))
+        self.assertTrue(callable(seen[0]))
+        self.assertIn("limit", err.getvalue())
+        self.assertIn("; x)", err.getvalue())
 
     def test_an_over_limit_run_is_checked_before_it_is_killed(self):
         # R2: checked first, so a process put in the unit from outside is still there to report;
@@ -1709,6 +1730,119 @@ class ScratchMeasure(unittest.TestCase):
         self.assertLess(slot.scratch_used(str(self.work), [os.getpid()]), float("inf"))
         path.unlink()
         self.assertEqual(slot.scratch_used(str(self.work), [os.getpid()]), float("inf"))
+
+    def denied(self, pid):
+        """os.listdir of /proc/PID/fd raises PermissionError for this pid only."""
+        real = os.listdir
+
+        def listing(path):
+            if path == "/proc/%d/fd" % pid:
+                raise PermissionError(13, "denied")
+            return real(path)
+        return patch.object(slot.os, "listdir", listing)
+
+    def zombie(self):
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        for _ in range(200):
+            with open("/proc/%d/stat" % pid) as fp:
+                if fp.read().rpartition(")")[2].split()[0] == "Z":
+                    break
+            time.sleep(0.01)
+        self.addCleanup(lambda: os.waitpid(pid, 0))
+        return pid
+
+    def test_exited_reads_the_state_letter_after_the_command_name(self):
+        real = open
+
+        def stat(state):
+            def opening(path, *args, **kw):
+                if path == "/proc/4242/stat":
+                    return io.StringIO("4242 (a) b) %s 1 1 1\n" % state)
+                return real(path, *args, **kw)
+            return opening
+        for state, expected in (("Z", True), ("X", True), ("S", False), ("R", False), ("D", False)):
+            with patch("builtins.open", stat(state)):
+                self.assertEqual(slot.exited(4242), expected, state)
+
+    def test_an_unreaped_child_is_skipped(self):
+        pid = self.zombie()
+        self.assertEqual(slot.scratch_used(str(self.work), [pid]), 0)       # Whatever /proc says of it.
+        with self.denied(pid):
+            self.assertEqual(slot.scratch_measure(str(self.work), [pid]), (0, ""))
+
+    def test_a_live_process_that_cannot_be_read_is_unbounded_with_its_pid_named(self):
+        with self.denied(os.getpid()):
+            value, why = slot.scratch_measure(str(self.work), [os.getpid()])
+        self.assertEqual(value, float("inf"))
+        self.assertIn("PermissionError", why)
+        self.assertIn("/proc/%d/fd" % os.getpid(), why)
+        self.assertIn("pid %d" % os.getpid(), why)
+
+    def test_a_denied_maps_read_is_named_as_maps(self):
+        real = open
+
+        def opening(path, *args, **kw):
+            if path == "/proc/%d/maps" % os.getpid():
+                raise PermissionError(13, "denied")
+            return real(path, *args, **kw)
+        with patch("builtins.open", opening):
+            value, why = slot.scratch_measure(str(self.work), [os.getpid()])
+        self.assertEqual(value, float("inf"))
+        self.assertIn("/proc/%d/maps" % os.getpid(), why)
+
+    def test_a_denied_maps_read_of_a_zombie_is_skipped(self):
+        pid = self.zombie()
+        real = open
+
+        def opening(path, *args, **kw):
+            if path == "/proc/%d/maps" % pid:
+                raise PermissionError(13, "denied")
+            return real(path, *args, **kw)
+        with patch("builtins.open", opening):
+            self.assertEqual(slot.scratch_measure(str(self.work), [pid]), (0, ""))
+
+    def test_a_pid_gone_mid_scan_is_skipped(self):
+        pid = os.fork()
+        if pid == 0:
+            os._exit(0)
+        os.waitpid(pid, 0)                                   # Reaped: /proc/PID does not exist.
+        with self.denied(pid):
+            self.assertEqual(slot.scratch_measure(str(self.work), [pid]), (0, ""))
+
+    def test_a_process_that_left_the_unit_is_skipped_but_a_member_is_not(self):
+        with self.denied(os.getpid()):
+            self.assertEqual(slot.scratch_measure(str(self.work), [os.getpid()], lambda: []), (0, ""))
+            self.assertEqual(slot.scratch_measure(str(self.work), [os.getpid()], lambda: [os.getpid()])[0],
+                             float("inf"))
+
+    def test_the_reason_names_the_entry_cap_and_a_hidden_mapping(self):
+        for i in range(5):
+            (self.work / str(i)).touch()
+        with patch.object(slot, "SCRATCH_ENTRIES_MAX", 4):
+            value, why = slot.scratch_measure(str(self.work), [])
+        self.assertEqual(value, float("inf"))
+        self.assertIn("more than 4 entries", why)
+        with patch.object(slot, "hidden_mapping", return_value=True):
+            value, why = slot.scratch_measure(str(self.work), [os.getpid()])
+        self.assertEqual(value, float("inf"))
+        self.assertIn("pid %d maps a deleted file" % os.getpid(), why)
+
+    def test_a_measured_value_has_no_reason(self):
+        self.fill(self.work / "a", 1 << 20)
+        value, why = slot.scratch_measure(str(self.work), [])
+        self.assertGreaterEqual(value, 1 << 20)
+        self.assertEqual(why, "")
+
+    def test_the_kill_message_carries_the_bytes_the_limit_and_the_cause(self):
+        text = slot.scratch_message([(5 << 20, "")], 4 << 20)
+        self.assertIn("5242880 bytes used", text)
+        self.assertIn("limit 4194304 bytes", text)
+        text = slot.scratch_message([(float("inf"), "PermissionError reading /proc/9/fd (pid 9 is alive)")], 1)
+        self.assertIn("unbounded", text)
+        self.assertIn("pid 9", text)
+        self.assertIn("no measurement", slot.scratch_message([], 1))
 
     def test_memory_mappings_are_not_hidden_files(self):
         self.assertFalse(slot.hidden_mapping("7f00-7f01 rw-s 00000000 00:01 5 /memfd:libffi (deleted)"))

@@ -1027,19 +1027,41 @@ def reap_children():
             return
 
 
-def scratch_used(work, pids):
-    """Disk a bundle run holds: allocated blocks of everything beneath work, plus regular files
-    the unit's processes hold open after unlinking them (seen through /proc/PID/fd, which this
-    process, outside the Landlock domain, may read). Each inode counts once. Unbounded (inf):
-    more than SCRATCH_ENTRIES_MAX entries; a process whose /proc/PID/fd or maps this process may
-    not read (made non-dumpable, which hides both); a mapping of a deleted file other than memfd
-    or shared anonymous memory, whose blocks cannot be measured (map_files needs CAP_SYS_ADMIN)."""
+def exited(pid, members=None):
+    """True when a pid that refused its /proc/PID files holds none to count: it is gone, it is a zombie
+    (Z) or dead (X) whose parent has not reaped it, or (with members, a callable giving the unit's current
+    cgroup.procs) it is no longer in the unit. A zombie's /proc/PID/fd raises PermissionError, and so does a
+    live process that made itself non-dumpable: only /proc/PID/stat tells them apart."""
+    try:
+        with open("/proc/%d/stat" % pid) as fp:
+            state = fp.read().rpartition(")")[2].split()[0]
+    except (OSError, IndexError):
+        return True
+    if state in ("Z", "X"):
+        return True
+    try:
+        return members is not None and pid not in members()
+    except OSError:
+        return False
+
+
+def scratch_measure(work, pids, members=None):
+    """(value, reason): the disk a bundle run holds, and why when it is unbounded (inf). reason is "" for
+    a measured value.
+
+    The value: allocated blocks of everything beneath work, plus regular files the unit's processes hold
+    open after unlinking them (seen through /proc/PID/fd, which this process, outside the Landlock
+    domain, may read). Each inode counts once. Unbounded (inf): more than SCRATCH_ENTRIES_MAX entries; a
+    live process whose /proc/PID/fd or maps this process may not read (made non-dumpable, which hides
+    both); a mapping of a deleted file other than memfd or shared anonymous memory, whose blocks cannot
+    be measured (map_files needs CAP_SYS_ADMIN). A process that exited since the listing (gone, zombie,
+    or out of the unit: see exited) holds no files and is skipped."""
     total, seen, entries = 0, set(), 0
     for root, dirs, files in os.walk(work):
         for name in dirs + files:
             entries += 1
             if entries > SCRATCH_ENTRIES_MAX:
-                return float("inf")
+                return float("inf"), "more than %d entries under work/" % SCRATCH_ENTRIES_MAX
             try:
                 info = os.lstat(os.path.join(root, name))
             except OSError:
@@ -1049,16 +1071,21 @@ def scratch_used(work, pids):
                 total += info.st_blocks * 512
     for pid in pids:
         base = "/proc/%d/fd" % pid
+        reading = base
         try:
             fds = os.listdir(base)
-            with open("/proc/%d/maps" % pid) as fp:
+            reading = "/proc/%d/maps" % pid
+            with open(reading) as fp:
                 maps = fp.read()
         except PermissionError:
-            return float("inf")
+            if exited(pid, members):
+                continue         # An exited child that is not reaped yet: nothing held.
+            return float("inf"), "PermissionError reading %s (pid %d is alive and hides its files)" % (reading, pid)
         except OSError:
             continue             # Exited since the listing.
-        if any(hidden_mapping(line) for line in maps.splitlines()):
-            return float("inf")
+        hidden = next((line for line in maps.splitlines() if hidden_mapping(line)), None)
+        if hidden is not None:
+            return float("inf"), "pid %d maps a deleted file: %s" % (pid, hidden.strip()[:120])
         for fd in fds:
             try:
                 info = os.stat(os.path.join(base, fd))
@@ -1067,7 +1094,12 @@ def scratch_used(work, pids):
             if stat_isreg(info.st_mode) and info.st_nlink == 0 and (info.st_dev, info.st_ino) not in seen:
                 seen.add((info.st_dev, info.st_ino))
                 total += info.st_blocks * 512
-    return total
+    return total, ""
+
+
+def scratch_used(work, pids, members=None):
+    """The value of scratch_measure."""
+    return scratch_measure(work, pids, members)[0]
 
 
 def run_worker(scratch, mid, start, count, index):
@@ -1418,10 +1450,15 @@ def bundle_slot(argv):
         copy_bundle(digest, files, os.path.join(scratch, BUNDLE))
         watch = open_watch(own_cgroup())
         work, me = os.path.join(scratch, "work"), os.getpid()
+        measured = []
+
+        def over_limit():
+            value, why = scratch_measure(work, [p for p in unit_pids(watch) if p != me],
+                                         lambda: unit_pids(watch))
+            measured[:] = [(value, why)]
+            return value > limit
         try:
-            status_code = supervise(
-                lambda: run_bundle(scratch, assignment, index), handle,
-                over=lambda: scratch_used(work, [p for p in unit_pids(watch) if p != me]) > limit)
+            status_code = supervise(lambda: run_bundle(scratch, assignment, index), handle, over=over_limit)
         except OverLimit:
             # Before the kill, which would remove a process put in the unit from outside: the run's
             # own processes are this process's descendants and pass. Reads only, so the kill
@@ -1441,9 +1478,19 @@ def bundle_slot(argv):
     if faults:
         fail("confinement differs after the run: " + ", ".join(faults), REFUSED)
     if over:
-        fail("work/ exceeded scratch_mib + output_mib; the run was killed", SCRATCH_EXCEEDED)
+        fail(scratch_message(measured, limit), SCRATCH_EXCEEDED)
     if status_code:
         raise SystemExit(status_code if status_code > 0 else 128 - status_code)
+
+
+def scratch_message(measured, limit):
+    """The line the runner logs when it kills a run for scratch: the bytes used, the limit, the cause. It is
+    the unit's stderr (the host's journal: `journalctl --user -u UNIT`); the controller sees only the
+    status 73 and no receipt, so it is not in the slot's outcome."""
+    value, why = measured[-1] if measured else (float("inf"), "no measurement")
+    used = "unbounded" if value == float("inf") else "%d bytes used" % value
+    return "work/ exceeded scratch_mib + output_mib (%s, limit %d bytes%s); the run was killed" % (
+        used, limit, "; " + why if why else "")
 
 
 def terminated(number, frame):
