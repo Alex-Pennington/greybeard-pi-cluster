@@ -141,6 +141,24 @@ class Compare(unittest.TestCase):
         self.assertIn("cgroup.procs", self.faults(lambda f: f.update(procs=None)))
         self.assertIn("maps", self.faults(lambda f: f["main"].update(maps=[])))
 
+    def test_a_maps_fault_names_what_was_seen(self):
+        found = copy.deepcopy(clean_facts())
+        found["main"]["maps"] += ["/etc/ld.so.cache", "/home/gbx86/x.so"]
+        self.assertEqual(x86.maps_detail(found), ["maps:/etc/ld.so.cache", "maps:/home/gbx86/x.so"])
+        found["main"]["maps"] = []
+        self.assertEqual(x86.maps_detail(found), ["maps:<none>"])
+        self.assertEqual(x86.maps_detail(clean_facts()), [])
+        found["main"]["maps"] = ["/tmp/%d" % n + "x" * 300 for n in range(20)]
+        detail = x86.maps_detail(found)
+        self.assertEqual((len(detail), max(map(len, detail)) <= 205), (x86.MAPS_NAMES, True))
+
+    def test_only_a_refusal_of_nothing_but_maps_may_be_retried(self):
+        for out, want in ((b'["maps"]', True), (b'["maps", "maps:/etc/ld.so.cache"]', True),
+                          (b'["maps", "environ"]', False), (b'["environ"]', False), (b'[]', False),
+                          (b'not json', False), (b'{"maps": 1}', False), (b'[1, "maps"]', False)):
+            with self.subTest(out):
+                self.assertEqual(x86.maps_only(out), want)
+
 
 class Filter(unittest.TestCase):
     def test_narrower_passes_and_wider_fails(self):
@@ -204,6 +222,12 @@ class Gated(unittest.TestCase):
         self.assertEqual(json.loads(out), ["ExecStart"])
         self.assertEqual(seen, "")
 
+    def test_a_maps_refusal_carries_the_offending_names(self):
+        facts = clean_facts()
+        facts["main"]["maps"].append("/etc/ld.so.cache")
+        (rc, out), seen = self.run_gated(facts)
+        self.assertEqual((rc, json.loads(out), seen), (x86.GATED, ["maps", "maps:/etc/ld.so.cache"], ""))
+
     def test_the_gate_expects_the_named_hosts_manager_environment(self):
         saga = dict(clean_facts(), manager_env=x86.manager_env("x86-saga"))
         (rc, out), seen = self.run_gated(saga, name="x86-saga")
@@ -235,6 +259,84 @@ class Gated(unittest.TestCase):
     def test_constants_agree(self):
         self.assertEqual(x86_gate.GATED, x86.GATED)
         self.assertNotIn(x86.GATED, (0, 1, 70, x86.REFUSED, 255))
+
+
+class Retry(unittest.TestCase):
+    """x86.run_slot: one fresh attempt after a refusal that names only mappings."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        patcher = patch.object(x86, "base", lambda: Path(folder.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.rec = dict(name="x86-munin", slots=4)
+
+    def go(self, replies):
+        units, tokens = [], []
+
+        def run(rec, argv, timeout=60, token=None, **kw):
+            units.append(next(a for a in argv if a.startswith("--unit=")))
+            tokens.append(token)
+            return replies[min(len(units), len(replies)) - 1]
+        with patch("sys.stderr", io.StringIO()):
+            result = x86.run_slot(run, self.rec, Path("job"), "greybeard-x86-slot-a", "m" * 64, 0, 4)
+        return result, units, tokens
+
+    def test_a_transient_mapping_passes_on_the_second_attempt_under_a_new_unit(self):
+        result, units, tokens = self.go([(x86.GATED, b'["maps", "maps:/etc/ld.so.cache"]'), (0, b"ROW")])
+        self.assertEqual(result, (0, b"ROW"))
+        self.assertEqual(units, ["--unit=greybeard-x86-slot-a", "--unit=greybeard-x86-slot-a-r"])
+        self.assertEqual(len(set(tokens)), 2)
+        self.assertFalse(x86.fault_path("x86-munin").exists())
+
+    def test_a_persistent_mapping_refuses_twice_and_holds_with_the_names(self):
+        payload = b'["maps", "maps:/home/gbx86/x.so"]'
+        result, units, _ = self.go([(x86.GATED, payload)])
+        self.assertIsNone(result)
+        self.assertEqual(len(units), 2)
+        record = json.loads(x86.fault_path("x86-munin").read_text())
+        self.assertEqual((record["status"], record["faults"]), (x86.GATED, ["maps", "maps:/home/gbx86/x.so"]))
+        self.assertEqual(record["unit"], "greybeard-x86-slot-a-r")
+
+    def test_any_other_refusal_holds_at_once(self):
+        for payload in (b'["maps", "environ"]', b'["ExecStart"]', b""):
+            x86.fault_path("x86-munin").unlink(missing_ok=True)
+            with self.subTest(payload):
+                result, units, _ = self.go([(x86.GATED, payload)])
+                self.assertEqual((result, len(units)), (None, 1))
+                self.assertTrue(x86.fault_path("x86-munin").exists())
+
+
+class Settle(unittest.TestCase):
+    """x86_gate.read_maps: look again while the mappings still look foreign."""
+
+    def reads(self, texts, settle=2.0):
+        seq = iter(texts)
+        last = []
+
+        def read(path, mode="r"):
+            last[:] = [next(seq, texts[-1])]
+            return last[0]
+        with patch.object(x86_gate, "read", read):
+            return x86_gate.read_maps("4242", settle=settle, step=0)
+
+    PY = "55 r-xp 0 08:01 1 /usr/bin/python3.12\n"
+    STACK = "7f rw-p 0 00:00 0 [stack]\n"
+    CACHE = "7f r--p 0 08:01 2 /etc/ld.so.cache\n"
+
+    def test_a_transient_cache_mapping_is_gone_on_the_next_read(self):
+        self.assertEqual(self.reads([self.PY + self.CACHE, self.PY + self.STACK]),
+                         ["/usr/bin/python3.12", "[stack]"])
+
+    def test_an_empty_read_is_read_again(self):
+        self.assertEqual(self.reads(["", self.PY]), ["/usr/bin/python3.12"])
+
+    def test_a_persistent_foreign_mapping_is_still_reported(self):
+        self.assertEqual(self.reads([self.PY + self.CACHE], settle=0.05), ["/etc/ld.so.cache", "/usr/bin/python3.12"])
+        self.assertEqual(self.reads([""], settle=0.05), [])
+        self.assertIn("maps", x86.gate_faults(dict(clean_facts(), main=dict(
+            clean_facts()["main"], maps=self.reads([self.CACHE], settle=0.05))), argv(), "x86-munin"))
 
 
 SLOT_CHILD = "import sys; t = sys.stdin.readline().strip(); print('slot got', t)"

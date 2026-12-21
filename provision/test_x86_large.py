@@ -1023,6 +1023,26 @@ class Enforcement(base.X86Staged):
             self.assertTrue(captured[0].endswith(tail), captured[0][-120:])
             self.assertEqual("--detach unit-a" in captured[0], detach is not None)
 
+    def test_a_maps_only_gate_refusal_gets_one_fresh_unit_then_holds(self):
+        payload = b'["maps", "maps:<none>"]'
+        for replies, held, units in (([(x86.GATED, payload), (0, b"PK-receipt")], False, 2),
+                                     ([(x86.GATED, payload)], True, 2),
+                                     ([(x86.GATED, b'["ExecStart"]')], True, 1)):
+            x86.clear("x86-munin")
+            seen = []
+
+            def run(rec, argv, timeout=60, token=None, **kw):
+                seen.append(next(a for a in argv if a.startswith("--unit=")))
+                return replies[min(len(seen), len(replies)) - 1]
+            folder = self.root / ("retry-%d-%d" % (len(replies), units))
+            folder.mkdir(exist_ok=True)
+            with self.subTest(replies=replies), patch("sys.stderr", io.StringIO()):
+                got = self.route(run).play(folder, {"x86-munin.0": dict(limits=self.LIM)})
+            self.assertEqual((len(seen), x86.fault_path("x86-munin").exists()), (units, held))
+            self.assertEqual(got, [] if held else ["x86-munin.0"])
+            if units == 2:
+                self.assertEqual(seen[1], seen[0] + "-r")
+
 
 class Script:
     """A scripted controller-to-host conversation for the detached path."""

@@ -506,6 +506,31 @@ def gate_faults(found, argv, name, conf=CONFINEMENT, budget=None):
     return faults
 
 
+MAPS_NAMES = 8      # At most this many offending mapping names go into one fault record.
+
+
+def maps_detail(found):
+    """The mappings gate_faults refused, as "maps:NAME" entries (at most MAPS_NAMES, each cut at
+    200 characters), so a fault record names what was seen. "maps:<none>" is an empty read: the
+    process was gone or not yet mapped when the gate read it. Empty when maps are not in fault."""
+    try:
+        names = foreign(found["main"].get("maps") or ["<none>"])
+    except (KeyError, TypeError, AttributeError):
+        return []
+    return ["maps:" + str(name)[:200] for name in sorted(names, key=str)[:MAPS_NAMES]]
+
+
+def maps_only(out):
+    """True when a gate refusal (its JSON payload) names nothing but mappings: the one refusal a
+    single fresh attempt may clear. A persistent foreign mapping refuses again and holds."""
+    try:
+        faults = json.loads(out)
+        return (isinstance(faults, list) and "maps" in faults
+                and all(isinstance(f, str) and (f == "maps" or f.startswith("maps:")) for f in faults))
+    except ValueError:
+        return False
+
+
 def spec_for(python):
     """The manifest an x86 slot builds from its installed copies (x86_worker.spec)."""
     spec = rehearse.manifest()
@@ -580,6 +605,8 @@ def gated(rec, argv, token, timeout, pins, conf=None, detach=None):
             proc.stdin.close()            # No token: the gate stops the unit.
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=30)
+            if "maps" in faults:
+                faults += maps_detail(json.loads(first))
             return GATED, json.dumps(sorted(set(faults))).encode()
         proc.stdin.write(token.encode() + b"\n")
         proc.stdin.close()
@@ -857,16 +884,24 @@ def hold(rec, unit, root, status=REFUSED, faults=b""):
 
 
 def run_slot(run, rec, root, unit, mid, start, count):
-    """One gated slot. (rc, out), or None when it was lost or refused (refusals hold the host)."""
-    token = secrets.token_hex(16)
-    try:
-        rc, out = run(rec, slot_argv(mid, start, count, rec["slots"], unit, gate_digest(token)),
-                      timeout=SLOT_TIMEOUT, token=token)
-    except (OSError, subprocess.SubprocessError):
-        stop(run, rec, unit)  # A timeout or a dropped link can leave the unit running.
-        return None
-    if rc == 255:             # ssh's own failure: the unit may still be running.
-        stop(run, rec, unit)
+    """One gated slot. (rc, out), or None when it was lost or refused (refusals hold the host).
+    A gate refusal that names only mappings gets one fresh attempt under a new unit: an early
+    read can catch the launcher's startup (the loader's cache file, measured), while an injected
+    mapping persists and holds the host on the second refusal."""
+    for again in (False, True):
+        token = secrets.token_hex(16)
+        try:
+            rc, out = run(rec, slot_argv(mid, start, count, rec["slots"], unit, gate_digest(token)),
+                          timeout=SLOT_TIMEOUT, token=token)
+        except (OSError, subprocess.SubprocessError):
+            stop(run, rec, unit)  # A timeout or a dropped link can leave the unit running.
+            return None
+        if rc == 255:             # ssh's own failure: the unit may still be running.
+            stop(run, rec, unit)
+        if rc == GATED and not again and maps_only(out):
+            unit += "-r"
+            continue
+        break
     if rc in (REFUSED, GATED):
         hold(rec, unit, root, rc, out if rc == GATED else b"")
         return None
