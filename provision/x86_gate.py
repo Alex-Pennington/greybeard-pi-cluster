@@ -53,7 +53,7 @@ FIELDS = ("LoadState", "ActiveState", "SubState", "Type", "MainPID", "ControlPID
           "MemoryDenyWriteExecute", "RestrictSUIDSGID", "NoNewPrivileges", "LockPersonality",
           "PrivateUsers", "KeyringMode", "CPUQuotaPerSecUSec", "MemoryMax", "MemorySwapMax",
           "TasksMax", "UnsetEnvironment", "Environment", "PassEnvironment", "EnvironmentFiles",
-          "RuntimeMaxUSec", "TimeoutStopUSec", "OOMScoreAdjust", "CPUWeight")
+          "RuntimeMaxUSec", "TimeoutStopUSec", "OOMScoreAdjust", "CPUWeight", "NotifyAccess")
 EXEC = ("ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecReload", "ExecStop",
         "ExecStopPost")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -397,7 +397,11 @@ def main(argv):
     if not unit or not argv or argv[0] != "/usr/bin/systemd-run":
         raise SystemExit("x86 gate: expected a systemd-run argv with --unit=")
     unit += ".service"
-    python = os.path.realpath("/usr/bin/python3")
+    # The interpreter the unit runs: the first word after "--" (the controller compares it with the
+    # unit's class: /usr/bin/python3, or the loopback copy). Its resolved path is what /proc/PID/exe
+    # must show.
+    command = argv[argv.index("--") + 1:] if "--" in argv else []
+    python = os.path.realpath(command[0] if command and command[0].startswith("/usr/") else "/usr/bin/python3")
     release = fork_detached() if detach else None
     # A detached slot must not inherit the SSH session's stderr (or anything else of it): sshd
     # keeps the session open until every holder of the channel has closed it.

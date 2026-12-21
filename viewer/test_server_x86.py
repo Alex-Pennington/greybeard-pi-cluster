@@ -34,7 +34,7 @@ def good_row(**changes):
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0, yama="1",
-               code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT), hooks=None, power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
+               code=x86.code_hash(), confinement=x86.expected_confinement(), home=dict(x86.HOME_LAYOUT), loopback_present=dict(helper=False, profile=False), hooks=None, power="n/a", gpio="n/a", led="n/a", sd_card="n/a")
     row.update(changes)
     if row["hooks"] is None:       # The named record's own manager environment.
         row["hooks"] = x86.expected_hooks("x86-" + row["name"])

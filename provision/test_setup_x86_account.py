@@ -5,11 +5,14 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import x86
 
@@ -367,6 +370,256 @@ class MainTest(Base):
             rc = setup.main(["--dry-run", "--controller-key", self.key(), "--from", "127.0.0.1"],
                             host=fake.host)
         self.assertEqual(rc, 1)
+
+
+class LoopbackTest(Base):
+    """setup-x86-account --loopback: the helper interpreter, its AppArmor profile, the load and the check."""
+
+    def setUp(self):
+        super().setUp()
+        self.checkout = Path(self.scratch + "-checkout")       # A worker's copy: no local/controller.
+        self.checkout.mkdir()
+        patcher = patch.object(setup, "CHECKOUT", self.checkout)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.checkout, True))
+
+    def test_a_controller_host_is_refused_by_each_of_three_signs(self):
+        """The controller host never takes the capability: a loopback --from, a controller checkout the
+        script runs from, or any user's controller checkout on the host."""
+        fake = self.fake()
+        self.assertEqual(setup.controller_signs(fake.host), [])
+        self.assertEqual(setup.controller_signs(fake.host, ["192.0.2.7", "10.0.0.0/24"]), [])
+        for value in ("127.0.0.1", "127.0.0.0/8", "::1"):
+            signs = setup.controller_signs(fake.host, [value])
+            self.assertEqual(len(signs), 1, value)
+            self.assertIn("loopback", signs[0])
+        (self.checkout / "local/controller").mkdir(parents=True)
+        self.assertIn("controller checkout", setup.controller_signs(fake.host)[0])
+        (self.checkout / "local/controller").rmdir()
+        for home in ("home/rayven", "root"):
+            marker = fake.root / home / "greybeard-pi-cluster/local/controller"
+            marker.mkdir(parents=True)
+            self.assertEqual(len(setup.controller_signs(fake.host)), 1, home)
+            marker.rmdir()
+        self.assertEqual(setup.controller_signs(fake.host), [])
+
+    def test_loopback_and_loopback_only_refuse_a_controller_host_and_change_nothing(self):
+        fake = self.fake()
+        self.lingering(fake)
+        key = self.key()
+        before = sorted(str(p) for p in fake.root.rglob("*"))
+        # Full mode with the controller's own loopback in --from (the operator guide's controller step).
+        for flags in (["--dry-run", "--loopback", "--controller-key", key, "--from", "127.0.0.1"],
+                      ["--dry-run", "--loopback", "--controller-key", key, "--from", "::1", "--from", "192.0.2.7"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = setup.main(flags, host=fake.host)
+            self.assertEqual(rc, 1, flags)
+            self.assertIn("refusing --loopback", err.getvalue())
+        # A controller checkout, for both modes.
+        (self.checkout / "local/controller").mkdir(parents=True)
+        for flags in (["--dry-run", "--loopback", "--controller-key", key, "--from", "192.0.2.7"],
+                      ["--dry-run", "--loopback-only"]):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                rc = setup.main(flags, host=fake.host)
+            self.assertEqual(rc, 1, flags)
+            self.assertIn("controller checkout", err.getvalue())
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertFalse((fake.root / setup.HELPER.lstrip("/")).exists())
+        self.assertEqual(before, sorted(str(p) for p in fake.root.rglob("*")))
+        # Without --loopback the full script is untouched by the guard (the controller host still runs it).
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            rc = setup.main(["--dry-run", "--controller-key", key, "--from", "127.0.0.1"], host=fake.host)
+        self.assertEqual(rc, 0, err.getvalue())
+
+    def fake(self, account="gbx86", sub=""):
+        if sub:
+            os.mkdir(os.path.join(self.scratch, sub))
+        fake = FakeRoot(os.path.join(self.scratch, sub) if sub else self.scratch, account=account)
+        unit(fake.root, "usr/bin/python3.12", "#!interpreter bytes\n")
+        link(fake.root, "usr/bin/python3", "python3.12")
+        unit(fake.root, "etc/apparmor.d/abi/4.0", "")
+        unit(fake.root, "usr/sbin/apparmor_parser", "")
+        return fake
+
+    def key(self):
+        path = Path(self.scratch) / "k.pub"
+        path.write_text("ssh-ed25519 %s c\n" % BLOB)
+        return str(path)
+
+    def ran(self, calls, label=setup.LABEL, namespace=True):
+        def run(argv, **kw):
+            calls.append(argv)
+            out = json.dumps(dict(label=label, namespace=namespace)) if "runuser" in argv[0] else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        return run
+
+    def test_constants_match_the_controller(self):
+        self.assertEqual(setup.HELPER, x86.LOOPBACK_PYTHON)
+        self.assertEqual(setup.PROFILE_NAME, x86.LOOPBACK_PROFILE)
+        self.assertIn("profile %s %s flags=(unconfined)" % (setup.PROFILE_NAME, setup.HELPER), setup.PROFILE)
+        self.assertIn("userns,", setup.PROFILE)
+        # Nothing else: no include of a local file, no rule beyond userns.
+        body = [l for l in setup.PROFILE.splitlines() if l.startswith("  ")]
+        self.assertEqual(body, ["  userns,"])
+
+    def test_the_profile_is_the_shape_ubuntu_ships(self):
+        shipped = Path("/etc/apparmor.d/lxc-usernsexec")
+        if not shipped.is_file():
+            self.skipTest("no shipped userns profile on this host")
+        text = shipped.read_text()
+        for line in ("abi <abi/4.0>,", "include <tunables/global>", "flags=(unconfined) {", "  userns,"):
+            self.assertIn(line, text)
+            self.assertIn(line, setup.PROFILE)
+
+    @unittest.skipUnless(os.path.exists("/usr/sbin/apparmor_parser"), "no apparmor_parser")
+    def test_the_profile_parses(self):
+        path = Path(self.scratch) / "profile"
+        path.write_text(setup.PROFILE)
+        proc = subprocess.run(["/usr/sbin/apparmor_parser", "-QTK", str(path)], capture_output=True, text=True)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+
+    def test_without_the_flag_nothing_loopback_is_planned(self):
+        fake = self.fake()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = setup.main(["--dry-run", "--controller-key", self.key(), "--from", "127.0.0.1"], host=fake.host)
+        self.assertEqual(rc, 0)
+        for word in ("greybeard-x86-python", "apparmor", "loopback"):
+            self.assertNotIn(word, out.getvalue())
+
+    def test_dry_run_plans_and_changes_nothing(self):
+        fake = self.fake()
+        key = self.key()
+        before = sorted(str(p) for p in fake.root.rglob("*"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = setup.main(["--dry-run", "--loopback", "--controller-key", key, "--from", "192.0.2.7"],
+                            host=fake.host)
+        self.assertEqual(rc, 0)
+        self.assertEqual(before, sorted(str(p) for p in fake.root.rglob("*")))
+        for text in ("install " + setup.HELPER, "write " + setup.PROFILE_PATH, "apparmor_parser -r"):
+            self.assertIn(text, out.getvalue())
+
+    def test_apply_installs_loads_and_checks(self):
+        fake, calls = self.fake(), []
+        actions, refusals, notes = setup.loopback_plan(fake.host, "gbx86")
+        self.assertEqual(refusals, [])
+        setup.Applier(fake.host, "gbx86", run=self.ran(calls)).apply(actions)
+        helper = fake.root / setup.HELPER.lstrip("/")
+        self.assertEqual(helper.read_bytes(), b"#!interpreter bytes\n")
+        self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o750)
+        self.assertEqual(helper.stat().st_gid, os.getgid())
+        profile = fake.root / setup.PROFILE_PATH.lstrip("/")
+        self.assertEqual(profile.read_text(), setup.PROFILE)
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o644)
+        self.assertEqual(calls[0], ["/usr/sbin/apparmor_parser", "-r", setup.PROFILE_PATH])
+        self.assertEqual(calls[1][:6], ["/usr/sbin/runuser", "-u", "gbx86", "--", setup.HELPER, "-I"])
+
+    def test_a_second_run_changes_nothing(self):
+        fake, calls = self.fake(), []
+        actions, _, _ = setup.loopback_plan(fake.host, "gbx86")
+        setup.Applier(fake.host, "gbx86", run=self.ran(calls)).apply(actions)
+        again, refusals, _ = setup.loopback_plan(fake.host, "gbx86")
+        self.assertEqual(refusals, [])
+        self.assertEqual([op for _, op, _ in again], ["load"])    # Only the idempotent load and check remain.
+
+    def test_a_changed_interpreter_is_refreshed(self):
+        fake, calls = self.fake(), []
+        setup.Applier(fake.host, "gbx86", run=self.ran(calls)).apply(setup.loopback_plan(fake.host, "gbx86")[0])
+        (fake.root / "usr/bin/python3.12").write_text("newer\n")
+        again, _, _ = setup.loopback_plan(fake.host, "gbx86")
+        self.assertEqual([op for _, op, _ in again], ["helper", "load"])
+
+    def test_a_helper_that_does_not_work_refuses(self):
+        fake = self.fake()
+        actions, _, _ = setup.loopback_plan(fake.host, "gbx86")
+        for label, namespace in ((setup.LABEL, False), ("unconfined", True)):
+            with self.assertRaises(setup.Refused):
+                setup.Applier(fake.host, "gbx86", run=self.ran([], label, namespace)).apply(actions)
+
+
+    def only(self, fake, *extra, calls=None):
+        out, err = io.StringIO(), io.StringIO()
+        runner = self.ran(calls if calls is not None else [])
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                patch.object(setup.os, "getuid", return_value=0):
+            rc = setup.main(["--loopback-only", *extra], host=fake.host, run=runner)
+        return rc, out.getvalue(), err.getvalue()
+
+    def lingering(self, fake, account="gbx86"):
+        unit(fake.root, "var/lib/systemd/linger/" + account)
+
+    def test_loopback_only_needs_no_key_and_leaves_an_odd_account_alone(self):
+        """Munin's hand-made account has home /var/lib/gbx86: the full script refuses it, this does not."""
+        fake, calls = self.fake(), []
+        (fake.root / "etc/passwd").write_text(
+            "root:x:0:0:root:/root:/bin/bash\ngbx86:x:%d:%d::/var/lib/gbx86:/bin/bash\n" % (os.getuid(), os.getgid()))
+        self.lingering(fake)
+        before = sorted(str(p) for p in fake.root.rglob("*"))
+        rc, out, err = self.only(fake, "--dry-run")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(before, sorted(str(p) for p in fake.root.rglob("*")))
+        self.assertNotIn("masks (", out)
+        self.assertNotIn("mask ", out)
+        rc, out, err = self.only(fake, calls=calls)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue((fake.root / setup.HELPER.lstrip("/")).is_file())
+        self.assertTrue((fake.root / setup.PROFILE_PATH.lstrip("/")).is_file())
+        added = sorted(set(str(p) for p in fake.root.rglob("*")) - set(before))
+        self.assertTrue(all("libexec" in p or "apparmor.d" in p or "/usr/local" in p for p in added), added)
+        self.assertEqual(calls[0], ["/usr/sbin/apparmor_parser", "-r", setup.PROFILE_PATH])
+        self.assertFalse((fake.root / "var/lib/gbx86").exists())        # No home, no layout, no masks.
+        self.assertFalse((fake.root / "home/gbx86").exists())
+
+    def test_loopback_only_refuses_a_missing_account_group_or_linger(self):
+        fake = self.fake(account=None)
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertIn("does not exist", err)
+        self.assertIn("nothing changed", err)
+        self.assertFalse((fake.root / setup.HELPER.lstrip("/")).exists())
+        fake = self.fake(sub="b")
+        rc, out, err = self.only(fake)                                  # Account, no linger.
+        self.assertEqual(rc, 1)
+        self.assertIn("not lingering", err)
+        self.assertFalse((fake.root / setup.PROFILE_PATH.lstrip("/")).exists())
+        self.lingering(fake)
+        (fake.root / "etc/group").write_text("root:x:0:\n")            # Primary group gone.
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertIn("no primary group", err)
+
+    def test_loopback_only_refuses_a_bad_combination_and_a_missing_apparmor(self):
+        fake = self.fake()
+        self.lingering(fake)
+        for extra in (("--loopback",), ("--controller-key", self.key()), ("--from", "127.0.0.1")):
+            rc, out, err = self.only(fake, *extra)
+            self.assertEqual(rc, 2, extra)
+        (fake.root / "usr/sbin/apparmor_parser").unlink()
+        rc, out, err = self.only(fake)
+        self.assertEqual(rc, 1)
+        self.assertFalse((fake.root / setup.HELPER.lstrip("/")).exists())
+
+    def test_the_full_script_still_needs_its_key(self):
+        fake = self.fake()
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            rc = setup.main(["--dry-run"], host=fake.host)
+        self.assertEqual(rc, 2)
+        self.assertIn("--controller-key", err.getvalue())
+
+    def test_a_missing_apparmor_or_a_linked_helper_refuses_before_changing_anything(self):
+        fake = self.fake()
+        (fake.root / "usr/sbin/apparmor_parser").unlink()
+        self.assertTrue(setup.loopback_plan(fake.host, "gbx86")[1])
+        (fake.root / "usr/sbin/apparmor_parser").write_text("")
+        link(fake.root, setup.HELPER.lstrip("/"), "/usr/bin/python3")
+        refusals = setup.loopback_plan(fake.host, "gbx86")[1]
+        self.assertTrue(any("regular file" in r for r in refusals))
 
 
 if __name__ == "__main__":

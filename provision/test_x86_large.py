@@ -297,7 +297,7 @@ class Records(unittest.TestCase):
         self.assertNotIn("mem_budget_mib", rec)
         self.assertNotIn("max_tasks", rec)
         self.assertEqual(x86_hosts.check(dict(rec)), rec)
-        self.assertEqual(x86_hosts.OPTIONAL, {"mem_budget_mib", "max_tasks", "controller"})
+        self.assertEqual(x86_hosts.OPTIONAL, {"mem_budget_mib", "max_tasks", "controller", "loopback"})
 
     def test_set_and_clear(self):
         out = x86_hosts.update("x86-munin", mem_budget=24576, max_tasks=6)
@@ -587,6 +587,35 @@ class Packing(base.X86Staged):
         self.assertEqual(self.by_host(self.plan(route, ["a", "c"])), {"x86-munin": ["a"]})
         self.assertEqual(self.by_host(self.plan(route, ["c", "a", "b"])), {"x86-munin": ["c"]})
 
+    def test_a_16_gib_task_admits_on_munin_and_gangleri_and_is_refused_by_budget_on_saga(self):
+        """The v2 modem workload's 18,000 s Poor rows declare 16384 MiB: inside the 24576 MiB
+        contract ceiling, so the request stands. Saga's 6144 MiB budget refuses it as a budget
+        (routing, never a failed request); Munin and Gangleri take it."""
+        hosts = {"x86-munin": (24576, 6), "x86-gangleri": (19456, 5), "x86-saga": (6144, 2)}
+        timeouts = {"poor": 18000}
+        route = self.route({"poor": 16384}, hosts=hosts, timeouts=timeouts)
+        # Admission: the host's own budget decides, per host.
+        self.assertEqual([route.admit(f"{h}.0", "poor", {}) for h in hosts], [True, True, False])
+        # Packing: it lands on the host with the most free budget, never on Saga.
+        self.assertEqual(self.by_host(self.plan(route, ["poor"])), {"x86-munin": ["poor"]})
+        for gone in ({"x86-munin": (24576, 6)}, {"x86-gangleri": (19456, 5)}):
+            only = {h: v for h, v in hosts.items() if h not in gone}
+            self.assertEqual(list(self.by_host(self.plan(self.route({"poor": 16384}, hosts=only, timeouts=timeouts), ["poor"]))),
+                             ["x86-gangleri"] if "x86-munin" in gone else ["x86-munin"])
+        # Only Saga left: it waits for a bigger host and nothing is placed.
+        saga = {"x86-saga": hosts["x86-saga"]}
+        self.assertEqual(self.plan(self.route({"poor": 16384}, hosts=saga, timeouts=timeouts), ["poor"]), {})
+        # The unit: sized 16384 + 64 MiB and 18000 + 360 s; the controller refuses a unit above the host's budget before any unit starts.
+        limits = dict(peak_ram_mib=16384, timeout_seconds=18000)
+        for budget in (24576, 19456):
+            self.assertIn("MemoryMax=16448M", x86.confinement(limits, budget))
+        with self.assertRaises(ValueError):
+            x86.confinement(limits, 6144)
+        # The request itself is within every host's reach: fits() is by the largest budget.
+        peak = 16384
+        self.assertLessEqual(peak, 24576)
+        self.assertLessEqual(peak, max(b for b, _ in hosts.values()))
+
     def test_a_big_task_that_does_not_fit_leaves_room_for_later_small_ones(self):
         peaks = {"big1": 13312, "big2": 13312, "mid": 8000, "s1": 384, "s2": 640}
         ids = list(peaks)
@@ -703,7 +732,7 @@ class Packing(base.X86Staged):
             slots = route.ready()
         self.assertEqual(sorted(slots), [f"x86-munin.{i}" for i in range(6)])
         # 20 GiB available less the 4 GiB host floor is 16384 MiB, under the 24576 budget.
-        self.assertEqual(route.info, {"x86-munin": dict(budget=24576, tasks=6, free=16384, disk=81920)})
+        self.assertEqual(route.info, {"x86-munin": dict(budget=24576, tasks=6, free=16384, disk=81920, loopback=False)})
         member = ("ready", rec, dict(boot="b", available=30 << 20, kib=32 << 20, cpus=8, **DISK), {})
         with patch.object(x86, "state", return_value={"x86-munin": member}):
             route.ready()

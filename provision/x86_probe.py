@@ -63,7 +63,7 @@ GENERATED = ("generator", "generator.early", "generator.late")
 # Order matters: the controller hashes the same files in the same order.
 CODE = ("x86_worker.py", "rehearse.py", "pilot.py", "audit.py", "x86_task.py")
 # One systemd property per argument, and one syscall or syscall group per SystemCallFilter=.
-PROPERTY = re.compile(r"[A-Z][A-Za-z]+=[~@A-Za-z0-9_%.-]+")
+PROPERTY = re.compile(r"[A-Z][A-Za-z]+=[~@A-Za-z0-9_%. -]+")   # A value may hold spaces: "AF_INET AF_INET6".
 LAYOUT = (".", ".ssh", ".ssh/authorized_keys", ".ssh/rc", ".config", ".config/systemd",
           ".config/systemd/user", ".pam_environment",
           ".local", ".local/share", ".local/lib", ".local/state", ".cache",
@@ -121,13 +121,13 @@ def temperature():
 STARTED = set()              # Units this probe started, all stopped before hooks() lists anything.
 
 
-def unit_run(launcher, properties, unit, mode):
+def unit_run(launcher, properties, unit, mode, python="/usr/bin/python3"):
     """The JSON line one confined launcher run prints, or {} when refused or unreadable. The
     check mode is told its own unit name, which its self-check compares with its cgroup."""
     STARTED.add(unit + ".service")
     argv = ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--quiet", "--collect", "--same-dir",
             "--unit=" + unit, *("-p" + p for p in properties),
-            "--", "/usr/bin/python3", "-I", "-B", "-c", launcher, mode, *([unit] if mode == "check" else [])]
+            "--", python, "-I", "-B", "-c", launcher, mode, *([unit] if mode == "check" else [])]
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
                               env=ENV, cwd=HOME)
@@ -163,6 +163,51 @@ def confinement(launcher, properties):
             row.update(unit_run(launcher, open_tcp, name + "-tcp", "tcp") or dict(landlock_tcp=False))
     finally:
         remove_check_scratch()
+    return row
+
+
+LOOPBACK_PYTHON = "/usr/local/libexec/greybeard-x86-python"   # x86.LOOPBACK_PYTHON; a test keeps them equal.
+LOOPBACK_PROFILE_PATH = "/etc/apparmor.d/greybeard-x86-python"  # setup-x86-account.PROFILE_PATH; a test keeps them equal.
+LOOPBACK_LABEL = "greybeard-x86-python (unconfined)"           # Its AppArmor profile, as /proc/self/attr/current shows.
+
+
+def helper():
+    """True when the loopback interpreter is what setup-x86-account --loopback installs: a regular
+    file (never a link) owned by root, group the slot account, mode 0750, in a directory only root
+    can write, and byte-identical to this host's own python3. A copy older than the distribution's
+    interpreter is stale and holds the host until the script is run again."""
+    try:
+        info = os.lstat(LOOPBACK_PYTHON)
+        parent = os.lstat(os.path.dirname(LOOPBACK_PYTHON))
+        with open(LOOPBACK_PYTHON, "rb") as mine, open(os.path.realpath("/usr/bin/python3"), "rb") as theirs:
+            same = hashlib.sha256(mine.read()).digest() == hashlib.sha256(theirs.read()).digest()
+    except OSError:
+        return False
+    return (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_gid == os.getgid()
+            and stat.S_IMODE(info.st_mode) == 0o750 and info.st_nlink == 1 and same
+            and parent.st_uid == 0 and not parent.st_mode & 0o022)
+
+
+def present():
+    """Whether anything setup-x86-account --loopback installs is on this host, flagged or not."""
+    return dict(helper=os.path.lexists(LOOPBACK_PYTHON), profile=os.path.lexists(LOOPBACK_PROFILE_PATH))
+
+
+def loopback(launcher, properties):
+    """What a loopback-class unit observes (x86.expected_loopback), or {} when asked for nothing,
+    refused or unreadable: the check mode run under the loopback interpreter and properties, so
+    the namespace, the profile and the helper are all exercised, not read."""
+    if not launcher or not properties or not all(PROPERTY.fullmatch(p) for p in properties):
+        return {}
+    name = SLOT_PREFIX + "check-" + secrets.token_hex(6) + "-lo"
+    try:
+        row = unit_run(launcher, properties, name, "check", LOOPBACK_PYTHON)
+    finally:
+        remove_check_scratch()
+    if not row:
+        return {}
+    row["profile"] = row.pop("label", "") == LOOPBACK_LABEL
+    row["helper"] = helper()
     return row
 
 
@@ -353,7 +398,7 @@ def scratch_space():
                 scratch_total_kib=stat.f_blocks * stat.f_frsize >> 10)
 
 
-def probe(launcher="", properties=()):
+def probe(launcher="", properties=(), loopback_properties=()):
     # Hooks first: a drop-in directory in the transient directory applies to the next slot-named
     # transient unit, and systemd deletes it when that unit is collected (measured on Munin), so
     # the check units below would consume it before a later listing could see it.
@@ -385,6 +430,9 @@ def probe(launcher="", properties=()):
         yama=read("/proc/sys/kernel/yama/ptrace_scope"),
         running=len([line for line in units.splitlines() if line.strip()]),
         confinement=confinement(launcher, properties),
+        **(dict(loopback=loopback(launcher, loopback_properties)) if loopback_properties else {}),
+        # On every host: is any of what setup-x86-account --loopback installs there? (x86.loopback_state)
+        loopback_present=present(),
         home=layout(),
         hooks=found_hooks,
         code=code(),
@@ -394,4 +442,6 @@ def probe(launcher="", properties=()):
 
 
 if __name__ == "__main__":
-    print(json.dumps(probe(sys.argv[1] if len(sys.argv) > 1 else "", tuple(sys.argv[2:]))))
+    args = sys.argv[2:]
+    split = args.index("--loopback") if "--loopback" in args else len(args)
+    print(json.dumps(probe(sys.argv[1] if len(sys.argv) > 1 else "", tuple(args[:split]), tuple(args[split + 1:]))))
