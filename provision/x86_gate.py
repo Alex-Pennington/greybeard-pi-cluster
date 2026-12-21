@@ -267,12 +267,13 @@ def relay_to_file(proc, name, limit):
         except OSError:
             pass
     part = os.path.join(directory, name + ".out.part")
-    code, kept, failed, out = RELAY_FAILED, 0, False, None
+    code, kept, out = RELAY_FAILED, 0, None
     try:
         try:
             out = open(part, "wb")
         except OSError:
-            failed = True
+            pass
+        failed = out is None
         while True:
             chunk = proc.stdout.read1(65536)
             if not chunk:

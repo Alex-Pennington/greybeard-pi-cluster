@@ -342,13 +342,15 @@ def code():
 
 
 def scratch_space():
-    """(available KiB, total KiB) of the filesystem under the slot account's scratch directory:
-    what the general runner's disk admission measures. (0, 0) when it cannot be read."""
+    """The probe's scratch_kib (available) and scratch_total_kib of the filesystem under the slot
+    account's scratch directory: what the general runner's disk admission measures. Both 0 when
+    it cannot be read."""
     try:
         stat = os.statvfs(os.path.expanduser("~"))
     except OSError:
-        return 0, 0
-    return stat.f_bavail * stat.f_frsize >> 10, stat.f_blocks * stat.f_frsize >> 10
+        return dict(scratch_kib=0, scratch_total_kib=0)
+    return dict(scratch_kib=stat.f_bavail * stat.f_frsize >> 10,
+                scratch_total_kib=stat.f_blocks * stat.f_frsize >> 10)
 
 
 def probe(launcher="", properties=()):
@@ -364,14 +366,13 @@ def probe(launcher="", properties=()):
     delegated = read(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers")
     units = query("/usr/bin/systemctl", "--user", "list-units", "--type=service,scope", "--state=running",
                    "--plain", "--no-legend", "greybeard-x86-slot-*")
-    scratch_kib, scratch_total_kib = scratch_space()
     return dict(
         hw_class="x86", name=socket.gethostname(), arch=platform.machine(),
         boot=read("/proc/sys/kernel/random/boot_id"), machine=read("/etc/machine-id"),
         python=platform.python_version(), kernel=platform.release(),
         os=read("/etc/os-release").splitlines()[0] if read("/etc/os-release") else "",
         cpus=os.cpu_count(), kib=info.get("MemTotal", 0), available=info.get("MemAvailable", 0),
-        scratch_kib=scratch_kib, scratch_total_kib=scratch_total_kib,
+        **scratch_space(),
         swap=info.get("SwapTotal", 0) - info.get("SwapFree", 0),
         synced=query("/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"),
         now=time.time(), load=read("/proc/loadavg").split()[:3],

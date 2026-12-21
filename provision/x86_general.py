@@ -362,14 +362,15 @@ class Route:
         hosts = {rec["name"]: rec for rec in x86_hosts.records()}
         for path in sorted(root.glob("*.detached")):
             worker = path.name[:-len(".detached")]
-            if worker not in plan or (root / (worker + ".zip")).exists():
+            if (root / (worker + ".zip")).exists():
                 continue
             try:
+                row = plan[worker]               # A slot this wave did not plan is no business of ours.
                 note = json.loads(path.read_bytes())
                 rec = hosts[note["host"]]
                 began = self.clock() - max(0, time.time() - float(note["started"]))
-                rc, out = self.collect(rec, note["unit"], plan[worker]["limits"], began)
-                self.settle(root, worker, rec, note["unit"], rc, out, limit, plan[worker])
+                rc, out = self.collect(rec, note["unit"], row["limits"], began)
+                self.settle(root, worker, rec, note["unit"], rc, out, limit, row)
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                 continue
 
