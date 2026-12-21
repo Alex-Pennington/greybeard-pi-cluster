@@ -623,6 +623,18 @@ class Worker(Resume):
             self.assertFalse(stow.recheck(*args)[0])
             self.assertEqual(stow.recheck(*args, tolerated=frozenset({board}))[0], True)
 
+    def test_the_manager_passes_todays_tolerance_marks_to_credit(self):
+        self.stopped_after(3)
+        second = self.enqueue()
+        boards = frozenset(self.state)
+        with patch.object(spool.tolerance, "marked", return_value=boards), \
+                patch.object(spool.tolerance, "note"), \
+                patch.object(job, "power_ok", return_value=False), \
+                patch.object(job, "power_tolerable", return_value=True):
+            self.consume()                       # credit under tolerance, then the fresh smoke
+        carried = json.loads((self.folder(second) / "carried").read_bytes())["tasks"]
+        self.assertEqual(len(carried), 5)
+
     def test_a_stray_stop_marker_on_another_runner_is_removed(self):
         synthetic = f"{1:019d}-000000000000"
         spool.path(synthetic).mkdir(parents=True)
