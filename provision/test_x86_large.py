@@ -1,0 +1,1441 @@
+"""Offline tests: per-task resources and memory-packed x86 hosts (MANAGEMENT.md, x86 worker class).
+
+Per-task `resources` in a manifest, the host memory budget and task cap, admission by declared
+peak memory, the unit sized from each task, the gate's budget refusal, long tasks that run
+detached and are polled, and the no-retry rule for a long task that times out. PR #22's shape
+(91 tasks, 384 MiB to 13 GiB, up to 6 h) and PR #19's as submitted (4,752 tasks, 512 MiB, 1800 s)
+are checked against the real loader.
+"""
+import collections
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import general_job as job  # noqa: E402
+import spool  # noqa: E402
+import test_x86 as t86  # noqa: E402
+import test_x86_bundle as base  # noqa: E402
+import test_x86_gate as gate_tests  # noqa: E402
+import x86  # noqa: E402
+import x86_general  # noqa: E402
+import x86_gate  # noqa: E402
+import x86_hosts  # noqa: E402
+from test_general_job import NAME, dump, issue1_shaped  # noqa: E402
+
+# PR #22's profiles: (peak_ram_mib, scratch_mib, timeout_seconds), cycled over the tasks.
+PROFILES = ((8000, 640, 1860), (2944, 256, 2220), (13312, 1088, 21600), (384, 64, 180), (640, 64, 180))
+
+
+def own(peak, scratch, seconds):
+    return dict(peak_ram_mib=peak, timeout_seconds=seconds, scratch_mib=scratch)
+
+
+def pr22_shaped():
+    """91 tasks, each with its own limits, under an envelope of the largest of each."""
+    spec = base.x86_shaped(tasks=91)
+    spec["resources"].update(peak_ram_mib=13312, scratch_mib=1088, timeout_seconds=21600)
+    for index, task in enumerate(spec["tasks"]):
+        task["resources"] = own(*PROFILES[index % len(PROFILES)])
+    return spec
+
+
+def pr19_shaped():
+    """PR #19 as submitted: 4,752 tasks under 512 MiB, 512 MiB scratch and 1800 s each."""
+    spec = base.x86_shaped(tasks=1)
+    spec["tasks"] = [dict(id=f"B-{i:04d}.x", group="smoke", seed=[1, 1], params=dict(row=f"r{i}", seconds=30))
+                     for i in range(4752)]
+    spec["smoke"]["task"] = spec["tasks"][0]["id"]
+    spec["commands"] = {"smoke": spec["commands"]["smoke"]}
+    spec["resources"].update(peak_ram_mib=512, scratch_mib=512, timeout_seconds=1800, output_mib=16,
+                             min_available_mib=640)
+    return spec
+
+
+class PerTaskResources(unittest.TestCase):
+    def test_pr22_checks_ok_under_the_new_limits(self):
+        spec = job.load(dump(pr22_shaped()))
+        self.assertEqual(len(spec["tasks"]), 91)
+        limits = [job.task_limits(spec, t) for t in spec["tasks"]]
+        self.assertEqual(max(l["peak_ram_mib"] for l in limits), 13312)
+        self.assertEqual(max(l["timeout_seconds"] for l in limits), 21600)
+        self.assertGreater(sum(l["timeout_seconds"] > job.NO_RETRY_SECONDS for l in limits), 0)
+
+    def test_pr19_as_submitted_checks_ok_under_the_new_limits(self):
+        spec = job.load(dump(pr19_shaped()))
+        self.assertEqual((len(spec["tasks"]), spec["resources"]["peak_ram_mib"],
+                          spec["resources"]["timeout_seconds"]), (4752, 512, 1800))
+        self.assertTrue(all("resources" not in t for t in spec["tasks"]))
+        # Without a task key, every task runs under the top-level resources, as before.
+        self.assertEqual(job.task_limits(spec, spec["tasks"][0]),
+                         {k: spec["resources"][k] for k in job.LIMITS})
+
+    def test_the_check_command_accepts_both_manifests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for label, spec, count in (("pr22", pr22_shaped(), 91), ("pr19", pr19_shaped(), 4752)):
+                path = Path(folder, label + ".yaml")
+                path.write_bytes(dump(spec))
+                done = subprocess.run([sys.executable, "-B", str(HERE / "general_job.py"), "check", str(path)],
+                                      capture_output=True, text=True, timeout=120)
+                with self.subTest(label):
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(json.loads(done.stdout)["tasks"], count)
+
+    def test_plain_small_tasks_pack_under_a_small_budget(self):
+        # The old fixed unit's own limits (448 MiB, 200 s) remain a valid manifest.
+        spec = base.x86_shaped()
+        self.assertEqual(spec["resources"]["peak_ram_mib"], 448)
+        job.load(dump(spec))
+
+    def bad(self, change, text="Per-task resources"):
+        spec = pr22_shaped()
+        change(spec["tasks"][2]["resources"] if callable(change) is False else spec)
+        return spec
+
+    def test_a_task_carries_exactly_the_three_keys(self):
+        cases = {
+            "an extra key": lambda r: r.update(output_mib=1),
+            "min_available_mib": lambda r: r.update(min_available_mib=640),
+            "cpus": lambda r: r.update(cpus=1),
+            "missing peak_ram_mib": lambda r: r.pop("peak_ram_mib"),
+            "missing timeout_seconds": lambda r: r.pop("timeout_seconds"),
+            "missing scratch_mib": lambda r: r.pop("scratch_mib"),
+            "empty": lambda r: r.clear(),
+        }
+        for label, change in cases.items():
+            spec = pr22_shaped()
+            change(spec["tasks"][2]["resources"])
+            with self.subTest(label), self.assertRaises(ValueError) as error:
+                job.load(dump(spec))
+            self.assertIn("Per-task resources: exactly", str(error.exception))
+        for value in (None, [], "x", 5, [("peak_ram_mib", 16)]):
+            spec = pr22_shaped()
+            spec["tasks"][2]["resources"] = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                job.load(dump(spec))
+
+    def test_each_value_is_an_integer_inside_the_envelope(self):
+        spec = pr22_shaped()
+        envelope = spec["resources"]
+        start = dict(spec["tasks"][2]["resources"])
+        for key in ("peak_ram_mib", "timeout_seconds", "scratch_mib"):
+            top = dict(start, **{key: envelope[key]})
+            spec["tasks"][2]["resources"] = top
+            job.load(dump(spec))                                   # Exactly the envelope is fine.
+            for value in (envelope[key] + 1, 0, -1, True, 1.5, "7", None):
+                spec["tasks"][2]["resources"] = dict(top, **{key: value})
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError) as error:
+                    job.load(dump(spec))
+                self.assertIn("Per-task resources", str(error.exception))
+        floors = dict(peak_ram_mib=16, timeout_seconds=1, scratch_mib=1)
+        for key, low in floors.items():
+            top = dict(own(*PROFILES[0]), **{key: low})
+            spec["tasks"][2]["resources"] = top
+            job.load(dump(spec))                                   # The floor is fine.
+            spec["tasks"][2]["resources"] = dict(top, **{key: low - 1})
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                job.load(dump(spec))
+
+    def test_the_envelope_is_the_ceiling_not_the_global_limit(self):
+        spec = pr22_shaped()
+        spec["resources"]["peak_ram_mib"] = 8000      # A 13,312 MiB task no longer fits.
+        with self.assertRaises(ValueError):
+            job.load(dump(spec))
+
+    def test_the_envelope_itself_stays_within_the_x86_ceilings(self):
+        for key, ceiling in (("peak_ram_mib", 24576), ("scratch_mib", 8192), ("timeout_seconds", 43200)):
+            spec = pr22_shaped()
+            spec["resources"][key] = ceiling
+            job.load(dump(spec))
+            spec["resources"][key] = ceiling + 1
+            with self.subTest(key=key), self.assertRaises(ValueError) as error:
+                job.load(dump(spec))
+            self.assertIn("Resource limits", str(error.exception))
+
+    def test_other_resource_keys_stay_global(self):
+        spec = pr22_shaped()
+        spec["resources"]["output_mib"] = 17
+        self.assertRaises(ValueError, job.load, dump(spec))
+        spec = pr22_shaped()
+        spec["resources"]["min_available_mib"] = 901
+        self.assertRaises(ValueError, job.load, dump(spec))
+
+    def test_an_arm64_manifest_rejects_the_key(self):
+        spec = issue1_shaped()
+        spec["tasks"][1]["resources"] = own(400, 64, 100)
+        with self.assertRaises(ValueError) as error:
+            job.load(dump(spec))
+        self.assertIn("Per-task resources are for x86_64 manifests", str(error.exception))
+        spec["tasks"][1]["resources"] = {}
+        self.assertRaises(ValueError, job.load, dump(spec))
+        del spec["tasks"][1]["resources"]
+        job.load(dump(spec))
+        # And an arm64 manifest keeps the Pi ceilings.
+        for key, value in (("peak_ram_mib", 641), ("timeout_seconds", 3601), ("scratch_mib", 1025)):
+            spec = issue1_shaped()
+            spec["resources"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                job.load(dump(spec))
+
+    def test_a_task_limit_is_its_own_or_the_envelope(self):
+        spec = job.load(dump(pr22_shaped()))
+        by_id = {t["id"]: t for t in spec["tasks"]}
+        small = job.task_limits(spec, spec["tasks"][3])
+        self.assertEqual((small["peak_ram_mib"], small["scratch_mib"], small["timeout_seconds"]), (384, 64, 180))
+        self.assertEqual((small["output_mib"], small["min_available_mib"]),
+                         (spec["resources"]["output_mib"], spec["resources"]["min_available_mib"]))
+        self.assertEqual(set(small), set(job.LIMITS))
+        plain = dict(by_id[spec["tasks"][0]["id"]])
+        del plain["resources"]
+        self.assertEqual(job.task_limits(spec, plain)["peak_ram_mib"], 13312)
+        row = job.assignment("x86-munin.1", spec["tasks"][3], spec, dict(boot="b"))
+        self.assertEqual(row["limits"], small)
+
+
+def receipt(assignment, **changes):
+    """A passing receipt row for assignment, then changes applied."""
+    row = dict(name=assignment["name"], boot=assignment["boot"], task=assignment["task"], key=assignment["key"],
+               argv=assignment["argv"], bundle=assignment.get("bundle"), arch="x86_64", exit=0, affinity=[0],
+               rss_kib=1000, wall=2.0, polls=3, output_bytes=10, tolerate_power=False,
+               samples=[base.SAMPLE, base.SAMPLE], landlock_abi=6, scope="signal")
+    row.update(changes)
+    return row
+
+
+class PerTaskReceipts(unittest.TestCase):
+    def setUp(self):
+        self.spec = job.load(dump(pr22_shaped()))
+        self.spec["smoke"]["task"] = "other"
+        self.small = job.assignment("x86-munin.0", self.spec["tasks"][3], self.spec, dict(boot="b"))   # 384 MiB, 180 s
+        self.big = job.assignment("x86-munin.0", self.spec["tasks"][2], self.spec, dict(boot="b"))     # 13312 MiB
+
+    def test_a_task_is_judged_against_its_own_peak_memory(self):
+        job.metrics(receipt(self.small, rss_kib=384 * 1024), self.small, self.spec)
+        for kib in (384 * 1024 + 1, 8000 * 1024):    # Inside the envelope, over this task's own.
+            with self.subTest(kib=kib), self.assertRaises(ValueError) as error:
+                job.metrics(receipt(self.small, rss_kib=kib), self.small, self.spec)
+            self.assertIn("Resource or time limit", str(error.exception))
+        job.metrics(receipt(self.big, rss_kib=13312 * 1024), self.big, self.spec)
+        self.assertRaises(ValueError, job.metrics, receipt(self.big, rss_kib=13312 * 1024 + 1), self.big, self.spec)
+
+    def test_a_task_is_judged_against_its_own_timeout(self):
+        job.metrics(receipt(self.small, wall=180.0), self.small, self.spec)
+        self.assertRaises(ValueError, job.metrics, receipt(self.small, wall=180.5), self.small, self.spec)
+        job.metrics(receipt(self.big, wall=21600.0), self.big, self.spec)
+        self.assertRaises(ValueError, job.metrics, receipt(self.big, wall=21600.5), self.big, self.spec)
+
+    def test_output_stays_global(self):
+        limit = self.spec["resources"]["output_mib"] << 20
+        job.metrics(receipt(self.small, output_bytes=limit), self.small, self.spec)
+        self.assertRaises(ValueError, job.metrics, receipt(self.small, output_bytes=limit + 1), self.small, self.spec)
+
+    def test_verify_refuses_limits_the_manifest_does_not_give_the_task(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "r.zip")
+            row = receipt(self.small)
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("attempt/exit", "0\n")
+                z.writestr("metrics.json", json.dumps(row))
+            wide = dict(self.small, limits=dict(self.small["limits"], peak_ram_mib=13312))
+            with self.assertRaises(ValueError) as error:
+                job.verify(path, wide, self.spec, Path(folder, "bundle"))
+            self.assertIn("Limits differ from the manifest", str(error.exception))
+            with patch.object(job, "sandbox", return_value=0), \
+                    patch.object(job, "staged_bundle", return_value=Path(folder)), \
+                    patch.object(job, "STAGE", Path(folder)):
+                self.assertEqual(job.verify(path, self.small, self.spec, Path(folder, "bundle"))["task"],
+                                 self.small["task"])
+
+    def test_only_an_x86_receipt_that_says_timeout_is_a_timeout(self):
+        timed = receipt(self.big, failure="ValueError", reason="Timeout")
+        with self.assertRaises(job.TimedOut):
+            job.metrics(timed, self.big, self.spec)
+        self.assertTrue(issubclass(job.TimedOut, ValueError))
+        for change in (dict(reason="Scratch"), dict(task="another"), dict(key="z" * 32)):
+            row = dict(timed, **change)
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError) as error:
+                    job.metrics(row, self.big, self.spec)
+                self.assertNotIsInstance(error.exception, job.TimedOut)
+        job.metrics(dict(timed, failure=None), self.big, self.spec)      # No failure: an ordinary receipt.
+        pi = job.load(dump(issue1_shaped()))
+        spec_row = job.assignment("gb-a", pi["tasks"][1], pi, dict(boot="b"))
+        row = receipt(spec_row, failure="ValueError", reason="Timeout", arch="aarch64")
+        with self.assertRaises(ValueError) as error:
+            job.metrics(row, spec_row, pi)
+        self.assertNotIsInstance(error.exception, job.TimedOut)
+
+
+class Records(unittest.TestCase):
+    """The optional memory budget and task cap, and what they derive to."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.pool = Path(folder.name)
+        patcher = patch.object(x86_hosts, "POOL", self.pool)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        x86_hosts.add("x86-munin", "munin.internal", "op", "/k", 4, True, key=t86.key())
+
+    def rec(self):
+        return x86_hosts.records()[0]
+
+    def test_old_records_stay_valid_and_unset(self):
+        rec = self.rec()
+        self.assertNotIn("mem_budget_mib", rec)
+        self.assertNotIn("max_tasks", rec)
+        self.assertEqual(x86_hosts.check(dict(rec)), rec)
+        self.assertEqual(x86_hosts.OPTIONAL, {"mem_budget_mib", "max_tasks"})
+
+    def test_set_and_clear(self):
+        out = x86_hosts.update("x86-munin", mem_budget=24576, max_tasks=6)
+        self.assertEqual((out["mem_budget_mib"], out["max_tasks"]), (24576, 6))
+        self.assertEqual((self.rec()["mem_budget_mib"], self.rec()["max_tasks"]), (24576, 6))
+        self.assertEqual(self.rec()["slots"], 4)                      # The synthetic cap is its own.
+        self.assertEqual(oct((self.pool / "x86/hosts/x86-munin.json").stat().st_mode & 0o777), "0o600")
+        x86_hosts.update("x86-munin", mem_budget="auto")
+        self.assertNotIn("mem_budget_mib", self.rec())
+        self.assertEqual(self.rec()["max_tasks"], 6)
+        x86_hosts.update("x86-munin", max_tasks="auto")
+        self.assertNotIn("max_tasks", self.rec())
+        x86_hosts.update("x86-munin", mem_budget="auto", max_tasks="auto")     # Idempotent.
+        x86_hosts.update("x86-munin", slots=3)                                  # Others leave them alone.
+        x86_hosts.update("x86-munin", mem_budget=1000)
+        x86_hosts.update("x86-munin", enable=True)
+        self.assertEqual(self.rec()["mem_budget_mib"], 1000)
+
+    def test_bad_values_are_refused(self):
+        for field, values in (("mem_budget", (255, 0, -5, (1 << 20) + 1, True, 1.5, "big")),
+                              ("max_tasks", (0, 17, -1, True, 2.5, "many"))):
+            for value in values:
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    x86_hosts.update("x86-munin", **{field: value})
+        x86_hosts.update("x86-munin", mem_budget=256, max_tasks=16)
+        x86_hosts.update("x86-munin", mem_budget=1 << 20, max_tasks=1)
+        rec = dict(self.rec(), unknown=1)
+        self.assertRaises(ValueError, x86_hosts.check, rec)
+        self.assertEqual(self.rec()["mem_budget_mib"], 1 << 20)       # Nothing half written.
+
+    def test_the_command_line_sets_and_clears(self):
+        with patch("builtins.print") as shown:
+            x86.main(["set", "x86-munin", "--mem-budget", "24576", "--max-tasks", "6"])
+        self.assertEqual(json.loads(shown.call_args[0][0])["mem_budget_mib"], 24576)
+        self.assertEqual((self.rec()["mem_budget_mib"], self.rec()["max_tasks"]), (24576, 6))
+        with patch("builtins.print"):
+            x86.main(["set", "x86-munin", "--mem-budget", "auto", "--max-tasks", "auto"])
+        self.assertNotIn("mem_budget_mib", self.rec())
+        with patch("builtins.print"), self.assertRaises(SystemExit):
+            x86.main(["set", "x86-munin", "--mem-budget", "lots"])
+
+    def test_derived_values_come_from_the_probe_snapshot(self):
+        rec = self.rec()
+        munin = dict(kib=32634180, cpus=8)          # Measured on Munin, 2026-12-21.
+        self.assertEqual(x86_hosts.effective(rec, munin), (31869 - 6373, 6))
+        saga = dict(kib=16238644, cpus=6)
+        self.assertEqual(x86_hosts.effective(rec, saga), (15858 - 4096, 4))
+        for row, want in ((dict(kib=8 << 20, cpus=2), (8192 - 4096, 1)),      # The 4 GiB floor applies.
+                          (dict(kib=20 << 20, cpus=1), (20480 - 4096, 1)),    # At least one task.
+                          (dict(kib=64 << 20, cpus=64), (65536 - 13107, 16)),  # At most MAX_SLOTS.
+                          (dict(kib=40 << 20, cpus=18), (40960 - 8192, 16))):
+            with self.subTest(row=row):
+                self.assertEqual(x86_hosts.effective(rec, row), want)
+        for row in (None, {}, dict(kib="x", cpus=8), dict(kib=None, cpus=None), dict(kib=0, cpus=0)):
+            self.assertEqual(x86_hosts.effective(rec, row), (0, 1), row)
+
+    def test_a_record_value_wins_over_the_derived_one(self):
+        rec = dict(self.rec(), mem_budget_mib=24576, max_tasks=5)
+        self.assertEqual(x86_hosts.effective(rec, dict(kib=32634180, cpus=8)), (24576, 5))
+        self.assertEqual(x86_hosts.effective(rec, {}), (24576, 5))
+        half = dict(self.rec(), max_tasks=3)
+        self.assertEqual(x86_hosts.effective(half, dict(kib=32634180, cpus=8)), (31869 - 6373, 3))
+
+    def test_the_proposed_hosts_derive_sensibly(self):
+        # The values proposed for Munin, Gangleri and Saga (MANAGEMENT.md) against their probes.
+        munin = x86_hosts.effective(dict(self.rec(), mem_budget_mib=24576, max_tasks=6), dict(kib=32634180, cpus=8))
+        saga = x86_hosts.effective(dict(self.rec(), mem_budget_mib=6144, max_tasks=2), dict(kib=16238644, cpus=6))
+        self.assertEqual((munin, saga), ((24576, 6), (6144, 2)))
+        for budget, kib in ((24576, 32634180), (6144, 16238644), (20480, 32 << 20)):
+            self.assertLessEqual(budget + x86_hosts.HOST_FLOOR_MIB, kib >> 10)
+
+
+class Admission(t86.Pool):
+    """The capacity check, the cap in the role receipt and the status report."""
+
+    def test_a_derived_host_is_ready_and_reports_its_budget(self):
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        summary = x86.status()["hosts"]["x86-munin"]
+        self.assertEqual((summary["mem_budget_mib"], summary["max_tasks"]), (31744 - 6348, 6))
+        self.assertEqual(summary["slots"], 4)
+
+    def test_the_budget_must_leave_the_host_its_floor(self):
+        total = (31 << 20) >> 10
+        x86_hosts.update("x86-munin", mem_budget=total - x86_hosts.HOST_FLOOR_MIB)
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        x86_hosts.update("x86-munin", mem_budget=total - x86_hosts.HOST_FLOOR_MIB + 1)
+        self.admit()
+        status, _, _, found = x86.state()["x86-munin"]
+        self.assertEqual((status, found["capacity"]), ("held", False))
+
+    def test_the_task_cap_fits_the_cores(self):
+        x86_hosts.update("x86-munin", max_tasks=8)
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        x86_hosts.update("x86-munin", max_tasks=9)
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "held")
+
+    def test_a_host_with_no_budget_left_after_its_floor_is_held(self):
+        self.admit(kib=4 << 20)        # 4,096 MiB less the 4,096 MiB reserve derives a budget of 0.
+        status, _, _, found = x86.state()["x86-munin"]
+        self.assertEqual((status, found["capacity"]), ("held", False))
+
+    def test_a_probe_with_no_memory_reading_holds_the_host(self):
+        self.admit(kib=0)
+        self.assertEqual(x86.state()["x86-munin"][2]["kib"], 0)
+        self.assertFalse(x86.state()["x86-munin"][3]["capacity"])
+
+    def test_a_changed_cap_needs_the_role_applied_again(self):
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        x86_hosts.update("x86-munin", max_tasks=5)
+        self.assertEqual(x86.state()["x86-munin"][0], "pending")      # The receipt records cap 6.
+        self.admit()
+        self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        receipt = json.loads((x86.base() / "managed" / "x86-munin.json").read_text())
+        self.assertEqual(receipt["cap"], 5)
+
+    def test_the_installed_cap_is_the_larger_of_the_slot_cap_and_the_task_cap(self):
+        row = t86.good_row()
+        rec = {r["name"]: r for r in x86_hosts.records()}["x86-munin"]
+        self.assertEqual(x86.cap(rec, row), 6)                         # slots 4, tasks 8 - 2.
+        self.assertEqual(x86.cap(dict(rec, slots=8), row), 8)
+        self.assertEqual(x86.cap(dict(rec, max_tasks=2), row), 4)
+        self.assertEqual(x86.cap(dict(rec, slots=4, max_tasks=4), row), 4)
+
+    def test_apply_installs_the_cap_and_records_it(self):
+        row = t86.good_row()
+        x86.activate()
+        x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
+        seen = []
+        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(), caps=None:
+                          seen.append(caps) or []):
+            x86.apply(run=lambda *a, **k: (1, b""))
+        self.assertEqual(seen, [{"x86-munin": 6}])
+
+    def test_play_hands_the_caps_to_the_role(self):
+        captured = {}
+
+        class Proc:
+            pid = 0
+
+            def __init__(self, cmd, **kw):
+                captured["cmd"] = cmd
+
+            def wait(self, timeout=None):
+                return 0
+        folder = self.pool / "job"
+        folder.mkdir()
+        with patch.object(subprocess, "Popen", Proc):
+            x86.play(["x86-munin"], folder, (), {"x86-munin": 6})
+        self.assertEqual(json.loads((folder / "bundles.json").read_text())["x86_caps"], {"x86-munin": 6})
+
+
+def plan_spec(ids, smoke=None):
+    return dict(tasks=[dict(id=i) for i in ids], smoke=dict(task=smoke or ids[0]))
+
+
+class Packing(base.X86Staged):
+    """Admission: a task starts on a host only if the declared peaks of the tasks chosen for it
+    plus this one fit its free budget. Memory, not a slot count, decides."""
+
+    HOSTS = {"x86-munin": (24576, 6), "x86-gangleri": (20480, 5), "x86-saga": (6144, 2)}
+
+    def route(self, peaks, hosts=None, timeouts=None, free=None):
+        route = x86_general.Route(NAME, job.approved(NAME)[0], run=lambda *a, **k: (0, b""),
+                                  probe=lambda rec: {}, wait=0)
+        route.limits = {t: dict(peak_ram_mib=p, timeout_seconds=(timeouts or {}).get(t, 200))
+                        for t, p in peaks.items()}
+        route.info = {h: dict(budget=b, tasks=n, free=(free or {}).get(h, b))
+                      for h, (b, n) in (hosts or self.HOSTS).items()}
+        return route
+
+    def plan(self, route, ids, smoke_done=True, previous=None, accepted=None):
+        spec = plan_spec(ids)
+        slots = [f"{h}.{i}" for h, info in route.info.items() for i in range(info["tasks"])]
+        ready = route.order(slots)
+        return job.plan_wave(spec, accepted if accepted is not None else {f"x{i}" for i in range(22)},
+                             collections.Counter(), previous or collections.defaultdict(set), ready,
+                             smoke_done, route)
+
+    def by_host(self, tasks):
+        out = collections.defaultdict(list)
+        for worker, task in tasks.items():
+            out[worker.split(".")[0]].append(task)
+        return {h: sorted(v) for h, v in out.items()}
+
+    def test_the_host_with_the_most_free_budget_goes_first(self):
+        route = self.route({}, free=dict(zip(self.HOSTS, (6144, 20480, 24576))))
+        slots = [f"{h}.{i}" for h in self.HOSTS for i in range(2)]
+        self.assertEqual([w.split(".")[0] for w in route.order(slots)],
+                         ["x86-saga"] * 2 + ["x86-gangleri"] * 2 + ["x86-munin"] * 2)
+        route = self.route({})
+        self.assertEqual(route.order(["x86-saga.1", "x86-saga.0", "x86-gangleri.0", "x86-munin.2", "x86-munin.0"]),
+                         ["x86-munin.0", "x86-munin.2", "x86-gangleri.0", "x86-saga.0", "x86-saga.1"])
+        tie = self.route({}, hosts={"x86-b": (1000, 2), "x86-a": (1000, 2)})
+        self.assertEqual(tie.order(["x86-b.0", "x86-a.1", "x86-a.0"]), ["x86-a.0", "x86-a.1", "x86-b.0"])
+        self.assertEqual(route.order(["x86-munin.10", "x86-munin.9"]), ["x86-munin.9", "x86-munin.10"])
+
+    def test_big_tasks_fill_a_budget_and_the_rest_go_to_the_next_host(self):
+        ids = [f"t{i}" for i in range(7)]
+        route = self.route({t: 8000 for t in ids})
+        tasks = self.plan(route, ids)
+        # 3 x 8000 = 24000 fit Munin's 24576; Gangleri's 20480 takes 2 (16000); Saga's 6144 takes none.
+        self.assertEqual(self.by_host(tasks), {"x86-munin": ["t0", "t1", "t2"], "x86-gangleri": ["t3", "t4"]})
+
+    def test_the_exact_budget_fits_and_one_mib_more_does_not(self):
+        route = self.route({"a": 12288, "b": 12288, "c": 12289}, hosts={"x86-munin": (24576, 6)})
+        self.assertEqual(self.by_host(self.plan(route, ["a", "b"])), {"x86-munin": ["a", "b"]})
+        self.assertEqual(self.by_host(self.plan(route, ["a", "c"])), {"x86-munin": ["a"]})
+        self.assertEqual(self.by_host(self.plan(route, ["c", "a", "b"])), {"x86-munin": ["c"]})
+
+    def test_a_big_task_that_does_not_fit_leaves_room_for_later_small_ones(self):
+        peaks = {"big1": 13312, "big2": 13312, "mid": 8000, "s1": 384, "s2": 640}
+        ids = list(peaks)
+        route = self.route(peaks, hosts={"x86-munin": (24576, 6), "x86-saga": (6144, 2)})
+        tasks = self.plan(route, ids)
+        # big1 + mid fit Munin (21312); big2 fits neither host, so it waits; the small ones go on.
+        self.assertEqual(self.by_host(tasks), {"x86-munin": ["big1", "mid", "s1", "s2"]})
+        self.assertNotIn("big2", tasks.values())
+
+    def test_small_tasks_are_bound_by_the_task_cap_not_by_memory(self):
+        ids = [f"t{i}" for i in range(60)]
+        route = self.route({t: 448 for t in ids})
+        tasks = self.plan(route, ids)
+        self.assertEqual({h: len(v) for h, v in self.by_host(tasks).items()},
+                         {"x86-munin": 6, "x86-gangleri": 5, "x86-saga": 2})
+        self.assertLessEqual(6 * 448, 24576)     # Memory alone would have allowed far more.
+
+    def test_a_small_budget_limits_small_tasks_too(self):
+        ids = [f"t{i}" for i in range(10)]
+        route = self.route({t: 448 for t in ids}, hosts={"x86-saga": (1000, 5)})
+        self.assertEqual(self.by_host(self.plan(route, ids)), {"x86-saga": ["t0", "t1"]})   # 2 x 448 = 896.
+
+    def test_free_memory_now_caps_the_budget(self):
+        ids = [f"t{i}" for i in range(4)]
+        route = self.route({t: 8000 for t in ids}, hosts={"x86-munin": (24576, 6)}, free={"x86-munin": 16000})
+        self.assertEqual(self.by_host(self.plan(route, ids)), {"x86-munin": ["t0", "t1"]})
+
+    def test_the_smoke_task_obeys_admission_too(self):
+        route = self.route({"s": 7000, "t": 100}, hosts={"x86-saga": (6144, 2), "x86-munin": (24576, 6)},
+                           free={"x86-saga": 9999999})
+        # Saga would be first on free budget, but cannot hold 7000: the smoke runs on Munin.
+        route.info["x86-saga"]["free"] = 6144
+        tasks = self.plan(route, ["s", "t"], smoke_done=False)
+        self.assertEqual(tasks, {"x86-munin.0": "s"})
+        nowhere = self.route({"s": 30000}, hosts={"x86-munin": (24576, 6)})
+        self.assertEqual(self.plan(nowhere, ["s"], smoke_done=False), {})
+
+    def test_the_smoke_task_goes_to_the_host_with_the_most_free_budget(self):
+        route = self.route({"s": 100, "t": 100})
+        self.assertEqual(self.plan(route, ["s", "t"], smoke_done=False), {"x86-munin.0": "s"})
+        previous = collections.defaultdict(set, {"s": {"x86-munin.0"}})
+        self.assertEqual(self.plan(route, ["s", "t"], smoke_done=False, previous=previous), {"x86-munin.1": "s"})
+
+    def test_a_task_does_not_return_to_a_slot_it_used(self):
+        ids = ["a", "b"]
+        route = self.route({"a": 100, "b": 100}, hosts={"x86-munin": (24576, 6)})
+        previous = collections.defaultdict(set, {"a": {"x86-munin.0"}})
+        tasks = self.plan(route, ids, previous=previous)
+        self.assertEqual(tasks, {"x86-munin.1": "a", "x86-munin.0": "b"})
+
+    def test_the_longest_timeout_goes_first_and_ties_keep_manifest_order(self):
+        ids = ["short", "long", "mid", "long2"]
+        route = self.route({t: 100 for t in ids}, hosts={"x86-munin": (24576, 2)},
+                           timeouts={"short": 100, "long": 7200, "mid": 1800, "long2": 7200})
+        self.assertEqual(route.rank("long") < route.rank("mid") < route.rank("short"), True)
+        tasks = self.plan(route, ids)
+        self.assertEqual(sorted(tasks.values()), ["long", "long2"])
+        self.assertEqual(tasks["x86-munin.0"], "long")
+
+    def test_the_ramp_still_limits_a_young_request(self):
+        ids = [f"t{i}" for i in range(10)]
+        route = self.route({t: 100 for t in ids})
+        self.assertEqual(len(self.plan(route, ids, accepted=set())), 1)
+        self.assertEqual(len(self.plan(route, ids, accepted={"1", "2"})), 4)
+
+    def test_the_pi_path_plans_exactly_as_before(self):
+        spec = plan_spec(["a", "b", "c"])
+        got = job.plan_wave(spec, set(), collections.Counter(), collections.defaultdict(set),
+                            ["gb-b", "gb-a"], True)
+        self.assertEqual(got, {"gb-a": "a"})        # Sorted workers, a ramp of one.
+        got = job.plan_wave(spec, {"p", "q", "r", "s", "t", "u"}, collections.Counter(),
+                            collections.defaultdict(set), ["gb-b", "gb-a", "gb-c"], True)
+        self.assertEqual(got, {"gb-a": "a", "gb-b": "b", "gb-c": "c"})
+
+    def staged_receipt(self, route):
+        x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(bundles=[route.digest])))
+
+    def test_ready_offers_max_tasks_slots_and_the_free_budget(self):
+        route = self.route({})
+        rec = dict(self.make_rec(), mem_budget_mib=24576, max_tasks=6)
+        member = ("ready", rec, dict(boot="b", available=20 << 20, kib=32 << 20, cpus=8), {})
+        self.staged_receipt(route)
+        with patch.object(x86, "state", return_value={"x86-munin": member}):
+            slots = route.ready()
+        self.assertEqual(sorted(slots), [f"x86-munin.{i}" for i in range(6)])
+        # 20 GiB available less the 4 GiB host floor is 16384 MiB, under the 24576 budget.
+        self.assertEqual(route.info, {"x86-munin": dict(budget=24576, tasks=6, free=16384)})
+        member = ("ready", rec, dict(boot="b", available=30 << 20, kib=32 << 20, cpus=8), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}):
+            route.ready()
+        self.assertEqual(route.info["x86-munin"]["free"], 24576)
+        member = ("ready", rec, dict(boot="b", available=3 << 20, kib=32 << 20, cpus=8), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}):
+            route.ready()
+        self.assertEqual(route.info["x86-munin"]["free"], 0)
+        member = ("held", rec, dict(boot="b", available=30 << 20, kib=32 << 20, cpus=8), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}):
+            self.assertEqual(route.ready(), {})
+
+    def make_rec(self):
+        return x86_hosts.add("x86-munin", "munin.internal", "gbx86", "/k", 4, True, key=t86.key())
+
+    def test_a_task_above_every_budget_fails_the_request_with_a_reason(self):
+        route = self.route({"ok": 24576, "huge": 24577})
+        route.limits = {"ok": dict(peak_ram_mib=24576), "huge": dict(peak_ram_mib=24577)}
+        route.spec = dict(tasks=[dict(id="ok"), dict(id="huge")])
+        rec = dict(self.make_rec(), mem_budget_mib=24576, max_tasks=6)
+        self.staged_receipt(route)
+        member = ("held", rec, dict(boot="b", available=1, kib=1, cpus=1), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}), \
+                self.assertRaises(ValueError) as error:
+            route.fits()
+        self.assertIn("huge", str(error.exception))
+        self.assertIn("24577", str(error.exception))
+        self.assertIn("largest is 24576 MiB", str(error.exception))
+        route.spec = dict(tasks=[dict(id="ok")])
+        with patch.object(x86, "state", return_value={"x86-munin": member}):
+            route.fits()                                          # Exactly the budget fits.
+        # The budget of a disabled host does not count, nor one without the bundle.
+        off = dict(rec, enabled=False)
+        with patch.object(x86, "state", return_value={"x86-munin": ("disabled", off, {}, {})}), \
+                self.assertRaises(ValueError):
+            route.fits()
+        x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(bundles=[])))
+        with patch.object(x86, "state", return_value={"x86-munin": member}), self.assertRaises(ValueError):
+            route.fits()
+        # A host whose budget is derived is read from its snapshot.
+        self.staged_receipt(route)
+        bare = dict(x86_hosts.records()[0])
+        bare.pop("mem_budget_mib", None)
+        bare.pop("max_tasks", None)
+        route.limits["ok"] = dict(peak_ram_mib=25497)
+        row = dict(boot="b", available=1, kib=32634180, cpus=8)
+        with patch.object(x86, "state", return_value={"x86-munin": ("held", bare, row, {})}), \
+                self.assertRaises(ValueError) as error:
+            route.fits()
+        self.assertIn("largest is 25496 MiB", str(error.exception))
+        route.limits["ok"] = dict(peak_ram_mib=31869 - 6373)
+        with patch.object(x86, "state", return_value={"x86-munin": ("held", bare, row, {})}):
+            route.fits()
+        # Two hosts: the larger budget decides, whichever order they come in.
+        small = dict(rec, name="x86-small", mem_budget_mib=1000)
+        for members in ({"x86-munin": ("held", rec, {}, {}), "x86-small": ("held", small, {}, {})},
+                        {"x86-small": ("held", small, {}, {}), "x86-munin": ("held", rec, {}, {})}):
+            route.limits["ok"] = dict(peak_ram_mib=24000)
+            with patch.object(x86, "state", return_value=members), patch.object(
+                    route, "staged_on", return_value=True):
+                route.fits()
+
+
+class Audit(base.X86Staged):
+    """The live re-check just before dispatch."""
+
+    def setUp(self):
+        super().setUp()
+        self.rec = x86_hosts.add("x86-munin", "munin.internal", "gbx86", "/k", 4, True, key=t86.key())
+        x86_hosts.update("x86-munin", mem_budget=24576, max_tasks=6)
+        self.rec = x86_hosts.records()[0]
+        self.route = x86_general.Route(NAME, job.approved(NAME)[0], run=lambda *a, **k: (0, b""),
+                                       probe=self.probe, wait=0)
+        x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(bundles=[self.route.digest])))
+        self.available = 20 << 20
+        self.route.limits = {f"t{i}": dict(peak_ram_mib=8000) for i in range(6)}
+
+    def probe(self, rec):
+        return dict(boot="b", available=self.available, kib=32 << 20, cpus=8)
+
+    def audit(self, count):
+        workers = [f"x86-munin.{i}" for i in range(count)]
+        tasks = {w: f"t{i}" for i, w in enumerate(workers)}
+        member = ("ready", self.rec, dict(boot="b"), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}), \
+                patch.object(x86, "checks", return_value={}):
+            try:
+                return self.route.audit(workers, tasks)
+            finally:
+                self.route.close()          # The x86 lock is held until the wave ends.
+
+    def test_tasks_that_still_fit_the_live_free_memory_are_admitted(self):
+        # 20 GiB free less the 4 GiB floor: 16384 MiB. Two 8000 MiB tasks fit, three do not.
+        _, admitted = self.audit(2)
+        self.assertEqual(admitted, {"x86-munin.0", "x86-munin.1"})
+        host, row = self.route.hosts["x86-munin"]
+        self.assertEqual((host["mem_budget_mib"], host["max_tasks"], row["boot"]), (24576, 6, "b"))
+        self.route.hosts.clear()
+        _, admitted = self.audit(3)
+        self.assertEqual((admitted, self.route.hosts), (set(), {}))
+        self.route.limits["t0"] = dict(peak_ram_mib=384)
+        self.assertEqual(self.audit(2)[1], {"x86-munin.0", "x86-munin.1"})
+
+    def test_exactly_the_free_memory_is_admitted(self):
+        self.route.limits["t0"] = dict(peak_ram_mib=8192)
+        self.route.limits["t1"] = dict(peak_ram_mib=8192)      # 16384 = 20 GiB less the 4 GiB floor.
+        self.assertEqual(self.audit(2)[1], {"x86-munin.0", "x86-munin.1"})
+        self.route.limits["t1"] = dict(peak_ram_mib=8193)
+        self.assertEqual(self.audit(2)[1], set())
+
+    def test_a_derived_host_is_resolved_into_the_admitted_record(self):
+        x86_hosts.update("x86-munin", mem_budget="auto", max_tasks="auto")
+        self.rec = x86_hosts.records()[0]
+        self.assertNotIn("mem_budget_mib", self.rec)
+        self.assertEqual(self.audit(2)[1], {"x86-munin.0", "x86-munin.1"})
+        host, row = self.route.hosts["x86-munin"]
+        self.assertEqual((host["mem_budget_mib"], host["max_tasks"]), (32768 - 6553, 6))
+
+    def test_the_budget_caps_the_live_free_memory(self):
+        self.available = 30 << 20
+        self.assertEqual(len(self.audit(3)[1]), 3)       # 24000 of 24576.
+        self.route.limits["t3"] = dict(peak_ram_mib=8000)
+        self.assertEqual(self.audit(4)[1], set())        # 32000 of 24576.
+
+    def test_more_tasks_than_the_cap_are_refused(self):
+        self.route.limits = {f"t{i}": dict(peak_ram_mib=10) for i in range(8)}
+        x86_hosts.update("x86-munin", max_tasks=3)
+        self.rec = x86_hosts.records()[0]
+        self.assertEqual(len(self.audit(3)[1]), 3)
+        self.assertEqual(self.audit(4)[1], set())
+
+    def test_without_the_planned_tasks_memory_is_not_judged(self):
+        member = ("ready", self.rec, dict(boot="b"), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}), \
+                patch.object(x86, "checks", return_value={}):
+            self.assertEqual(self.route.audit(["x86-munin.0"])[1], {"x86-munin.0"})
+        self.route.close()
+
+    def test_a_rebooted_or_failing_host_is_not_admitted(self):
+        member = ("ready", self.rec, dict(boot="other"), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}), \
+                patch.object(x86, "checks", return_value={}):
+            self.assertEqual(self.route.audit(["x86-munin.0"], {"x86-munin.0": "t0"})[1], set())
+        self.route.close()
+        member = ("ready", self.rec, dict(boot="b"), {})
+        with patch.object(x86, "state", return_value={"x86-munin": member}), \
+                patch.object(x86, "checks", return_value=dict(role=False)):
+            self.assertEqual(self.route.audit(["x86-munin.0"], {"x86-munin.0": "t0"})[1], set())
+
+
+class Enforcement(base.X86Staged):
+    """The unit, the gate and the argv carry each task's own limits."""
+
+    def setUp(self):
+        super().setUp()
+        self.rec = dict(x86_hosts.add("x86-munin", "munin.internal", "gbx86", "/k", 4, True, key=t86.key()),
+                        mem_budget_mib=24576, max_tasks=3)
+        x86_general.extract(NAME)
+
+    LIM = dict(peak_ram_mib=2944, scratch_mib=256, timeout_seconds=2220, output_mib=1, min_available_mib=128)
+
+    def route(self, run, **kw):
+        route = x86_general.Route(NAME, job.approved(NAME)[0], run=run, probe=lambda rec: {}, wait=0, **kw)
+        route.hosts["x86-munin"] = (self.rec, {})
+        return route
+
+    def test_a_short_task_runs_attached_in_a_unit_sized_for_it(self):
+        seen = []
+
+        def run(rec, argv, timeout=60, token=None, conf=None, detach=None):
+            seen.append((argv, timeout, token, conf, detach))
+            return 0, b"PK"
+        folder = self.root / "w"
+        folder.mkdir()
+        lim = dict(self.LIM, timeout_seconds=200)
+        got = self.route(run).play(folder, {"x86-munin.0": dict(limits=lim)})
+        self.assertEqual(got, ["x86-munin.0"])
+        (argv, timeout, token, conf, detach), = seen
+        self.assertEqual((timeout, detach), (x86.SLOT_TIMEOUT, None))
+        self.assertEqual(conf, x86.confinement(lim, 24576))
+        self.assertIn("-pMemoryMax=3008M", argv)
+        self.assertIn("-pRuntimeMaxSec=240", argv)
+        self.assertNotIn("-pMemoryMax=512M", argv)
+        self.assertEqual(argv[argv.index("bundle") + 5], "3")        # The host's max_tasks, not its slots (4).
+        self.assertIsNotNone(token)
+
+    def test_confinement_refuses_a_task_above_the_budget_even_a_zero_one(self):
+        lim = dict(peak_ram_mib=100, timeout_seconds=100)
+        for budget in (0, 99):
+            with self.subTest(budget=budget), self.assertRaises(ValueError):
+                x86.confinement(lim, budget)
+        self.assertEqual(x86.confinement(lim, 100), x86.confinement(lim))
+        self.assertIs(x86.confinement(None, 0), x86.CONFINEMENT)
+        self.assertEqual(x86.confinement(dict(peak_ram_mib=448, timeout_seconds=200)), x86.CONFINEMENT)
+
+    def test_the_unit_follows_the_tasks_own_limits(self):
+        for peak, seconds in ((384, 180), (13312, 21600), (24576, 43200)):
+            conf = x86.confinement(dict(peak_ram_mib=peak, timeout_seconds=seconds), 24576)
+            argv = x86_general.bundle_argv(base.UNIT, "g" * 64, "d" * 64, 4, dict(task="t"), conf)
+            with self.subTest(peak=peak):
+                self.assertIn(f"-pMemoryMax={peak + 64}M", argv)
+                self.assertIn(f"-pRuntimeMaxSec={seconds + 40}", argv)
+        self.assertEqual(x86_general.bundle_argv(base.UNIT, "g" * 64, "d" * 64, 4, dict(task="t")),
+                         x86_general.bundle_argv(base.UNIT, "g" * 64, "d" * 64, 4, dict(task="t"), x86.CONFINEMENT))
+
+    def test_a_task_above_the_hosts_budget_never_starts(self):
+        calls = []
+        folder = self.root / "w"
+        folder.mkdir()
+        lim = dict(self.LIM, peak_ram_mib=24577)
+        got = self.route(lambda *a, **k: calls.append(a) or (0, b"PK")).play(
+            folder, {"x86-munin.0": dict(limits=lim), "x86-munin.1": dict(limits=dict(lim, peak_ram_mib=24576))})
+        self.assertEqual(calls and len(calls), 1)
+        self.assertEqual(got, ["x86-munin.1"])
+        self.assertEqual(json.loads((folder / "slot-refused").read_text()), ["x86-munin.0"])
+        self.assertFalse(x86.fault_path("x86-munin").exists())     # A refusal of ours holds nothing.
+
+    def test_the_gate_compares_the_tasks_own_limits(self):
+        lim = dict(peak_ram_mib=13312, timeout_seconds=21600)
+        conf = x86.confinement(lim)
+        argv = gate_tests.argv()
+        facts = gate_tests.clean_facts(argv)
+        facts["show"].update(MemoryMax=str(13376 << 20), RuntimeMaxUSec=x86.timespan(21640))
+        self.assertEqual(x86.gate_faults(facts, argv, "x86-munin", conf), [])
+        self.assertEqual(x86.gate_faults(facts, argv, "x86-munin", conf, 24576), [])
+        # The 512M unit that a default launch gets is a fault under the task's limits, and the task's
+        # unit is a fault under the default.
+        stock = gate_tests.clean_facts(argv)
+        self.assertEqual(sorted(x86.gate_faults(stock, argv, "x86-munin", conf)), ["MemoryMax", "RuntimeMaxUSec"])
+        self.assertEqual(sorted(x86.gate_faults(facts, argv, "x86-munin")), ["MemoryMax", "RuntimeMaxUSec"])
+        for key, value in (("MemoryMax", str(13377 << 20)), ("RuntimeMaxUSec", x86.timespan(21641))):
+            raised = dict(facts, show=dict(facts["show"], **{key: value}))
+            with self.subTest(key=key):
+                self.assertEqual(x86.gate_faults(raised, argv, "x86-munin", conf), [key])
+
+    def test_the_gate_refuses_a_unit_above_the_hosts_budget(self):
+        lim = dict(peak_ram_mib=13312, timeout_seconds=21600)
+        conf = x86.confinement(lim)
+        argv = gate_tests.argv()
+        facts = gate_tests.clean_facts(argv)
+        facts["show"].update(MemoryMax=str(13376 << 20), RuntimeMaxUSec=x86.timespan(21640))
+        self.assertEqual(x86.gate_faults(facts, argv, "x86-munin", conf, 13312), [])
+        self.assertEqual(x86.gate_faults(facts, argv, "x86-munin", conf, 13311), ["budget"])
+        facts["show"]["MemoryMax"] = "infinity"
+        self.assertIn("budget", x86.gate_faults(facts, argv, "x86-munin", conf, 24576))
+        facts["show"]["MemoryMax"] = ""
+        self.assertIn("budget", x86.gate_faults(facts, argv, "x86-munin", conf, 24576))
+        plain = gate_tests.clean_facts(argv)
+        self.assertEqual(x86.gate_faults(plain, argv, "x86-munin", x86.CONFINEMENT, 448), [])
+        self.assertEqual(x86.gate_faults(plain, argv, "x86-munin", x86.CONFINEMENT, 447), ["budget"])
+
+    def test_remote_gives_the_gate_the_units_properties_and_the_budget(self):
+        conf = x86.confinement(dict(peak_ram_mib=2944, timeout_seconds=2220))
+        with patch.object(x86, "gated", return_value=(0, b"")) as gate, \
+                patch.object(x86, "base", return_value=Path(tempfile.gettempdir()) / "x86-large-test"), \
+                patch("pathlib.Path.mkdir"):
+            x86.remote(dict(name="x86-munin"), ["a"], timeout=5, token="t", conf=conf, detach=("u", 9))
+        self.assertEqual(gate.call_args[0][:4], (dict(name="x86-munin"), ["a"], "t", 5))
+        self.assertEqual(gate.call_args[0][5:], (conf, ("u", 9)))
+
+    def run_gated(self, rec, conf, facts):
+        with tempfile.TemporaryDirectory() as folder:
+            path, seen = Path(folder, "facts"), Path(folder, "seen")
+            path.write_text(json.dumps(facts) + "\n")
+            with patch.object(x86.x86_hosts, "command", return_value=[sys.executable, "-c", gate_tests.FAKE_SSH]), \
+                    patch.dict(os.environ, dict(GATE_FACTS=str(path), GATE_SEEN=str(seen))):
+                rc, out = x86.gated(rec, gate_tests.argv(), "t" * 32, 20, Path(folder), conf)
+            return rc, out, seen.read_text() if seen.exists() else None
+
+    def test_gated_applies_the_budget_only_to_a_sized_unit(self):
+        lim = dict(peak_ram_mib=13312, timeout_seconds=21600)
+        conf = x86.confinement(lim)
+        sized = gate_tests.clean_facts()
+        sized["show"].update(MemoryMax=str(13376 << 20), RuntimeMaxUSec=x86.timespan(21640))
+        rec = dict(name="x86-munin", mem_budget_mib=13312)
+        self.assertEqual(self.run_gated(rec, conf, sized), (0, b"ROW after " + b"t" * 32 + b"\n", "t" * 32))
+        rc, out, seen = self.run_gated(dict(rec, mem_budget_mib=13311), conf, sized)
+        self.assertEqual((rc, json.loads(out), seen), (x86.GATED, ["budget"], ""))
+        stock = gate_tests.clean_facts()
+        self.assertEqual(self.run_gated(dict(rec, mem_budget_mib=1), None, stock)[0], 0)
+        self.assertEqual(self.run_gated(rec, None, sized)[0], x86.GATED)
+        self.assertEqual(self.run_gated(rec, conf, stock)[0], x86.GATED)
+
+    def test_detach_goes_before_the_unit_in_the_gate_command(self):
+        captured = []
+
+        def popen(cmd, **kw):
+            captured.append(cmd[-1])
+            raise OSError("stop")
+        unit = ["/usr/bin/systemd-run", "--unit=u"]
+        for detach, tail in ((("unit-a", 4096), " --detach unit-a 4096 /usr/bin/systemd-run --unit=u"),
+                             (None, " /usr/bin/systemd-run --unit=u")):
+            captured.clear()
+            with patch.object(x86_hosts, "command", return_value=["ssh"]), \
+                    patch.object(subprocess, "Popen", popen), self.assertRaises(OSError):
+                x86.gated(dict(name="x86-munin"), unit, "t", 5, Path("."), None, detach)
+            self.assertTrue(captured[0].endswith(tail), captured[0][-120:])
+            self.assertEqual("--detach unit-a" in captured[0], detach is not None)
+
+
+class Script:
+    """A scripted controller-to-host conversation for the detached path."""
+
+    def __init__(self, polls, fetch=(0, b"PK-receipt"), start=None):
+        self.polls, self.fetch, self.start = list(polls), fetch, start
+        self.log, self.stopped = [], []
+
+    def __call__(self, rec, argv, timeout=60, token=None, conf=None, detach=None):
+        if token is not None:
+            self.log.append(("start", timeout, conf, detach))
+            if self.start is None:       # The gate's reply: it names the file it will fill.
+                return (0, json.dumps(dict(detached=detach[0])).encode() + b"\n") if detach else (0, b"PK")
+            return self.start
+        if argv[:2] == ["/usr/bin/systemctl", "--user"]:
+            self.stopped.append(argv[-1])
+            return 0, b""
+        mode = argv[5]
+        self.log.append((mode, tuple(a for a in argv[6:] if a), timeout))
+        if mode == "poll":
+            reply = self.polls.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+        return self.fetch if mode == "fetch" else (0, b"")
+
+
+def state(rc=None, size=None, active=True):
+    return 0, json.dumps(dict(rc=rc, size=size, active=active)).encode()
+
+
+class LongTasks(base.X86Staged):
+    """A task over x86.ATTACHED_MAX_SECONDS: the session ends once the launcher is released and the
+    controller polls. Nothing holds an SSH session for the task's run."""
+
+    def setUp(self):
+        super().setUp()
+        self.rec = dict(x86_hosts.add("x86-munin", "munin.internal", "gbx86", "/k", 4, True, key=t86.key()),
+                        mem_budget_mib=24576, max_tasks=4)
+        x86_general.extract(NAME)
+        self.now, self.slept = [0.0], []
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now[0] += seconds
+
+    def route(self, script):
+        route = x86_general.Route(NAME, job.approved(NAME)[0], run=script, probe=lambda rec: {}, wait=0,
+                                  sleep=self.sleep, clock=lambda: self.now[0])
+        route.hosts["x86-munin"] = (self.rec, {})
+        return route
+
+    LIMITS = dict(peak_ram_mib=2944, scratch_mib=256, timeout_seconds=1800, output_mib=1, min_available_mib=128)
+
+    def long(self, script, limits=None):
+        limits = limits or self.LIMITS
+        return self.route(script).long(self.rec, "unit", ["argv"], "token", x86.confinement(limits), limits, 1 << 20)
+
+    def test_the_receipt_is_fetched_after_the_polls_and_the_files_removed(self):
+        script = Script([state(), state(), state(rc=0, size=10)])
+        self.assertEqual(self.long(script), (0, b"PK-receipt"))
+        kinds = [entry[0] for entry in script.log]
+        self.assertEqual(kinds, ["start", "poll", "poll", "poll", "fetch", "discard"])
+        start = script.log[0]
+        self.assertEqual((start[1], start[3]), (x86.DETACH_START, ("unit", (1 << 20) + 1)))
+        self.assertEqual(start[2], x86.confinement(self.LIMITS))
+        self.assertEqual(script.log[1][1], ("unit", "unit"))         # poll NAME UNIT
+        self.assertEqual(script.log[4][1], ("unit",))                # fetch NAME
+        self.assertEqual(script.stopped, [])
+        self.assertEqual(self.slept, [x86.POLL_SECONDS] * 3)
+
+    def test_the_timing_constants(self):
+        self.assertEqual((x86.ATTACHED_MAX_SECONDS, x86.POLL_SECONDS, x86.LONG_POLL_SECONDS, x86.POLL_FAILURES,
+                          x86.DETACH_GRACE, x86.DETACH_START, x86.MARGIN_MIB, x86.RUNTIME_MARGIN),
+                         (200, 30, 60, 10, 120, 60, 64, 40))
+        self.assertEqual(x86.SLOT_RUNTIME_MAX, 240)
+
+    def test_a_task_over_an_hour_polls_less_often(self):
+        script = Script([state(rc=0, size=10)])
+        self.long(script, dict(self.LIMITS, timeout_seconds=3600))
+        self.assertEqual(self.slept, [30])
+        script = Script([state(rc=0, size=10)])
+        self.slept.clear()
+        self.long(script, dict(self.LIMITS, timeout_seconds=3601))
+        self.assertEqual(self.slept, [60])
+
+    def test_an_empty_result_is_not_fetched(self):
+        for size in (0, None):
+            script = Script([state(rc=73, size=size, active=False)])
+            self.assertEqual(self.long(script), (73, b""))
+            self.assertEqual([e[0] for e in script.log], ["start", "poll", "discard"])
+
+    def test_a_finished_slot_is_done_whatever_the_unit_says(self):
+        script = Script([state(rc=0, size=1, active=False)])
+        self.assertEqual(self.long(script)[0], 0)
+
+    def test_the_status_is_the_launchers(self):
+        for code in (0, 2, 70, 71, 73):
+            script = Script([state(rc=code, size=1)])
+            self.assertEqual(self.long(script), (code, b"PK-receipt"))
+
+    def test_a_refusal_before_detaching_is_returned_as_it_came(self):
+        named = json.dumps(dict(detached="unit")).encode()
+        for start in ((x86.GATED, b'["MemoryMax"]'), (x86.REFUSED, b""), (255, b""), (0, b"something else"),
+                      (0, b""), (1, named), (x86.GATED, named)):
+            script = Script([], start=start)
+            self.assertEqual(self.long(script), start)
+            self.assertEqual([e[0] for e in script.log], ["start"])
+
+    def test_the_detach_line_must_name_this_unit(self):
+        script = Script([], start=(0, json.dumps(dict(detached="other")).encode()))
+        self.assertEqual(self.long(script)[1], json.dumps(dict(detached="other")).encode())
+        script = Script([state(rc=0, size=1)], start=(0, json.dumps(dict(detached="unit")).encode() + b"\n"))
+        self.assertEqual(self.long(script)[0], 0)
+
+    def test_nine_failed_polls_in_a_row_are_survived_and_ten_lose_the_slot(self):
+        bad = [(255, b""), (0, b"not json"), (0, b'{"rc": 1}'), OSError("ssh"),
+               subprocess.TimeoutExpired("ssh", 40), (0, b"[]"), (0, b'{"rc":"x","size":1,"active":true}'),
+               (1, state()[1]), (0, b'{"rc":true,"size":1,"active":true}')]
+        script = Script(bad + [state(rc=0, size=1)])
+        self.assertEqual(self.long(script)[0], 0)
+        script = Script(bad + [(255, b"")])
+        with self.assertRaises(OSError) as error:
+            self.long(script)
+        self.assertIn("Lost contact", str(error.exception))
+        self.assertEqual(len([e for e in script.log if e[0] == "poll"]), x86.POLL_FAILURES)
+        # A success in between resets the count.
+        script = Script(bad + [state()] + bad + [state(rc=0, size=1)])
+        self.assertEqual(self.long(script)[0], 0)
+
+    def test_a_unit_gone_twice_with_no_result_is_lost_once_is_not(self):
+        script = Script([state(active=False), state(active=False)])
+        with self.assertRaises(OSError) as error:
+            self.long(script)
+        self.assertIn("without a result", str(error.exception))
+        script = Script([state(active=False), state(), state(active=False), state(rc=0, size=1)])
+        self.assertEqual(self.long(script)[0], 0)
+        script = Script([state(active=False), state(rc=0, size=1)])
+        self.assertEqual(self.long(script)[0], 0)
+
+    def test_a_unit_that_outlives_its_limit_is_lost(self):
+        script = Script([state()] * 200)
+        with self.assertRaises(OSError) as error:
+            self.long(script)
+        self.assertIn("outlived", str(error.exception))
+        # RuntimeMaxSec (timeout + 40) plus the grace.
+        self.assertLessEqual(self.now[0], 1800 + x86.RUNTIME_MARGIN + x86.DETACH_GRACE + x86.POLL_SECONDS)
+        self.assertGreater(self.now[0], 1800 + x86.RUNTIME_MARGIN + x86.DETACH_GRACE)
+
+    def test_a_failed_fetch_loses_the_slot(self):
+        script = Script([state(rc=0, size=5)], fetch=(255, b""))
+        with self.assertRaises(OSError) as error:
+            self.long(script)
+        self.assertIn("fetch", str(error.exception))
+        self.assertNotIn("discard", [e[0] for e in script.log])
+
+    def test_no_session_is_held_for_the_run(self):
+        script = Script([state()] * 3 + [state(rc=0, size=1)])
+        self.long(script)
+        timeouts = [e[2] if e[0] != "start" else e[1] for e in script.log]
+        self.assertLessEqual(max(timeouts), 120)           # Every session is short; the task ran 1800 s.
+        self.assertLess(max(timeouts), self.LIMITS["timeout_seconds"])
+
+    def play(self, script, limits, **plan):
+        folder = self.root / "wave"
+        folder.mkdir(exist_ok=True)
+        route = self.route(script)
+        got = route.play(folder, {"x86-munin.0": dict(limits=limits)})
+        return got, json.loads((folder / "slot-outcomes").read_text()), folder
+
+    def test_play_routes_by_the_attached_limit(self):
+        lim = dict(self.LIMITS, timeout_seconds=200)
+        script = Script([], start=(0, b"PK"))
+        got, outcomes, _ = self.play(script, lim)
+        self.assertEqual((got, script.log[0][0], script.log[0][1]), (["x86-munin.0"], "start", x86.SLOT_TIMEOUT))
+        self.assertIsNone(script.log[0][3])
+        lim = dict(self.LIMITS, timeout_seconds=201)
+        script = Script([state(rc=0, size=10)])
+        got, outcomes, folder = self.play(script, lim)
+        self.assertEqual((got, outcomes), (["x86-munin.0"], {"x86-munin.0": "receipt"}))
+        self.assertEqual(script.log[0][1], x86.DETACH_START)
+        self.assertEqual((folder / "x86-munin.0.zip").read_bytes(), b"PK-receipt")
+
+    def test_play_classifies_a_detached_slot_like_an_attached_one(self):
+        lim = dict(self.LIMITS, timeout_seconds=7200)
+        for rc, size, want in ((73, 0, "scratch"), (70, 0, "refused"), (2, 0, "lost"),
+                               (x86.REFUSED, 0, "refused"), (x86.GATED, 0, "refused"), (0, 0, "lost")):
+            x86.clear("x86-munin")
+            script = Script([state(rc=rc, size=size)])
+            with self.subTest(rc=rc), patch("sys.stderr", io.StringIO()):
+                got, outcomes, _ = self.play(script, lim)
+            self.assertEqual(outcomes, {"x86-munin.0": want})
+            self.assertEqual(x86.fault_path("x86-munin").exists(), rc in (x86.REFUSED, x86.GATED))
+        x86.clear("x86-munin")
+        script = Script([state(rc=0, size=(2 << 20) + 5)], fetch=(0, b"x" * ((2 << 20) + 5)))
+        self.assertEqual(self.play(script, lim)[1], {"x86-munin.0": "oversize"})
+
+    def test_a_lost_detached_slot_is_stopped_and_costs_an_attempt(self):
+        lim = dict(self.LIMITS, timeout_seconds=7200)
+        script = Script([(255, b"")] * x86.POLL_FAILURES)
+        got, outcomes, folder = self.play(script, lim)
+        self.assertEqual((got, outcomes), ([], {"x86-munin.0": "lost"}))
+        self.assertEqual(len(script.stopped), 1)
+        self.assertTrue(script.stopped[0].startswith("greybeard-x86-slot-g"))
+        self.assertEqual(json.loads((folder / "slot-refused").read_text()), [])
+        script = Script([], start=(255, b""))
+        got, outcomes, _ = self.play(script, lim)
+        self.assertEqual((outcomes, len(script.stopped)), ({"x86-munin.0": "lost"}, 1))
+
+    def test_a_detached_task_polls_every_unit_it_started_on_its_own_session(self):
+        lim = dict(self.LIMITS, timeout_seconds=7200)
+        script = Script([state(rc=0, size=1)])
+        self.play(script, lim)
+        unit = next(e for e in script.log if e[0] == "poll")[1][0]
+        self.assertTrue(unit.startswith("greybeard-x86-slot-g"))
+        self.assertEqual(next(e for e in script.log if e[0] == "poll")[1], (unit, unit))
+        self.assertEqual(next(e for e in script.log if e[0] == "start")[3][0], unit)
+
+
+PROGRAM = r'''
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+os.environ["HOME"] = sys.argv[2]
+import x86_gate
+real = subprocess.Popen
+x86_gate.subprocess.Popen = lambda argv, **kw: real(
+    ["/bin/sh", "-c", "read tok; sleep 2; printf 'RECEIPT-%s' \"$tok\""], stdin=subprocess.PIPE,
+    stdout=subprocess.PIPE)
+x86_gate.wait_running = lambda *a: None
+x86_gate.facts = lambda unit, proc, python: dict(unit=unit)
+x86_gate.run = lambda *a: ""
+x86_gate.main(["--detach", "unit-a", "4096", "/usr/bin/systemd-run", "--unit=unit-a", "--", "x"])
+'''
+
+
+class DetachedGate(unittest.TestCase):
+    """x86_gate's detached mode and its poll, fetch and discard sessions."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        patcher = patch.dict(os.environ, HOME=str(self.home))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.long = self.home / x86_gate.LONG
+
+    def start(self):
+        return subprocess.Popen([sys.executable, "-I", "-c", PROGRAM, str(HERE), str(self.home)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def test_the_session_ends_while_the_slot_runs_and_the_receipt_lands_in_a_file(self):
+        proc = self.start()
+        facts = proc.stdout.readline()
+        self.assertEqual(json.loads(facts), dict(unit="unit-a.service"))
+        proc.stdin.write(b"tok\n")
+        proc.stdin.close()
+        began = time.monotonic()
+        rest = proc.stdout.read()                   # EOF on stdout: nothing holds the session open.
+        proc.wait(timeout=10)
+        self.assertEqual((proc.returncode, rest), (0, json.dumps(dict(detached="unit-a")).encode() + b"\n"))
+        self.assertLess(time.monotonic() - began, 1.5)          # The slot sleeps 2 s.
+        self.assertFalse((self.long / "unit-a.rc").exists())
+        deadline = time.monotonic() + 15
+        while not (self.long / "unit-a.rc").exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertEqual((self.long / "unit-a.out").read_bytes(), b"RECEIPT-tok")
+        self.assertEqual((self.long / "unit-a.rc").read_text(), "0\n")
+        self.assertEqual(sorted(p.name for p in self.long.iterdir()), ["unit-a.out", "unit-a.rc"])
+        self.assertEqual(oct(self.long.stat().st_mode & 0o777), "0o700")
+
+    def test_without_the_token_nothing_is_detached_and_the_gate_status_comes_back(self):
+        proc = self.start()
+        proc.stdout.readline()
+        proc.stdin.close()
+        rest = proc.stdout.read()
+        proc.wait(timeout=10)
+        self.assertEqual((proc.returncode, rest), (x86_gate.GATED, b""))
+        self.assertFalse(self.long.exists())
+
+    def test_bad_detach_arguments_are_refused(self):
+        unit = ["/usr/bin/systemd-run", "--unit=u", "--", "x"]
+        for args in (["--detach"], ["--detach", "Bad", "10"], ["--detach", "a/b", "10"], ["--detach", "a", "x"],
+                     ["--detach", "a", "0"], ["--detach", "a", str(x86_gate.MAX_BYTES + 1)],
+                     ["--detach", "-a", "10"], ["--detach", "a"]):
+            with self.subTest(args), self.assertRaises(SystemExit) as stop:
+                x86_gate.main(args + unit)
+            self.assertNotEqual(stop.exception.code, 0)
+
+    def poll(self, name="unit-a", unit="unit-a"):
+        out = io.StringIO()
+        with patch.object(sys, "stdout", out):
+            x86_gate.main(["poll", name, unit] if unit else ["poll", name])
+        return json.loads(out.getvalue())
+
+    def test_poll_reports_the_status_size_and_the_unit(self):
+        with patch.object(x86_gate, "unit_active", return_value=True) as active:
+            self.assertEqual(self.poll(), dict(rc=None, size=None, active=True))
+            active.assert_called_once_with("unit-a.service")
+        self.long.mkdir(parents=True)
+        (self.long / "unit-a.out").write_bytes(b"12345")
+        (self.long / "unit-a.rc").write_text("73\n")
+        with patch.object(x86_gate, "unit_active", side_effect=AssertionError("asked")):
+            self.assertEqual(self.poll(), dict(rc=73, size=5, active=False))     # Done: the unit is not asked.
+        (self.long / "unit-a.rc").write_text("garbage\n")
+        with patch.object(x86_gate, "unit_active", return_value=False):
+            self.assertEqual(self.poll(), dict(rc=None, size=5, active=False))
+        self.assertEqual(self.poll(unit=""), dict(rc=None, size=5, active=False))
+
+    def test_unit_active_reads_the_managers_word(self):
+        for text, rc, want in (("active\n", 0, True), ("activating\n", 0, True), ("deactivating\n", 0, True),
+                               ("reloading\n", 0, True), ("inactive\n", 3, False), ("failed\n", 3, False),
+                               ("", 4, False)):
+            done = subprocess.CompletedProcess([], rc, text, "")
+            with self.subTest(text=text), patch.object(x86_gate.subprocess, "run", return_value=done) as run:
+                self.assertEqual(x86_gate.unit_active("u.service"), want)
+                self.assertEqual(run.call_args[0][0], ["/usr/bin/systemctl", "--user", "is-active", "u.service"])
+        with patch.object(x86_gate.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            self.assertTrue(x86_gate.unit_active("u.service"))    # Unknown is not gone.
+        with patch.object(x86_gate.subprocess, "run", side_effect=OSError):
+            self.assertTrue(x86_gate.unit_active("u.service"))
+
+    def test_fetch_writes_the_file_and_discard_removes_both(self):
+        self.long.mkdir(parents=True)
+        blob = bytes(range(256)) * 600
+        (self.long / "unit-a.out").write_bytes(blob)
+        (self.long / "unit-a.rc").write_text("0\n")
+        (self.long / "unit-a.out.part").write_bytes(b"x")
+        (self.long / "unit-b.out").write_bytes(b"other")
+        out = io.TextIOWrapper(io.BytesIO())
+        with patch.object(sys, "stdout", out):
+            x86_gate.main(["fetch", "unit-a"])
+        self.assertEqual(out.buffer.getvalue(), blob)
+        x86_gate.main(["discard", "unit-a"])
+        self.assertEqual(sorted(p.name for p in self.long.iterdir()), ["unit-b.out"])
+        x86_gate.main(["discard", "unit-a"])                       # Already gone is fine.
+        with self.assertRaises(OSError):
+            x86_gate.main(["fetch", "unit-a"])
+
+    def test_the_name_is_validated(self):
+        for args in (["poll"], ["poll", ""], ["poll", "../x"], ["poll", "A"], ["poll", "a/b"], ["poll", "a b"],
+                     ["poll", "-a"], ["poll", "a" * 122], ["poll", "a", "B"], ["poll", "a", "u", "extra"],
+                     ["fetch", "../x"], ["discard", "a/b"]):
+            with self.subTest(args), self.assertRaises(SystemExit) as stop:
+                x86_gate.main(args)
+            self.assertNotEqual(stop.exception.code, 0)
+        self.assertFalse(self.long.exists())
+        with patch.object(x86_gate, "unit_active", return_value=False):
+            self.poll("a" * 121, "b" * 121)
+
+    def test_the_relay_keeps_at_most_the_limit_and_publishes_the_status_last(self):
+        class Proc:
+            def __init__(self):
+                self.stdout = io.BytesIO(b"abcdefghij" * 100)
+                self.stdout.read1 = lambda n: self.stdout.read(7)
+
+            def wait(self):
+                return 7
+        self.long.mkdir(parents=True)
+        old, new = self.long / "old.out", self.long / "new.out"
+        old.write_bytes(b"x")
+        new.write_bytes(b"x")
+        stale = time.time() - x86_gate.LONG_KEEP - 10
+        os.utime(old, (stale, stale))
+        x86_gate.relay_to_file(Proc(), "unit-a", 25)
+        self.assertEqual((self.long / "unit-a.out").read_bytes(), (b"abcdefghij" * 3)[:25])
+        self.assertEqual((self.long / "unit-a.rc").read_text(), "7\n")
+        self.assertEqual(sorted(p.name for p in self.long.iterdir()), ["new.out", "unit-a.out", "unit-a.rc"])
+        self.assertFalse(old.exists())
+        x86_gate.relay_to_file(Proc(), "unit-c", 10 ** 6)
+        self.assertEqual(len((self.long / "unit-c.out").read_bytes()), 1000)
+        near = self.long / "unit-d.out"
+        near.write_bytes(b"x")
+        recent = time.time() - x86_gate.LONG_KEEP + 3600
+        os.utime(near, (recent, recent))
+        x86_gate.relay_to_file(Proc(), "unit-e", 5)
+        self.assertTrue(near.exists())
+
+
+class Flow(base.X86Staged):
+    """general_job.submit with a scripted x86 route: it plans in the route's order, audits with
+    the planned tasks, dispatches only what the audit admits and fails a task no host can hold."""
+
+    def route(self, **kw):
+        outer = self
+
+        class Ordered(base.FakeRoute):
+            def order(self, workers):
+                return sorted(workers, reverse=True)
+
+            def audit(self, workers, tasks=None):
+                self.calls.append(("audit", sorted(workers), dict(tasks) if tasks is not None else None))
+                return {}, set(workers) if outer.admit is None else set(outer.admit)
+
+            def fits(self):
+                if outer.fit:
+                    raise ValueError(outer.fit)
+        return Ordered(self, slots=("x86-a.0", "x86-b.0", "x86-c.0"), **kw)
+
+    admit = fit = None
+
+    def request(self, route, rounds=1):
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        with patch.object(x86_general, "Route", return_value=route):
+            for _ in range(rounds):
+                spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
+        return key
+
+    def test_the_wave_is_planned_in_the_routes_order_and_audited_with_its_tasks(self):
+        route = self.route()
+        self.request(route)
+        audits = [c for c in route.calls if c[0] == "audit"]
+        self.assertEqual(len(audits), 1)
+        smoke = self.spec["smoke"]["task"]
+        self.assertEqual(audits[0][1:], (["x86-c.0"], {"x86-c.0": smoke}))      # Not the sorted first.
+        self.assertEqual([c for c in route.calls if c[0] == "play"], [("play", ["x86-c.0"])])
+
+    def test_only_the_slots_the_audit_admits_are_dispatched(self):
+        self.admit = set()
+        route = self.route()
+        key = self.request(route, 2)
+        self.assertEqual([c for c in route.calls if c[0] == "play"], [])
+        self.assertEqual(spool.get(key)["status"], "running")
+        self.admit = {"x86-a.0"}                    # Admitted, but not the slot that was planned.
+        route = self.route()
+        self.request(route)
+        self.assertEqual([c for c in route.calls if c[0] == "play"], [])
+
+    def test_a_task_no_host_can_hold_fails_the_request_before_any_wave(self):
+        self.fit = "Task t declares peak_ram_mib 99999, above the memory budget of every enabled x86 host"
+        route = self.route()
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        with patch.object(x86_general, "Route", return_value=route), self.assertRaises(ValueError) as error:
+            spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
+        self.assertIn("99999", str(error.exception))
+        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("interrupted", "ValueError"))
+        self.assertFalse([c for c in route.calls if c[0] in ("audit", "play")])
+        self.assertIn(("close",), route.calls)
+
+
+class NoRetry(base.X86Staged):
+    """A long task that times out is not tried again; a short one keeps its retries."""
+
+    def setUp(self):
+        super().setUp()
+        spec = base.x86_shaped()
+        spec["bundle"]["sha256"] = job.digest(self.bundle)
+        spec["resources"].update(timeout_seconds=7200, scratch_mib=64)
+        spec["tasks"][1]["resources"] = own(448, 64, self.seconds)
+        self.spec = spec
+        raw = dump(spec)
+        (self.root / "workloads" / NAME / "job.yaml").write_bytes(raw)
+        job.REGISTRY[NAME] = self.pin = __import__("hashlib").sha256(raw).hexdigest()
+        job.stage(NAME, self.bundle)
+
+    seconds = 7200
+
+    def route(self):
+        outer = self
+
+        class Timeouts(base.FakeRoute):
+            def play(self, folder, plan):
+                outer.plays.append(sorted((w, r["task"]) for w, r in plan.items()))
+                done = []
+                for worker, row in plan.items():
+                    if row["task"] == outer.slow:
+                        metrics = dict(name=worker, boot=row["boot"], task=row["task"], key=row["key"],
+                                       argv=row["argv"], bundle=row["bundle"], arch="x86_64",
+                                       failure="ValueError", reason="Timeout", samples=[])
+                        with zipfile.ZipFile(folder / (worker + ".zip"), "w") as z:
+                            z.writestr("metrics.json", json.dumps(metrics))
+                        done.append(worker)
+                    else:
+                        done += base.FakeRoute.play(self, folder, {worker: row})
+                return sorted(done)
+        return Timeouts(self, slots=("x86-munin.0", "x86-munin.1", "x86-munin.2", "x86-munin.3"))
+
+    def run_request(self):
+        self.plays = []
+        self.slow = self.spec["tasks"][1]["id"]
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        with patch.object(x86_general, "Route", side_effect=lambda *a, **k: self.route()):
+            try:
+                for _ in range(12):
+                    spool.consume("policy", {}, None, None)
+                    if spool.get(key)["status"] in spool.DONE:
+                        break
+            except ValueError as error:
+                return spool.get(key), str(error)
+        return spool.get(key), None
+
+    def test_a_task_over_an_hour_that_times_out_fails_the_request_once(self):
+        record, error = self.run_request()
+        self.assertEqual((record["status"], record["failure"]), ("interrupted", "ValueError"))
+        self.assertIn("timed out at its 7200 s limit", error)
+        self.assertIn("not retried", error)
+        self.assertIn(self.slow, error)
+        self.assertEqual(sum(task == self.slow for play in self.plays for _, task in play), 1)
+        wave = next(w for w in sorted((self.root / "jobs").glob("*/wave-*")) if (w / "checked").exists()
+                    and read_json(w / "checked")["failed"])
+        self.assertEqual(next(iter(read_json(wave / "checked")["failed"].values()))[0], "TimedOut")
+        self.assertTrue(any(wave.glob("x86-munin.*.zip")))                  # The receipt is kept.
+        # A resource outcome, not invalid evidence: the request is interrupted and resumable, and the
+        # timed-out task is not accepted, so nothing of it is stowed or can be credited.
+        job_dir = wave.parent
+        self.assertFalse((job_dir / "accepted" / (job.key(self.slow) + ".zip")).exists())
+
+    def test_a_task_that_was_accepted_is_not_failed_by_an_old_timeout(self):
+        record, error = self.run_request()
+        self.assertIn("not retried", error)
+        folder = next((self.root / "jobs").iterdir())
+        stuck = json.loads(next(folder.glob("wave-*/checked")).read_bytes())["failed"]
+        self.assertTrue(stuck)
+        (folder / "accepted" / (job.key(self.slow) + ".zip")).write_bytes(b"")
+        job.submit({}, None, folder.name, NAME, route=self.route())        # No raise: it was accepted.
+
+    def test_the_limit_is_an_hour_exactly(self):
+        for seconds, retried in ((3600, True), (3601, False)):
+            type(self).seconds = seconds
+            self.setUp()
+            record, error = self.run_request()
+            with self.subTest(seconds=seconds):
+                self.assertEqual(record["status"], "failed" if retried else "interrupted")
+                self.assertEqual("Repeated invalid evidence" in error, retried, error)
+                self.assertEqual("not retried" in error, not retried)
+        type(self).seconds = 7200
+
+    def test_a_short_task_keeps_its_three_attempts_on_three_slots(self):
+        type(self).seconds = 3600
+        self.setUp()
+        record, error = self.run_request()
+        self.assertIn("Repeated invalid evidence", error)
+        slots = [w for play in self.plays for w, task in play if task == self.slow]
+        self.assertEqual((len(slots), len(set(slots))), (job.ATTEMPTS, job.ATTEMPTS))
+        type(self).seconds = 7200
+
+
+def read_json(path):
+    return json.loads(Path(path).read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()

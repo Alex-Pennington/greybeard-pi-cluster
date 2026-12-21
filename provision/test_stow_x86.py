@@ -95,7 +95,7 @@ class X86Resume(X86Staged):
     def test_the_worker_digest_is_per_target(self):
         self.assertNotEqual(job.worker_digest(job.ARM64), job.worker_digest(job.X86))
         self.assertEqual(job.worker_digest(), job.worker_digest(job.ARM64))
-        self.assertEqual(set(x86_general.WORKER_FILES), {"x86_slot.py", "x86_gate.py", "x86_task.py", "x86.py"})
+        self.assertEqual(set(x86_general.WORKER_FILES), {"x86_slot.py", "x86_gate.py", "x86_task.py", "x86_hosts.py", "x86.py"})
         self.assertEqual(stow.MACHINE, job.MACHINE)
         self.assertIn("stow.py", job.CODE)
 

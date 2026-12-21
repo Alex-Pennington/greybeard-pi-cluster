@@ -111,6 +111,9 @@ SHARED_TMP = ("/tmp", "/var/tmp", "/dev/shm")
 # The unit's cgroup limits, as x86.expected_confinement() states them (a test keeps them equal).
 LIMITS = {"cpu.max": "100000 100000", "memory.max": "536870912", "memory.swap.max": "0",
           "pids.max": "32"}
+# A bundle task sizes its own unit: memory.max is its peak_ram_mib plus this margin, which holds the
+# launcher and the runner that share the cgroup (x86.MARGIN_MIB, a test keeps them equal).
+MARGIN_MIB = 64
 UNIT_NAME = re.compile(r"greybeard-x86-slot-[a-z0-9-]+")   # As passed in argv, without .service.
 DIGEST = re.compile(r"[0-9a-f]{64}")
 # The only mappings a confined Python may hold: files beneath /usr and the kernel's own areas.
@@ -311,12 +314,18 @@ def open_watch(cgroup):
             for name in (*LIMITS, "cgroup.procs")}
 
 
-def watch_faults(fds, pids):
-    """Limits differing from LIMITS (raised by `systemctl --user set-property` since the gate),
+def unit_limits(peak_ram_mib):
+    """LIMITS for a bundle task's unit: memory.max is its peak_ram_mib plus MARGIN_MIB."""
+    return dict(LIMITS, **{"memory.max": str((peak_ram_mib + MARGIN_MIB) * MIB)})
+
+
+def watch_faults(fds, pids, limits=LIMITS):
+    """Limits differing from limits (LIMITS, or unit_limits() for a bundle task; raised by
+    `systemctl --user set-property` since the gate),
     or cgroup.procs listing anything but pids. With pids None, for a run still going, cgroup.procs
     may list this process and its descendants only: anything else was put in the unit from outside.
     One read of cgroup.procs, so a process forked during the check is never taken for an escape."""
-    faults = [name for name, want in LIMITS.items() if os.pread(fds[name], 64, 0).decode().strip() != want]
+    faults = [name for name, want in limits.items() if os.pread(fds[name], 64, 0).decode().strip() != want]
     listed = os.pread(fds["cgroup.procs"], 4096, 0).split()
     if pids is None:
         me = os.getpid()
@@ -431,7 +440,7 @@ def x32_refused():
     return in_child(call) in (1, -31)
 
 
-def selfcheck(unit):
+def selfcheck(unit, limits=LIMITS):
     """Every way this unit's confinement can be seen to differ from x86.CONFINEMENT. Empty when
     all hold. Run before the launcher sets no_new_privs itself, and before Landlock, so each
     entry reflects the unit, not the launcher. A tripwire behind the controller's gate, never a
@@ -457,7 +466,7 @@ def selfcheck(unit):
             faults.append("unit")
         fds = open_watch(cgroup)
         try:
-            faults += watch_faults(fds, [os.getpid()])
+            faults += watch_faults(fds, [os.getpid()], limits)
         finally:
             close_watch(fds)
     except (OSError, IndexError):
@@ -605,8 +614,8 @@ def claim(slots):
     fail("all x86 slots on this host are busy")
 
 
-def refuse_unless_confined(unit):
-    faults = selfcheck(unit)
+def refuse_unless_confined(unit, limits=LIMITS):
+    faults = selfcheck(unit, limits)
     if faults:
         fail("confinement differs: " + ", ".join(faults), REFUSED)
 
@@ -1043,7 +1052,8 @@ def run_bundle(scratch, assignment, index, task_module=None):
     os.chdir(work)
     watch = open_watch(own_cgroup())
     landlock(work, code, bundle, interpreter=assignment.get("static_only") is not True)
-    faults = landlocked(bundle) + watch_faults(watch, [os.getppid(), os.getpid()])
+    faults = landlocked(bundle) + watch_faults(watch, [os.getppid(), os.getpid()],
+                                               unit_limits(int(assignment["limits"]["peak_ram_mib"])))
     procs = watch.pop("cgroup.procs")
     close_watch(watch)
     if faults:
@@ -1079,12 +1089,13 @@ def bundle_slot(argv):
     try:
         limits = assignment["limits"]
         limit = (int(limits["scratch_mib"]) + int(limits["output_mib"])) * MIB
+        want = unit_limits(int(limits["peak_ram_mib"]))
     except (KeyError, TypeError, ValueError):
         fail("invalid assignment")
     version = abi()
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
-    refuse_unless_confined(unit)
+    refuse_unless_confined(unit, want)
     code = verified(expected)
     files = staged_bundle(digest)
     index, handle = claim(slots)
@@ -1107,11 +1118,11 @@ def bundle_slot(argv):
             # Before the kill, which would remove a process put in the unit from outside: the run's
             # own processes are this process's descendants and pass. Reads only, so the kill
             # follows within the same poll and the overshoot bound is unchanged.
-            faults = watch_faults(watch, None)
+            faults = watch_faults(watch, None, want)
             kill_unit(watch)
             over = True
         # Survivors here are not the runner's to reap.
-        faults += [f for f in watch_faults(watch, [os.getpid()]) if f not in faults]
+        faults += [f for f in watch_faults(watch, [os.getpid()], want) if f not in faults]
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)   # Cleanup runs once; systemd's SIGKILL bounds it.
         if watch is not None:
