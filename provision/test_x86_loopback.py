@@ -820,3 +820,22 @@ def stat_index(name):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PendingBeforeApply(unittest.TestCase):
+    """A loopback-flagged host whose role or code is not applied yet is pending, so apply can install
+    the probe that runs the loopback check; it is held once the role is current and loopback fails."""
+
+    def test_state_rule(self):
+        import x86
+        base = {k: True for k in ("boot", "role", "code", "smoke", "loopback", "fresh")}
+        def status(found):
+            if x86.passing(found):
+                return "ready"
+            if x86.passing(found, skip=x86.ROLE_CHECKS) or (
+                    (found.get("role") is not True or found.get("code") is not True)
+                    and x86.passing(found, skip=x86.ROLE_CHECKS + ("loopback",))):
+                return "pending"
+            return "held"
+        self.assertEqual(status(dict(base, role=False, code=False, loopback=False)), "pending")
+        self.assertEqual(status(dict(base, loopback=False)), "held")
