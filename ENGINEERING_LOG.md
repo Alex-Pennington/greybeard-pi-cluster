@@ -627,3 +627,7 @@ The review of `feat/x86-large` found a blocker and six faults. Each is fixed on 
 ## 2026-12-21 UTC · The x86 gate reads OOMScoreAdjust and CPUWeight
 
 At deploy, every x86 apply smoke was refused "unit differs" on CPUWeight and OOMScoreAdjust: CONFINEMENT and gate_expected gained both, but x86_gate.FIELDS did not ask systemctl for them, so they read as empty. Measured on Munin (systemd 255): a transient user unit reads back CPUWeight=20 and OOMScoreAdjust=500 as set. FIELDS now lists both, and a test requires FIELDS to cover every gate_expected key. The x86 role fingerprint changes.
+
+## 2026-12-21 UTC · The Cluster watch publisher sends schema v6
+
+The site deployed the v6 receiver (greybeard-marscomap 66d0d19). The publisher template exports v6 and sends cluster-watch-v6.json; the template test requires both to name 6.

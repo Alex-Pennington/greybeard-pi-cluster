@@ -209,13 +209,13 @@ class Unchanged(unittest.TestCase):
 
     def test_publisher_template_export_and_send_agree(self):
         # The export version and the file sent must name the same version, whichever it is.
-        # Alex ruled v5 (throughput) on 2026-12-20; the v4 switch once left them apart.
+        # v6 (interrupted status) since 2026-12-21; the v4 switch once left them apart.
         import re
         text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
         exported = re.findall(r"public_feed\.py --version (\d+) ", text)
         sent = re.findall(r"cluster-watch-v(\d+)\.json", text)
-        self.assertEqual(exported, ["5"])
-        self.assertEqual(sent, ["5"])
+        self.assertEqual(exported, ["6"])
+        self.assertEqual(sent, ["6"])
 
 def put(doc, path, value):
     row = doc
