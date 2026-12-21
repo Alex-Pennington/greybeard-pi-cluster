@@ -2152,3 +2152,15 @@ def read_json(path):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GateReadsEveryExpectedField(unittest.TestCase):
+    """The host gate must ask systemctl for every property the controller compares; a property
+    missing from x86_gate.FIELDS reads as empty and refuses every unit (found at deploy, 2026-12-21)."""
+
+    def test_fields_cover_gate_expected(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import x86
+        import x86_gate
+        missing = set(x86.gate_expected()) - set(x86_gate.FIELDS)
+        self.assertEqual(missing, set())
