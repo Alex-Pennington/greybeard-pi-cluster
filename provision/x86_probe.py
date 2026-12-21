@@ -51,6 +51,10 @@ RUNTIME = Path("/run/user/%d" % os.getuid())
 CHECK_LOCK = RUNTIME / "greybeard-x86-check.lock"
 SLOT_PREFIX = "greybeard-x86-slot-"
 SLOT_SERVICE = re.compile(r"greybeard-x86-slot-[a-z0-9-]+\.service")
+# A slot unit as x86_general.unit_name names it (tag of the wave folder, host, index, random, and "-r"
+# for the one retry), and the file the detached relay keeps while the slot runs (x86_gate.relay_to_file).
+LANE_UNIT = re.compile(r"greybeard-x86-slot-g[0-9a-f]{12}-[a-z0-9-]+-[0-9]+-[0-9a-f]{6}(?:-r)?")
+RELAY_DIR = RUNNER / "long"
 # What systemd-xdg-autostart-generator writes to generator.late, the only generator output the
 # account's manager has on Munin (measured). Anything else there is a hook.
 AUTOSTART = re.compile(r"app-[^/]+@autostart\.service")
@@ -264,6 +268,35 @@ def generated(directory):
     return found
 
 
+def lane_units(running):
+    """The running slot units the x86 lane vouches for: named as the lane names its units, with the
+    detached relay's file beside them. The controller compares this set with the units it launched
+    (x86_lane.vouched); a unit it does not know is foreign and holds the host. A running unit without
+    both marks is counted in `running` as before."""
+    found = set()
+    for name in running:
+        unit = name[:-len(".service")] if name.endswith(".service") else ""
+        if LANE_UNIT.fullmatch(unit) and (RELAY_DIR / (unit + ".out.part")).is_file():
+            found.add(unit)
+    return found
+
+
+def relay_of(pid, lane):
+    """The lane unit a process serves, by its argv: the gate relay (`--detach UNIT`) or the
+    systemd-run client it started (`--unit=UNIT`). None for any other process."""
+    try:
+        words = Path("/proc/%s/cmdline" % pid).read_bytes().split(b"\0")
+    except OSError:
+        return None
+    for index, word in enumerate(words):
+        text = word.decode(errors="replace")
+        if text.startswith("--unit=") and text[7:] in lane:
+            return text[7:]
+        if text == "--detach" and index + 1 < len(words) and words[index + 1].decode(errors="replace") in lane:
+            return words[index + 1].decode()
+    return None
+
+
 def running_slots():
     """Slot service units the manager reports running now."""
     text = query("/usr/bin/systemctl", "--user", "list-units", "--type=service", "--state=running",
@@ -327,15 +360,22 @@ def cron():
     return "present" if proc.returncode == 0 else "unknown"
 
 
-def processes():
+def processes(lane=frozenset()):
     """cgroups of this account's processes outside its user manager core, dbus, slots and this
-    probe's own session: an unconfined process left running by an earlier login."""
+    probe's own session: an unconfined process left running by an earlier login. A group whose every
+    process is the relay or the systemd-run client of a lane unit (lane_units) is the lane's own
+    session scope, reported under the row's `lane` key instead; one foreign process in it keeps it here."""
+    return sorted(scan(lane)[0])
+
+
+def scan(lane):
+    """(foreign cgroup names, lane cgroup names)."""
     uid = str(os.getuid())
     own = read("/proc/self/cgroup").split(":", 2)[-1]
     manager = "/user.slice/user-%s.slice/user@%s.service/" % (uid, uid)
     allowed = [manager + "init.scope", manager + "session.slice/dbus.service",
                manager + "app.slice/dbus.service"]
-    found = set()
+    groups = {}
     for pid in os.listdir("/proc"):
         if not pid.isdigit():
             continue
@@ -345,8 +385,9 @@ def processes():
         group = read("/proc/%s/cgroup" % pid).split(":", 2)[-1]
         if not group or group == own or group in allowed or group.startswith(manager + "app.slice/" + SLOT_PREFIX):
             continue
-        found.add(group.rsplit("/", 1)[-1])
-    return sorted(found)
+        groups.setdefault(group.rsplit("/", 1)[-1], []).append(relay_of(pid, lane) if lane else None)
+    foreign = {g for g, who in groups.items() if any(w is None for w in who)}
+    return foreign, set(groups) - foreign
 
 
 def hooks():
@@ -355,6 +396,7 @@ def hooks():
     config = HOME / ".config/systemd/user"
     running = running_slots()
     found_transient = transient(running)
+    lane = lane_units({name for name in running})
     units = sorted({name for name, active in all_units()
                     if (active == "active" and name not in ALLOWED_UNITS and name not in running)
                     or (name.startswith(SLOT_PREFIX) and not SLOT_SERVICE.fullmatch(name))})
@@ -368,7 +410,7 @@ def hooks():
         environment=environment(),
         cron=cron(),
         units=units,
-        processes=processes(),
+        processes=processes(lane),
     )
 
 
@@ -425,6 +467,9 @@ def probe(launcher="", properties=(), loopback_properties=()):
     delegated = read(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/cgroup.controllers")
     units = query("/usr/bin/systemctl", "--user", "list-units", "--type=service,scope", "--state=running",
                    "--plain", "--no-legend", "greybeard-x86-slot-*")
+    named = [line.split()[0] for line in units.splitlines() if line.strip()]
+    lane = lane_units(set(named))
+    scopes = scan(lane)[1]
     return dict(
         hw_class="x86", name=socket.gethostname(), arch=platform.machine(),
         boot=read("/proc/sys/kernel/random/boot_id"), machine=read("/etc/machine-id"),
@@ -442,7 +487,10 @@ def probe(launcher="", properties=(), loopback_properties=()):
         linger=query("/usr/bin/loginctl", "show-user", str(uid), "-p", "Linger", "--value"),
         delegated=delegated.split(),
         yama=read("/proc/sys/kernel/yama/ptrace_scope"),
-        running=len([line for line in units.splitlines() if line.strip()]),
+        # Slot units and session scopes that are not the lane's own (lane_units). The lane's are
+        # reported beside, so the controller can match them with what it launched (x86_lane.vouched).
+        running=len([name for name in named if name[:-len(".service")] not in lane]),
+        lane=dict(units=sorted(lane), scopes=sorted(scopes)),
         confinement=confinement(launcher, properties),
         **(dict(loopback=loopback(launcher, loopback_properties)) if loopback_properties else {}),
         **(dict(loopback_error=dict(LOOPBACK_ERROR)) if LOOPBACK_ERROR else {}),

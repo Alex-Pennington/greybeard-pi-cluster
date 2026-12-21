@@ -567,8 +567,24 @@ def release_general(job):
     save(job)
 
 
+def draining(item):
+    """How many units an x86 request still has running, serviced here without launching. A stop, a
+    changed build and the restart limit end such a request only when it is zero, so the tasks that
+    finish meanwhile are credited (their receipts are verified and accepted, and stow.py lists them)
+    and nothing that was running is thrown away. Zero for every other request."""
+    if item.get("runner") != "general" or not item.get("attempts"):
+        return 0
+    if item.get("lane") != X86:     # The lane the request was placed in; its job file may no longer match.
+        return 0
+    lane = general_job.x86_class()
+    return lane.drain(item["id"] + "-" + str(item["attempts"]), item["workload"])
+
+
 def apply_stops(lane=None):
-    """End every request the operator stopped. Runs at a wave boundary, under the lane's lock."""
+    """End every request the operator stopped. Runs at the start of each pass, under the lane's lock.
+    Returns the IDs of x86 requests that are stopped but still draining: no new task starts for them,
+    and they end at the pass that finds nothing of theirs running."""
+    held = set()
     for item in unfinished(lane):
         marker = path(item["id"]) / "stop"
         if not marker.is_file():
@@ -580,18 +596,22 @@ def apply_stops(lane=None):
         if item["status"] == "running" and (POOL / "jobs" / (item["id"] + "-" + str(item["attempts"]))
                                             / "summary").is_file():
             continue  # Already complete: consume publishes it.
+        if item["status"] == "running" and draining(item):
+            held.add(item["id"])
+            continue
         item.update(status=INTERRUPTED, failure="operator stop", finished=time.time())
         save(item)
         release_general(item)
+    return held
 
 
 def consume(policy, state, audit, run, lane=None):
     """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
     With a lane, only that lane's requests are considered."""
-    apply_stops(lane)
+    held = apply_stops(lane)
     recover_requeues(policy, lane)
     job = next_job(lane) or start_soak(policy, lane)
-    if not job:
+    if not job or job["id"] in held:
         return
     if not job.get("soak"):
         pause_soaks(job)
@@ -619,6 +639,8 @@ def consume(policy, state, audit, run, lane=None):
     known = general or job["workload"] in (SYNTHETIC, kg7hf.WORKLOAD, matrix_job.WORKLOAD)
     if not pin or job["build"] != pin or not known:
         # A workload the controller does not know is a refusal; a known one whose build moved is interrupted.
+        if known and job["status"] == "running" and draining(job):
+            return  # Tasks of this request are still running: let them finish and be credited first.
         job.update(status=stop_status(job, "reviewed build changed") if known else "failed",
                    failure="reviewed build changed")
         save(job)
@@ -627,6 +649,8 @@ def consume(policy, state, audit, run, lane=None):
             requeue(policy, job)
         return
     if job["attempts"] >= 3:
+        if job["status"] == "running" and draining(job):
+            return
         job.update(status=stop_status(job, "controller restart limit"), failure="controller restart limit")
         save(job)
         release_general(job)
@@ -652,7 +676,8 @@ def consume(policy, state, audit, run, lane=None):
         tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
         run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
     elif general:
-        run = functools.partial(general_job.submit, name=job["workload"])
+        # x86: one step of continuous dispatch (x86_lane), not a wave to the end.
+        run = functools.partial(general_job.x86_class().submit, name=job["workload"])
     waves = matrix or general
     if not waves or job["status"] != "running":
         job.update(status="running", attempts=job["attempts"]+1, started=time.time())

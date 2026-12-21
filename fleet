@@ -18,6 +18,7 @@ if [ "${1-}" = x86 ]; then
     shift
     case "${1-}" in
         book|release|bookings|status) exec /usr/bin/python3 -B provision/x86_book.py "$@" ;;
+        apply) exec /usr/bin/python3 -B provision/x86_lane.py "$@" ;;
     esac
     exec /usr/bin/python3 -B provision/x86.py "$@"
 fi

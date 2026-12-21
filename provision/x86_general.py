@@ -41,7 +41,7 @@ import x86_hosts
 # The files an x86 general request's pin reads besides general_job.CODE: this route, the x86
 # dispatch and records, the launcher, the gate and the slot-side task runner.
 PIN_FILES = ("x86_general.py", "x86.py", "x86_hosts.py", "x86_slot.py", "x86_gate.py", "x86_task.py",
-             "x86_book.py")
+             "x86_book.py", "x86_lane.py")
 # The code an x86 slot runs to produce a receipt, for stow.py's worker digest: the launcher it streams,
 # the gate, the task runner, and x86.py with the confinement and the limits a slot honours. A change
 # to any of them leaves earlier x86 receipts uncredited.
@@ -494,3 +494,16 @@ class Route:
         x86.atomic(root / "slot-outcomes", json.dumps(outcomes, sort_keys=True))
         self.close()
         return sorted(w for w, o in outcomes.items() if o == "receipt")
+
+
+def submit(*args, **kw):
+    """One step of an x86 request (x86_lane.submit): spool.consume runs this for an x86_64 workload.
+    Loaded here, not at the top, because x86_lane imports this module."""
+    import x86_lane
+    return x86_lane.submit(*args, **kw)
+
+
+def drain(folder_name, name):
+    """Units an x86 request still has running, serviced without launching (x86_lane.drain)."""
+    import x86_lane
+    return x86_lane.drain(folder_name, name)
