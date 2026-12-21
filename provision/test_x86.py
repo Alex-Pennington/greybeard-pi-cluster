@@ -72,7 +72,7 @@ def key():
 
 def good_row(**changes):
     row = dict(hw_class="x86", name="munin", arch="x86_64", boot="boot-1", machine="m",
-               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20,
+               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20, scratch_kib=100 << 20, scratch_total_kib=200 << 20,
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0,
@@ -109,9 +109,10 @@ class Pool(unittest.TestCase):
         x86.activate()
         row = good_row(**dict(dict(hooks=x86.expected_hooks(name)), **changes))
         x86.atomic(x86.base() / "snapshots" / (name + ".json"), json.dumps(row))
+        rec = {r["name"]: r for r in x86_hosts.records()}[name]
         x86.atomic(x86.base() / "managed" / (name + ".json"), json.dumps(dict(
-            boot=row["boot"], role=x86.role_fingerprint(), slots={r["name"]: r for r in x86_hosts.records()}[name]["slots"],
-            user={r["name"]: r for r in x86_hosts.records()}[name]["user"], smoke=dict(conditions=4))))
+            boot=row["boot"], role=x86.role_fingerprint(), slots=rec["slots"], user=rec["user"],
+            cap=x86.cap(rec, row), smoke=dict(conditions=4))))
         return row
 
 
@@ -957,7 +958,7 @@ class Apply(Pool):
                                      after=sample, slot=0, rss_KiB=1, cpu=0, hw_class="x86",
                                      arch="x86_64")) for t in spec["tasks"][start:start + count]]
             return 0, ("\n".join(lines) + "\n").encode()
-        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(): list(names)), \
+        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(), caps=None: list(names)), \
                 patch.object(x86, "probe", return_value=row), \
                 patch.object(x86.pilot, "simulate", side_effect=lambda t: 0 if t["eb_n0_db"] is None else 7):
             self.assertEqual(x86.apply(run=run), dict(configured=1, failed=0))
@@ -972,7 +973,7 @@ class Apply(Pool):
         x86.activate()
         row = good_row()
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
-        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(): list(names)), \
+        with patch.object(x86, "play", side_effect=lambda names, folder, staged=(), caps=None: list(names)), \
                 patch.object(x86, "probe", return_value=row), patch("sys.stderr"):
             self.assertEqual(x86.apply(run=lambda rec, argv, timeout=60, token=None: (x86.GATED, b"[]")),
                              dict(configured=0, failed=1))
@@ -1114,7 +1115,7 @@ class RoleAndControl(Pool):
     def test_role_installs_the_slot_cap_and_runs_no_slot(self):
         text = (HERE / "x86_role.yml").read_text()
         self.assertIn("dest: .local/lib/greybeard-x86/slots", text)
-        self.assertIn('content: "{{ x86_slots }}', text)
+        self.assertIn('x86_caps | default({}))[inventory_hostname] | default(x86_slots)', text)
         self.assertNotIn("systemd-run", text)
 
     def test_smoke_unit_name_is_unique_per_run(self):

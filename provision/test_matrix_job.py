@@ -50,7 +50,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(spool.report(key)["status"], "running")
         fingerprint.return_value = "v2"
         spool.consume("policy", ready, None, self.fail)
-        self.assertEqual(spool.report(key)["status"], "failed")
+        self.assertEqual(spool.report(key)["status"], "interrupted")
 
     def test_private_paths_and_archive_bounds(self):
         with zipfile.ZipFile(io.BytesIO(), "w") as archive:

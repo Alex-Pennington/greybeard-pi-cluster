@@ -366,15 +366,16 @@ class Launch(Home):
 
     def child_order(self, faults=(), assignment=None):
         """Run run_bundle in a forked child (as supervise does) and return its exit status."""
-        assignment = assignment or dict(task="t")
+        assignment = assignment or dict(task="t", limits=dict(peak_ram_mib=448))
         digest = self.put(self.good())
         scratch = slot.fresh("0", slot.lock("slot-0"))
         slot.copy_bundle(digest, slot.staged_bundle(digest), os.path.join(scratch, "bundle"))
         os.makedirs(os.path.join(scratch, "code"), exist_ok=True)
         leaked = os.open(os.devnull, os.O_RDONLY)     # A launcher descriptor the task must not get.
         procs_fd = os.open(os.devnull, os.O_RDONLY)  # Stands for the unit's cgroup.procs.
-        events = []
+        events, watched = [], []
         interpreter_wanted = assignment.get("static_only") is not True
+        sized = slot.unit_limits(assignment["limits"]["peak_ram_mib"])
 
         class Task:
             @staticmethod
@@ -386,6 +387,7 @@ class Launch(Home):
                     except OSError:
                         return False
                 ok = (events == ["landlock", "landlocked", "watch", "closed"] and not is_open(leaked)
+                      and watched == [sized]     # Re-read against this task's own memory.max.
                       and procs == procs_fd and is_open(procs)
                       and bundle.endswith("/bundle") and work.endswith("/work") and spec == assignment)
                 raise SystemExit(0 if ok else 3)
@@ -400,7 +402,8 @@ class Launch(Home):
                     "landlock" if (w, c, b, interpreter) == (*(os.path.join(scratch, n) for n in ("work", "code", "bundle")),
                                                              interpreter_wanted) else "landlock-wrong") or 8), \
                 patch.object(slot, "landlocked", side_effect=lambda b: events.append("landlocked") or list(faults)), \
-                patch.object(slot, "watch_faults", side_effect=lambda *a: events.append("watch") or []), \
+                patch.object(slot, "watch_faults",
+                             side_effect=lambda fds, pids, limits=None: events.append("watch") or watched.append(limits) or []), \
                 patch.object(slot, "close_watch"), patch.object(slot, "close_inherited", close), \
                 patch("sys.stderr", io.StringIO()):
             handle = open(os.devnull)
@@ -418,11 +421,28 @@ class Launch(Home):
     def test_a_landlock_fault_refuses_before_the_task(self):
         self.assertEqual(self.child_order(faults=["landlock-bundle"]), slot.REFUSED)
 
+    def test_the_child_rereads_the_tasks_own_memory_limit(self):
+        self.assertEqual(self.child_order(assignment=dict(task="t", limits=dict(peak_ram_mib=13312))), 0)
+
+    def test_every_check_of_a_run_names_the_tasks_own_limits(self):
+        """The launcher's self-check, its post-run re-reads and its over-limit check compare the
+        unit with unit_limits(peak_ram_mib), never the fixed 512 MiB."""
+        digest = self.put(self.good())
+        seen, assignment = [], dict(task="t", limits=dict(peak_ram_mib=13312, scratch_mib=1, output_mib=1))
+        want = slot.unit_limits(13312)
+        with self.quiet(), patch.object(slot, "refuse_unless_confined") as refuse, \
+                patch.object(slot, "watch_faults", side_effect=lambda fds, pids, limits=None: seen.append(limits) or []), \
+                patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            slot.bundle_slot(self.argv(digest, assignment))
+        refuse.assert_called_once_with(UNIT, want)
+        self.assertEqual(seen, [want])               # The re-read after the run.
+        self.assertNotEqual(want, slot.LIMITS)
+
     def test_static_only_drops_the_interpreter_rule(self):
-        self.assertEqual(self.child_order(assignment=dict(task="t", static_only=True)), 0)
+        self.assertEqual(self.child_order(assignment=dict(task="t", limits=dict(peak_ram_mib=448), static_only=True)), 0)
 
     def test_only_a_literal_true_drops_the_interpreter_rule(self):
-        self.assertEqual(self.child_order(assignment=dict(task="t", static_only="yes")), 0)
+        self.assertEqual(self.child_order(assignment=dict(task="t", limits=dict(peak_ram_mib=448), static_only="yes")), 0)
 
     def stage_task(self, source):
         """Replace the staged runner's x86_task.py; the argv's code hash follows it."""
@@ -510,7 +530,7 @@ class Launch(Home):
         digest = self.put(self.good())
         events = []
         with self.quiet(), patch.object(slot, "supervise", side_effect=slot.OverLimit()), \
-                patch.object(slot, "watch_faults", side_effect=lambda w, pids: events.append(("watch", pids)) or []), \
+                patch.object(slot, "watch_faults", side_effect=lambda w, pids, limits=None: events.append(("watch", pids)) or []), \
                 patch.object(slot, "kill_unit", side_effect=lambda w: events.append("kill") or True), \
                 patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stop:
             slot.bundle_slot(self.argv(digest))
@@ -566,7 +586,8 @@ class Launch(Home):
     def test_an_assignment_without_disk_limits_refuses_before_a_slot(self):
         digest = self.put(self.good())
         for assignment in (dict(task="t"), dict(task="t", limits=dict(scratch_mib=1)),
-                           dict(task="t", limits=dict(scratch_mib="x", output_mib=1))):
+                           dict(task="t", limits=dict(scratch_mib="x", output_mib=1)),
+                           dict(task="t", limits=dict(scratch_mib=1, output_mib=1))):   # No peak_ram_mib.
             with self.subTest(assignment=assignment), self.quiet(), \
                     patch.object(slot, "claim", side_effect=AssertionError("claimed")), \
                     patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as stop:
@@ -672,13 +693,13 @@ class Launch(Home):
                 patch.object(slot, "close_watch"), patch.object(slot, "own_cgroup", return_value="/x"):
             handle = open(os.devnull)
             try:
-                self.assertEqual(slot.supervise(lambda: slot.run_bundle(scratch, {}, 0, Task), handle), 0)
+                self.assertEqual(slot.supervise(lambda: slot.run_bundle(scratch, dict(limits=dict(peak_ram_mib=448)), 0, Task), handle), 0)
             finally:
                 slot.remove_scratch(scratch)
 
 
 UNIT = "greybeard-x86-slot-gtest-munin-0-abc"
-LIMITED = dict(task="t", limits=dict(scratch_mib=1, output_mib=1))
+LIMITED = dict(task="t", limits=dict(peak_ram_mib=448, scratch_mib=1, output_mib=1))
 
 
 def descendants(pid):
@@ -1081,23 +1102,45 @@ class Contract(unittest.TestCase):
             with self.subTest(build=build, target=target):
                 self.assertRaises(ValueError, job.load, dump(spec))
 
-    def test_limits_an_x86_slot_cannot_honour(self):
-        for change in (dict(peak_ram_mib=449), dict(timeout_seconds=201),
-                       dict(peak_ram_mib=512, timeout_seconds=1800)):   # PR #19 as submitted.
+    def test_x86_ceilings_and_the_unchanged_pi_limits(self):
+        ceiling = job.X86_LIMITS
+        for key, value in (("peak_ram_mib", ceiling["peak_ram_mib"][1]), ("timeout_seconds", 43200),
+                           ("scratch_mib", ceiling["scratch_mib"][1])):
             spec = x86_shaped()
-            spec["resources"].update(change)
-            with self.subTest(change=change), self.assertRaises(ValueError) as error:
+            spec["resources"][key] = value
+            job.load(dump(spec))                       # Exactly the ceiling is fine.
+            spec["resources"][key] = value + 1
+            with self.subTest(key=key), self.assertRaises(ValueError) as error:
                 job.load(dump(spec))
-            self.assertIn("peak_ram_mib <= 448 and timeout_seconds <= 200", str(error.exception))
+            self.assertIn("Resource limits", str(error.exception))
+        spec = x86_shaped()
+        spec["resources"].update(peak_ram_mib=512, timeout_seconds=1800)   # PR #19 as submitted.
+        job.load(dump(spec))
         spec = issue1_shaped()
         self.assertEqual(spec["resources"]["timeout_seconds"], 3600)
-        job.load(dump(spec))                          # The Pi limits are unchanged.
+        job.load(dump(spec))                           # The Pi limits are unchanged.
+        spec["resources"]["timeout_seconds"] = 3601
+        self.assertRaises(ValueError, job.load, dump(spec))
 
-    def test_slot_limits_fit_the_unit(self):
-        self.assertLessEqual(job.X86_PEAK_RAM_MIB * 1024, x86.SLOT_KIB - 64 * 1024)
-        self.assertLessEqual(job.X86_TIMEOUT_SECONDS, x86.SLOT_RUNTIME_MAX - 40)
+    def test_the_unit_is_sized_from_the_task(self):
+        self.assertEqual(x86.MARGIN_MIB, slot.MARGIN_MIB)
         self.assertEqual(job.X86_HOST_RESERVE_KIB, x86.HOST_RESERVE_KIB)
         self.assertEqual(x86_task.HOST_RESERVE_KIB, x86.HOST_RESERVE_KIB)
+        # The old fixed unit is the 448 MiB, 200 s task's unit, byte for byte.
+        self.assertEqual(x86.confinement(dict(peak_ram_mib=448, timeout_seconds=200)), x86.CONFINEMENT)
+        self.assertEqual(x86.confinement(None), x86.CONFINEMENT)
+        big = x86.confinement(dict(peak_ram_mib=13312, timeout_seconds=21600))
+        self.assertIn("MemoryMax=13376M", big)
+        self.assertIn("RuntimeMaxSec=22032", big)
+        self.assertEqual(set(big) ^ set(x86.CONFINEMENT), {"MemoryMax=13376M", "RuntimeMaxSec=22032",
+                                                           "MemoryMax=512M", "RuntimeMaxSec=240"})
+        self.assertEqual(len(big), len(x86.CONFINEMENT))
+        self.assertEqual(slot.unit_limits(13312)["memory.max"], str(13376 << 20))
+        self.assertEqual(slot.unit_limits(448), slot.LIMITS)
+        self.assertEqual(slot.unit_limits(13312)["cpu.max"], slot.LIMITS["cpu.max"])
+        with self.assertRaises(ValueError):
+            x86.confinement(dict(peak_ram_mib=24577, timeout_seconds=1), 24576)
+        x86.confinement(dict(peak_ram_mib=24576, timeout_seconds=1), 24576)
 
     def test_assignment_paths_per_architecture(self):
         pi = job.load(dump(issue1_shaped()))
@@ -1238,9 +1281,25 @@ class FakeRoute:
     def ready(self):
         return {s: dict(boot="boot-1", available=8 << 20) for s in self.slots}
 
-    def audit(self, workers):
+    def audit(self, workers, tasks=None):
         self.calls.append(("audit", sorted(workers)))
         return {}, set(workers)
+
+    # The packing interface general_job.wave uses: any slot, one task each, in name order.
+    def fits(self):
+        pass
+
+    def recover(self, folder, plan):
+        self.calls.append(("recover", sorted(plan)))
+
+    def order(self, workers):
+        return sorted(workers)
+
+    def rank(self, task):
+        return 0
+
+    def admit(self, worker, task, chosen):
+        return True
 
     def play(self, folder, plan):
         self.calls.append(("play", sorted(plan)))
@@ -1291,7 +1350,7 @@ class Routing(X86Staged):
         with patch.object(x86_general, "Route", return_value=route), self.assertRaises(ValueError) as error:
             spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         self.assertIn("staged on no enabled x86 host", str(error.exception))   # Never a silent wait.
-        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("failed", "ValueError"))
+        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("interrupted", "ValueError"))
         self.assertFalse([c for c in route.calls if c[0] in ("audit", "play")])
         self.assertIn(("close",), route.calls)
 
@@ -1331,16 +1390,18 @@ class Dispatch(X86Staged):
                                      b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + b"k" * 32).decode())
         x86_general.extract(NAME)
 
-    def route(self, run):
-        route = x86_general.Route(NAME, job.approved(NAME)[0], run=run, probe=lambda rec: {}, wait=0)
-        route.hosts["x86-munin"] = (self.rec, {})
+    LIM = dict(peak_ram_mib=448, scratch_mib=64, timeout_seconds=200, output_mib=1, min_available_mib=128)
+
+    def route(self, run, **kw):
+        route = x86_general.Route(NAME, job.approved(NAME)[0], run=run, probe=lambda rec: {}, wait=0, **kw)
+        route.hosts["x86-munin"] = (dict(self.rec, mem_budget_mib=24576, max_tasks=4), {})
         return route
 
     def test_outcomes(self):
         replies = {"0": (0, b"PK-receipt"), "1": (70, b""), "2": (2, b"PK-failed"), "3": OSError("ssh")}
         seen = []
 
-        def run(rec, argv, timeout=60, token=None):
+        def run(rec, argv, timeout=60, token=None, **kw):
             if argv[:2] == ["/usr/bin/systemctl", "--user"]:
                 seen.append(("stop", argv[-1]))
                 return 0, b""
@@ -1351,7 +1412,7 @@ class Dispatch(X86Staged):
             return reply
         folder = self.root / "wave"
         folder.mkdir()
-        plan = {f"x86-munin.{i}": dict(slot=str(i)) for i in range(4)}
+        plan = {f"x86-munin.{i}": dict(slot=str(i), limits=self.LIM) for i in range(4)}
         got = self.route(run).play(folder, plan)
         self.assertEqual(got, ["x86-munin.0", "x86-munin.2"])
         self.assertEqual(json.loads((folder / "slot-refused").read_text()), ["x86-munin.1"])
@@ -1371,8 +1432,8 @@ class Dispatch(X86Staged):
                 folder = self.root / ("wave-%d" % status)
                 folder.mkdir()
                 with patch("sys.stderr", io.StringIO()):
-                    got = self.route(lambda rec, argv, timeout=60, token=None: (status, b"[]")).play(
-                        folder, {"x86-munin.0": {}, "x86-munin.1": {}})
+                    got = self.route(lambda rec, argv, timeout=60, token=None, **kw: (status, b"[]")).play(
+                        folder, {"x86-munin.0": dict(limits=self.LIM), "x86-munin.1": dict(limits=self.LIM)})
                 self.assertEqual(got, [])
                 self.assertEqual(json.loads((folder / "slot-refused").read_text()), ["x86-munin.0", "x86-munin.1"])
                 self.assertTrue(x86.fault_path("x86-munin").exists())
@@ -1380,8 +1441,8 @@ class Dispatch(X86Staged):
     def test_a_run_killed_over_its_disk_limit_costs_an_attempt(self):
         folder = self.root / "wave"
         folder.mkdir()
-        got = self.route(lambda rec, argv, timeout=60, token=None: (x86_general.SCRATCH_EXCEEDED, b"")).play(
-            folder, {"x86-munin.0": {}})
+        got = self.route(lambda rec, argv, timeout=60, token=None, **kw: (x86_general.SCRATCH_EXCEEDED, b"")).play(
+            folder, {"x86-munin.0": dict(limits=self.LIM)})
         self.assertEqual(got, [])
         self.assertEqual(json.loads((folder / "slot-outcomes").read_text()), {"x86-munin.0": "scratch"})
         self.assertEqual(json.loads((folder / "slot-refused").read_text()), [])   # Not free, not a hold.
@@ -1398,11 +1459,13 @@ class Dispatch(X86Staged):
 
     def test_ready_needs_the_bundle_in_the_role_receipt(self):
         route = self.route(lambda *a, **k: (0, b""))
-        member = ("ready", self.rec, dict(boot="boot-1", available=8 << 20), {})
+        member = ("ready", self.rec, dict(boot="boot-1", available=20 << 20, kib=32 << 20, cpus=8,
+                   scratch_kib=100 << 20, scratch_total_kib=200 << 20), {})
         with patch.object(x86, "state", return_value={"x86-munin": member}):
             self.assertEqual(route.ready(), {})
             x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(bundles=[route.digest])))
-            self.assertEqual(sorted(route.ready()), [f"x86-munin.{i}" for i in range(4)])
+            # A host offers max_tasks slots (CPUs less 2 = 6), not the record's slot cap of 4.
+            self.assertEqual(sorted(route.ready()), [f"x86-munin.{i}" for i in range(6)])
 
 
 class SoakOnCodeChange(X86Staged):

@@ -301,6 +301,20 @@ class Watch(unittest.TestCase):
             Path(folder, "cgroup.procs").write_text("10\n11\n12\n")
             self.assertEqual(slot.watch_faults(fds, [10, 11]), ["memory.max", "cgroup.procs"])
 
+    def test_a_bundle_task_is_held_to_its_own_memory_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, value in slot.unit_limits(13312).items():
+                Path(folder, name).write_text(value + "\n")
+            Path(folder, "cgroup.procs").write_text("10\n")
+            fds = slot.open_watch(folder)
+            self.addCleanup(slot.close_watch, fds)
+            self.assertEqual(slot.watch_faults(fds, [10], slot.unit_limits(13312)), [])
+            self.assertEqual(slot.watch_faults(fds, [10]), ["memory.max"])        # The fixed 512 MiB.
+            self.assertEqual(slot.watch_faults(fds, [10], slot.unit_limits(13311)), ["memory.max"])
+            self.assertEqual(slot.watch_faults(fds, [10], slot.unit_limits(13313)), ["memory.max"])
+            Path(folder, "memory.max").write_text("max\n")   # Raised since the gate.
+            self.assertEqual(slot.watch_faults(fds, [10], slot.unit_limits(13312)), ["memory.max"])
+
     def test_a_running_unit_may_hold_only_this_process_and_its_descendants(self):
         # pids None: the over-limit check before the kill (R2).
         me = os.getpid()

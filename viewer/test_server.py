@@ -126,7 +126,7 @@ class ViewerTests(unittest.TestCase):
         put(root / "accepted" / "a.zip", "PRIVATE")
         data = server.snapshot()
         self.assertEqual(data["waves"], [])
-        self.assertEqual(data["job"], dict(issue=6, title="KG7HF 110A full matrix", status="running",
+        self.assertEqual(data["job"], dict(lane="arm64", issue=6, title="KG7HF 110A full matrix", status="running",
                                          started=123, finished=None, wave=1, assigned=2, received=1,
                                          completed=0, total=792, unit="bases", waveforms=0,
                                          records=0, rejected=0, outcome=None, soak=False))
@@ -173,8 +173,8 @@ class ViewerTests(unittest.TestCase):
         self.request_job(server.spool.SYNTHETIC, "running", 2)
         data = server.snapshot()
         self.assertEqual((data["job"]["title"], data["job"]["soak"]), ("Synthetic BPSK control", False))
-        self.assertEqual(data["queue"], dict(queued=1, running=1, completed=0, failed=0))
-        self.assertEqual(data["general"], dict(queued=1, running=0, completed=0, failed=0))
+        self.assertEqual(data["queue"], dict(queued=1, running=1, completed=0, failed=0, interrupted=0))
+        self.assertEqual(data["general"], dict(queued=1, running=0, completed=0, failed=0, interrupted=0))
         self.assertEqual(data["yielded"], 1)
         row = next(r for r in data["recent"] if r["soak"])
         self.assertEqual((row["status"], row["soak_info"]["yielded"]), ("queued", True))
@@ -196,7 +196,7 @@ class ViewerTests(unittest.TestCase):
                 status="running", started=100, **extra))
             put(self.pool / "jobs" / (soak + "-1") / "progress", dict(total=274, completed=0, wave=1))
             data = server.snapshot()
-            self.assertEqual(data["queue"], dict(queued=0, running=1, completed=0, failed=0))
+            self.assertEqual(data["queue"], dict(queued=0, running=1, completed=0, failed=0, interrupted=0))
             self.assertEqual((data["yielded"], data["job"]["status"], data["job"]["soak_info"]["yielded"]),
                              (0, "running", False))
 
@@ -236,7 +236,7 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual((job["total"], job["completed"], job["wave"], job["assigned"], job["received"],
                           job["rejected"]), (96, 2, 3, 0, 0, 1))  # a yielded soak holds no board
         self.assertEqual(job["status"], "queued")
-        self.assertEqual(data["queue"], dict(queued=1, running=0, completed=1, failed=0))
+        self.assertEqual(data["queue"], dict(queued=1, running=0, completed=1, failed=0, interrupted=0))
         self.assertEqual(data["waves"], [dict(wave=1, assigned=3, accepted=2, failed=1, seconds=None,
                                               peak_c=53.5)])  # the lost wave settled nothing
         self.assertEqual(data["yielded"], 1)
@@ -356,7 +356,7 @@ class ViewerTests(unittest.TestCase):
         self.request_job(server.spool.kg7hf.WORKLOAD, "failed", 2)
         self.request_job(server.spool.matrix_job.WORKLOAD, "queued", 3)
         data = server.snapshot()
-        self.assertEqual(data["queue"], dict(queued=1, running=0, completed=1, failed=1))
+        self.assertEqual(data["queue"], dict(queued=1, running=0, completed=1, failed=1, interrupted=0))
         self.assertEqual([j["completed"] for j in data["recent"]], [0, 0, 1024])
         self.assertEqual(data["recent"][1]["title"], "KG7HF 110A fixed-file replay")
         self.assertNotIn("PRIVATE", json.dumps(data))

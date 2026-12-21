@@ -30,9 +30,12 @@
         - ../reference/audit.py
         - x86_task.py
 
+    # The cap is the larger of the record's slot cap and the general runner's task cap
+    # (x86.cap); the controller passes it in x86_caps. The launcher takes the lower of this and
+    # the count each run names.
     - name: Install this host's slot cap, which the launcher enforces
       ansible.builtin.copy:
-        content: "{{ x86_slots }}\n"
+        content: "{{ (x86_caps | default({}))[inventory_hostname] | default(x86_slots) }}\n"
         dest: .local/lib/greybeard-x86/slots
         mode: '0600'
 

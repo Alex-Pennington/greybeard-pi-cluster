@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a bounded Cluster watch snapshot from the local, read-only viewer."""
 import argparse
+import contextlib
 import calendar
 import datetime as dt
 import fcntl
@@ -21,21 +22,42 @@ MAX_BYTES = 16384
 MAX_BYTES_V2 = 16384
 MAX_BYTES_V3 = 16384
 MAX_BYTES_V4 = 16384
+MAX_BYTES_V6 = 16384
 MAX_BYTES_V5 = 16384  # a version 5 body must be compact: indented it is 16605 bytes at the worst
 V1_FILE = "cluster-watch.json"
 V2_FILE = "cluster-watch-v2.json"
 V3_FILE = "cluster-watch-v3.json"
 V4_FILE = "cluster-watch-v4.json"
 V5_FILE = "cluster-watch-v5.json"
-FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE, 4: V4_FILE, 5: V5_FILE}
+V6_FILE = "cluster-watch-v6.json"
+FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE, 4: V4_FILE, 5: V5_FILE, 6: V6_FILE}
 MANAGER = "greybeard-manage.service"
 DISPATCH = ("active", "paused", "idle")
 MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
 MAX_FUTURE = 600
 MAX_BOARDS = 1000
+LANES = 2   # one request runs per hardware class (arm64, x86), so up to two are running; the site sets no limit
 STATES = ("ready", "held", "offline", "pending", "drained")
 HOLDS = ("power", "temperature", "swap", "memory", "other")
 QUEUE = ("running", "queued", "completed", "failed")
+# Version 6 adds the terminal status "interrupted": a request stopped for a reason a later request
+# can resume from. The rules that differ are in force only while version 6 is checked or projected.
+QUEUE_V6 = (*QUEUE, "interrupted")
+_states = [QUEUE]
+
+
+def states():
+    """The statuses in force: QUEUE, or QUEUE_V6 inside v6_rules()."""
+    return _states[-1]
+
+
+@contextlib.contextmanager
+def v6_rules():
+    _states.append(QUEUE_V6)
+    try:
+        yield
+    finally:
+        _states.pop()
 KINDS = {(6, "bases"): "matrix", (5, "cases"): "replay", (None, "tasks"): "synthetic"}
 WAVS = {"matrix": 6, "replay": 1, "synthetic": None}
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
@@ -100,8 +122,8 @@ def check_fleet(f, extra=()):
 
 
 def check_queue(q):
-    exact(q, QUEUE)
-    for state in QUEUE:
+    exact(q, states())
+    for state in states():
         integer(q[state], 100000)
 
 
@@ -109,7 +131,7 @@ def check_job(j, expected, extra=(), two_places=False, kinds=WAVS):
     exact(j, ("kind", "status", "verified", "total", "assigned", "received",
               "waveforms", "records", "last_wave", *extra))
     require(type(j["kind"]) is str and j["kind"] in kinds)
-    require(type(j["status"]) is str and j["status"] in QUEUE)
+    require(type(j["status"]) is str and j["status"] in states())
     multiplier = kinds[j["kind"]]
     integer(j["total"], 100000, 1)
     integer(j["verified"], j["total"])
@@ -189,7 +211,7 @@ def check_identity(row, utc):
     for stamp in (start, finish):
         require(stamp is None or stamp <= utc)
     # A finish needs a start, except on a job that failed before it started (the site's rule).
-    require(finish is None or (start is None and row["status"] == "failed")
+    require(finish is None or (start is None and row["status"] in ("failed", "interrupted"))
             or (start is not None and finish >= start))
 
 
@@ -326,11 +348,12 @@ def check_row_v3(row, utc):
     steps = (
         ("keys", lambda: exact(row, V3_ROW)),
         ("kind", lambda: require(type(row["kind"]) is str and row["kind"] in KINDS_V3)),
-        ("status", lambda: require(type(row["status"]) is str and row["status"] in QUEUE)),
+        ("status", lambda: require(type(row["status"]) is str and row["status"] in states())),
         ("total", lambda: integer(row["total"], 100000, 1)),
         ("verified", lambda: integer(row["verified"], row["total"])),
         ("completed", lambda: require(row["status"] != "completed" or row["verified"] == row["total"])),
         ("identity", lambda: check_identity(row, utc)),
+        ("stopped", lambda: require(row["status"] != "interrupted" or row["finished"] is not None)),
         ("unit", lambda: check_unit(row)),
         ("soak", lambda: check_soak(row["soak"], row, utc)),
     )
@@ -364,7 +387,9 @@ def validate_v3(doc, now):
     require(type(waves) is list and len(waves) <= MAX_WAVES)
     require(type(recent) is list and len(recent) <= MAX_RECENT)
     unfinished = j is not None and type(j) is dict and j.get("status") in ("running", "queued")
-    require((doc["dispatch"] != "idle") == unfinished)
+    paused_stop = j is not None and type(j) is dict and j.get("status") == "interrupted"
+    # Version 6: an interrupted job is terminal, so dispatch is "idle" or "paused", never "active".
+    require((doc["dispatch"] != "idle") == unfinished or (paused_stop and doc["dispatch"] == "paused"))
     if j is None:
         require(not waves and not recent)
         return
@@ -474,6 +499,30 @@ def validate_v5(doc, now):
     validate_v4({**{k: v for k, v in doc.items() if k != "throughput"}, "version": 4}, now)
 
 
+V6_TOP = V5_TOP
+
+
+def validate_v6(doc, now):
+    """Version 5 plus the terminal status "interrupted" and the queue count of it.
+
+    queue.interrupted is required and counted in every sum. An interrupted job or recent row has a
+    finish, the stop time, and may have no start. It never carries soak.yielded, holds no board,
+    and the job may be interrupted only while dispatch is "idle" or "paused".
+    """
+    exact(doc, V6_TOP)
+    integer(doc["version"], 6, 6)
+    with v6_rules():
+        validate_v5({**doc, "version": 5}, now)
+        job = doc["job"]
+        for row in ([] if job is None else [job]) + doc["recent"]:
+            if row["status"] == "interrupted":
+                require(row["finished"] is not None)
+                require(row["soak"] is None or row["soak"]["yielded"] is False)
+        if job is not None and job["status"] == "interrupted":
+            require(job["assigned"] == 0 and job["received"] == 0)
+            require(doc["dispatch"] in ("idle", "paused"))
+
+
 def decode(body, now):
     """Validate the wire format, including duplicate keys and the byte limit."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES)
@@ -533,6 +582,17 @@ def decode_v5(body, now):
         raise ValueError("Invalid Cluster watch snapshot") from None
 
 
+def decode_v6(body, now):
+    """Validate a version 6 body: the wire format, duplicate keys and the 16384 byte cap."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V6)
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
+        validate_v6(doc, now)
+        return doc
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Cluster watch snapshot") from None
+
+
 def version_of(body):
     """The schema version a body claims, or None. Only a hint: a validator still checks it."""
     try:
@@ -543,9 +603,11 @@ def version_of(body):
 
 
 def decode_any(body, now):
-    """Validate a v1, v2, v3, v4 or v5 body, by the version it claims."""
-    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V5)
+    """Validate a v1, v2, v3, v4, v5 or v6 body, by the version it claims."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V6)
     version = version_of(body)
+    if version == 6:
+        return decode_v6(body, now)
     if version == 5:
         return decode_v5(body, now)
     if version == 4:
@@ -582,13 +644,13 @@ def shown_counts(data):
     The public queue still counts every request. This is the part the job and recent
     rows can account for, and the coherence and recent-row checks use it.
     """
-    q = select(data["queue"], QUEUE)
+    q = select(data["queue"], states())
     check_queue(q)
     hidden = data.get("general")
-    hidden = dict.fromkeys(QUEUE, 0) if hidden is None else select(hidden, QUEUE)
-    for state in QUEUE:
+    hidden = dict.fromkeys(states(), 0) if hidden is None else select(hidden, states())
+    for state in states():
         integer(hidden[state], q[state])
-    return {state: q[state] - hidden[state] for state in QUEUE}
+    return {state: q[state] - hidden[state] for state in states()}
 
 
 def visible(data, rows=True):
@@ -615,7 +677,7 @@ def visible(data, rows=True):
 
 def recent_within_counts(doc, counts):
     """No status appears in recent[] more often than the queue counts it."""
-    for state in QUEUE:
+    for state in states():
         require(sum(row["status"] == state for row in doc.get("recent", ())) <= counts[state])
 
 
@@ -625,7 +687,7 @@ def coherent(doc, counts=None):
     counts: the queue counts the job can account for (shown_counts), default the queue.
     """
     q, j = (doc["queue"] if counts is None else counts), doc["job"]
-    require(q["running"] <= 1)
+    require(q["running"] <= 1)   # Version 1 is the single-FIFO body; versions 3 and later see one running request per lane.
     if j is None:
         require(not any(q.values()))
     else:
@@ -799,7 +861,7 @@ def coherent_v3(doc, data):
     q, j = doc["queue"], doc["job"]
     yielded = data.get("yielded", 0)
     integer(yielded, q["queued"])
-    require(q["running"] <= 1)
+    require(q["running"] <= LANES)
     if j is None:
         require(not any(q.values()))
     else:
@@ -848,7 +910,7 @@ def note(dropped, index, rule, item):
         except Refused:
             kind = None
     if dropped is not None:
-        dropped.append(dict(rule=rule, index=index, status=status if status in QUEUE else "unknown",
+        dropped.append(dict(rule=rule, index=index, status=status if status in states() else "unknown",
                             kind=kind if kind in KNOWN_KINDS else "unknown"))
 
 
@@ -916,7 +978,7 @@ def stand_in(item, row):
 
 def fit_counts(rows, queue):
     """The leading rows, newest first, with no status shown more often than the queue counts it."""
-    seen = dict.fromkeys(QUEUE, 0)
+    seen = dict.fromkeys(states(), 0)
     fitted = []
     for row in rows[:MAX_RECENT]:
         if seen[row["status"]] < queue[row["status"]]:
@@ -977,7 +1039,7 @@ def project_v3(data, now, running=manager_running, dropped=None):
     require(data["stale"] is False)
     epoch = data["generated_at"]
     integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
-    queue = select(data["queue"], QUEUE)
+    queue = select(data["queue"], states())
     check_queue(queue)
     yielded = data.get("yielded", 0)
     job = data["job"]
@@ -1100,6 +1162,19 @@ def project_v5(data, now, running=manager_running, dropped=None):
     return doc
 
 
+def project_v6(data, now, running=manager_running, dropped=None):
+    """Version 6 body: the version 5 body with "interrupted" rows and queue.interrupted.
+
+    The projection runs under the v6 rules, so an interrupted job or row is carried instead of left
+    out. Everything else, including the rows left out and the refusal rules, is that of project_v3.
+    """
+    with v6_rules():
+        doc = project_v5(data, now, running, dropped)
+        doc["version"] = 6
+    validate_v6(doc, now)
+    return doc
+
+
 def export(now=None, version=1, running=manager_running, dropped=None):
     """Read only loopback. Never resolve a remote host, follow redirects or consult proxies."""
     client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=5)
@@ -1113,7 +1188,9 @@ def export(now=None, version=1, running=manager_running, dropped=None):
         client.close()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     now = int(time.time()) if now is None else now
-    if version == 5:
+    if version == 6:
+        public = project_v6(data, now, running, dropped)
+    elif version == 5:
         public = project_v5(data, now, running, dropped)
     elif version == 4:
         public = project_v4(data, now, running, dropped)
@@ -1143,7 +1220,7 @@ def save(body, folder, name=V1_FILE):
         if target.exists():
             require(target.is_file())
             with target.open("rb") as stream:
-                old = decode_any(stream.read(MAX_BYTES_V5 + 1), now)
+                old = decode_any(stream.read(MAX_BYTES_V6 + 1), now)
             if old == doc:
                 return
             require(old["seq"] < doc["seq"] and old["utc"] < doc["utc"])
@@ -1205,19 +1282,19 @@ def log_dropped(dropped, folder, version, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", type=int, choices=(1, 2, 3, 4, 5), default=1,
+    parser.add_argument("--version", type=int, choices=(1, 2, 3, 4, 5, 6), default=1,
                         help="schema version to write (default 1)")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--outbox", type=Path, metavar="DIR",
                          help="atomically replace DIR/cluster-watch.json (DIR/cluster-watch-v2.json "
-                              "for --version 2, DIR/cluster-watch-v3.json for --version 3, DIR/cluster-watch-v4.json for --version 4, DIR/cluster-watch-v5.json for --version 5) on a "
+                              "for --version 2, DIR/cluster-watch-v3.json for --version 3, DIR/cluster-watch-v4.json for --version 4, DIR/cluster-watch-v5.json for --version 5, DIR/cluster-watch-v6.json for --version 6) on a "
                               "successful export")
     actions.add_argument("--check", action="store_true",
                          help="check a snapshot on standard input without contacting the viewer")
     args = parser.parse_args()
     try:
         if args.check:
-            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V5 + 1), int(time.time()))
+            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V6 + 1), int(time.time()))
             print("Valid Cluster watch v%d snapshot." % doc["version"])
             return
         dropped = []

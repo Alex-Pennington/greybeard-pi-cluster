@@ -138,6 +138,8 @@ python3 -I -B viewer/publish_feed.py --url URL --outbox local/cluster-watch/clus
 
 The v5 file has its own name, and the publisher keeps its sequences in `publish-state-v5.json`. `--check` accepts all five versions. `waves[]` and every other version 4 key are unchanged.
 
+**Version 6** adds the `interrupted` status and `queue.interrupted` (greybeard-marscomap `docs/cluster-feed.md` on `feat/cluster-watch-v6`, receiver checked at 0096151). [The delta](feed-v6-delta.md) lists the rules and what versions 1 to 5 send meanwhile, and [the example](public-v6.json.example) is a fixed test vector. `public_feed.py --version 6` writes `cluster-watch-v6.json`, and the publisher keeps `publish-state-v6.json`. The installed units stay on version 5 until the site's receiver is live.
+
 `throughput` is an object or `null`, with three keys:
 
 | Field | Meaning |

@@ -341,6 +341,18 @@ def code():
     return hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
 
 
+def scratch_space():
+    """The probe's scratch_kib (available) and scratch_total_kib of the filesystem under the slot
+    account's scratch directory: what the general runner's disk admission measures. Both 0 when
+    it cannot be read."""
+    try:
+        stat = os.statvfs(os.path.expanduser("~"))
+    except OSError:
+        return dict(scratch_kib=0, scratch_total_kib=0)
+    return dict(scratch_kib=stat.f_bavail * stat.f_frsize >> 10,
+                scratch_total_kib=stat.f_blocks * stat.f_frsize >> 10)
+
+
 def probe(launcher="", properties=()):
     # Hooks first: a drop-in directory in the transient directory applies to the next slot-named
     # transient unit, and systemd deletes it when that unit is collected (measured on Munin), so
@@ -360,6 +372,7 @@ def probe(launcher="", properties=()):
         python=platform.python_version(), kernel=platform.release(),
         os=read("/etc/os-release").splitlines()[0] if read("/etc/os-release") else "",
         cpus=os.cpu_count(), kib=info.get("MemTotal", 0), available=info.get("MemAvailable", 0),
+        **scratch_space(),
         swap=info.get("SwapTotal", 0) - info.get("SwapFree", 0),
         synced=query("/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"),
         now=time.time(), load=read("/proc/loadavg").split()[:3],
