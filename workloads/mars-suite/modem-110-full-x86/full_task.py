@@ -15,6 +15,7 @@ attempt). The modem commit is modem_commit.txt in the bundle and the memory guar
 peak_ram_mib for the task, both read from the bundle, so the task command line carries neither.
 """
 import contextlib, os, re, sys
+sys.dont_write_bytecode = True                        # the bundle is mounted read-only: no __pycache__
 from pathlib import Path
 
 try:

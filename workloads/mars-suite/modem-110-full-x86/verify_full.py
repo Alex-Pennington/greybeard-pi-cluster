@@ -30,10 +30,8 @@ HERE = Path(__file__).resolve().parent
 SCHEMA = "mARScom-conformance-record/1"
 REPO = "Alex-Pennington/mARScom-modem"
 SMOKE_TASK = "conformance/110D-D-wid10L-doppler-shift-p75/d1c1"
-SMOKE_ANSWER = {"bit_errors": None,      # not enforced: at modem a5ab69c this row gave 20 errors and received_sha256
-                "received_sha256": None}  # e6d7476d62e35fd64e14e7babf139c5c1a56a6459d4339908cc32d9cc3bc5e04 (the Gangleri
-                                          # shakedown's answer, reproduced); m110d_rx changed on the way to the pin, and a
-                                          # full-length row is not run off the cluster, so the first cluster smoke sets both
+SMOKE_ANSWER = {"bit_errors": 20,        # the Gangleri shakedown record of this row (modem a5ab69c); the cluster lead
+                "received_sha256": "e6d7476d62e35fd64e14e7babf139c5c1a56a6459d4339908cc32d9cc3bc5e04"}  # reproduced it at 580ef30
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 TASK = re.compile(r"^conformance/([0-9A-Za-z_-]+)/d([0-9]+)c([0-9]+)$")
 STREAM_SUFFIX = "__stream"

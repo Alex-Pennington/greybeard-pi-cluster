@@ -67,6 +67,7 @@ class Verify(unittest.TestCase):
         self.assertIn("result=pass", self.check(BER_ROW, record(BER_ROW, errors=86)))
         self.assertIn("result=fail", self.check(BER_ROW, record(BER_ROW, errors=87)))
         smoke = record(SYNC_ROW, errors=20)
+        smoke["received_sha256"] = V.SMOKE_ANSWER["received_sha256"]
         self.assertIn("result=pass", self.check(SYNC_ROW, smoke))
 
     def test_rejects_each_broken_rule(self):
@@ -118,20 +119,19 @@ class Verify(unittest.TestCase):
             V.verify("conformance/110B-C-12800VL-awgn/d1c1", 1, d, 0)
 
     def test_smoke_answer(self):
+        self.assertEqual(V.SMOKE_ANSWER, {"bit_errors": 20, "received_sha256":
+                         "e6d7476d62e35fd64e14e7babf139c5c1a56a6459d4339908cc32d9cc3bc5e04"})
         row = SYNC_ROW
         r = record(row, errors=20)
+        self.reject(row, r, "smoke received_sha256")                 # the record helper's hash is not the answer
+        r["received_sha256"] = V.SMOKE_ANSWER["received_sha256"]
         self.check(row, r)
-        old = dict(V.SMOKE_ANSWER)
-        try:                                  # once the first cluster smoke sets the answer, it is enforced
-            V.SMOKE_ANSWER.update(bit_errors=20, received_sha256="c" * 64)
-            self.reject(row, r, "smoke received_sha256")
-            r["received_sha256"] = "c" * 64
-            self.check(row, r)
-            r["bit_errors"] = 21
-            self.reject(row, r, "smoke bit_errors")
-        finally:
-            V.SMOKE_ANSWER.update(old)
-        self.assertEqual(old, {"bit_errors": None, "received_sha256": None})
+        r["bit_errors"] = 21
+        self.reject(row, r, "smoke bit_errors")
+        r2 = record(row, errors=20, stream=False)
+        r2["received_sha256"] = V.SMOKE_ANSWER["received_sha256"]
+        r2["result"], r2["receiver"]["eom"] = "fail", False
+        self.reject(row, r2, "disagrees|does not match|must pass")
 
     def test_sync_row_needs_eom_and_no_extra_bits(self):
         row = "110B-C-9600VL-doppler-shift-p75"
@@ -145,7 +145,10 @@ class Verify(unittest.TestCase):
     def test_stream_task_accepts_the_stream_record_for_each_family(self):
         for row in (BER_ROW, "110B-C-9600VL-awgn", "110D-D-wid10L-awgn", SYNC_ROW, "110B-C-9600VL-doppler-shift-p75"):
             for stream in (False, True):
-                out = self.check(row, record(row, stream=stream), stream=stream)
+                rec = record(row, stream=stream, errors=20 if row == SYNC_ROW else None)
+                if row == SYNC_ROW and not stream:                      # the smoke task carries its known answer
+                    rec["received_sha256"] = V.SMOKE_ANSWER["received_sha256"]
+                out = self.check(row, rec, stream=stream)
                 self.assertIn("path=stream" if stream else "path=file", out)
                 self.assertIn(f"conformance/{row}{'__stream' if stream else ''}/d1c1", out)
 

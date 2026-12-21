@@ -41,6 +41,8 @@ def spec(pins):
                           params=dict(row=r["row"], rx_path=r["rx_path"]),
                           resources=dict(peak_ram_mib=r["peak_ram_mib"], timeout_seconds=r["timeout_seconds"],
                                          scratch_mib=r["scratch_mib"])))
+        if r["rx_path"] == "stream" and r["family"] == "serial":      # m110_lan: loopback TCP and datagram sockets
+            tasks[-1]["network"] = "loopback"
     envelope = dict(cpus=1, peak_ram_mib=max(r["peak_ram_mib"] for r in lim), scratch_mib=max(r["scratch_mib"] for r in lim),
                     timeout_seconds=max(r["timeout_seconds"] for r in lim), output_mib=1, min_available_mib=640,
                     expected_seconds=int(statistics.median(r["est_wall_s"] for r in lim)))

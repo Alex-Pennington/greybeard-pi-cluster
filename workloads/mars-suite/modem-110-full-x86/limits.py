@@ -26,7 +26,7 @@ Estimate, per row (signal_s = duration + 11 s of lead and tail silence, as in th
           600 s points, so 0.20); every other Appendix C row (Poor, Doppler shift and sweep) = 10 + 0.85 s
           (TURBO.md, seed 1 at the pin: 0.79 and 0.85 receiver s per signal s on the shift rows)
 Declared limit = estimate x margin, so a bad estimate costs a rerun of hours, not a quiet pass:
-  peak_ram_mib    = est x 1.20, rounded up to 64 MiB, at most CAP_MEM_MIB (13 GiB)
+  peak_ram_mib    = est x 1.20, rounded up to 64 MiB, at most CAP_MEM_MIB (16 GiB)
   timeout_seconds = est x 2.00, rounded up to 60 s, at least 120 s, at most CAP_S (12 h); an Appendix C row that is not
           AWGN and runs 18000 s (the Poor rows) gets at least APPC_FADING_MIN_S (36000 s, 10 h)
   scratch_mib     = on-disk peak x 1.5, rounded up to 64 MiB (README "Disk per row": serial 115.2 KB per signal s,

@@ -10,7 +10,7 @@ source:
   git_commit: 580ef30346e6856a0d3bd6b667588547b3478a8f
   working_directory: .
 bundle:
-  sha256: ce973aada2ce060d7d391903ac9adc3cc437037b95da7e4385b39074d49d1a4d
+  sha256: 0006177c40308107c2cc504487b463fdcac5a4508d61ed3b70fc65d81950ac45
 build:
   architecture: x86_64
   command: native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (-O3 -DNDEBUG)
@@ -955,6 +955,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-4800Z-2f-2ms-0p5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -965,6 +966,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-2400L-1fixed__stream/d1c1
   group: conformance
   seed: 1
@@ -975,6 +977,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-2400L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -985,6 +988,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-2400L-2f-2ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -995,6 +999,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-2400L-2f-5ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1005,6 +1010,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-1200L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1015,6 +1021,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-600L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1025,6 +1032,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-300L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1035,6 +1043,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-150L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1045,6 +1054,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110A-75L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1055,6 +1065,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-4800Z-1fixed__stream/d1c1
   group: conformance
   seed: 1
@@ -1065,6 +1076,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-4800Z-2f-2ms-0p5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1075,6 +1087,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-2400L-1fixed__stream/d1c1
   group: conformance
   seed: 1
@@ -1085,6 +1098,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-2400L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1095,6 +1109,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-2400L-2f-2ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1105,6 +1120,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-2400L-2f-5ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1115,6 +1131,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-1200L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1125,6 +1142,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-600L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1135,6 +1153,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-300L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1145,6 +1164,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-150L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1155,6 +1175,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-75L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1165,6 +1186,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110B-C-9600VL-awgn__stream/d1c1
   group: conformance
   seed: 1
@@ -1305,6 +1327,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-4800Z-2f-2ms-0p5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1315,6 +1338,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-2400L-1fixed__stream/d1c1
   group: conformance
   seed: 1
@@ -1325,6 +1349,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-2400L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1335,6 +1360,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-2400L-2f-2ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1345,6 +1371,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-2400L-2f-5ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1355,6 +1382,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-1200L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1365,6 +1393,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-600L-2f-2ms-1hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1375,6 +1404,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-300L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1385,6 +1415,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-150L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1395,6 +1426,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-75L-2f-5ms-5hz__stream/d1c1
   group: conformance
   seed: 1
@@ -1405,6 +1437,7 @@ tasks:
     peak_ram_mib: 5632
     timeout_seconds: 1500
     scratch_mib: 640
+  network: loopback
 - id: conformance/110D-C-9600VL-awgn__stream/d1c1
   group: conformance
   seed: 1
