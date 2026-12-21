@@ -39,7 +39,7 @@ REGISTRY = {
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
-        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py")
+        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -487,14 +487,17 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def plan_wave(spec, accepted, attempts, previous, available, smoke_done):
-    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all."""
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done, carried=frozenset()):
+    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all.
+
+    The ramp counts only receipts this request ran: carried receipts (stow.py) do not skip it.
+    """
     smoke = spec["smoke"]["task"]
     if not smoke_done:
         free = sorted(n for n in available if n not in previous[smoke])
         return {free[0]: smoke} if free else {}
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
-    done = len(accepted)
+    done = len(set(accepted) - set(carried))
     size = 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available)
     free, tasks = sorted(available), {}
     for task in pending:
@@ -547,6 +550,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
             attempts[row["task"]] += 1
             previous[row["task"]].add(worker)
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+    carried = set(read(root / "carried")["tasks"]) if (root / "carried").is_file() else set()
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
@@ -563,7 +567,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
         return None
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = [n for n in ready if state[n][1].get("available", 0) >= floor]
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done)
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, carried)
     if not tasks:
         return None
     _, admitted = audit(sorted(tasks))  # Identity and health immediately before dispatch.
@@ -576,12 +580,13 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     plan = {n: assignment(n, by_id[t], spec, state[n][1], n in tolerated) for n, t in tasks.items()}
     atomic(folder / "plan", json.dumps(options(root, spec["bundle"]["sha256"], plan, bundle)))
     atomic(root / "progress", json.dumps(dict(completed=len(accepted), wave=len(waves) + 1,
-                                             assigned=len(tasks), total=len(spec["tasks"]))))
+                                             assigned=len(tasks), total=len(spec["tasks"]),
+                                             carried=len(carried))))
     play("general", sorted(tasks), folder, ("-e", "@" + str(folder / "plan")))
     result = reconcile_wave(root, folder, spec, bundle)
     atomic(root / "progress", json.dumps(dict(completed=len(accepted) + len(result["accepted"]),
                                              wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
-                                             last_failed=len(result["failed"]))))
+                                             last_failed=len(result["failed"]), carried=len(carried))))
     if not result["accepted"] and len(result["failed"]) > 1:
         raise ValueError("Whole wave failed")  # spool releases the cache on every terminal path
     return None
@@ -604,9 +609,10 @@ def complete(name, pin, spec, root, bundle, audit, waves, used, play):
     for task in spec["tasks"]:
         require((root / "accepted" / (key(task["id"]) + ".zip")).is_file(), "Missing accepted task")
     ctx = read(root / "context")
+    import stow  # Carried, carried_from and fresh; stow imports this module, so not at the top.
     out = summarize(name, pin, spec, root, waves, dict(
         seconds=time.time() - ctx["started"], postflight_workers=len(healthy),
-        unconfirmed_cleanup=unconfirmed))
+        unconfirmed_cleanup=unconfirmed, **stow.summary(root, len(spec["tasks"]))))
     validate(out, name)
     atomic(root / "summary", json.dumps(out, sort_keys=True, allow_nan=False))
     return out
