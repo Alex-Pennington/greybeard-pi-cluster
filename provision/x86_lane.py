@@ -24,6 +24,7 @@ cross-check (vouched).
 """
 import collections
 import concurrent.futures
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,10 @@ import x86_hosts
 SLOT = x86_general.SLOT
 STEP_THREADS = 16
 BIG = 1 << 40
+# unit -> dict(blind, gone, due): what the polls of one unit remember between steps. One per process: a
+# Route is made afresh at every step, and a memo kept on it would forget the contact and inactivity
+# clocks each time, so no unit would ever be given up on.
+MEMO = {}
 
 
 def inflight_dir():
@@ -56,6 +61,7 @@ def inflight():
             assert type(entry["unit"]) is str and type(entry["host"]) is str and type(entry["worker"]) is str
             assert type(entry["folder"]) is str and type(entry["request"]) is str
             assert all(type(entry[k]) in (int, float) for k in ("peak", "disk", "started"))
+            assert type(entry.get("workload", "")) is str
             out[entry["unit"]] = entry
         except (OSError, ValueError, KeyError, TypeError, AssertionError):
             continue
@@ -88,7 +94,7 @@ class LaneRoute(x86_general.Route):
         super().__init__(name, spec, **kw)
         self.request = request
         self.running = {}
-        self.memo = {}     # unit -> dict(blind, gone, due): the polls' state, kept for the process
+        self.memo = MEMO
 
     def load_running(self):
         self.running = {}
@@ -168,6 +174,28 @@ class LaneRoute(x86_general.Route):
                 admitted |= set(mine)
         return {}, admitted
 
+    def note(self, folder, worker, rec, unit, limits, started):
+        """Record a unit before it is launched: its note in the batch folder and its entry in inflight/.
+        A controller that dies between the launch and this write would leave a unit running that nobody
+        knows (the probe would hold the host as foreign until it ended), so the record comes first and
+        is removed again when the launch did not detach."""
+        x86.atomic(folder / (worker + ".detached"), json.dumps(
+            dict(host=rec["name"], unit=unit, slot=worker, started=started)))
+        x86.atomic(inflight_dir() / (unit + ".json"), json.dumps(
+            dict(unit=unit, host=rec["name"], worker=worker, folder=str(folder), request=self.request,
+                 workload=self.name, peak=limits["peak_ram_mib"],
+                 disk=limits["scratch_mib"] + limits["output_mib"], started=started)))
+
+    def unnote(self, folder, worker, unit):
+        forget(unit)
+        (folder / (worker + ".detached")).unlink(missing_ok=True)
+
+    def launch(self, folder, plan):
+        """Start every planned slot of one batch together. {worker: outcome}: "started", or what a slot
+        that ended before it detached came to (Route.settle's: "receipt", "refused", "lost", ...)."""
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(plan))) as pool:
+            return dict(pool.map(lambda w: (w, self.start(folder, w, plan[w])), sorted(plan)))
+
     def start(self, folder, worker, row):
         """Launch one planned slot detached. "started", or the outcome of a slot that ended before it
         detached (Route.settle's: "receipt", "refused", "lost", ...)."""
@@ -184,28 +212,26 @@ class LaneRoute(x86_general.Route):
             conf = x86.confinement(limits, rec["mem_budget_mib"], loopback=loop)
         except ValueError:
             return "refused"
+        started = time.time()
         for again in (False, True):
             token = secrets.token_hex(16)
             argv = x86_general.bundle_argv(unit, x86.gate_digest(token), self.digest, rec["max_tasks"], row, conf)
+            self.note(folder, worker, rec, unit, limits, started)
             try:
                 rc, out = self.run(rec, argv, timeout=x86.DETACH_START, token=token, conf=conf,
                                    detach=(unit, limit + 1))
             except (OSError, subprocess.SubprocessError):
                 x86.stop(self.run, rec, unit)
+                self.unnote(folder, worker, unit)
                 return "lost"
             if rc == x86.GATED and not again and x86.maps_only(out):
+                self.unnote(folder, worker, unit)
                 unit += "-r"
                 continue
             break
         if rc != 0 or out.strip() != json.dumps(dict(detached=unit)).encode():
+            self.unnote(folder, worker, unit)
             return self.settle(folder, worker, rec, unit, rc, out, limit, row)
-        started = time.time()
-        x86.atomic(folder / (worker + ".detached"), json.dumps(
-            dict(host=rec["name"], unit=unit, slot=worker, started=started)))
-        x86.atomic(inflight_dir() / (unit + ".json"), json.dumps(
-            dict(unit=unit, host=rec["name"], worker=worker, folder=str(folder), request=self.request,
-                 peak=limits["peak_ram_mib"], disk=limits["scratch_mib"] + limits["output_mib"],
-                 started=started)))
         return "started"
 
     def poll(self, rec, unit, started, limits):
@@ -329,11 +355,31 @@ def batch_results(folder, plan):
 
 # ---------------------------------------------------------------- the step
 
+def adopt(route, root, folder, worker, row, note):
+    """A unit the blocking wave of an earlier controller detached (its note in the batch folder, no
+    entry in inflight/): take it over, so its receipt is fetched and judged like the lane's own. Only a
+    slot with no result and no receipt qualifies, and only a note that names its host and start."""
+    try:
+        limits = row["limits"]
+        started = float(note["started"])
+        assert type(note["unit"]) is str and type(note["host"]) is str
+        entry = dict(unit=note["unit"], host=note["host"], worker=worker, folder=str(folder),
+                     request=root.name, workload=general_job.read(root / "context")["workload"], peak=limits["peak_ram_mib"],
+                     disk=limits["scratch_mib"] + limits["output_mib"], started=started)
+    except (KeyError, TypeError, ValueError, AssertionError):
+        return False
+    x86.atomic(inflight_dir() / (note["unit"] + ".json"), json.dumps(entry))
+    return True
+
+
 def service(route, root, spec, bundle):
     """Poll every unit in flight for this request, settle and judge the ones that ended, close the
     batches that are whole. Returns the number of units still running."""
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     running = 0
+    for entry in inflight().values():       # A unit whose verdict is kept is settled: a crash left its entry.
+        if entry["request"] == root.name and (Path(entry["folder"]) / (entry["worker"] + ".result")).is_file():
+            forget(entry["unit"])
     for folder in waves:
         if (folder / "checked").exists():
             continue
@@ -345,10 +391,14 @@ def service(route, root, spec, bundle):
             if (folder / (worker + ".result")).is_file():
                 continue
             note = general_job.read(folder / (worker + ".detached")) if (folder / (worker + ".detached")).is_file() else None
+            has_zip = (folder / (worker + ".zip")).exists()
             if note is not None and note.get("unit") in mine:
                 pending.append((worker, row, note))
                 continue
-            if (folder / (worker + ".zip")).exists():
+            if note is not None and not has_zip and adopt(route, root, folder, worker, row, note):
+                pending.append((worker, row, note))
+                continue
+            if has_zip:
                 finish(root, folder, spec, bundle, worker, row, "receipt", False)   # Collected before a crash.
                 continue
             # No unit in flight and no receipt: it refused before it detached, or a launch was cut off.
@@ -358,6 +408,8 @@ def service(route, root, spec, bundle):
         def one(item):
             worker, row, note = item
             rec = {r["name"]: r for r in x86_hosts.records()}.get(note["host"])
+            if rec is None:
+                return worker, ("lost", None)       # The host is no longer a record: nothing can be polled.
             try:
                 return worker, route.poll(rec, note["unit"], float(note["started"]), row["limits"])
             except x86_general.Lost:
@@ -379,9 +431,9 @@ def service(route, root, spec, bundle):
                 outcome = "lost"
             else:
                 outcome = route.settle(folder, worker, rec, note["unit"], got[0], got[1] or b"", limit, row)
-            forget(note["unit"])
-            route.memo.pop(note["unit"], None)
             finish(root, folder, spec, bundle, worker, row, outcome, outcome == "refused")
+            forget(note["unit"])        # After the verdict: a crash in between is swept at the next step.
+            route.memo.pop(note["unit"], None)
         close_if_whole(folder, plan)
     return running
 
@@ -452,7 +504,11 @@ def prepare(folder_name, name):
 def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     """One step. None means the request goes on at the next step; a summary means it is complete."""
     spec, pin, bundle, root = prepare(folder_name, name)
-    general_job.reserve_ok(root)
+    low = None
+    try:
+        general_job.reserve_ok(root)
+    except ValueError as exc:       # Storage low stops new tasks, never the ones already running.
+        low = exc
     if not (root / "context").exists():
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=general_job.ROOT, text=True).strip()
         general_job.atomic(root / "context", json.dumps(dict(
@@ -464,12 +520,13 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     (root / "paused").unlink(missing_ok=True)
     route = route or LaneRoute(name, spec, folder_name)
     try:
-        return step(route, spec, pin, bundle, root, name)
+        return step(route, spec, pin, bundle, root, name, low)
     finally:
         route.close()
 
 
-def step(route, spec, pin, bundle, root, name):
+def step(route, spec, pin, bundle, root, name, low=None):
+    others(root.name)
     running = service(route, root, spec, bundle)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used, refusals, timed_out, flying, verified = ledger(waves)
@@ -506,6 +563,11 @@ def step(route, spec, pin, bundle, root, name):
     if not smoke_done and flying:
         route.sync_reservations()
         return None     # The smoke task qualifies the build alone, before anything else starts.
+    if low is not None:
+        route.sync_reservations()
+        if flying or running:
+            return None
+        raise low
     general_job.require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
                         "(./fleet x86 apply) after registering the workload, then resubmit")
     route.fits()
@@ -517,10 +579,26 @@ def step(route, spec, pin, bundle, root, name):
     if tasks:
         _, admitted = route.audit(sorted(tasks), tasks)
         tasks = {n: t for n, t in tasks.items() if n in admitted}
-    if tasks:
-        launch(route, spec, bundle, root, waves, tasks, facts, len(flying), accepted, carried)
+    placed = launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, carried) if tasks else True
     route.sync_reservations()
+    if not placed and not flying and not running:
+        raise ValueError("Controller storage low")
     return None
+
+
+def others(request):
+    """Service the units of every other request (a soak that a primary paused, a request that ended
+    with units out): their receipts are collected and judged where they belong, and the slots are given
+    back. Nothing launches. A request whose reviewed spec can no longer be read is abandoned (drain)."""
+    seen = {}
+    for entry in inflight().values():
+        if entry["request"] != request:
+            seen[entry["request"]] = entry.get("workload")
+    for other, name in sorted(seen.items()):
+        try:
+            drain(other, name) if name else abandon(other, name)
+        except Exception:    # noqa: BLE001  one request's trouble never stops this one; it is tried again
+            continue
 
 
 def whole_failed(waves):
@@ -541,18 +619,26 @@ def progress(root, spec, accepted, carried, flying, count):
 def launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, carried):
     by_id = {t["id"]: t for t in spec["tasks"]}
     folder = root / ("wave-%04d" % len(waves))
-    folder.mkdir(exist_ok=True)
     plan = {n: general_job.assignment(n, by_id[t], spec, facts[n], False) for n, t in tasks.items()}
-    general_job.atomic(folder / "plan", json.dumps(general_job.options(
-        root, spec["bundle"]["sha256"], plan, bundle, target=general_job.X86)))
-    with general_job.reserved(root, general_job.write_budget(tasks, spec)):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(plan))) as pool:
-            outcomes = dict(pool.map(lambda w: (w, route.start(folder, w, plan[w])), sorted(plan)))
+    # What may still arrive at the controller: these receipts and those of every task in flight.
+    budget = general_job.write_budget(tasks, spec) + general_job.write_budget(
+        {w: t for t, w in flying.items()}, spec)
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(general_job.reserved(root, budget))   # Before the plan: no batch is left behind.
+        except ValueError:
+            return False        # Controller storage low: nothing starts, what runs goes on.
+        folder.mkdir(exist_ok=True)
+        general_job.atomic(folder / "plan", json.dumps(general_job.options(
+            root, spec["bundle"]["sha256"], plan, bundle, target=general_job.X86)))
+        outcomes = route.launch(folder, plan)
     for worker, outcome in sorted(outcomes.items()):
         if outcome != "started":
             finish(root, folder, spec, bundle, worker, plan[worker], outcome, outcome == "refused")
-    progress(root, spec, accepted, carried, flying + sum(o == "started" for o in outcomes.values()), len(waves) + 1)
+    progress(root, spec, accepted, carried, len(flying) + sum(o == "started" for o in outcomes.values()),
+             len(waves) + 1)
     close_if_whole(folder, general_job.read(folder / "plan"))
+    return True
 
 
 # ---------------------------------------------------------------- stop, build change, restart
@@ -575,7 +661,7 @@ def drain(folder_name, name, route=None):
         route.close()
 
 
-def abandon(folder_name, name):
+def abandon(folder_name, name=None):
     """Stop the units of a request whose receipts cannot be judged, and give the slots back. Their
     batches close with the tasks lost (no attempt charged). Returns 0."""
     mine = {u: e for u, e in inflight().items() if e["request"] == folder_name}

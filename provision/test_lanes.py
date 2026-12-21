@@ -12,7 +12,10 @@ import general_job as job
 import manage
 import spool
 import stow
+import test_x86 as t86
 import x86_general
+import x86_hosts
+import x86_lane
 from test_general_job import BINARY, Waves, dump, issue1_shaped
 from test_x86_bundle import FakeRoute, X86Staged
 
@@ -61,7 +64,7 @@ class Lanes(X86Staged):
         self.addCleanup(g.stop)
         self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefgh"}
         self.routes = []
-        r = patch.object(x86_general, "Route", side_effect=self.make_route)
+        r = patch.object(x86_lane, "LaneRoute", side_effect=self.make_route)
         r.start()
         self.addCleanup(r.stop)
 
@@ -73,6 +76,8 @@ class Lanes(X86Staged):
 
     def make_route(self, *args, **kwargs):
         route = FakeRoute(self, slots=("x86-munin.0", "x86-munin.1", "x86-munin.2"))
+        if getattr(self, "polling", None):
+            route.poll = self.polling
         self.routes.append(route)
         return route
 
@@ -251,7 +256,7 @@ class Isolation(Lanes):
         self.arm()
         self.x86_pass()
         self.assertEqual(self.status(pi, x), ["running", "running"])
-        with patch.object(x86_general, "Route", side_effect=OSError("host unreachable")):
+        with patch.object(x86_lane, "LaneRoute", side_effect=OSError("host unreachable")):
             with self.assertRaises(OSError):
                 self.x86_pass()
         self.assertEqual(spool.get(x)["status"], "interrupted")      # only that request, resumable
@@ -432,18 +437,23 @@ class Storage(Lanes):
 
 class Recovery(Lanes):
     def test_the_x86_lane_thread_recovers_a_wave_a_dead_run_left_unchecked(self):
-        """A wave with a detached record and no checked file (the controller died) is recovered by route.recover
-        from inside the x86 lane thread, and the request goes on."""
+        """A batch with a detached note and no result (a blocking wave the controller died in) is adopted
+        and polled from inside the x86 lane thread, its receipt judged, and the request goes on."""
+        x86_hosts.add("x86-munin", "munin.internal", "gbx86", "/k", 4, True, key=t86.key())   # The unit's host.
         x = spool.enqueue("policy", workload=self.x86)["id"]
         self.x86_pass()
         folder = next(f for f in sorted((self.root / "jobs").glob("*/wave-*")) if (f / "plan").exists())
-        (folder / "checked").unlink()
         plan = json.loads((folder / "plan").read_bytes())
         worker = sorted(plan["assignments"])[0]
+        good = (folder / (worker + ".zip")).read_bytes()
+        for path in (folder / "checked", folder / (worker + ".zip"), folder / (worker + ".result"),
+                     folder / (worker + ".outcome"), *(folder.parent / "accepted").glob("*.zip")):
+            path.unlink()
         (folder / (worker + ".detached")).write_text(json.dumps(dict(host="x86-munin", unit="u", slot=worker,
                                                                      started=time.time())))
         for route in self.routes:
             route.calls.clear()
+        self.polling = lambda rec, unit, started, limits: (0, good)
         names = []
 
         def lane():
@@ -453,9 +463,9 @@ class Recovery(Lanes):
         t = threading.Thread(target=lane, name="lane-x86_64")
         t.start()
         t.join(30)
-        recovered = [c for r in self.routes for c in r.calls if c[0] == "recover"]
-        self.assertTrue(recovered, [c for r in self.routes for c in r.calls])
-        self.assertIn(worker, recovered[0][1])
+        settled = [c for r in self.routes for c in r.calls if c[0] == "settle"]
+        self.assertEqual(settled, [("settle", worker)], [c for r in self.routes for c in r.calls])
+        self.assertTrue((folder / "checked").is_file())
         self.assertEqual(names, ["lane-x86_64"])
 
 

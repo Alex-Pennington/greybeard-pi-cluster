@@ -34,6 +34,7 @@ import manage  # noqa: E402
 import spool  # noqa: E402
 import x86  # noqa: E402
 import x86_general  # noqa: E402
+import x86_lane  # noqa: E402
 import x86_hosts  # noqa: E402
 import x86_task  # noqa: E402
 from test_general_job import NAME, Staged, dump, issue1_shaped  # noqa: E402
@@ -1436,12 +1437,28 @@ class FakeRoute:
     def close(self):
         self.calls.append(("close",))
 
+    # The lane interface (x86_lane): this route runs a batch to its end inside launch, as the old blocking
+    # wave did, so a test sees a wave per step. Nothing is ever left running for a later poll.
+    def launch(self, folder, plan):
+        return {w: "receipt" for w in self.play(folder, plan)}
+
+    def sync_reservations(self):
+        pass
+
+    def poll(self, rec, unit, started, limits):
+        raise AssertionError("A scripted route has no unit to poll")
+
+    def settle(self, folder, worker, rec, unit, rc, out, limit, row):
+        self.calls.append(("settle", worker))
+        (folder / (worker + ".zip")).write_bytes(out)
+        return "receipt"
+
 
 class Routing(X86Staged):
     def test_an_x86_request_runs_only_on_x86_slots_with_no_pi_ready(self):
         route = FakeRoute(self)
         key = spool.enqueue("policy", workload=NAME)["id"]
-        with patch.object(x86_general, "Route", return_value=route):
+        with patch.object(x86_lane, "LaneRoute", return_value=route):
             for _ in range(10):
                 spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
                 if spool.get(key)["status"] in spool.DONE:
@@ -1458,7 +1475,7 @@ class Routing(X86Staged):
         route = FakeRoute(self, slots=())
         key = spool.enqueue("policy", workload=NAME)["id"]
         pis = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefgh"}
-        with patch.object(x86_general, "Route", return_value=route):
+        with patch.object(x86_lane, "LaneRoute", return_value=route):
             for _ in range(3):
                 spool.consume("policy", pis, lambda names: self.fail("Pi audit"), None)
         self.assertEqual(spool.get(key)["status"], "running")   # Waits for x86 slots.
@@ -1467,7 +1484,7 @@ class Routing(X86Staged):
     def test_a_bundle_staged_on_no_enabled_host_fails_the_request(self):
         route = FakeRoute(self, staged=False)
         key = spool.enqueue("policy", workload=NAME)["id"]
-        with patch.object(x86_general, "Route", return_value=route), self.assertRaises(ValueError) as error:
+        with patch.object(x86_lane, "LaneRoute", return_value=route), self.assertRaises(ValueError) as error:
             spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         self.assertIn("staged on no enabled x86 host", str(error.exception))   # Never a silent wait.
         self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("interrupted", "ValueError"))
@@ -1595,7 +1612,7 @@ class SoakOnCodeChange(X86Staged):
 
     def test_x86_soak_continues_after_a_code_change(self):
         route = FakeRoute(self)
-        with patch.object(x86_general, "Route", return_value=route):
+        with patch.object(x86_lane, "LaneRoute", return_value=route):
             primary = spool.enqueue("policy", workload=NAME)["id"]
             for _ in range(10):
                 spool.consume("policy", {}, None, None)

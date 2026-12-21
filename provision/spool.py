@@ -560,6 +560,11 @@ def release_general(job):
     except Exception as error:  # Recorded; the failure verdict stands either way.
         left = type(error).__name__
     job["unconfirmed_cleanup"] = left
+    if job.get("lane") == X86:
+        try:    # A request that ends on an error with units out: stop them, close their batches as lost.
+            general_job.x86_class().abandon(job["id"] + "-" + str(job["attempts"]))
+        except Exception as error:  # Never masks the verdict.
+            job["abandoned"] = type(error).__name__
     try:
         job["stowed"] = stow.stow(job)  # Receipts stay in place, indexed for a later resume.
     except Exception as error:  # Never masks the verdict; a resume rebuilds the index from the ledger.

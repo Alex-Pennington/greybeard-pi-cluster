@@ -8,6 +8,7 @@ import general_job as job
 import spool
 import stow
 import x86_general
+import x86_lane
 from test_stow import rewrite
 from test_x86_bundle import FakeRoute, X86Staged, NAME
 
@@ -24,7 +25,7 @@ class X86Resume(X86Staged):
         for _ in range(limit):
             route = FakeRoute(self, slots=("x86-munin.0", "x86-munin.1", "x86-munin.2"))
             self.routes.append(route)
-            with patch.object(x86_general, "Route", return_value=route):
+            with patch.object(x86_lane, "LaneRoute", return_value=route):
                 spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
             if spool.get(key)["status"] in spool.DONE:
                 break
@@ -34,11 +35,11 @@ class X86Resume(X86Staged):
         key = spool.enqueue("policy", workload=NAME)["id"]
         for _ in range(2):
             route = FakeRoute(self)
-            with patch.object(x86_general, "Route", return_value=route):
+            with patch.object(x86_lane, "LaneRoute", return_value=route):
                 spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         stow.request_stop(key)
         route = FakeRoute(self)
-        with patch.object(x86_general, "Route", return_value=route):
+        with patch.object(x86_lane, "LaneRoute", return_value=route):
             spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         self.assertEqual(spool.get(key)["failure"], "operator stop")
         return key
