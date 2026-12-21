@@ -175,6 +175,33 @@ class X86Tests(unittest.TestCase):
             self.assertEqual(json.dumps(project(copy.deepcopy(broken), v2.NOW), sort_keys=True), expected)
         self.assertNotIn("x86", json.dumps(feed.project_v3(with_x86, v2.NOW, running=lambda: True)).lower())
 
+    def test_bookings_show_as_aggregate_mib_per_host_and_stay_out_of_the_public_feed(self):
+        import x86_book
+        self.admit()
+        before = server.x86_group()
+        self.assertEqual(self.hosts(before)["x86-munin"]["booked_mib"], 0)
+        x86_book.book("x86-munin", 3000, 600, "tyr-pi-cluster-saga")
+        x86_book.book("x86-munin", 1000, 600, "ymir-gleipnir")
+        x86_book.book("x86-munin", 500, 600, "tyr-pi-cluster-saga")
+        group = server.x86_group()
+        munin, saga = self.hosts(group)["x86-munin"], self.hosts(group)["x86-saga"]
+        self.assertEqual((munin["booked_mib"], munin["booking_owners"]), (4500, ["tyr-pi-cluster-saga", "ymir-gleipnir"]))
+        self.assertEqual((saga["booked_mib"], saga["booking_owners"]), (0, []))
+        self.assertEqual(munin["state"], "ready")                       # Existing fields keep their meaning.
+        # The public feed's x86 block is the same with and without bookings, and names no owner.
+        self.assertEqual(feed.x86_totals(group), feed.x86_totals(before))
+        self.assertNotIn("tyr", json.dumps(feed.x86_totals(group)))
+        plain = v2.viewer()
+        with_x86 = dict(copy.deepcopy(plain), x86=group)
+        self.assertEqual(json.dumps(feed.project_v3(with_x86, v2.NOW, running=lambda: True), sort_keys=True),
+                         json.dumps(feed.project_v3(plain, v2.NOW, running=lambda: True), sort_keys=True))
+
+    def test_a_broken_booking_store_leaves_the_group_whole(self):
+        self.admit()
+        with patch("x86_book.summary", side_effect=OSError("gone")):
+            munin = self.hosts()["x86-munin"]
+        self.assertEqual((munin["state"], munin["booked_mib"]), ("ready", 0))
+
     def test_viewer_does_not_widen_pi_pin_inputs(self):
         source = (HERE / "server.py").read_text()
         self.assertNotIn("POLICY", source)

@@ -1467,7 +1467,8 @@ class Routing(X86Staged):
         with patch.object(Path, "read_bytes", edited):
             self.assertNotEqual(job.fingerprint("policy", NAME), first)
         self.assertEqual(set(x86_general.PIN_FILES),
-                         {"x86_general.py", "x86.py", "x86_hosts.py", "x86_slot.py", "x86_gate.py", "x86_task.py"})
+                         {"x86_general.py", "x86.py", "x86_hosts.py", "x86_slot.py", "x86_gate.py", "x86_task.py",
+                          "x86_book.py"})
 
 
 class Dispatch(X86Staged):

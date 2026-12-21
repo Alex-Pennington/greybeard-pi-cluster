@@ -574,6 +574,11 @@ def x86_group():
         members = x86.state(now)
         report = x86.status()
         hosts = []
+        try:
+            import x86_book
+            booked = x86_book.summary(now)      # Aggregate MiB per host; owner names stay on the LAN viewer.
+        except Exception:  # noqa: BLE001
+            booked = {}
         for name, info in sorted(report["hosts"].items()):
             status, rec, row, found = members[name]
             stamp = row.get("now") if isinstance(row, dict) else None
@@ -584,6 +589,8 @@ def x86_group():
                 slots_ready=rec["slots"] if info["state"] == "ready" else 0, slots=rec["slots"],
                 arch=info["arch"] if isinstance(info["arch"], str) else None,
                 probe_age_s=max(0, int(now - stamp)) if known else None,
+                booked_mib=booked.get(name, {}).get("booked_mib", 0),
+                booking_owners=booked.get(name, {}).get("owners", []),
                 not_applicable=sorted(set(info["not_applicable"]) | set(x86.NOT_APPLICABLE))))
         keys = ("designated", "enabled", "ready", "slots_ready", "pending", "held", "stale",
                 "offline", "disabled")

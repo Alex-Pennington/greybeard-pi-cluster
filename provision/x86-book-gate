@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -B
+"""Forced SSH command for memory bookings (MANAGEMENT.md, Memory bookings).
+
+An agent job on Munin or Gangleri reaches the controller with a key whose authorized_keys line is
+
+    command="/PATH/greybeard-pi-cluster/provision/x86-book-gate",restrict ssh-ed25519 AAAA... NAME
+
+sshd then runs only this script and puts what the caller typed in SSH_ORIGINAL_COMMAND. The script
+accepts exactly three commands and nothing else, each matched whole against a strict pattern (no
+shell, no globbing, no option the pattern does not spell out):
+
+    book --host x86-NAME --mib N --seconds S --owner SESSION
+    release bk-HEX16 --owner SESSION
+    bookings
+
+It then runs provision/x86_book.py with a fixed argument list built from the matched groups (never a
+shell, never the caller's text), which validates everything again. An optional `--only-host HOST` in
+the command= string (repeatable) limits the key to those hosts for `book`. Standard library only.
+"""
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+HOST = r"(x86-[a-z0-9][a-z0-9-]{0,30})"                 # x86_hosts.NAME
+OWNER = r"([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)"          # x86_book.OWNER
+NUMBER = r"([1-9][0-9]{0,8})"
+PATTERNS = (
+    ("book", re.compile(r"book --host %s --mib %s --seconds %s --owner %s" % (HOST, NUMBER, NUMBER, OWNER))),
+    ("release", re.compile(r"release (bk-[0-9a-f]{16}) --owner %s" % OWNER)),
+    ("bookings", re.compile(r"bookings")),
+)
+
+
+def parse(command, only=()):
+    """The x86_book.py argument list for an SSH_ORIGINAL_COMMAND, or ValueError. Pure: no side effects."""
+    if not isinstance(command, str) or not command.isascii() or not command.isprintable():
+        raise ValueError("refused")
+    for verb, pattern in PATTERNS:
+        found = pattern.fullmatch(command)
+        if not found:
+            continue
+        args = found.groups()
+        if verb == "book":
+            if only and args[0] not in only:
+                raise ValueError("refused: this key may not book that host")
+            return ["book", args[0], "--mib", args[1], "--seconds", args[2], "--owner", args[3]]
+        if verb == "release":
+            return ["release", args[0], "--owner", args[1]]
+        return ["bookings"]
+    raise ValueError("refused: only book, release and bookings are allowed")
+
+
+def only_hosts(argv):
+    """The hosts named by `--only-host HOST` pairs in the forced command's own arguments."""
+    names, rest = [], list(argv)
+    while rest:
+        if len(rest) < 2 or rest[0] != "--only-host" or not re.fullmatch(HOST, rest[1]):
+            raise ValueError("bad forced-command arguments")
+        names.append(rest[1])
+        rest = rest[2:]
+    return tuple(names)
+
+
+def main(argv, environ):
+    try:
+        args = parse(environ.get("SSH_ORIGINAL_COMMAND"), only_hosts(argv))
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    os.umask(0o077)
+    clean = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    os.execve("/usr/bin/python3", ["python3", "-B", os.path.join(HERE, "x86_book.py"), *args], clean)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], os.environ))

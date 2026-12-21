@@ -1,0 +1,302 @@
+"""Memory bookings on the x86 hosts: how an agent job (Claude or Codex) reserves memory through
+cluster admission. `./fleet x86 book|release|bookings|status` run this module.
+
+A booking is a promise of N MiB on one enabled x86 host for at most MAX_SECONDS. Admission counts
+it exactly as it counts a running task's declared peak_ram_mib: the general runner's free budget on
+a host is min(its memory budget, its live MemAvailable less the host floor) less every live booking
+(x86_general.Route.free), and a booking is refused unless it fits beside the other bookings and the
+declared peaks of the tasks a wave is running. A booking never stops, displaces or reprioritises a
+running task, and never changes the priority a running task holds: it only shrinks what the next
+wave admits. The controller books and nothing else. The caller enforces the limit on its own job
+(MANAGEMENT.md, Memory bookings: systemd-run --user -p MemoryMax=).
+
+Storage and locking. One owner-only JSON file per booking under local/controller/x86/bookings/,
+written atomically (a temp file in the same folder, then os.replace), so a restart keeps them and a
+reader never sees half a file. A wave holds the x86 lock for its whole run, so bookings use a lock of
+their own, bookings.lock: an exclusive flock held only for the few file reads and writes of one
+decision (never across SSH). A wave's audit takes it to re-check bookings and to write its running
+reservation (reserved/HOST.PID.json: the declared peaks it is about to run) in one step, and a
+booking takes it to read those reservations and write its file in one step. Whichever goes second
+sees the other, so a booking and a wave can never both claim the same memory. A reservation counts
+only while its process is alive (pid and start time), so a crashed wave frees its memory.
+"""
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import sys
+import time
+
+import x86
+import x86_hosts
+
+MAX_SECONDS = 7 * 24 * 3600     # A booking lives at most a week; the caller renews it if it needs more.
+MAX_BOOKINGS = 64               # Live bookings in all; bounds the folder.
+LOCK_WAIT = 30                  # Seconds to wait for the booking lock. Holders keep it for milliseconds.
+ID = re.compile(r"bk-[0-9a-f]{16}")
+OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")      # A ccd session name: lowercase and hyphens.
+FIELDS = {"id", "host", "mib", "owner", "created", "expires"}
+
+
+def folder():
+    return x86.base() / "bookings"
+
+
+def reserved_folder():
+    return x86.base() / "reserved"
+
+
+@contextlib.contextmanager
+def locked(wait=LOCK_WAIT, sleep=time.sleep, clock=time.monotonic):
+    """The booking lock: exclusive, held for one decision. Raises ValueError when it stays busy."""
+    x86.base().mkdir(mode=0o700, parents=True, exist_ok=True)
+    deadline = clock() + wait
+    with (x86.base() / "bookings.lock").open("a") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if clock() >= deadline:
+                    raise ValueError("The booking lock is busy; try again") from None
+                sleep(0.05)
+        yield
+
+
+def whole(value, low, high):
+    return type(value) is int and low <= value <= high
+
+
+def check(rec, stem=None):
+    """A booking record, or ValueError. Exact fields and types, so a stray file counts as nothing."""
+    if type(rec) is not dict or set(rec) != FIELDS:
+        raise ValueError("Unexpected booking fields")
+    if not ID.fullmatch(str(rec["id"])) or (stem is not None and stem != rec["id"]):
+        raise ValueError("Invalid booking id")
+    if not x86_hosts.NAME.fullmatch(str(rec["host"])) or not OWNER.fullmatch(str(rec["owner"])):
+        raise ValueError("Invalid booking host or owner")
+    if not whole(rec["mib"], 1, x86_hosts.BUDGET_MAX_MIB):
+        raise ValueError("Invalid booking size")
+    for field in ("created", "expires"):
+        if type(rec[field]) not in (int, float) or not 0 < rec[field] < 2 ** 40:
+            raise ValueError("Invalid booking time")
+    return rec
+
+
+def load(now=None):
+    """(live bookings oldest first, names of unreadable files). Read-only: a reader never needs the lock
+    because every write is a whole-file replace."""
+    now = time.time() if now is None else now
+    live, bad = [], []
+    for path in sorted(folder().glob("bk-*.json")):
+        try:
+            rec = check(json.loads(path.read_bytes()), path.stem)
+        except (OSError, ValueError, TypeError):
+            bad.append(path.name)
+            continue
+        if now < rec["expires"]:
+            live.append(rec)
+    return sorted(live, key=lambda rec: (rec["created"], rec["id"])), bad
+
+
+def booked(host, now=None):
+    """MiB booked on a host by live bookings. What admission subtracts from the free budget."""
+    return sum(rec["mib"] for rec in load(now)[0] if rec["host"] == host)
+
+
+def started(pid):
+    """The kernel start time of a process (its identity, beside the pid), or None."""
+    try:
+        stat = Path("/proc/%d/stat" % pid).read_text()
+        return int(stat.rpartition(")")[2].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def reservations(host):
+    """MiB the live waves have reserved on a host (their declared peaks), by file."""
+    total = 0
+    for path in reserved_folder().glob(host + ".*.json"):
+        try:
+            note = json.loads(path.read_bytes())
+            pid, mib = note["pid"], note["mib"]
+            if note["host"] == host and whole(pid, 1, 2 ** 31) and whole(mib, 0, 1 << 30) \
+                    and started(pid) == note["started"]:
+                total += mib
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return total
+
+
+def limit(budget, row):
+    """What admission may fill on a host before bookings: its memory budget, capped by its live free
+    memory less the host floor. The same number x86_general.Route.free has always used."""
+    return max(0, min(budget, (int(row["available"]) >> 10) - x86_hosts.HOST_FLOOR_MIB))
+
+
+def reserve(host, mib, ceiling, now=None):
+    """A wave's audit: record `mib` of declared peaks as running on `host`, if they still fit
+    `ceiling` (limit()) beside every live booking. One step under the booking lock. False leaves
+    nothing reserved for this process on that host."""
+    with locked():
+        if mib + booked(host, now) > ceiling:
+            unreserve(host)
+            return False
+        path = reserved_folder() / ("%s.%d.json" % (host, os.getpid()))
+        x86.atomic(path, json.dumps(dict(host=host, mib=mib, pid=os.getpid(), started=started(os.getpid()))))
+        return True
+
+
+def unreserve(host=None):
+    """Drop this process's reservations (one host, or all): the wave is over or the host was not admitted."""
+    for path in reserved_folder().glob("%s.%d.json" % (host or "*", os.getpid())):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def prune(now):
+    for path in folder().glob("bk-*.json"):
+        try:
+            if now >= check(json.loads(path.read_bytes()), path.stem)["expires"]:
+                path.unlink()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError):
+            continue
+
+
+def book(host, mib, seconds, owner, allow_controller=False, now=None):
+    """Book `mib` MiB on `host` for `seconds`. ValueError, with the reason, when it is refused."""
+    now = time.time() if now is None else now
+    if not whole(mib, 1, x86_hosts.BUDGET_MAX_MIB):
+        raise ValueError("--mib is a whole number from 1 to %d" % x86_hosts.BUDGET_MAX_MIB)
+    if not whole(seconds, 1, MAX_SECONDS):
+        raise ValueError("--seconds is a whole number from 1 to %d (7 days)" % MAX_SECONDS)
+    if not isinstance(owner, str) or not OWNER.fullmatch(owner):
+        raise ValueError("--owner is a ccd session name: lowercase letters, digits and hyphens, at most 64")
+    if not isinstance(host, str) or not x86_hosts.NAME.fullmatch(host):
+        raise ValueError("No such x86 host")
+    rec = {r["name"]: r for r in x86_hosts.records()}.get(host)
+    if rec is None or not rec["enabled"]:
+        raise ValueError("%s is not an enabled x86 host record" % host)
+    if rec.get("controller") and not allow_controller:
+        raise ValueError("%s runs the controller; a booking there needs --allow-controller" % host)
+    row = x86.read(x86.base() / "snapshots" / (host + ".json"))
+    stamp = row.get("now")
+    if not row.get("boot") or type(stamp) not in (int, float) or not -30 <= now - stamp < x86.FRESH_SECONDS:
+        raise ValueError("%s has no fresh probe; its free memory is unknown (./fleet x86 probe)" % host)
+    try:
+        budget = x86.effective(rec, row)[0]
+        ceiling = limit(budget, row)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ValueError("%s has no usable probe snapshot" % host) from None
+    if budget <= 0:
+        raise ValueError("%s has no memory budget (./fleet x86 set %s --mem-budget MIB)" % (host, host))
+    with locked():
+        prune(now)
+        live = load(now)[0]
+        if len(live) >= MAX_BOOKINGS:
+            raise ValueError("Too many bookings (%d); release one first" % MAX_BOOKINGS)
+        held, running = sum(r["mib"] for r in live if r["host"] == host), reservations(host)
+        free = ceiling - held - running
+        if mib > free:
+            raise ValueError(
+                "Does not fit: %s has %d MiB to give (budget %d, live free memory less the %d MiB floor "
+                "allowing %d), with %d MiB already booked and %d MiB reserved by running tasks"
+                % (host, max(0, free), budget, x86_hosts.HOST_FLOOR_MIB, ceiling, held, running))
+        record = dict(id="bk-" + secrets.token_hex(8), host=host, mib=mib, owner=owner,
+                      created=now, expires=now + seconds)
+        x86.atomic(folder() / (record["id"] + ".json"), json.dumps(record, sort_keys=True))
+    return dict(record, seconds=seconds, memory_max="%dM" % mib)
+
+
+def release(booking, owner=None, now=None):
+    """Release a booking by id. With `owner`, only that owner's. ValueError when it is not live."""
+    now = time.time() if now is None else now
+    if not isinstance(booking, str) or not ID.fullmatch(booking):
+        raise ValueError("Invalid booking id")
+    if owner is not None and (not isinstance(owner, str) or not OWNER.fullmatch(owner)):
+        raise ValueError("--owner is a ccd session name")
+    with locked():
+        prune(now)
+        path = folder() / (booking + ".json")
+        try:
+            rec = check(json.loads(path.read_bytes()), booking)
+        except (OSError, ValueError, TypeError):
+            raise ValueError("No such booking (released or expired)") from None
+        if owner is not None and rec["owner"] != owner:
+            raise ValueError("That booking belongs to another owner")
+        path.unlink()
+    return dict(released=booking, host=rec["host"], mib=rec["mib"], owner=rec["owner"])
+
+
+def summary(now=None):
+    """{host: dict(booked_mib, count, owners)} over the live bookings."""
+    out = {}
+    for rec in load(now)[0]:
+        row = out.setdefault(rec["host"], dict(booked_mib=0, count=0, owners=[]))
+        row["booked_mib"] += rec["mib"]
+        row["count"] += 1
+        if rec["owner"] not in row["owners"]:
+            row["owners"].append(rec["owner"])
+    return out
+
+
+def listing(now=None):
+    now = time.time() if now is None else now
+    live, bad = load(now)
+    return dict(bookings=[dict(rec, remaining=int(rec["expires"] - now)) for rec in live],
+                hosts=summary(now), unreadable=bad, max_seconds=MAX_SECONDS)
+
+
+def annotate(report, now=None):
+    """Add bookings to x86.status()'s report: per host booked_mib and bookings, and the totals.
+    Existing keys keep their meaning."""
+    found = summary(now)
+    for name, info in report.get("hosts", {}).items():
+        info["booked_mib"] = found.get(name, {}).get("booked_mib", 0)
+        info["bookings"] = found.get(name, {}).get("count", 0)
+    report["booked_mib"] = sum(row["booked_mib"] for row in found.values())
+    report["bookings"] = sum(row["count"] for row in found.values())
+    return report
+
+
+def main(argv=None):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(prog="fleet x86", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="action", required=True)
+    one = sub.add_parser("book", help="Book memory on one enabled x86 host")
+    one.add_argument("host")
+    one.add_argument("--mib", type=int, required=True)
+    one.add_argument("--seconds", type=int, required=True, help="At most %d (7 days)" % MAX_SECONDS)
+    one.add_argument("--owner", required=True, help="Your ccd session name")
+    one.add_argument("--allow-controller", action="store_true",
+                     help="Allow a host that runs the controller (refused by default)")
+    two = sub.add_parser("release", help="Release a booking by id")
+    two.add_argument("booking")
+    two.add_argument("--owner", help="Refuse unless this owner holds it")
+    sub.add_parser("bookings", help="List live bookings")
+    sub.add_parser("status", help="Admission state from stored evidence, with bookings")
+    args = parser.parse_args(argv)
+    if args.action == "book":
+        result = book(args.host, args.mib, args.seconds, args.owner, args.allow_controller)
+    elif args.action == "release":
+        result = release(args.booking, args.owner)
+    elif args.action == "bookings":
+        result = listing()
+    else:
+        result = annotate(x86.status())
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, BlockingIOError) as error:
+        raise SystemExit(str(error)) from None

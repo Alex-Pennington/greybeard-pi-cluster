@@ -35,11 +35,13 @@ import zipfile
 
 import general_job
 import x86
+import x86_book
 import x86_hosts
 
 # The files an x86 general request's pin reads besides general_job.CODE: this route, the x86
 # dispatch and records, the launcher, the gate and the slot-side task runner.
-PIN_FILES = ("x86_general.py", "x86.py", "x86_hosts.py", "x86_slot.py", "x86_gate.py", "x86_task.py")
+PIN_FILES = ("x86_general.py", "x86.py", "x86_hosts.py", "x86_slot.py", "x86_gate.py", "x86_task.py",
+             "x86_book.py")
 # The code an x86 slot runs to produce a receipt, for stow.py's worker digest: the launcher it streams,
 # the gate, the task runner, and x86.py with the confinement and the limits a slot honours. A change
 # to any of them leaves earlier x86 receipts uncredited.
@@ -199,6 +201,7 @@ class Route:
         self.info = {}      # host -> dict(budget, tasks, free, loopback), from the last ready() or audit().
 
     def close(self):
+        x86_book.unreserve()        # The wave is over: its declared peaks no longer count as running.
         self.stack.close()
 
     def staged_on(self, name):
@@ -213,14 +216,14 @@ class Route:
     @staticmethod
     def free(rec, row):
         """(memory budget, task cap, free budget, free disk) in MiB and tasks: the record's or
-        derived values, the budget capped by the host's live free memory less the host floor, and
-        the scratch filesystem's free space less its reserve (the larger of 10 GiB and a tenth of
-        the filesystem)."""
+        derived values, the budget capped by the host's live free memory less the host floor and
+        less every live memory booking on the host (x86_book: an agent job's promise counts like a
+        running task's declared peak), and the scratch filesystem's free space less its reserve
+        (the larger of 10 GiB and a tenth of the filesystem)."""
         budget, tasks = x86.effective(rec, row)
         total = int(row["scratch_total_kib"]) >> 10
         disk = max(0, (int(row["scratch_kib"]) >> 10) - max(DISK_RESERVE_MIB, total // 10))
-        return (budget, tasks, max(0, min(budget, (int(row["available"]) >> 10) - x86_hosts.HOST_FLOOR_MIB)),
-                disk)
+        return (budget, tasks, max(0, x86_book.limit(budget, row) - x86_book.booked(rec["name"])), disk)
 
     def fits(self):
         """Fail the request when a task's peak_ram_mib is above the memory budget of every enabled
@@ -302,8 +305,13 @@ class Route:
                 space = sum(self.limits[tasks[w]]["scratch_mib"] + self.limits[tasks[w]]["output_mib"]
                             for w in mine) if tasks else 0
                 ok = ok and need <= free and space <= disk and len(mine) <= count
+                # The wave's declared peaks become a running reservation in one step with a last read of
+                # the bookings (x86_book.reserve): a booking made meanwhile is seen here or sees these.
+                ok = ok and (not need or x86_book.reserve(host, need, x86_book.limit(budget, row)))
             except (OSError, ValueError, KeyError, TypeError):
                 ok = False
+            if not ok:
+                x86_book.unreserve(host)
             if ok:
                 fresh = dict(rec, mem_budget_mib=budget, max_tasks=count)
                 if not x86.loopback_ready(rec, row):

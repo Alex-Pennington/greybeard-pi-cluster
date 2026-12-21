@@ -16,6 +16,9 @@ if [ "${1-}" = maintain ]; then
 fi
 if [ "${1-}" = x86 ]; then
     shift
+    case "${1-}" in
+        book|release|bookings|status) exec /usr/bin/python3 -B provision/x86_book.py "$@" ;;
+    esac
     exec /usr/bin/python3 -B provision/x86.py "$@"
 fi
 if [ "${1-}" = status ] && [ "$#" -eq 1 ]; then
