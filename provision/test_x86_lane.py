@@ -1177,7 +1177,6 @@ class Handover(Lane):
         self.assertEqual(self.started_tasks().count(self.ids[1]), 1)
         self.assertEqual(os.stat(self.root / "jobs" / self.folder / "accepted" / (key + ".zip")).st_ino,
                          os.stat(self.root / "jobs" / self.old_folder / "accepted" / (key + ".zip")).st_ino)
-        self.assertFalse((self.root / "jobs" / self.folder / "awaiting").read_text() != "{}")
 
     def test_the_successor_completes_only_after_the_long_unit_lands(self):
         self.start_chain()
@@ -1332,6 +1331,108 @@ class Handover(Lane):
         self.blocking_wave()
         self.assertEqual(x86_lane.drain(self.old_folder, NAME, route=self.route(folder=self.old_folder)), 2)
         self.assertEqual(len(x86_lane.inflight()), 2)
+
+    def land_in_the_old_folder_without_a_successor_step(self):
+        """The blocking wave's units end and are accepted in the old folder while the successor, whose hosts
+        are pending role, does not step."""
+        self.blocking_wave()
+        with patch.object(x86_lane, "adopt_all"):         # The successor's first step ran before adoption existed.
+            self.consume()
+        x86_lane.adopt_all()                              # Adopted since; the successor has not stepped.
+        self.folder = self.new + "-1"
+        for unit in self.units.values():
+            self.sim.finish(unit)
+        self.now[0] += 100
+        x86_lane.drain(self.old_folder, NAME, route=self.route(folder=self.old_folder))
+        self.old_accepted = {p.stem for p in (self.root / "jobs" / self.old_folder / "accepted").glob("*.zip")}
+        self.assertTrue({job.key(self.ids[1]), job.key(self.ids[2])} <= self.old_accepted)
+        self.assertEqual(x86_lane.inflight(), {})
+        path = self.root / "jobs" / self.folder / "carried"
+        self.assertFalse({job.key(self.ids[1]), job.key(self.ids[2])} & set(
+            json.loads(path.read_bytes())["tasks"] if path.is_file() else {}))
+
+    def carried(self):
+        return json.loads((self.root / "jobs" / self.folder / "carried").read_bytes())
+
+    def test_receipts_that_landed_before_the_successor_stepped_are_credited_and_not_rerun(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        before = list(self.sim.tasks)
+        self.consume()
+        carried = self.carried()
+        for index in (1, 2):
+            self.assertEqual(carried["tasks"][job.key(self.ids[index])], self.key)
+            self.assertIn(job.key(self.ids[index]), self.accepted())
+        for _ in range(3):
+            self.consume()
+        for index in (1, 2):
+            self.assertEqual(self.sim.tasks.count(self.ids[index]), before.count(self.ids[index]))
+        self.assertEqual(self.sim.tasks.count(self.ids[3]) <= 1, True)
+
+    def test_a_receipt_is_credited_once_however_many_steps_follow(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        for _ in range(4):
+            self.consume()
+        carried = self.carried()
+        self.assertEqual(sorted(carried["tasks"]), sorted(set(carried["tasks"])))
+        key = job.key(self.ids[1])
+        self.assertEqual(os.stat(self.root / "jobs" / self.folder / "accepted" / (key + ".zip")).st_nlink, 3)
+        self.assertEqual(carried["sources"], [self.key])
+
+    def test_an_earlier_source_of_a_carried_task_is_not_replaced(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        self.consume()
+        path = self.root / "jobs" / self.folder / "carried"
+        data = json.loads(path.read_bytes())
+        data["tasks"][job.key(self.ids[1])] = "1797880000000000000-origin00000"
+        path.write_text(json.dumps(data))
+        self.consume(2)
+        self.assertEqual(self.carried()["tasks"][job.key(self.ids[1])], "1797880000000000000-origin00000")
+
+    def test_only_what_a_predecessor_accepted_is_carried_never_the_requests_own_work(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        for _ in range(6):
+            self.consume()
+            for unit in list(self.sim.running()):
+                self.sim.finish(unit)
+        self.assertTrue(set(self.carried()["tasks"]) <= {job.key(self.ids[1]), job.key(self.ids[2])})
+        self.assertGreater(len(self.accepted()), 3)                 # It did run work of its own.
+
+    def test_a_predecessor_without_a_worker_digest_is_never_credited(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        for folder in (self.old_folder, self.folder):
+            context = self.root / "jobs" / folder / "context"
+            data = json.loads(context.read_bytes())
+            data.pop("worker", None)
+            context.write_text(json.dumps(data))
+        self.consume(2)
+        path = self.root / "jobs" / self.folder / "carried"
+        self.assertNotIn(job.key(self.ids[1]), json.loads(path.read_bytes())["tasks"] if path.is_file() else {})
+
+    def test_an_unreadable_predecessor_context_never_stops_the_step(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        (self.root / "jobs" / self.old_folder / "context").write_text("junk")
+        self.consume(2)
+        path = self.root / "jobs" / self.folder / "carried"
+        self.assertNotIn(job.key(self.ids[1]), json.loads(path.read_bytes())["tasks"] if path.is_file() else {})
+
+    def test_the_old_smoke_receipt_is_not_credited_when_it_landed_unseen(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        self.assertIn(job.key(self.ids[0]), self.old_accepted)
+        self.consume(3)
+        self.assertNotIn(job.key(self.ids[0]), self.carried()["tasks"])
+        self.assertEqual(self.sim.tasks.count(self.ids[0]), 2)       # The successor ran its own.
+
+    def test_a_receipt_judged_under_another_worker_or_bundle_is_not_credited(self):
+        self.land_in_the_old_folder_without_a_successor_step()
+        for field in ("worker", "bundle", "manifest", "workload"):
+            context = self.root / "jobs" / self.old_folder / "context"
+            original = context.read_bytes()
+            context.write_text(json.dumps(dict(json.loads(original), **{field: "x" * 8})))
+            self.consume()
+            path = self.root / "jobs" / self.folder / "carried"
+            carried = json.loads(path.read_bytes())["tasks"] if path.is_file() else {}
+            self.assertNotIn(job.key(self.ids[1]), carried, field)
+            context.write_bytes(original)
 
     def test_the_smoke_task_runs_fresh_for_the_successor(self):
         self.key = spool.enqueue("policy", workload=NAME)["id"]

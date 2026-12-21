@@ -712,46 +712,62 @@ def chain_units(root, spec):
     return held
 
 
-def inherit(root, spec, before, held):
-    """Tasks a predecessor of the chain had in flight when its build changed. They are not planned here
-    (the successor fills the other slots), and each is credited when the predecessor accepts its receipt:
-    the accepted file is hard-linked into this request and listed in `carried`, once. `awaiting` (a file
-    of this request) remembers the tasks across steps, because the predecessor's entry is gone by the
-    time its receipt is in. `before` is what the chain had out before this step serviced it, `held` what it
-    still has. A task whose unit ended with no receipt is dropped and runs here. The smoke
-    task is neither skipped nor credited: it qualifies this build."""
-    path = root / "awaiting"
-    awaiting = dict(general_job.read(path)) if path.is_file() else {}
+def chain_folders(root):
+    """The attempt folders of this request's requeue chain other than `root`, oldest first: earlier
+    requests of the chain and earlier attempts of this one."""
+    out = []
+    for ident in sorted(ancestors(root.name)):
+        out += sorted(p for p in (general_job.POOL / "jobs").glob(ident + "-*")
+                      if p.name != root.name and p.is_dir() and not p.is_symlink())
+    return out
+
+
+def inherit(root, spec):
+    """Credit this request with the receipts the chain's earlier folders have accepted, and return the
+    keys of the tasks the chain still has out (not planned here).
+
+    Every step, before planning: for each task of this spec that this request has neither accepted nor
+    carried, a receipt in an earlier folder's `accepted/` is hard-linked here and listed in `carried`,
+    once. That covers a unit that landed in the predecessor while this request did not step at all (its
+    hosts pending role), as well as one that lands during this step. Only folders judged under this
+    request's own workload, manifest pin, bundle and worker code are used, as stow.credit's sources are.
+    The smoke task is neither credited nor skipped: it qualifies this build. A task whose unit is still out
+    is skipped; one whose unit ended with no receipt is not, and runs here."""
     smoke = general_job.key(spec["smoke"]["task"])
-    awaiting.update({k: v for k, v in before.items() if k != smoke})
-    if not awaiting:
-        return {}
-    carried = dict(general_job.read(root / "carried")) if (root / "carried").is_file() else dict(
-        tasks={}, sources=[], refused={})
-    for task, request in sorted(awaiting.items()):
-        if task in held:
-            continue
-        done = general_job.POOL / "jobs" / request
-        accepted = done / "accepted" / (task + ".zip")
-        del awaiting[task]
-        try:
-            # Judged under the same reviewed spec: a unit of another pin is stopped, not judged (drain).
-            if accepted.is_file() and general_job.accept(root, accepted, task):
-                carried["tasks"][task] = request.rsplit("-", 1)[0]
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            deferred("credit " + task, exc)    # Not credited: the task runs here.
-    carried["sources"] = sorted(set(carried["tasks"].values()))
-    general_job.atomic(root / "carried", json.dumps(carried, sort_keys=True))
-    general_job.atomic(path, json.dumps(awaiting))
-    return awaiting
+    keys = [general_job.key(t["id"]) for t in spec["tasks"]]
+    here = general_job.read(root / "context") if (root / "context").is_file() else None
+    if here is not None:
+        have = {p.stem for p in (root / "accepted").glob("*.zip")}
+        carried = None
+        for folder in chain_folders(root):
+            try:
+                origin = general_job.read(folder / "context")
+                if not here.get("worker") or any(origin.get(k) != here.get(k) for k in (
+                        "workload", "manifest", "bundle", "worker")):
+                    continue
+                for task in keys:
+                    file = folder / "accepted" / (task + ".zip")
+                    if task == smoke or task in have or not file.is_file():
+                        continue
+                    if general_job.accept(root, file, task):
+                        if carried is None:
+                            carried = dict(general_job.read(root / "carried")) if (
+                                root / "carried").is_file() else dict(tasks={}, sources=[], refused={})
+                        carried["tasks"][task] = folder.name.rsplit("-", 1)[0]
+                        have.add(task)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                deferred("credit " + folder.name, exc)      # Not credited: the task runs here.
+        if carried is not None:
+            carried["sources"] = sorted(set(carried["tasks"].values()))
+            general_job.atomic(root / "carried", json.dumps(carried, sort_keys=True))
+    return {k for k in chain_units(root, spec) if k != smoke}
 
 
 def step(route, spec, pin, bundle, root, name, low=None):
     adopt_all()                     # Before everything: units no ledger knows are taken over first.
     route.sync_reservations()       # First: a restarted manager's bookings must see the units already out.
-    held = chain_units(root, spec)  # Before others() lets those units land.
-    others(root.name)
-    awaiting = inherit(root, spec, held, chain_units(root, spec))
+    others(root.name)               # The predecessors' units land in their own folders.
+    awaiting = inherit(root, spec)
     running = service(route, root, spec, bundle)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used, refusals, timed_out, flying, verified = ledger(waves)
