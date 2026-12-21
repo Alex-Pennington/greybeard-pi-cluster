@@ -594,6 +594,101 @@ def x86_group():
         return dict(available=False, reason=type(error).__name__ + ": evidence unreadable")
 
 
+SOAK_ENTRIES = 24  # entries shown; soaks.json holds a handful
+
+
+def soak_stop_text(stop, done):
+    """How far an entry is through its stop condition: "2 of 5", "3, until removed", "3, until 2026-12-31"."""
+    if stop == "until-removed":
+        return f"{done}, until removed"
+    if isinstance(stop, dict) and set(stop) == {"passes"} and type(stop["passes"]) is int and stop["passes"] > 0:
+        return f"{done} of {stop['passes']}"
+    if isinstance(stop, dict) and set(stop) == {"until"} and number(stop["until"], 4102444800) is not None:
+        return f"{done}, until " + time.strftime("%Y-%m-%d", time.gmtime(stop["until"]))
+    return f"{done}, stop not valid"
+
+
+def soak_row(index, entry, passes, state, lane, position):
+    done = sum(p["status"] == "completed" for p in passes)
+    last = max(passes, key=lambda p: p["created"], default=None)
+    live = next((p for p in passes if p["status"] == "running" and p.get("paused") is not True), None)
+    progress = None
+    if live is not None:
+        try:
+            shown = describe(live)[0]
+            progress = dict(completed=shown["completed"], total=shown["total"])
+        except Exception:  # noqa: BLE001  one unreadable pass leaves the row, not the page
+            progress = None
+    outcome_text = None
+    if last is not None:
+        outcome_text = shown_status(last)
+        if last["status"] in ("failed", "interrupted") and isinstance(last.get("failure"), str):
+            outcome_text += ": " + last["failure"][:80]
+    return dict(position=position, lane=lane, workload=str(entry.get("workload"))[:80],
+                priority=entry["priority"] if type(entry.get("priority")) is int else None,
+                stop=soak_stop_text(entry.get("stop"), done), passes_done=done, progress=progress,
+                last_started=None if last is None else number(last.get("started") or last["created"], 4102444800),
+                last_outcome=outcome_text, state=state)
+
+
+def soak_queue(jobs):
+    """The soak queue per lane, in the order the scheduler will take it. Read-only; never raises.
+
+    Order comes from spool.soak_rank, the function soak_due itself ranks with. The entry with a pass running
+    comes first, then the rest in rank (next, 2, 3 ...), then entries that are not eligible, each with the
+    reason soak-status.json holds. Eligibility is read from that file, so no manifest is parsed here beyond
+    the cached general_job.approved that shown_lane already uses."""
+    try:
+        entries, problem = spool.soak_entries()
+        try:
+            status = read(spool.POOL / "soak-status.json")
+            status = status if isinstance(status, dict) else {}
+        except (OSError, ValueError):
+            status = {}
+        passes = {}
+        for job in jobs:
+            if job.get("soak") and isinstance(job.get("nomination"), str):
+                passes.setdefault(job["nomination"], []).append(job)
+        rows, rest, text = [], {lane: [] for lane in spool.LANES}, {}
+        for index, entry in enumerate(entries[:SOAK_ENTRIES]):
+            name = entry.get("workload")
+            try:
+                lane = spool.workload_lane(name) if isinstance(name, str) else spool.ARM64
+            except spool.LaneUnknown:
+                lane = spool.ARM64
+            said = status.get(f"{index}:{name}")
+            text[index] = said if isinstance(said, str) else "not yet evaluated"
+            if text[index].startswith("eligible") and type(entry.get("priority")) is int:
+                rows.append((index, lane, dict(nomination=spool.nomination(entry), priority=entry["priority"])))
+            else:
+                rest[lane].append(index)
+        order = spool.soak_rank(rows, jobs)
+        lanes = []
+        for lane in spool.LANES:
+            queue = [index for index, _, _ in order.get(lane, [])]
+            running = next((i for i in queue if any(
+                p["status"] == "running" and p.get("paused") is not True
+                for p in passes.get(spool.nomination(entries[i]), []))), None)
+            if running is not None:
+                queue.remove(running)
+                queue.insert(0, running)
+            out = []
+            for place, index in enumerate(queue):
+                if index == running:
+                    position = "running"
+                else:
+                    turn = place - (running is not None)
+                    position = "next" if turn == 0 else str(turn + 1)
+                out.append(soak_row(index, entries[index], passes.get(spool.nomination(entries[index]), []),
+                                    text[index], lane, position))
+            out += [soak_row(i, entries[i], passes.get(spool.nomination(entries[i]), []), text[i], lane, None)
+                    for i in rest[lane]]
+            lanes.append(dict(lane=lane, rows=out))
+        return dict(available=True, problem=problem, lanes=lanes)
+    except Exception as error:  # noqa: BLE001
+        return dict(available=False, problem=type(error).__name__ + ": soak queue unreadable", lanes=[])
+
+
 def snapshot():
     queue = dict.fromkeys(("queued", "running", "completed", "failed", "interrupted"), 0)
     general = dict(queue)
@@ -632,7 +727,7 @@ def snapshot():
         throughput = None
     return dict(version=1, generated_at=generated, stale=False, fleet=fleet(),
                 queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent,
-                x86=x86_group(), throughput=throughput)
+                x86=x86_group(), throughput=throughput, soak_queue=soak_queue(jobs))
 
 
 class Cache:

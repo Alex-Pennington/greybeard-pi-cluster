@@ -6,7 +6,7 @@ The workstation runs Ansible Core in a project-local Python environment. Each Pi
 
 ## Read-only dashboard
 
-Open [Cluster watch](http://127.0.0.1:8787/) on the controller. Its [user service](viewer/README.md) reads the same local evidence as the management commands. Stopping the viewer leaves Ansible, worker enrollment and the job queue running. The page groups tiles by health, independent of physical rack position.
+Open [Cluster watch](http://127.0.0.1:8787/) on the controller. Its [user service](viewer/README.md) reads the same local evidence as the management commands. Stopping the viewer leaves Ansible, worker enrollment and the job queue running. The page groups tiles by health, independent of physical rack position. Below the recent jobs it lists the **Soak queue** for each lane in the order the scheduler will take it (the running pass, then next, 2, 3, then halted or awaiting entries with their reason), with priority, passes against the stop rule, the running pass's progress and the last pass. The order comes from `spool.soak_rank`, the function `soak_due` ranks with. It is in `/api/status` as `soak_queue` and is not in the public feed.
 
 ## Unattended handoff
 

@@ -161,7 +161,7 @@ class X86Tests(unittest.TestCase):
                     patch.object(server, "HERE", pool):
                 data = server.snapshot()
         self.assertEqual(sorted(data), sorted(["version", "generated_at", "stale", "fleet", "queue",
-                                               "general", "yielded", "job", "waves", "recent", "x86", "throughput"]))
+                                               "general", "yielded", "job", "waves", "recent", "x86", "throughput", "soak_queue"]))
 
     def test_public_feed_is_byte_identical_with_the_x86_key(self):
         self.admit()

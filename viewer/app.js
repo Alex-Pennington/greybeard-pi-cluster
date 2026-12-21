@@ -205,6 +205,51 @@ function renderJobs() {
   show("table-empty", filter ? "No recent jobs match this status." : "No jobs recorded yet.");
 }
 
+const soakLanes = {arm64: "arm64 Pis", x86_64: "x86_64"};
+
+function soakProgress(row) {
+  return row.progress ? number(row.progress.completed) + " / " + number(row.progress.total) : "—";
+}
+
+function renderSoak(queue) {
+  const panel = byId("soak");
+  panel.hidden = !queue;
+  if (!queue) return;
+  byId("soak-problem").hidden = queue.available && !queue.problem;
+  show("soak-problem", queue.available ? (queue.problem || "") : (queue.problem || "Soak queue unavailable."));
+  const sections = (Array.isArray(queue.lanes) ? queue.lanes : []).map(lane => {
+    const box = element("div", null, "soak-lane");
+    box.append(element("h3", soakLanes[lane.lane] || String(lane.lane)));
+    if (!lane.rows.length) {
+      box.append(element("p", "No soak entries in this lane.", "muted"));
+      return box;
+    }
+    const table = element("table");
+    const head = element("tr");
+    for (const name of ["Position", "Workload", "Priority", "Passes", "Progress", "Last pass (UTC)", "State"]) {
+      head.append(element("th", name));
+    }
+    table.append(element("thead")).firstChild.append(head);
+    const body = element("tbody");
+    for (const row of lane.rows) {
+      const tr = element("tr", null, row.position === "running" ? "running" : "");
+      const last = Number.isFinite(row.last_started) ? shortDate.format(row.last_started * 1000) : "never";
+      const cells = [row.position || "—", row.workload, Number.isFinite(row.priority) ? number(row.priority) : "—",
+        row.stop, soakProgress(row), last + (row.last_outcome ? " · " + row.last_outcome : ""), row.state];
+      cells.forEach((text, i) => {
+        const td = element("td", text);
+        td.dataset.label = ["", "", "Priority", "Passes", "Progress", "Last pass", ""][i];
+        tr.append(td);
+      });
+      body.append(tr);
+    }
+    table.append(body);
+    box.append(table);
+    return box;
+  });
+  byId("soak-lanes").replaceChildren(...sections);
+}
+
 const axisLabels = {
   accepted: "Verified base cases per checked wave",
   seconds: "Duration per checked wave (seconds)",
@@ -313,6 +358,7 @@ async function refresh() {
     renderFleet(data.fleet);
     try { renderX86(data.x86); } catch { byId("x86").hidden = true; }
     renderJobs();
+    try { renderSoak(data.soak_queue); } catch { byId("soak").hidden = true; }
     if (newWaves) renderChart();
   } catch {
     connection(false);
