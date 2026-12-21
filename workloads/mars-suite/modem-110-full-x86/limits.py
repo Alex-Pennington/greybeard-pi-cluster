@@ -49,7 +49,7 @@ DISK_KB_PER_S = {"serial": 115.2, "appc": 40.0, "appd": 40.0}
 # Stream path, from evidence_stream.tsv (Saga, short runs at 60 to 960 s of signal, one job at a time):
 STREAM_DISK_KB_PER_S = 115.2           # the 48 kHz s16 stream, 96 KB/s, plus the 19.2 KB/s channel output it is made from
 STREAM_MEM = {"serial": (500, 1.15), "appc": (100, 0.75), "appd": (100, 0.75)}               # MiB: a, b per signal s
-STREAM_WALL = {"serial": (10, 0.20), "appc": (10, 0.15), "appc-fading": (10, 0.45), "appc-shift": (10, 0.95),
+STREAM_WALL = {"serial": (10, 0.45), "appc": (10, 0.15), "appc-fading": (10, 0.45), "appc-shift": (10, 0.95),
                "appd": (20, 0.10)}                                                       # s: a, b per signal s
 HEADER = ("task", "row", "rx_path", "family", "duration_s", "est_peak_mib", "est_wall_s", "peak_ram_mib",
           "timeout_seconds", "scratch_mib", "profile", "basis", "flags")
