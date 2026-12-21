@@ -2,12 +2,14 @@
 """Read-only local dashboard. Only explicit aggregate fields may leave this module."""
 import argparse
 from collections import Counter
+import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import threading
 import time
@@ -722,6 +724,211 @@ def x86_memory(name, rec, row, info):
     return out
 
 
+# The Dispatch tab (/api/dispatch). It is served on its own endpoint, never inside /api/status, so the
+# public feed exporter, which reads only /api/status, cannot carry it. The Sindri pool status is one JSON
+# file that greybeard-dispatch writes (`pool.py snapshot`); no greybeard-dispatch module is imported.
+SINDRI_STATUS = Path.home() / ".local" / "state" / "sindri" / "status.json"
+SINDRI_SCHEMA = 1
+SINDRI_MAX_BYTES = 64 * 1024  # a larger file is refused, not truncated
+SINDRI_STALE_S = 120  # a status file older than this is flagged stale
+SINDRI_ROWS = 200  # hosts, jobs and tickets shown, each
+SINDRI_KEYS = 16  # checks, providers and caps per host
+SAFE_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # names only: no spaces, "@", ":" or "/"
+
+
+def safe_text(value):
+    """A name from the status file, or None. Prose, addresses and e-mail-like values are dropped."""
+    if not isinstance(value, str) or not SAFE_TEXT.fullmatch(value):
+        return None
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return value
+    return None
+
+
+def whole(value, high=2**31):
+    return value if type(value) is int and 0 <= value <= high else None
+
+
+def flag(value):
+    return value if type(value) is bool else None
+
+
+def iso_time(value):
+    """Seconds since the epoch of an ISO 8601 time with a zone, or None."""
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        moment = datetime.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    return number(moment.timestamp(), 4102444800, 1)
+
+
+def bounded_rows(value, limit=SINDRI_ROWS):
+    """(the dict rows of a list, up to limit; how many were dropped as malformed or over the limit)."""
+    if not isinstance(value, list):
+        return [], 0
+    kept = [row for row in value if isinstance(row, dict)]
+    return kept[:limit], len(value) - len(kept[:limit])
+
+
+def later(age, offset):
+    """An age the file recorded at `generated`, carried forward to now."""
+    return None if age is None or offset is None else age + offset
+
+
+def sindri_host(row, offset):
+    checks = row.get("checks") if isinstance(row.get("checks"), dict) else {}
+    failing = []
+    for name, value in list(checks.items())[:SINDRI_KEYS]:
+        if safe_text(name) and value != "ok":
+            failing.append(name + (": " + value if safe_text(value) else ""))
+    providers = row.get("providers") if isinstance(row.get("providers"), dict) else {}
+    shown = [dict(name=name, present=flag(info.get("present")), logged_in=flag(info.get("logged_in")))
+             for name, info in list(providers.items())[:SINDRI_KEYS]
+             if safe_text(name) and isinstance(info, dict)]
+    caps = row.get("caps") if isinstance(row.get("caps"), list) else []
+    return dict(name=safe_text(row.get("name")), enabled=flag(row.get("enabled")),
+                eligible=flag(row.get("eligible")), held=flag(row.get("held")),
+                cluster_record=safe_text(row.get("cluster_record")),
+                probe_age_s=later(whole(row.get("probe_age_s")), offset),
+                failing=failing, providers=shown,
+                caps=[cap for cap in caps[:SINDRI_KEYS] if safe_text(cap)])
+
+
+def sindri_job(row, now):
+    started = iso_time(row.get("started"))
+    return dict(id=safe_text(row.get("id")), name=safe_text(row.get("name")), host=safe_text(row.get("host")),
+                provider=safe_text(row.get("provider")), mode=safe_text(row.get("mode")),
+                owner=safe_text(row.get("owner")), booking=safe_text(row.get("booking")),
+                started=None if started is None else int(started),
+                age_s=None if started is None else max(0, int(now - started)))
+
+
+def sindri_queue(queue, offset):
+    if not isinstance(queue, dict):
+        return None, 0
+    tickets, dropped = bounded_rows(queue.get("tickets"))
+    runner = queue.get("runner")
+    return dict(host=safe_text(queue.get("host")), runner=runner if runner in ("up", "down") else None,
+                heartbeat_age_s=later(whole(queue.get("heartbeat_age_s")), offset),
+                waiting=whole(queue.get("waiting")),
+                tickets=[dict(ticket=safe_text(t.get("ticket")), name=safe_text(t.get("name")),
+                              state=safe_text(t.get("state")), age_s=later(whole(t.get("age_s")), offset))
+                         for t in tickets]), dropped
+
+
+def read_sindri(path):
+    """The parsed status file, or raise LookupError(reason). Never follows a symlink, never blocks on a FIFO."""
+    try:
+        handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise LookupError("status file missing") from None
+    except OSError as error:
+        raise LookupError("status file unreadable (%s)" % type(error).__name__) from None
+    try:
+        info = os.fstat(handle)
+    except OSError:
+        os.close(handle)
+        raise
+    if not stat.S_ISREG(info.st_mode):
+        os.close(handle)
+        raise LookupError("status file is not a regular file")
+    with os.fdopen(handle, "rb") as stream:
+        if info.st_size > SINDRI_MAX_BYTES:
+            raise LookupError("status file over 64 KiB, refused")
+        data = stream.read(SINDRI_MAX_BYTES + 1)
+    if len(data) > SINDRI_MAX_BYTES:
+        raise LookupError("status file over 64 KiB, refused")
+    try:
+        doc = json.loads(data)
+    except (ValueError, RecursionError):
+        raise LookupError("status file is not valid JSON") from None
+    if not isinstance(doc, dict):
+        raise LookupError("status file is not a JSON object")
+    schema = doc.get("schema")
+    if type(schema) is not int:
+        raise LookupError("status file has no schema number")
+    if schema != SINDRI_SCHEMA:
+        raise LookupError("schema %d not supported (expects %d)" % (schema, SINDRI_SCHEMA))
+    return doc
+
+
+def sindri_status(now, path=None):
+    """The Sindri pool, read from greybeard-dispatch's status file. Read-only; never raises.
+
+    Only named fields leave: names, flags, counts and ages. Any value that is not a plain name
+    (prose, an address, an e-mail) is shown as unknown. Ages the file recorded are carried forward by
+    the file's own age, so they read as of now.
+    """
+    out = dict(available=False, reason=None, generated=None, age_s=None, stale=True,
+               stale_after_s=SINDRI_STALE_S, truncated=None, dropped=0, hosts=[], jobs=[], queue=None)
+    try:
+        doc = read_sindri(SINDRI_STATUS if path is None else path)
+        generated = iso_time(doc.get("generated"))
+        if generated is None:
+            raise LookupError("status file has no valid generated time")
+        offset = max(0, int(now - generated))
+        hosts, lost_hosts = bounded_rows(doc.get("hosts"))
+        jobs, lost_jobs = bounded_rows(doc.get("jobs"))
+        queue, lost_tickets = sindri_queue(doc.get("queue"), offset)
+        out.update(available=True, generated=int(generated), age_s=offset,
+                   stale=offset > SINDRI_STALE_S or generated > now + 30,
+                   truncated=flag(doc.get("truncated")), dropped=lost_hosts + lost_jobs + lost_tickets,
+                   hosts=[sindri_host(row, offset) for row in hosts],
+                   jobs=[sindri_job(row, now) for row in jobs], queue=queue)
+    except LookupError as error:
+        out["reason"] = str(error)
+    except Exception as error:  # noqa: BLE001  a bad file never fails the page
+        out.update(available=False, reason="status file unreadable (%s)" % type(error).__name__,
+                   hosts=[], jobs=[], queue=None)
+    return out
+
+
+def dispatch_bookings(now):
+    """x86 agent bookings from x86_book (listing and summary), beside the MiB the cluster's live waves have
+    declared on each host (x86_book.reservations, the figure the x86 group shows as "Memory in use by
+    cluster tasks"). Admission is not recomputed here. Never raises."""
+    try:
+        import x86_book
+        listing = x86_book.listing(now)
+        try:
+            import x86_hosts
+            names = [rec["name"] for rec in x86_hosts.records()]
+        except Exception:  # noqa: BLE001  an unsafe host record still leaves the bookings
+            names = []
+        summary = listing["hosts"]
+        hosts = []
+        for name in sorted(set(names) | set(summary)):
+            info = summary.get(name, {})
+            try:
+                tasks = whole(x86_book.reservations(name), 2**40)
+            except Exception:  # noqa: BLE001
+                tasks = None
+            hosts.append(dict(name=name, booked_mib=info.get("booked_mib", 0), bookings=info.get("count", 0),
+                              owners=list(info.get("owners", [])), tasks_mib=tasks))
+        bookings = [dict(id=rec["id"], host=rec["host"], mib=rec["mib"], owner=rec["owner"],
+                         created=int(rec["created"]), expires=int(rec["expires"]),
+                         remaining_s=max(0, rec["remaining"]))
+                    for rec in listing["bookings"][:SINDRI_ROWS]]
+        return dict(available=True, reason=None, hosts=hosts, bookings=bookings,
+                    unreadable=len(listing["unreadable"]), max_seconds=listing["max_seconds"])
+    except Exception as error:  # noqa: BLE001
+        return dict(available=False, reason=type(error).__name__ + ": bookings unreadable", hosts=[],
+                    bookings=[], unreadable=0, max_seconds=None)
+
+
+def dispatch():
+    """The Dispatch tab's body. Local files only: no subprocess, no network, no write."""
+    now = time.time()
+    return dict(version=1, generated_at=int(now), stale=False, sindri=sindri_status(now),
+                bookings=dispatch_bookings(now))
+
+
 def snapshot():
     queue = dict.fromkeys(("queued", "running", "completed", "failed", "interrupted"), 0)
     general = dict(queue)
@@ -767,18 +974,23 @@ SLOW_BUILD_S = 5  # a snapshot build slower than this is logged
 
 
 class Cache:
-    """Reuse a coherent response between polls. Never publish errors or refresh a stale timestamp."""
-    def __init__(self):
+    """Reuse a coherent response between polls. Never publish errors or refresh a stale timestamp.
+
+    `build` makes the body (default: the /api/status snapshot, looked up at each build); `label` names it in
+    the slow-build line."""
+    def __init__(self, build=None, label="snapshot"):
         self.lock = threading.Lock()
         self.until = 0
         self.good = None
+        self.build = build
+        self.label = label
 
     def status(self):
         with self.lock:
             if time.monotonic() >= self.until:
                 started = time.monotonic()
                 try:
-                    data = snapshot()
+                    data = (self.build or snapshot)()
                     body = json.dumps(data, allow_nan=False).encode()
                     self.good = data
                     self.response = (200, body)
@@ -790,7 +1002,7 @@ class Cache:
                 took = time.monotonic() - started
                 if took > SLOW_BUILD_S:
                     # One line per slow build, so a creeping snapshot shows before it outlasts the feed export's timeout.
-                    print("cluster-viewer: slow snapshot build %.1fs (over %ds)" % (took, SLOW_BUILD_S),
+                    print("cluster-viewer: slow %s build %.1fs (over %ds)" % (self.label, took, SLOW_BUILD_S),
                           file=sys.stderr, flush=True)
                 self.until = time.monotonic() + 5
             return self.response
@@ -799,6 +1011,7 @@ class Cache:
 class Viewer(ThreadingHTTPServer):
     def __init__(self, port=8787, bind="127.0.0.1", names=()):
         self.cache = Cache()
+        self.dispatch = Cache(dispatch, "dispatch")  # its own endpoint; never part of /api/status
         super().__init__((bind, port), Handler)
         port = self.server_port
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"{bind}:{port}"}
@@ -847,6 +1060,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         if self.path == "/api/status":
             return self.reply(*self.server.cache.status())
+        if self.path == "/api/dispatch":
+            return self.reply(*self.server.dispatch.status())
         if self.path not in ASSETS:
             return self.send_error(404)
         name, mime = ASSETS[self.path]

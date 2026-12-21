@@ -329,6 +329,129 @@ function renderChart() {
   if (focused >= 0) bars.children[focused]?.focus({preventScroll: true});
 }
 
+// Dispatch tab: /api/dispatch, fetched only while the tab is shown. Never part of /api/status.
+let view = location.hash === "#dispatch" ? "dispatch" : "cluster";
+const plain = value => typeof value === "string" && value ? value : "—";
+const ageText = seconds => Number.isFinite(seconds) ? sampleAge(seconds) : "—";
+const objects = list => Array.isArray(list) ? list.filter(item => item && typeof item === "object") : [];
+
+function tableRow(cells, labels, css) {
+  const tr = element("tr", null, css || "");
+  cells.forEach((value, i) => {
+    const td = element("td");
+    if (value instanceof Node) td.append(value); else td.textContent = value;
+    td.dataset.label = labels[i] || "";
+    tr.append(td);
+  });
+  return tr;
+}
+
+function fillTable(bodyId, emptyId, rows, emptyText) {
+  byId(bodyId).replaceChildren(...rows);
+  byId(bodyId).closest("table").hidden = !rows.length;
+  if (emptyId) {
+    byId(emptyId).hidden = Boolean(rows.length);
+    show(emptyId, emptyText);
+  }
+}
+
+function hostState(host) {
+  if (host.enabled === false) return ["unenrolled", "Disabled"];
+  if (host.held === true) return ["held", "Held"];
+  if (host.eligible === true) return ["ready", "Eligible"];
+  if (host.eligible === false) return ["failed", "Not eligible"];
+  return ["unenrolled", "Unknown"];
+}
+
+function providerText(list) {
+  return objects(list).map(p => String(p.name) +
+    (p.present !== true ? " (absent)" : p.logged_in !== true ? " (signed out)" : "")).join(", ") || "—";
+}
+
+function renderSindri(sindri) {
+  const ok = sindri?.available === true;
+  const stale = !ok || sindri.stale === true;
+  show("dispatch-age", ok ? "Snapshot " + ageText(sindri.age_s) + " old" + (sindri.stale ? " · stale" : "") : "Unavailable");
+  byId("dispatch-age").className = stale ? "hint lag" : "hint";
+  if (Number.isFinite(sindri?.stale_after_s)) show("dispatch-stale-after", sindri.stale_after_s + " s");
+  const notes = [];
+  if (!ok) notes.push("Pool status unavailable" + (typeof sindri?.reason === "string" ? ": " + sindri.reason : "") + ".");
+  else if (sindri.stale) notes.push("Pool status is stale: the file is " + ageText(sindri.age_s) + " old.");
+  if (ok && sindri.truncated === true) notes.push("The pool truncated this snapshot.");
+  if (ok && sindri.dropped > 0) notes.push(number(sindri.dropped) + " malformed or excess rows not shown.");
+  byId("dispatch-reason").hidden = !notes.length;
+  show("dispatch-reason", notes.join(" "));
+  const hosts = ok ? objects(sindri.hosts) : [];
+  fillTable("dispatch-host-rows", "dispatch-hosts-empty", hosts.map(host => {
+    const [css, text] = hostState(host);
+    const badge = element("span", text, "badge " + css);
+    const failing = Array.isArray(host.failing) && host.failing.length ? host.failing.join(", ") : "none";
+    const name = plain(host.name) + (host.cluster_record ? " · " + host.cluster_record : "");
+    return tableRow([name, badge, failing, providerText(host.providers),
+      (Array.isArray(host.caps) ? host.caps.join(", ") : "") || "—", ageText(host.probe_age_s)],
+      ["", "", "Failing", "Providers", "Caps", "Probe"]);
+  }), ok ? "No pool hosts in the status file." : "Pool hosts unavailable.");
+  const jobs = ok ? objects(sindri.jobs) : [];
+  show("dispatch-jobs-count", ok ? number(jobs.length) + " running" : "");
+  fillTable("dispatch-job-rows", "dispatch-jobs-empty", jobs.map(job => tableRow(
+    [plain(job.name), plain(job.host), plain(job.provider), plain(job.mode), plain(job.owner),
+      ageText(job.age_s), plain(job.booking)],
+    ["", "Host", "Provider", "Mode", "Owner", "Age", "Booking"], "running")),
+  ok ? "No pool jobs running." : "Pool jobs unavailable.");
+  const queue = ok && sindri.queue && typeof sindri.queue === "object" ? sindri.queue : null;
+  show("dispatch-queue-host", queue?.host ? "On " + queue.host : "");
+  const summary = [];
+  if (queue) {
+    const runner = queue.runner === "up" || queue.runner === "down" ? queue.runner : null;
+    summary.push(element("span", runner ? "Runner " + runner : "Runner unknown", "badge " + (runner === "up" ? "running" : "failed")),
+      element("span", "Heartbeat " + ageText(queue.heartbeat_age_s) + " ago"),
+      count(queue.waiting, "waiting"));
+  }
+  byId("dispatch-queue-summary").replaceChildren(...summary);
+  const tickets = queue ? objects(queue.tickets) : [];
+  fillTable("dispatch-ticket-rows", "dispatch-queue-empty", tickets.map(t => tableRow(
+    [plain(t.ticket), plain(t.name), plain(t.state), ageText(t.age_s)], ["", "", "State", "Waiting"])),
+  queue ? "No tickets waiting." : "Spawn queue unavailable.");
+}
+
+function renderBookings(book) {
+  const ok = book?.available === true;
+  byId("dispatch-bookings-reason").hidden = ok && !(book.unreadable > 0);
+  show("dispatch-bookings-reason", ok ? number(book.unreadable) + " booking files unreadable." :
+    "Bookings unavailable" + (typeof book?.reason === "string" ? ": " + book.reason : "") + ".");
+  const hosts = ok ? objects(book.hosts) : [];
+  const live = ok ? objects(book.bookings) : [];
+  show("dispatch-bookings-count", ok ? number(live.length) + (live.length === 1 ? " booking" : " bookings") : "");
+  fillTable("dispatch-booking-hosts", null, hosts.map(h => tableRow(
+    [plain(h.name), memory(h.booked_mib), Number.isFinite(h.tasks_mib) ? memory(h.tasks_mib) + " declared" : "—",
+      number(h.bookings), (Array.isArray(h.owners) ? h.owners.join(", ") : "") || "—"],
+    ["", "Booked", "Cluster tasks", "Bookings", "Owners"])), "");
+  fillTable("dispatch-booking-rows", "dispatch-bookings-empty", live.map(b => tableRow(
+    [plain(b.id), plain(b.host), memory(b.mib), plain(b.owner), ageText(b.remaining_s)],
+    ["", "Host", "Memory", "Owner", "Expires in"])), ok ? "No live bookings." : "Bookings unavailable.");
+  document.querySelector("#dispatch-bookings .dispatch-sub").hidden = !live.length;
+}
+
+function renderDispatch(data) {
+  try { renderSindri(data?.sindri); } catch { renderSindri(null); }
+  try { renderBookings(data?.bookings); } catch { renderBookings(null); }
+}
+
+async function getJson(path, signal) {
+  const response = await fetch(path, {cache: "no-store", credentials: "omit", signal, redirect: "error"});
+  if (!response.ok) throw new Error();
+  return response.json();
+}
+
+function setView(next) {
+  view = next === "dispatch" ? "dispatch" : "cluster";
+  document.querySelector("main").dataset.view = view;
+  for (const button of byId("views").children) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  }
+  history.replaceState(null, "", view === "dispatch" ? "#dispatch" : location.pathname);
+}
+
 function connection(ok) {
   online = ok;
   const live = online && !snapshot.stale;
@@ -351,11 +474,8 @@ async function refresh() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const response = await fetch("/api/status", {
-      cache: "no-store", credentials: "omit", signal: controller.signal, redirect: "error"
-    });
-    if (!response.ok) throw new Error();
-    const data = await response.json();
+    const pending = view === "dispatch" ? getJson("/api/dispatch", controller.signal).catch(() => null) : null;
+    const data = await getJson("/api/status", controller.signal);
     if (data.version !== 1 || !Number.isFinite(data.generated_at) || typeof data.stale !== "boolean" ||
         !data.fleet || !data.queue || !Array.isArray(data.recent) || !Array.isArray(data.waves)) {
       throw new Error();
@@ -375,6 +495,7 @@ async function refresh() {
     renderJobs();
     try { renderSoak(data.soak_queue); } catch { byId("soak").hidden = true; }
     if (newWaves) renderChart();
+    if (pending) renderDispatch(await pending);
   } catch {
     connection(false);
   } finally {
@@ -393,5 +514,13 @@ for (const button of byId("metrics").children) {
   });
 }
 narrow.addEventListener("change", renderChart);
+for (const button of byId("views").children) {
+  button.addEventListener("click", () => {
+    if (button.dataset.view === view) return;
+    setView(button.dataset.view);
+    if (view === "dispatch") refresh();
+  });
+}
+setView(view);
 setInterval(updateClock, 1000);
 refresh();
