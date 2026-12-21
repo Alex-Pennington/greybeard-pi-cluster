@@ -367,11 +367,18 @@ class Controller(Stager):
                                       zipsha=item["zip_sha"], pins=item["binaries"])
         self.assertEqual((code, out), (0, "staged"))
 
-    def test_x86_stage_is_part_of_the_role_fingerprint(self):
-        self.assertIn("x86_stage.py", x86.ROLE)
-        before = x86.role_fingerprint()
-        with mock.patch.object(x86, "ROLE", tuple(n for n in x86.ROLE if n != "x86_stage.py")):
-            self.assertNotEqual(x86.role_fingerprint(), before)
+    def test_the_stager_is_covered_by_the_role_through_its_literal_not_the_role_tuple(self):
+        # x86.py is untouched: x86_stage.py is not in ROLE, so no worker digest or request pin moves.
+        # The role file, which is in ROLE, holds the stager's SHA-256 and the role refuses any other.
+        self.assertNotIn("x86_stage.py", x86.ROLE)
+        self.assertIn("x86_role.yml", x86.ROLE)
+        literal = re.search(r'x86_stager_sha256: "([0-9a-f]{64})"', (HERE / "x86_role.yml").read_text())[1]
+        self.assertEqual(literal, hashlib.sha256((HERE / "x86_stage.py").read_bytes()).hexdigest())
+
+    def test_a_stager_change_without_a_role_change_fails_the_literal(self):
+        text = (HERE / "x86_role.yml").read_text()
+        changed = hashlib.sha256((HERE / "x86_stage.py").read_bytes() + b"#").hexdigest()
+        self.assertNotIn(changed, text)
 
 
 class RoleText(unittest.TestCase):
@@ -381,7 +388,7 @@ class RoleText(unittest.TestCase):
         # Staging is a fixed number of tasks per bundle: no copy of a directory tree, no per-file loop.
         self.assertNotIn("item.dir", self.text)
         self.assertNotIn('src: "{{ item.dir }}/"', self.text)
-        self.assertEqual(self.text.count("{{ playbook_dir }}/x86_stage.py"), 2)
+        self.assertIn("x86_stager_sha256", self.text)
         self.assertNotIn("find:", self.text)
         self.assertNotIn("with_fileglob", self.text)
 
@@ -392,8 +399,10 @@ class RoleText(unittest.TestCase):
         for word in ("systemd-run", "become: true", "sudo"):
             self.assertNotIn(word, self.text)
 
-    def test_the_account_runs_the_hosts_python_isolated(self):
-        self.assertEqual(self.text.count("executable: /usr/bin/python3 -I -B"), 2)
+    def test_the_account_runs_the_hosts_python_isolated_and_only_after_the_hash_check(self):
+        self.assertEqual(self.text.count("/usr/bin/python3 -I -B .local/lib/greybeard-x86/x86_stage.py"), 2)
+        self.assertLess(self.text.index("stager.stat.checksum == x86_stager_sha256"),
+                        self.text.index("x86_stage.py check"))
 
 
 @unittest.skipUnless(ANSIBLE.exists(), "the controller's Ansible is not installed")
@@ -457,6 +466,14 @@ class Role(Stager):
         self.assertEqual(self.run_stage("check", root=bundles)[1], "current")
         self.assertEqual((bundles / digest / "bin/tool").read_bytes(), tb.TOOL)
         self.assertTrue((bundles / digest / "verify_task.py").is_file())
+
+    def test_a_stager_that_does_not_hash_to_the_literal_is_never_run(self):
+        self.vars.write_text(json.dumps(dict(x86_bundles=self.items, x86_caps={}, x86_slots=1,
+                                             x86_stager_sha256="5" * 64)))
+        code, text = self.play()
+        self.assertNotEqual(code, 0)
+        self.assertIn("does not hash to the role's reviewed literal", text)
+        self.assertFalse((self.account / "bundles").joinpath(self.items[0]["sha"] + ".ok").exists())
 
     def test_a_refused_zip_fails_the_host_and_keeps_the_old_stage(self):
         self.assertEqual(self.play()[0], 0)

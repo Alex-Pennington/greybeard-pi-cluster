@@ -11,6 +11,11 @@
   hosts: x86
   gather_facts: false
   become: false
+  vars:
+    # SHA-256 of x86_stage.py. This file is in x86.ROLE and x86_stage.py is not, so a stager change
+    # must change this literal and with it the role fingerprint (test_x86_stage pins the match).
+    # The role refuses to run the uploaded stager unless it hashes to this.
+    x86_stager_sha256: "b20a8f0b814b729ae3fe59827e3674177da398db5ccb109db127d610b0266a09"
   tasks:
     - name: Require the staging directory the host setup created for this account
       ansible.builtin.file:
@@ -43,6 +48,7 @@
     # x86_bundles: each registered x86 workload's registry-pinned ZIP, its canonical manifest and
     # its binary pins. A bundle costs a fixed number of tasks whatever its file count: one check
     # and, for a bundle without a current stage, two uploads (ZIP, manifest) and one unpack.
+    # The role uploads x86_stage.py and refuses to run it unless it hashes to x86_stager_sha256.
     # x86_stage.py runs as the slot account with the host's python3 and writes only beneath
     # bundles/. The check hashes every staged file against the manifest, so a tampered or partial
     # stage reads as stale and is staged again, and a current one costs no upload. The unpack
@@ -58,12 +64,31 @@
         mode: '0700'
       when: x86_bundles | length > 0
 
+    - name: Upload the bundle stager
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/x86_stage.py"
+        dest: .local/lib/greybeard-x86/x86_stage.py
+        mode: '0600'
+      when: x86_bundles | length > 0
+
+    - name: Hash the uploaded bundle stager on the host
+      ansible.builtin.stat:
+        path: .local/lib/greybeard-x86/x86_stage.py
+        checksum_algorithm: sha256
+      register: stager
+      when: x86_bundles | length > 0
+
+    - name: Refuse to run a stager that is not the reviewed one
+      ansible.builtin.assert:
+        that: stager.stat.checksum == x86_stager_sha256
+        fail_msg: x86_stage.py on the host does not hash to the role's reviewed literal
+      when: x86_bundles | length > 0
+
     - name: Check each registered x86 bundle's stage against its manifest
-      ansible.builtin.script:
+      ansible.builtin.shell:
         cmd: >-
-          {{ playbook_dir }}/x86_stage.py check .local/lib/greybeard-x86/bundles
+          /usr/bin/python3 -I -B .local/lib/greybeard-x86/x86_stage.py check .local/lib/greybeard-x86/bundles
           {{ item.sha }} {{ item.zip_sha }} {{ item.binaries | quote }}
-        executable: /usr/bin/python3 -I -B
       loop: "{{ x86_bundles }}"
       register: bundle_check
       changed_when: false
@@ -88,11 +113,10 @@
       loop: "{{ bundles_to_stage }}"
 
     - name: Unpack, verify and rename each such bundle into place
-      ansible.builtin.script:
+      ansible.builtin.shell:
         cmd: >-
-          {{ playbook_dir }}/x86_stage.py stage .local/lib/greybeard-x86/bundles
+          /usr/bin/python3 -I -B .local/lib/greybeard-x86/x86_stage.py stage .local/lib/greybeard-x86/bundles
           {{ item.sha }} {{ item.zip_sha }} {{ item.binaries | quote }}
           .local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.zip
           .local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.json
-        executable: /usr/bin/python3 -I -B
       loop: "{{ bundles_to_stage }}"

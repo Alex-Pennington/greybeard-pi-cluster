@@ -41,7 +41,7 @@ ARCH = "x86_64"
 WORKLOAD = "synthetic-BPSK-AWGN-1024-v1/x86"
 # Every file that shapes what an x86 host runs or how it is reached. `x86 activate` approves it.
 ROLE = ("x86_role.yml", "x86_worker.py", "x86_probe.py", "x86_slot.py", "x86_gate.py", "x86_hosts.py",
-        "x86_inventory.py", "x86_task.py", "x86_general.py", "x86_stage.py",
+        "x86_inventory.py", "x86_task.py", "x86_general.py",
         "../cluster/rehearse.py", "../reference/pilot.py", "../reference/audit.py")
 # Staged on the host by the role, hashed there by x86_probe.code() and, before every slot, by
 # x86_slot.verified() against code_hash(). Same order on both sides.
