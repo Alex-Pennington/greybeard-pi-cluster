@@ -265,3 +265,10 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
 .x86-state { color: var(--muted); font-size: 14px; }
 .x86-host dl > div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
 .x86-host dd { font-size: 14px; text-align: right; }
+
+.soak-lane h3 { font-size: 15px; font-weight: 600; margin: 14px 0 4px; }
+.soak-lane tr.running td:first-child { color: var(--accent, inherit); font-weight: 600; }
+@media (max-width: 805px) {
+  .soak-lane td::before { content: attr(data-label) " "; }
+  .soak-lane td:first-child::before, .soak-lane td:nth-child(2)::before, .soak-lane td:last-child::before { content: none; }
+}

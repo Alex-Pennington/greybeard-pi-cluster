@@ -97,6 +97,28 @@ class Soaks(Staged):
         log = (self.root / "soak-log.jsonl").read_text().splitlines()
         self.assertGreaterEqual(len(log), 2)
 
+    def test_soak_rank_is_the_order_soak_due_numbers_its_entries_by(self):
+        self.finish_primary()
+        entries = [self.entry(priority=3, issue=1), self.entry(priority=1, issue=2), self.entry(priority=2, issue=3)]
+        self.approve(*entries)
+
+        def agree():
+            fields = spool.soak_due("policy")
+            jobs = [spool.get(k) for k in spool.ids()]
+            rows = [(i, spool.ARM64, spool.soak_decision("policy", e, jobs)[0]) for i, e in enumerate(entries)]
+            ranked = [index for index, _, _ in spool.soak_rank(rows, jobs)[spool.ARM64]]
+            said = self.status()
+            by_text = sorted(said, key=lambda label: 1 if said[label] == "eligible" else int(said[label].split()[-1]))
+            self.assertEqual([int(label.split(":")[0]) for label in by_text], ranked)
+            self.assertEqual(fields["priority"], entries[ranked[0]]["priority"])
+            return ranked
+
+        self.assertEqual(agree(), [1, 2, 0])      # first passes by priority
+        for _ in range(2):
+            key = spool.start_soak("policy")["id"]
+            self.run_until(key)
+            agree()                                # then round robin: the same function both times
+
     def test_soak_only_when_idle_and_new_ticket_per_pass(self):
         primary = self.finish_primary()
         self.approve(self.entry(stop=dict(passes=2)))

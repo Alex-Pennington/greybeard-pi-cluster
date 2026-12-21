@@ -717,3 +717,7 @@ At deploy, Munin and Gangleri were held: the loopback check runs in the new role
 A failed loopback check on a flagged host now holds only the loopback class, like a stale helper: ordinary slots are proven by role, code and smoke. Only a helper or profile on an unflagged host holds the whole host.
 
 The public feed froze from 09:21Z: /api/status took 9 to 22 s, almost all of it re-parsing every registered job file with the pure-Python YAML loader on each refresh, against the exporter's 5 s timeout. `general_job.approved` now parses a job file once per pin (the sha256 it checks on every call) and hands out copies. The export timeout is 30 s, so a slow refresh delays the feed rather than freezing it.
+
+## 2026-12-21 UTC · The viewer lists the soak queue
+
+The watch page now shows a Soak queue after the recent jobs, one table per lane, rows in the order the scheduler will take them: the running pass, then next, 2, 3, then halted or awaiting entries with the reason from `soak-status.json`. The order is `spool.soak_rank`, split out of `soak_due`, which now ranks and numbers its entries with it; a provision test checks that the two agree, and a viewer test that the viewer calls it. The data is the new `soak_queue` key of `/api/status`; the public feed projections do not read it, and a test shows every version's output is unchanged by it. No manifest is parsed beyond the cached `general_job.approved` the lane lookup already used.

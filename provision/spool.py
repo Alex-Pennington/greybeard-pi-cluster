@@ -444,6 +444,19 @@ def soak_turn(fields, index, jobs):
     return (1, max(started), index)
 
 
+def soak_rank(rows, jobs):
+    """The order of the eligible soak entries in each lane, as the scheduler will take them.
+
+    rows are (file index, lane, fields) with the fields soak_turn reads (nomination, priority). The result
+    maps each lane to its rows, first turn first. soak_due picks and numbers its entries from this, and the
+    viewer lists the queue from it, so the two cannot drift. Pure: it reads no file."""
+    lanes = {}
+    for index, lane, fields in rows:
+        lanes.setdefault(lane, []).append((soak_turn(fields, index, jobs), index, fields))
+    return {lane: [(index, turn, fields) for turn, index, fields in sorted(queue, key=lambda row: row[0])]
+            for lane, queue in lanes.items()}
+
+
 def soak_due(policy, lane=None):
     """Pick the soak whose turn it is in a lane. Log every skipped entry's reason on change.
 
@@ -455,7 +468,7 @@ def soak_due(policy, lane=None):
         return None
     entries, problem = soak_entries()
     jobs = [get(k) for k in ids()]
-    status, ranked = {}, {}
+    status, ranked, labels = {}, [], {}
     if problem:
         status["file"] = problem
     for index, entry in enumerate(entries):
@@ -468,13 +481,13 @@ def soak_due(policy, lane=None):
         if reason:
             status[label] = reason
         else:
-            ranked.setdefault(own, []).append((soak_turn(fields, index, jobs), label, dict(fields, lane=own)))
+            ranked.append((index, own, fields))
+            labels[index] = label
     chosen = {}
-    for own, queue in ranked.items():
-        queue.sort(key=lambda row: row[0])
-        chosen[own] = queue[0][2]
-        for place, (_, label, _) in enumerate(queue, 1):
-            status[label] = "eligible" if place == 1 else f"eligible, turn {place}"
+    for own, queue in soak_rank(ranked, jobs).items():
+        chosen[own] = dict(queue[0][2], lane=own)
+        for place, (index, _, _) in enumerate(queue, 1):
+            status[labels[index]] = "eligible" if place == 1 else f"eligible, turn {place}"
     text = json.dumps(status, sort_keys=True)
     log = POOL / "soak-status.json"
     if not log.is_file() or log.read_text() != text:
