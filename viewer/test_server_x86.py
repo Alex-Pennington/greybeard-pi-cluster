@@ -30,7 +30,7 @@ def key():
 
 def good_row(**changes):
     row = dict(hw_class="x86", name="munin", arch="x86_64", boot="boot-1", machine="m",
-               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20,
+               python=platform.python_version(), kernel="k", os="o", cpus=8, kib=31 << 20, scratch_kib=100 << 20, scratch_total_kib=200 << 20,
                available=20 << 20, swap=12345, synced="yes", now=time.time(), load=["0.1"] * 3,
                nic="eno1", speed="1000", duplex="full", carrier="1", operstate="up", temp="45000",
                manager="degraded", linger="yes", delegated=["cpu", "memory", "pids"], running=0, yama="1",

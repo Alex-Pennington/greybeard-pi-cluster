@@ -70,9 +70,19 @@ class Requeue(SoakBase):
 
     def test_other_stops_and_faults_are_not_requeued(self):
         key = spool.enqueue("policy", workload=NAME)["id"]
-        for failure in ("operator stop", "ValueError", "VerifierUnreachable", "InvalidEvidence", "TimedOut"):
+        for failure in ("operator stop", "ValueError", "VerifierUnreachable", "InvalidEvidence", "TimedOut", "TaskTimeout"):
             record = dict(spool.get(key), status="interrupted", failure=failure)
             self.assertIsNone(spool.requeue("policy", record), failure)
+        self.assertEqual(spool.ids(), [key])
+
+    def test_a_task_timeout_ends_interrupted_and_is_not_requeued(self):
+        key = spool.enqueue("policy", workload=NAME)["id"]
+        with patch.object(job, "submit", side_effect=job.TaskTimeout(["x"], [7200])), \
+                self.assertRaises(job.TaskTimeout):
+            self.consume()
+        item = spool.get(key)
+        self.assertEqual((item["status"], item["failure"]), ("interrupted", "TaskTimeout"))
+        self.assertNotIn("requeued_to", item)
         self.assertEqual(spool.ids(), [key])
 
     def test_a_soak_pass_is_not_requeued(self):

@@ -5,6 +5,7 @@ job.yaml hashes to the pin in registry.json and its staged bundle and binaries h
 to the pins in that job file.
 """
 import collections
+import contextlib
 import collections.abc
 import functools
 import hashlib
@@ -453,8 +454,23 @@ def peak_temp(samples):
 
 
 class TimedOut(ValueError):
-    """An x86 attempt stopped at its own timeout and said so in its receipt (x86_task: "Timeout").
-    A limit above NO_RETRY_SECONDS is not retried: the request fails with the receipt kept."""
+    """An x86 attempt stopped at its own timeout and said so in its receipt (x86_task: "Timeout"),
+    or that systemd killed at RuntimeMaxSec (the controller writes that receipt). A limit above
+    NO_RETRY_SECONDS is not retried: the task is set aside and the rest of the request runs."""
+
+
+class TaskTimeout(ValueError):
+    """Raised once nothing else is left to run: every task that could run has been accepted and
+    the tasks listed (tasks, sorted) timed out under a limit too long to repeat. The class name is
+    the stop reason, "task timeout": a runner that resumes stopped requests (stow.py) treats it as
+    resumable and not as invalid evidence, and a requeue starts a new request folder, whose waves
+    know nothing of the timeouts, so it runs exactly those tasks."""
+
+    def __init__(self, tasks, limits):
+        self.tasks = list(tasks)
+        super().__init__("task timeout: %s timed out at their limit (%s s, over %d s, not retried; "
+                         "the receipts stay in their wave folders)"
+                         % (", ".join(self.tasks), ", ".join(str(l) for l in limits), NO_RETRY_SECONDS))
 
 
 def metrics(row, spec_row, spec):
@@ -671,7 +687,7 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, carried=frozenset()):
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset()):
     """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all.
 
     The ramp counts only receipts this request ran: carried receipts (stow.py) do not skip it.
@@ -685,7 +701,7 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
         free = [n for n in (available if pack else sorted(available)) if n not in previous[smoke]]
         free = [n for n in free if admit(n, smoke, {})]
         return {free[0]: smoke} if free else {}
-    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in skip]
     if pack:
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
     done = len(set(accepted) - set(carried))
@@ -703,14 +719,38 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
 
 STORAGE_RESERVE = 20 * 2**30
 _reserve = threading.Lock()
+_held = {}      # token -> bytes: what each running wave may still write to the controller
 
 
 def reserve_ok(root):
-    """The storage check every lane makes before each wave. Both lanes write under the same controller
-    pool, so they share one reserve and one check at a time: neither starts a wave the other's
-    writes have left too little room for."""
+    """Before a request starts: the controller has the reserve free, less what running waves still hold."""
     with _reserve:
-        require(shutil.disk_usage(root).free >= STORAGE_RESERVE, "Controller storage low")
+        require(shutil.disk_usage(root).free - sum(_held.values()) >= STORAGE_RESERVE, "Controller storage low")
+
+
+def write_budget(tasks, spec):
+    """What a wave may write to the controller: for each task, the receipt it may return (its
+    output_mib limit, which the verifier allows one MiB over). Scratch lives on the worker (the Pi's
+    scratch folder, the x86 slot's work/), so it is not counted here."""
+    by_id = {t["id"]: t for t in spec["tasks"]}
+    return sum((task_limits(spec, by_id[t])["output_mib"] + 1) * MIB for t in tasks.values())
+
+
+@contextlib.contextmanager
+def reserved(root, nbytes):
+    """Hold nbytes of the controller's free space for one wave, against the free space less the reserve
+    and less every other lane's hold. Taken and released under one lock, so two lanes near the
+    threshold cannot both be admitted into room only one of them has. Released on every exit."""
+    token = object()
+    with _reserve:
+        free = shutil.disk_usage(root).free - sum(_held.values())
+        require(free - nbytes >= STORAGE_RESERVE, "Controller storage low")
+        _held[token] = nbytes
+    try:
+        yield
+    finally:
+        with _reserve:
+            _held.pop(token, None)
 
 
 def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
@@ -740,9 +780,14 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
     refusals, timed_out = collections.Counter(), set()
+    target = arch(spec)
+    if target == X86:
+        route = route or x86_class().Route(name, spec)
     for folder in waves:
         plan = read(folder / "plan")
         if not (folder / "checked").exists():
+            if target == X86:   # Detached slots a dead run left: collect what they published.
+                route.recover(folder, plan["assignments"])
             reconcile_wave(root, folder, spec, bundle, interrupted=plan.get("run") != RUN_ID)
         lost = set(read(folder / "checked").get("lost", ()))
         turned = set(read(folder / "checked").get("refused", ()))
@@ -764,25 +809,24 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
     carried = set(read(root / "carried")["tasks"]) if (root / "carried").is_file() else set()
     stuck = sorted(t for t in timed_out if key(t) not in accepted)
-    if stuck:
-        slow = next(t for t in spec["tasks"] if t["id"] == stuck[0])
-        raise ValueError("Task %s timed out at its %d s limit; a limit over %d s is not retried "
-                         "(the attempt's receipt stays in its wave folder)"
-                         % (stuck[0], task_limits(spec, slow)["timeout_seconds"], NO_RETRY_SECONDS))
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
-    target = arch(spec)
+    runnable = [t for t in pending if t not in stuck]
+    if stuck and (not runnable or (not smoke_done and spec["smoke"]["task"] in stuck)):
+        # The other tasks are done (or cannot start without the smoke task): stop here, naming
+        # the tasks that timed out. Not an invalid-evidence failure.
+        by_id = {t["id"]: t for t in spec["tasks"]}
+        raise TaskTimeout(stuck, [task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
     if not pending and smoke_done:
         return complete(name, pin, spec, root, bundle, audit, waves, used, play, target)
-    if any(attempts[t] >= ATTEMPTS for t in pending) or (
+    if any(attempts[t] >= ATTEMPTS for t in runnable) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
         raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
-    if any(refusals[t] >= REFUSALS for t in pending):
+    if any(refusals[t] >= REFUSALS for t in runnable):
         raise InvalidEvidence("Repeated board refusals, retained for review")
     if target == X86:
-        route = route or x86_class().Route(name, spec)
         try:
             require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
                     "(./fleet x86 apply) after registering the workload, then resubmit")
@@ -790,7 +834,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
             facts = route.ready()
             return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
                         route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target,
-                        pack=route, carried=carried)
+                        pack=route, skip=stuck, carried=carried)
         finally:
             route.close()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
@@ -800,7 +844,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
 
 
 def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
-         tolerated, target, pack=None, carried=frozenset()):
+         tolerated, target, pack=None, skip=(), carried=frozenset()):
     """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts}).
     pack (the x86 route) orders the workers, ranks the tasks and admits each by memory."""
     if not facts:
@@ -808,7 +852,7 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = [n for n in facts if facts[n].get("available", 0) >= floor]
     ready = pack.order(ready) if pack else sorted(ready)
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, carried)
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, skip, carried)
     if not tasks:
         return None
     # Identity and health immediately before dispatch. The x86 route also needs the tasks, to
@@ -825,8 +869,9 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     atomic(root / "progress", json.dumps(dict(completed=len(accepted), wave=len(waves) + 1,
                                              assigned=len(tasks), total=len(spec["tasks"]),
                                              carried=len(carried))))
-    dispatch(folder, plan)
-    result = reconcile_wave(root, folder, spec, bundle)
+    with reserved(root, write_budget(tasks, spec)):
+        dispatch(folder, plan)
+        result = reconcile_wave(root, folder, spec, bundle)
     atomic(root / "progress", json.dumps(dict(completed=len(accepted) + len(result["accepted"]),
                                              wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
                                              last_failed=len(result["failed"]), carried=len(carried))))

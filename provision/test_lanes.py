@@ -56,6 +56,9 @@ class Lanes(X86Staged):
         q = patch.object(manage, "POOL", self.root)
         q.start()
         self.addCleanup(q.stop)
+        g = patch.object(manage, "policy_released", return_value=True)
+        g.start()
+        self.addCleanup(g.stop)
         self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefgh"}
         self.routes = []
         r = patch.object(x86_general, "Route", side_effect=self.make_route)
@@ -97,7 +100,8 @@ class Scheduling(Lanes):
                      dict(workload="kg7hf-110a-replay"), dict(workload="matrix")):
             self.assertEqual(spool.lane_of(item), spool.ARM64, item)
         self.assertEqual(spool.lane_of(dict(runner="general", workload=self.x86)), spool.X86)
-        self.assertEqual(spool.lane_of(dict(runner="general", workload="no/such-job")), spool.ARM64)
+        with self.assertRaises(spool.LaneUnknown):   # never guessed: an unreadable manifest is not arm64
+            spool.lane_of(dict(runner="general", workload="no/such-job"))
         self.assertEqual(spool.lane_of(dict(runner="general", workload=PI, lane=spool.X86)), spool.X86)  # as queued
         self.assertEqual(spool.lane_of(dict(runner="general", workload=PI, lane="gpu")), spool.ARM64)    # unknown
 
@@ -251,29 +255,26 @@ class Isolation(Lanes):
         self.assertEqual(spool.get(pi)["status"], "running")
 
     def test_a_lane_pass_records_a_fault_and_retries_after_a_minute(self):
-        hold = dict(policy_update=False)
         spool.enqueue("policy", workload=self.x86)
         with patch.object(spool, "consume", side_effect=RuntimeError("boom")), \
                 patch.object(manage, "policy", return_value="policy"):
-            self.assertEqual(manage.lane_pass(spool.X86, hold), 60)
+            self.assertEqual(manage.lane_pass(spool.X86), 60)
 
     def test_the_x86_lane_never_reconciles_or_reads_the_pis(self):
-        hold = dict(policy_update=False)
         spool.enqueue("policy", workload=self.x86)
         with patch.object(manage, "reconcile", side_effect=AssertionError("Pi reconcile")), \
                 patch.object(manage, "state", side_effect=AssertionError("Pi state")), \
                 patch.object(manage, "policy", return_value="policy"):
-            self.assertEqual(manage.lane_pass(spool.X86, hold), 15)
+            self.assertEqual(manage.lane_pass(spool.X86), 15)
         self.assertEqual(spool.ids() and spool.get(spool.ids()[0])["status"], "running")
 
-    def test_a_policy_release_waiting_for_approval_holds_both_lanes(self):
-        hold = dict(policy_update=False)
+    def test_a_policy_release_waiting_for_approval_holds_each_lane_by_its_own_check(self):
         pi, x = self.pair()
         with patch.object(manage, "reconcile", return_value=dict(policy_update_required=True)), \
                 patch.object(manage, "policy", return_value="policy"):
-            manage.lane_pass(spool.ARM64, hold)
-            self.assertTrue(hold["policy_update"])
-            manage.lane_pass(spool.X86, hold)
+            with patch.object(manage, "policy_released", return_value=False):
+                manage.lane_pass(spool.ARM64)
+                manage.lane_pass(spool.X86)
         self.assertEqual(self.status(pi, x), ["queued", "queued"])
 
     def test_the_lanes_take_separate_locks(self):
@@ -293,7 +294,6 @@ class Concurrent(Lanes):
     def test_a_long_pi_wave_does_not_block_the_x86_lane_and_the_reverse(self):
         pi, x = self.pair()
         self.gate = threading.Event()
-        hold = dict(policy_update=False)
         errors = []
 
         def pi_lane():
@@ -301,7 +301,7 @@ class Concurrent(Lanes):
                 with patch.object(manage, "reconcile", return_value={}), \
                         patch.object(manage, "state", return_value=self.state), \
                         patch.object(manage, "audit", self.audit), patch.object(manage, "policy", return_value="policy"):
-                    manage.lane_pass(spool.ARM64, hold)
+                    manage.lane_pass(spool.ARM64)
             except Exception as error:  # noqa: BLE001
                 errors.append(error)
 
@@ -311,7 +311,7 @@ class Concurrent(Lanes):
         # The Pi wave is in flight and blocked. The x86 lane completes its whole request meanwhile.
         with patch.object(manage, "policy", return_value="policy"):
             for _ in range(10):
-                manage.lane_pass(spool.X86, hold)
+                manage.lane_pass(spool.X86)
                 if spool.get(x)["status"] == "completed":
                     break
         self.assertEqual(spool.get(x)["status"], "completed")
@@ -325,7 +325,7 @@ class Concurrent(Lanes):
     def test_watch_runs_one_thread_per_lane_and_stops(self):
         seen, stop = [], threading.Event()
 
-        def pass_(lane, hold):
+        def pass_(lane):
             seen.append((lane, threading.current_thread().name))
             if len(seen) >= 4:
                 stop.set()
@@ -366,21 +366,149 @@ class Storage(Lanes):
         self.assertEqual(self.plays, [])
         self.assertFalse([c for r in self.routes for c in r.calls if c[0] == "play"])
 
-    def test_the_check_is_one_lock_across_lanes(self):
-        class Spy:
-            held = 0
-            peak = 0
+    def test_a_wave_holds_its_write_budget_against_the_other_lane(self):
+        """Two lanes near the threshold: free space is 20 GiB + 10 MiB. One wave's budget fits, two do not."""
+        gib = job.STORAGE_RESERVE
+        low = type("U", (), dict(free=gib + (10 << 20), total=1 << 40, used=0))()
+        with patch.object(job.shutil, "disk_usage", return_value=low):
+            with job.reserved(self.root, 8 << 20):
+                with self.assertRaises(ValueError):     # the second lane's 8 MiB no longer fits
+                    with job.reserved(self.root, 8 << 20):
+                        self.fail("admitted past the other lane's hold")
+                with job.reserved(self.root, 2 << 20):  # what is left does fit
+                    pass
+            with job.reserved(self.root, 8 << 20):      # the first released: room again
+                pass
+        self.assertEqual(job._held, {})
 
-            def __enter__(self):
-                Spy.held += 1
-                Spy.peak = max(Spy.peak, Spy.held)
+    def test_the_hold_is_released_when_a_wave_fails(self):
+        low = type("U", (), dict(free=job.STORAGE_RESERVE + (64 << 20), total=1 << 40, used=0))()
+        with patch.object(job.shutil, "disk_usage", return_value=low):
+            with self.assertRaises(RuntimeError):
+                with job.reserved(self.root, 8 << 20):
+                    raise RuntimeError("wave died")
+        self.assertEqual(job._held, {})
 
-            def __exit__(self, *exc):
-                Spy.held -= 1
-        with patch.object(job, "_reserve", Spy()):
-            job.reserve_ok(self.root)
-        self.assertEqual(Spy.peak, 1)
-        self.assertIsInstance(job._reserve, type(threading.Lock()))
+    def test_write_budget_is_the_declared_outputs_of_the_assigned_tasks(self):
+        spec = job.approved(self.x86)[0]
+        tasks = {"a": spec["tasks"][0]["id"], "b": spec["tasks"][1]["id"]}
+        want = sum((job.task_limits(spec, t)["output_mib"] + 1) << 20 for t in spec["tasks"][:2])
+        self.assertEqual(job.write_budget(tasks, spec), want)
+
+    def test_a_running_wave_makes_the_other_lane_wait_for_room(self):
+        """The wave itself is admitted by its budget: with room for one wave, the second lane's wave is refused."""
+        pi, x = self.pair()
+        seen = []
+        real = job.reserved
+
+        def spying(root, nbytes):
+            seen.append(nbytes)
+            return real(root, nbytes)
+        with patch.object(job, "reserved", spying):
+            self.arm()
+            self.x86_pass()
+        self.assertTrue(seen and all(n > 0 for n in seen), seen)
+
+
+class Gate(unittest.TestCase):
+    def test_policy_gate_reads_the_release_file(self):
+        with patch.object(manage, "policy", return_value="new"):
+            with patch.object(manage, "read", return_value={"policy": "old"}):
+                self.assertFalse(manage.policy_released())
+            with patch.object(manage, "read", return_value={}):
+                self.assertFalse(manage.policy_released())
+            with patch.object(manage, "read", return_value={"policy": "new"}):
+                self.assertTrue(manage.policy_released())
+
+
+class Review(Lanes):
+    """The review of the lanes (2026-12-21): the six proofs, kept as tests."""
+
+    def test_legacy_record_is_pinned_once_in_its_own_lane_and_never_flips(self):
+        item = dict(id="1", runner="general", workload=self.x86, status="running")
+        self.assertEqual(spool.lane_of(item), spool.X86)
+        with patch.object(job, "on_pis", side_effect=ValueError("Job file differs from its reviewed pin")):
+            with self.assertRaises(spool.LaneUnknown):
+                spool.lane_of(dict(item, workload="p/other"))   # not guessed
+            with self.assertRaises(spool.LaneUnknown):          # unpinned and unreadable: never arm64
+                spool.lane_of(item)
+        rid = spool.enqueue("policy", workload=self.x86)["id"]
+        record = spool.get(rid)
+        legacy = {k: v for k, v in record.items() if k != "lane"}
+        spool.save(legacy)
+        self.assertNotIn("lane", spool.get(rid))
+        self.assertEqual(spool.lane_of(spool.get(rid), owner=spool.ARM64), spool.X86)   # wrong lane: no write
+        self.assertNotIn("lane", spool.get(rid))
+        self.assertEqual([i["id"] for i in spool.unfinished(spool.ARM64)], [])
+        self.assertNotIn("lane", spool.get(rid))
+        self.assertEqual([i["id"] for i in spool.unfinished(spool.X86)], [rid])
+        self.assertEqual(spool.get(rid)["lane"], spool.X86)                              # pinned by its own lane
+        with patch.object(job, "on_pis", side_effect=ValueError("Job file differs from its reviewed pin")):
+            self.assertEqual(spool.lane_of(spool.get(rid)), spool.X86)                   # and it stays there
+
+    def test_unreadable_legacy_manifest_is_left_unplaced_by_the_x86_lane(self):
+        rid = spool.enqueue("policy", workload=self.x86)["id"]
+        spool.save({k: v for k, v in spool.get(rid).items() if k != "lane"})
+        with patch.object(job, "on_pis", side_effect=ValueError("broken")):
+            self.assertEqual(spool.unfinished(spool.X86), [])
+            self.assertNotIn("lane", spool.get(rid))
+
+    def test_x86_lane_never_consumes_under_an_unapproved_policy(self):
+        pi, x = self.pair()
+        with patch.object(manage, "policy_released", return_value=False), \
+                patch.object(manage, "policy", return_value="policy"), \
+                patch.object(spool, "consume", side_effect=AssertionError("consumed")):
+            self.assertEqual(manage.lane_pass(spool.X86), 15)
+        self.assertEqual(self.status(pi, x), ["queued", "queued"])
+
+    def test_a_repeated_fault_is_reported_once_with_its_traceback(self):
+        import io
+        import contextlib
+        manage.REPORTED.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            for t in (0, 10, 20):
+                try:
+                    raise KeyError("lane")
+                except KeyError as exc:
+                    manage.report_fault(spool.X86, exc, now=t)
+            try:
+                raise KeyError("lane")
+            except KeyError as exc:
+                manage.report_fault(spool.X86, exc, now=manage.REPEAT_EVERY + 1)
+        text = out.getvalue()
+        self.assertEqual(text.count("Traceback (most recent call last)"), 2)
+        self.assertIn("KeyError: 'lane'", text)
+        self.assertIn("(2 repeats since the last report)", text)
+
+    def test_watch_returns_1_when_a_lane_thread_dies_and_0_when_stopped(self):
+        stop = threading.Event()
+
+        def passes(lane):
+            if lane == spool.X86:
+                raise SystemExit(3)
+            return 0.05
+        with patch.object(manage, "lane_pass", passes):
+            self.assertEqual(manage.watch(None, sleep=time.sleep, stop=stop, poll=0.01), 1)
+        self.assertTrue(stop.is_set())
+        stop = threading.Event()
+        with patch.object(manage, "lane_pass", lambda lane: 0.01):
+            threading.Timer(0.1, stop.set).start()
+            self.assertEqual(manage.watch(None, sleep=time.sleep, stop=stop, poll=0.01), 0)
+
+    def test_main_exits_after_watch_without_a_pi_submit(self):
+        import sys
+        import types
+        submit = unittest.mock.Mock(return_value={})
+        fake = types.ModuleType("campaign")
+        fake.submit = submit
+        with patch.object(sys, "argv", ["manage.py", "watch"]), patch.object(manage, "watch", return_value=0), \
+                patch.dict(sys.modules, {"campaign": fake}), \
+                patch.object(manage, "state", return_value={}), patch.object(manage, "audit"):
+            with self.assertRaises(SystemExit) as caught:
+                manage.main()
+        self.assertEqual(caught.exception.code, 0)
+        submit.assert_not_called()
 
 
 if __name__ == "__main__":

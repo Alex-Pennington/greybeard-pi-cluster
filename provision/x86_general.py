@@ -47,6 +47,7 @@ WORKER_FILES = ("x86_slot.py", "x86_gate.py", "x86_task.py", "x86_hosts.py", "x8
 PART = re.compile(r"[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,159}")   # x86_slot.PART
 EXECUTABLE, DATA = 0o500, 0o400
 FILE_MAX, TOTAL_MAX, FILES_MAX = 128 << 20, 512 << 20, 20000   # x86_slot's bundle bounds.
+DISK_RESERVE_MIB = 10240      # Free scratch space the host keeps whatever the tasks declare.
 LOCK_WAIT = 300              # Seconds a wave waits for the x86 lock before it yields.
 SLOT = re.compile(r"(x86-[a-z0-9-]+)\.(\d+)")
 SCRATCH_EXCEEDED = 73        # x86_slot.SCRATCH_EXCEEDED: the launcher killed a run over its disk limit.
@@ -167,6 +168,14 @@ def wait_lock(stack, wait=LOCK_WAIT, sleep=time.sleep):
             sleep(5)
 
 
+class Lost(OSError):
+    """A detached slot the controller gave up on without stopping it (contact was lost or it
+    vanished): RuntimeMaxSec and the grace bound the unit."""
+
+
+KNOWN_STATUS = (0, 2, 70, x86.REFUSED, x86.GATED, SCRATCH_EXCEEDED, x86.RELAY_FAILED, 255)
+
+
 class Route:
     """general_job.submit's view of the x86 class for one request: ready slots, a live audit
     under the x86 lock, and dispatch through the gate. Slots are named HOST.INDEX for INDEX below
@@ -201,10 +210,15 @@ class Route:
 
     @staticmethod
     def free(rec, row):
-        """(memory budget, task cap, free budget) in MiB and tasks: the record's or derived values,
-        and the budget capped by the host's live free memory less the host floor."""
+        """(memory budget, task cap, free budget, free disk) in MiB and tasks: the record's or
+        derived values, the budget capped by the host's live free memory less the host floor, and
+        the scratch filesystem's free space less its reserve (the larger of 10 GiB and a tenth of
+        the filesystem)."""
         budget, tasks = x86.effective(rec, row)
-        return budget, tasks, max(0, min(budget, (int(row["available"]) >> 10) - x86_hosts.HOST_FLOOR_MIB))
+        total = int(row["scratch_total_kib"]) >> 10
+        disk = max(0, (int(row["scratch_kib"]) >> 10) - max(DISK_RESERVE_MIB, total // 10))
+        return (budget, tasks, max(0, min(budget, (int(row["available"]) >> 10) - x86_hosts.HOST_FLOOR_MIB)),
+                disk)
 
     def fits(self):
         """Fail the request when a task's peak_ram_mib is above the memory budget of every enabled
@@ -225,8 +239,8 @@ class Route:
         for name, (status, rec, row, _) in sorted(x86.state().items()):
             if status != "ready" or not self.staged_on(name):
                 continue
-            budget, tasks, free = self.free(rec, row)
-            self.info[name] = dict(budget=budget, tasks=tasks, free=free)
+            budget, tasks, free, disk = self.free(rec, row)
+            self.info[name] = dict(budget=budget, tasks=tasks, free=free, disk=disk)
             for index in range(tasks):
                 out[f"{name}.{index}"] = dict(boot=row["boot"], available=row["available"])
         return out
@@ -246,8 +260,9 @@ class Route:
         """A task starts on a host only if the declared peak_ram_mib of the tasks already chosen
         for it plus this one fits its free budget."""
         host = SLOT.fullmatch(worker)[1]
-        used = sum(self.limits[t]["peak_ram_mib"] for w, t in chosen.items() if SLOT.fullmatch(w)[1] == host)
-        return used + self.limits[task]["peak_ram_mib"] <= self.info[host]["free"]
+        mine = [self.limits[t] for w, t in chosen.items() if SLOT.fullmatch(w)[1] == host] + [self.limits[task]]
+        return (sum(l["peak_ram_mib"] for l in mine) <= self.info[host]["free"]
+                and sum(l["scratch_mib"] + l["output_mib"] for l in mine) <= self.info[host]["disk"])
 
     def audit(self, workers, tasks=None):
         """Take the x86 lock and re-probe each chosen host live. ({}, admitted slots). With the
@@ -266,9 +281,11 @@ class Route:
                 row = self.probe(rec)
                 receipt = x86.read(x86.base() / "managed" / (host + ".json"))
                 ok = x86.passing(x86.checks(rec, row, receipt, release, now)) and row["boot"] == before["boot"]
-                budget, count, free = self.free(rec, row)
+                budget, count, free, disk = self.free(rec, row)
                 need = sum(self.limits[tasks[w]]["peak_ram_mib"] for w in mine) if tasks else 0
-                ok = ok and need <= free and len(mine) <= count
+                space = sum(self.limits[tasks[w]]["scratch_mib"] + self.limits[tasks[w]]["output_mib"]
+                            for w in mine) if tasks else 0
+                ok = ok and need <= free and space <= disk and len(mine) <= count
             except (OSError, ValueError, KeyError, TypeError):
                 ok = False
             if ok:
@@ -276,21 +293,36 @@ class Route:
                 admitted |= set(mine)
         return {}, admitted
 
-    def long(self, rec, unit, argv, token, conf, limits, limit):
+    def long(self, rec, unit, argv, token, conf, limits, limit, record=None):
         """One detached slot (limits' timeout_seconds above x86.ATTACHED_MAX_SECONDS). The first
         session carries the gate, releases the launcher and ends. Short sessions then poll until
-        the launcher's exit status is published, fetch the receipt and remove the files. Returns
-        (rc, receipt bytes) like an attached slot. Raises OSError for a slot the controller lost
-        (the caller stops its unit): polls failing POLL_FAILURES times in a row, a unit gone twice
-        with no result, or a unit still running DETACH_GRACE s past its RuntimeMaxSec."""
-        run = self.run
-        rc, out = run(rec, argv, timeout=x86.DETACH_START, token=token, conf=conf, detach=(unit, limit + 1))
+        the launcher's exit status is published, fetch the receipt and remove the files.
+        record, when given, is a callable told the unit started (play stores it in the wave
+        folder, for a restarted controller: recover). Returns (rc, receipt bytes) like an
+        attached slot; see collect for what is lost."""
+        began = self.clock()
+        rc, out = self.run(rec, argv, timeout=x86.DETACH_START, token=token, conf=conf,
+                           detach=(unit, limit + 1))
         if rc != 0 or out.strip() != json.dumps(dict(detached=unit)).encode():
             return rc, out      # Refused, gated or failed before it detached: classify as attached.
-        deadline = self.clock() + limits["timeout_seconds"] + x86.RUNTIME_MARGIN + x86.DETACH_GRACE
-        pause = x86.LONG_POLL_SECONDS if limits["timeout_seconds"] > general_job.NO_RETRY_SECONDS \
-            else x86.POLL_SECONDS
-        failed = gone = 0
+        if record:
+            record()
+        return self.collect(rec, unit, limits, began)
+
+    def collect(self, rec, unit, limits, began):
+        """Poll a detached slot started at clock() time began, fetch its receipt and remove the
+        files on the host. Returns (rc, receipt bytes). Raises Lost (the unit is left to
+        RuntimeMaxSec: contact may be what failed) when polls have failed for x86.contact_budget()
+        seconds in a row, or the unit has been inactive with no result for x86.GONE_SECONDS in a
+        row; OSError when it is still running x86.DETACH_GRACE s past its RuntimeMaxSec or the
+        receipt did not arrive whole. A unit systemd killed at RuntimeMaxSec leaves no receipt: it
+        is returned as x86.UNIT_TIMEOUT."""
+        run, seconds = self.run, limits["timeout_seconds"]
+        ends = x86.runtime_margin(seconds)
+        deadline = began + seconds + ends + x86.DETACH_GRACE
+        pause = x86.LONG_POLL_SECONDS if seconds > general_job.NO_RETRY_SECONDS else x86.POLL_SECONDS
+        budget = x86.contact_budget(seconds)
+        blind = gone = None
         while True:
             self.sleep(pause)
             try:
@@ -301,26 +333,75 @@ class Route:
                     general_job.require(type(state["rc"]) in (int, type(None)), "Poll status")
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                 state = None
+            now = self.clock()
             if state is None:
-                failed += 1
-                if failed >= x86.POLL_FAILURES:
-                    raise OSError("Lost contact with a detached slot")
+                blind = now if blind is None else blind
+                if now - blind >= budget:
+                    raise Lost("Lost contact with a detached slot")
             else:
-                failed = 0
+                blind = None
                 if state["rc"] is not None:
                     break
-                gone = 0 if state["active"] else gone + 1
-                if gone >= 2:
-                    raise OSError("A detached slot ended without a result")
-            if self.clock() > deadline:
+                gone = (None if state["active"] else now if gone is None else gone)
+                if gone is not None and now - gone >= x86.GONE_SECONDS:
+                    raise Lost("A detached slot ended without a result")
+            if state is not None and now > deadline:    # Seen running: stop it. Blind: only the contact budget ends it.
                 raise OSError("A detached slot outlived its limits")
         data = b""
         if state["size"]:
             code, data = x86.long_call(rec, "fetch", unit, timeout=120, run=run)
-            if code != 0:
-                raise OSError("Could not fetch a detached receipt")
+            if code != 0 or len(data) != state["size"]:
+                raise OSError("Could not fetch a detached receipt whole")
         x86.long_call(rec, "discard", unit, timeout=40, run=run)
-        return state["rc"], data
+        status = state["rc"]
+        if (not data and status not in KNOWN_STATUS and self.clock() - began >= seconds + ends - 5):
+            status = x86.UNIT_TIMEOUT       # Killed at RuntimeMaxSec: the task's own limit did not stop it.
+        return status, data
+
+    def recover(self, folder_path, plan):
+        """A restarted controller: for each detached slot a dead run recorded in this wave folder
+        and left no receipt, poll its unit and fetch the receipt it published (waiting for it as
+        a live run would). A slot that cannot be recovered stays a lost attempt, as before."""
+        root = Path(folder_path)
+        limit = (self.spec["resources"]["output_mib"] + 1) * general_job.MIB
+        hosts = {rec["name"]: rec for rec in x86_hosts.records()}
+        for path in sorted(root.glob("*.detached")):
+            worker = path.name[:-len(".detached")]
+            if worker not in plan or (root / (worker + ".zip")).exists():
+                continue
+            try:
+                note = json.loads(path.read_bytes())
+                rec = hosts[note["host"]]
+                began = self.clock() - max(0, time.time() - float(note["started"]))
+                rc, out = self.collect(rec, note["unit"], plan[worker]["limits"], began)
+                self.settle(root, worker, rec, note["unit"], rc, out, limit, plan[worker])
+            except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+                continue
+
+    def settle(self, root, worker, rec, unit, rc, out, limit, row):
+        """Classify one slot's end (its status and stdout) and keep its receipt as
+        root/WORKER.zip: "receipt", "refused", "scratch", "oversize" or "lost"."""
+        if rc == 255:
+            x86.stop(self.run, rec, unit)
+        if rc in (x86.REFUSED, x86.GATED):
+            x86.hold(rec, unit, root, rc, out if rc == x86.GATED else b"")
+            return "refused"
+        if rc == SCRATCH_EXCEEDED and not out:
+            return "scratch"     # No receipt: reconcile counts it as a failed attempt.
+        if rc == x86.UNIT_TIMEOUT and not out:
+            # systemd's RuntimeMaxSec killed the unit: a timeout like the task's own, which the
+            # no-retry rule treats the same. A receipt that says so, for reconcile to judge.
+            metrics = {k: row.get(k) for k in ("name", "boot", "task", "key", "argv", "bundle")}
+            metrics.update(arch="x86_64", failure="ValueError", reason="Timeout", samples=[])
+            with zipfile.ZipFile(root / (worker + ".zip"), "w") as z:
+                z.writestr("metrics.json", json.dumps(metrics))
+            return "receipt"
+        if not out:
+            return "refused" if rc == 70 else "lost"
+        if len(out) > limit:
+            return "oversize"
+        (root / (worker + ".zip")).write_bytes(out)
+        return "receipt"
 
     def play(self, folder_path, plan):
         """Run every planned assignment in its own gated slot, at most the host's cap at once.
@@ -344,25 +425,17 @@ class Route:
             argv = bundle_argv(unit, x86.gate_digest(token), self.digest, rec["max_tasks"], plan[worker], conf)
             try:
                 if limits["timeout_seconds"] > x86.ATTACHED_MAX_SECONDS:
-                    rc, out = self.long(rec, unit, argv, token, conf, limits, limit)
+                    rc, out = self.long(rec, unit, argv, token, conf, limits, limit,
+                                        lambda: x86.atomic(root / (worker + ".detached"), json.dumps(
+                                            dict(host=rec["name"], unit=unit, slot=worker, started=time.time()))))
                 else:
                     rc, out = self.run(rec, argv, timeout=x86.SLOT_TIMEOUT, token=token, conf=conf)
+            except Lost:
+                return worker, "lost"        # The unit is left to RuntimeMaxSec: contact may be what failed.
             except (OSError, subprocess.SubprocessError):
                 x86.stop(self.run, rec, unit)
                 return worker, "lost"
-            if rc == 255:
-                x86.stop(self.run, rec, unit)
-            if rc in (x86.REFUSED, x86.GATED):
-                x86.hold(rec, unit, root, rc, out if rc == x86.GATED else b"")
-                return worker, "refused"
-            if rc == SCRATCH_EXCEEDED and not out:
-                return worker, "scratch"     # No receipt: reconcile counts it as a failed attempt.
-            if not out:
-                return worker, "refused" if rc == 70 else "lost"
-            if len(out) > limit:
-                return worker, "oversize"
-            (root / (worker + ".zip")).write_bytes(out)
-            return worker, "receipt"
+            return worker, self.settle(root, worker, rec, unit, rc, out, limit, plan[worker])
 
         workers = sorted(plan)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(workers))) as pool:

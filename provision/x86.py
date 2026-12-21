@@ -92,16 +92,33 @@ SLOT_TIMEOUT = 300           # The controller's SSH wait for one slot. Longer th
 # A task of 448 MiB and 200 s gets exactly the constants above: 512M and 240.
 MARGIN_MIB = 64
 RUNTIME_MARGIN = SLOT_RUNTIME_MAX - 200
+
+
+def runtime_margin(seconds):
+    """RuntimeMaxSec less timeout_seconds: at least RUNTIME_MARGIN, and 2% of a long task's
+    timeout, so a 12 h task has 864 s for staging and teardown."""
+    return max(RUNTIME_MARGIN, seconds // 50)
+
 # A task whose timeout_seconds is at most this runs attached: one SSH session holds the gate and
 # the receipt, as for every slot before. A longer task runs detached (x86_gate.py --detach): the
 # controller's session ends once the gate releases the launcher, the receipt goes to a file on the
 # host and the controller polls with short sessions. POLL_SECONDS is the gap between polls (a task
-# over an hour polls every LONG_POLL_SECONDS); a poll that fails POLL_FAILURES times in a row, or
-# a unit that is gone twice with no result, or a unit still running DETACH_GRACE seconds past its
-# RuntimeMaxSec, ends the attempt as lost.
+# over an hour polls every LONG_POLL_SECONDS). Contact lost for contact_budget() seconds of
+# polls failing in a row, a unit inactive with no result for GONE_SECONDS in a row, or a unit
+# still running DETACH_GRACE seconds past its RuntimeMaxSec, ends the attempt as lost. Losing
+# contact never stops the unit: RuntimeMaxSec and the grace bound it.
 ATTACHED_MAX_SECONDS = 200
 POLL_SECONDS, LONG_POLL_SECONDS = 30, 60
-POLL_FAILURES, DETACH_GRACE, DETACH_START = 10, 120, 60
+DETACH_GRACE, DETACH_START, GONE_SECONDS = 120, 60, 120
+CONTACT_MIN_SECONDS = 1800
+# The relay's marker when it could not keep the receipt (write or fsync failed), and the status
+# the controller gives a unit that systemd killed at RuntimeMaxSec with no receipt (a timeout).
+RELAY_FAILED, UNIT_TIMEOUT = 74, 75
+
+
+def contact_budget(seconds):
+    """Wall time of polls failing in a row before a detached slot is given up as lost."""
+    return max(CONTACT_MIN_SECONDS, seconds // 10)
 CONFINEMENT = (
     "PrivateUsers=yes", "NoNewPrivileges=yes", "RestrictNamespaces=yes",
     "RestrictAddressFamilies=AF_UNIX", "SystemCallArchitectures=native",
@@ -118,7 +135,10 @@ CONFINEMENT = (
     "UnsetEnvironment=LD_AUDIT", "UnsetEnvironment=GLIBC_TUNABLES",
     "CPUQuota=" + SLOT_CPU_QUOTA, "MemoryMax=" + SLOT_MEMORY_MAX, "MemorySwapMax=0",
     "TasksMax=" + str(SLOT_TASKS_MAX), "RuntimeMaxSec=" + str(SLOT_RUNTIME_MAX),
-    "TimeoutStopSec=10")
+    "TimeoutStopSec=10",
+    # The estate wins under contention: a slot is the first thing the kernel's OOM killer takes
+    # and gets a fifth of the default CPU weight (cgroup v2, 100 by default).
+    "OOMScoreAdjust=500", "CPUWeight=20")
 # The launcher's exit status when the unit's confinement differs from CONFINEMENT. A slot that
 # exits with it marks its host faulted: the host is held until `./fleet x86 clear NAME`.
 REFUSED = 71
@@ -266,7 +286,7 @@ def confinement(limits=None, budget=None):
     peak, seconds = limits["peak_ram_mib"], limits["timeout_seconds"]
     if budget is not None and peak > budget:
         raise ValueError(f"peak_ram_mib {peak} is above the host's memory budget {budget}")
-    size = {"MemoryMax": f"{peak + MARGIN_MIB}M", "RuntimeMaxSec": str(seconds + RUNTIME_MARGIN)}
+    size = {"MemoryMax": f"{peak + MARGIN_MIB}M", "RuntimeMaxSec": str(seconds + runtime_margin(seconds))}
     return tuple(f"{key}={size[key]}" if (key := prop.partition("=")[0]) in size else prop
                  for prop in CONFINEMENT)
 
@@ -335,7 +355,7 @@ def gate_expected(conf=CONFINEMENT):
         props[key].append(value)
     same = ("PrivateUsers", "NoNewPrivileges", "RestrictNamespaces", "RestrictAddressFamilies",
             "SystemCallArchitectures", "MemoryDenyWriteExecute", "RestrictSUIDSGID", "KeyringMode",
-            "LockPersonality", "MemorySwapMax", "TasksMax")
+            "LockPersonality", "MemorySwapMax", "TasksMax", "OOMScoreAdjust", "CPUWeight")
     quota = int(props["CPUQuota"][0].rstrip("%"))
     size = props["MemoryMax"][0]
     expected = {key: props[key][0] for key in same}
@@ -609,8 +629,10 @@ def checks(rec, row, receipt, release, now):
         manager=test(lambda: row["manager"] in ("running", "degraded")),
         cgroup=test(lambda: {"cpu", "memory", "pids"} <= set(row["delegated"])),
         # The memory budget leaves the host its floor and the task cap fits its cores.
+        # The scratch filesystem was measured: disk admission has nothing to go on without it.
         capacity=test(lambda: 0 < effective(rec, row)[0] <= (int(row["kib"]) >> 10) - x86_hosts.HOST_FLOOR_MIB
-                      and 0 < effective(rec, row)[1] <= int(row["cpus"])),
+                      and 0 < effective(rec, row)[1] <= int(row["cpus"])
+                      and 0 < int(row["scratch_kib"]) <= int(row["scratch_total_kib"])),
         # Yama ptrace_scope 1 or more: a slot process may ptrace only its own descendants.
         yama=test(lambda: int(row["yama"]) >= 1),
         # Every confinement property observed in force. One missing property holds the host.
@@ -1019,6 +1041,9 @@ def main(argv=None):
                         help="Memory the general runner may commit on this host, in MiB; auto derives it")
     change.add_argument("--max-tasks", type=auto_or_int, metavar="N|auto",
                         help="Tasks the general runner may run at once on this host; auto derives it")
+    change.add_argument("--controller", dest="controller", action="store_true", default=None,
+                        help="This host also runs the controller: no derived budget or task cap")
+    change.add_argument("--not-controller", dest="controller", action="store_false")
     change.add_argument("--user", help="Account the slots run under on that host")
     change.add_argument("--identity", help="Controller private key for that account. Must exist")
     toggle = change.add_mutually_exclusive_group()
@@ -1041,7 +1066,8 @@ def main(argv=None):
     elif args.action == "set":
         result = x86_hosts.update(args.name, slots=args.slots, enable=args.enable,
                                   user=args.user, identity=args.identity,
-                                  mem_budget=args.mem_budget, max_tasks=args.max_tasks)
+                                  mem_budget=args.mem_budget, max_tasks=args.max_tasks,
+                                  controller=args.controller)
     elif args.action == "list":
         result = {"hosts": [dict(rec, ssh="<pinned>") for rec in records()]}
     elif args.action == "probe":

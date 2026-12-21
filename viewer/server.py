@@ -268,6 +268,15 @@ def yielded_soak(item):
     return bool(item.get("soak")) and item.get("paused") is True and item["status"] == "running"
 
 
+def shown_lane(item):
+    """The lane to show for a request. Display only: nothing is written, and a request whose lane cannot
+    be read shows as arm64, the lane that ends it."""
+    try:
+        return spool.lane_of(item)
+    except spool.LaneUnknown:
+        return spool.ARM64
+
+
 def shown_status(item):
     """The status a page shows. A yielded soak waits for the boards, so it reads "queued"."""
     return "queued" if yielded_soak(item) else item["status"]
@@ -299,7 +308,7 @@ def describe(item, detail=False):
     else:
         issue, title, total, unit = JOBS[item["workload"]]
     status = item["status"]
-    job = dict(lane=spool.lane_of(item), issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
+    job = dict(lane=shown_lane(item), issue=issue, title=title, status=status, started=number(item.get("started"), 4102444800),
                finished=number(item.get("finished"), 4102444800), unit=unit, total=total,
                completed=0, soak=bool(item.get("soak")))
     if status in ("failed", "interrupted") and job["finished"] is None:
@@ -600,7 +609,7 @@ def snapshot():
     # A primary that preempts a soak runs while the paused soak is still "running".
     # One shown job. Each hardware class runs one request (spool lanes), so two can be running: the arm64
     # lane's first, then the x86 lane's. The other running request still sits in recent[] and the counts.
-    ranked = sorted(jobs, key=lambda j: spool.LANES.index(spool.lane_of(j)))
+    ranked = sorted(jobs, key=lambda j: spool.LANES.index(shown_lane(j)))
     current = next((j for j in ranked if j["status"] == "running" and not j.get("soak")), None)
     current = current or next((j for j in ranked if j["status"] == "running"), None)
     current = current or next((j for j in jobs if j["status"] == "queued"), None)

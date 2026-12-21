@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 import spool
 import indicators
@@ -381,7 +382,7 @@ def distributed_pilot(count):
 
 def reconcile():
     indicators.send()
-    if read(POOL / "release").get("policy") != policy():
+    if not policy_released():
         return {"policy_update_required": True}
     members = state()
     pending = [n for n, (s, _) in members.items() if s == "pending"]
@@ -410,20 +411,46 @@ def reconcile():
 LANE_LOCKS = {spool.ARM64: "workload", spool.X86: "workload-x86"}
 
 
-def lane_pass(lane, hold):
+def policy_released():
+    """True when the running policy is the approved release: the test reconcile makes. A lane checks it
+    itself before it consumes, so no lane runs under a release the operator has not approved, at startup
+    or when it is the only lane running."""
+    return read(POOL / "release").get("policy") == policy()
+
+
+REPORTED = {}      # (lane, error, message) -> [last printed, repeats since]
+REPEAT_EVERY = 3600
+
+
+def report_fault(lane, exc, now=None):
+    """The full traceback, once per distinct error per REPEAT_EVERY seconds; between times a repeat is counted."""
+    now = time.time() if now is None else now
+    key = (lane, type(exc).__name__, str(exc)[:200])
+    last, repeats = REPORTED.get(key, (None, 0))
+    if last is not None and now - last < REPEAT_EVERY:
+        REPORTED[key] = (last, repeats + 1)
+        return False
+    REPORTED[key] = (now, 0)
+    head = "Reconciliation deferred" if lane == spool.ARM64 else "Lane deferred"
+    again = " (%d repeats since the last report)" % repeats if repeats else ""
+    print(head, lane, type(exc).__name__ + again, flush=True)
+    print("".join(traceback.format_exception(exc)), end="", flush=True)
+    return True
+
+
+def lane_pass(lane):
     """One pass of one lane: returns the seconds to wait before its next. The arm64 lane also
-    reconciles the Pis (enrolment, health, power) and tells the other lane when a policy release is
-    still to be approved; the x86 lane never touches a Pi. Anything that goes wrong in a lane is
-    recorded and retried by that lane alone."""
+    reconciles the Pis (enrolment, health, power); the x86 lane never touches a Pi. Each lane checks the
+    policy release itself. Anything that goes wrong in a lane is reported with its traceback and retried
+    by that lane alone."""
     try:
         delay = 15
         if lane == spool.ARM64:
             result = reconcile()
             if result.get("configured") or result.get("failed"):
                 print(json.dumps(result), flush=True)
-            hold["policy_update"] = bool(result.get("policy_update_required"))
             delay = 90 if result.get("failed") else 15
-        if not hold["policy_update"] and (spool.next_job(lane) or spool.soak_due(policy(), lane)):
+        if (spool.next_job(lane) or spool.soak_due(policy(), lane)) and policy_released():
             with exclusive(LANE_LOCKS[lane]):
                 if lane == spool.ARM64:
                     from campaign import submit
@@ -432,31 +459,39 @@ def lane_pass(lane, hold):
                     spool.consume(policy(), {}, None, None, lane=lane)
         return delay
     except Exception as exc:  # noqa: BLE001  a lane never ends because it, or the other lane, had a bad pass
-        print("Reconciliation deferred" if lane == spool.ARM64 else "Lane deferred", lane, type(exc).__name__,
-              flush=True)
+        report_fault(lane, exc)
         return 60
 
 
-def watch(lanes=None, sleep=time.sleep, stop=None):
+def watch(lanes=None, sleep=time.sleep, stop=None, poll=0.5):
     """Run the lanes, one thread each, until stopped. A lane that is in a long wave (a detached x86 task
-    can take hours) holds only its own thread."""
+    can take hours) holds only its own thread. Returns 0 when stopped, 1 when a lane thread died before
+    that, so the service exits non-zero and systemd restarts it."""
     import threading
-    hold = dict(policy_update=False)
     stop = stop or threading.Event()
 
     def run(lane):
         while not stop.is_set():
-            sleep(lane_pass(lane, hold))
+            sleep(lane_pass(lane))
 
     threads = [threading.Thread(target=run, args=(lane,), name="lane-" + lane)
                for lane in ((lanes,) if isinstance(lanes, str) else lanes or spool.LANES)]
     for thread in threads:
         thread.start()
+    failed = False
     try:
-        for thread in threads:
-            thread.join()
+        while any(t.is_alive() for t in threads):
+            if not stop.is_set() and not all(t.is_alive() for t in threads):
+                failed = True
+                print("A lane thread died: stopping the manager", flush=True)
+                break
+            stop.wait(poll)
     except KeyboardInterrupt:
-        stop.set()
+        pass
+    stop.set()
+    for thread in threads:
+        thread.join()
+    return 1 if failed else 0
 
 
 def main():
@@ -475,7 +510,7 @@ def main():
     if (args.issue is not None or args.workload is not None) and args.action != "enqueue":
         parser.error("--issue and --workload apply to enqueue only")
     if args.action == "watch":
-        watch(args.lane)
+        raise SystemExit(watch(args.lane))     # never on to the submit below, however watch ends
     if args.action == "status":
         result = status()
     elif args.action == "enqueue":

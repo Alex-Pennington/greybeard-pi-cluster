@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import threading
 import time
 
 from inventory import POOL, atomic
@@ -245,25 +246,65 @@ ARM64, X86 = general_job.ARM64, general_job.X86
 LANES = (ARM64, X86)
 
 
+class LaneUnknown(ValueError):
+    """The lane of a request cannot be worked out now: its workload is not readable, so it is not placed."""
+
+
 def workload_lane(workload):
-    """The lane of a registered general workload. One that cannot be read is in the arm64 lane, which
-    ends it as it ends any request whose build or registration changed."""
+    """The lane of a registered general workload, or LaneUnknown. It is never guessed: an error here
+    must not move a request to the other class's lane."""
     try:
         return ARM64 if general_job.on_pis(workload) else X86
-    except (ValueError, KeyError, OSError):
-        return ARM64
+    except (ValueError, KeyError, OSError) as error:
+        raise LaneUnknown("The lane of %s cannot be read: %s" % (workload, type(error).__name__)) from error
 
 
-def lane_of(item):
-    """The lane a request runs in: the one it was queued with, else worked out from its workload."""
+_pin = threading.Lock()
+
+
+def lane_of(item, owner=None):
+    """The lane a request runs in. A request queued with a lane keeps it. Any other non-general request
+    is arm64. A legacy general request (queued before lanes) is worked out from its manifest, and pinned
+    once: only the lane it belongs to saves it, under a lock and after reading the record again, so no
+    request is ever written by both lanes and its lane never changes. A manifest that cannot be read is
+    LaneUnknown, except that the arm64 lane, which ends a request whose build it cannot pin, pins it
+    arm64 (owner=ARM64). Without an owner nothing is written."""
     if item.get("lane") in LANES:
         return item["lane"]
-    return workload_lane(item["workload"]) if item.get("runner") == "general" else ARM64
+    if item.get("runner") != "general":
+        return ARM64
+    try:
+        lane = workload_lane(item["workload"])
+    except LaneUnknown:
+        if owner != ARM64:
+            raise
+        lane = ARM64
+    if owner is None or lane != owner:
+        return lane
+    with _pin:
+        current = get(item["id"])
+        if current.get("lane") not in LANES:
+            save(dict(current, lane=lane))
+            return lane
+        return current["lane"]
 
 
 def unfinished(lane=None):
-    return [item for item in map(get, ids()) if item["status"] not in DONE
-            and (lane is None or lane_of(item) == lane)]
+    out = []
+    for item in map(get, ids()):
+        if item["status"] in DONE:
+            continue
+        if lane is not None:
+            try:
+                mine = lane_of(item, owner=lane)
+            except LaneUnknown:
+                continue    # Not placed: no lane but arm64 may end it, and only by pinning it there.
+            if mine != lane:
+                continue
+            if item.get("lane") not in LANES and item.get("runner") == "general":
+                item = get(item["id"])   # pinned just now: read the record that carries the lane
+        out.append(item)
+    return out
 
 
 def next_job(lane=None):
@@ -363,7 +404,10 @@ def soak_due(policy, lane=None):
             p[1].get("priority") if type(p[1].get("priority")) is int else 2**31, p[0])):
         fields, reason = soak_decision(policy, entry, jobs)
         label = f"{index}:{entry.get('workload')}"
-        own = workload_lane(entry.get("workload")) if isinstance(entry.get("workload"), str) else ARM64
+        try:
+            own = workload_lane(entry.get("workload")) if isinstance(entry.get("workload"), str) else ARM64
+        except LaneUnknown:
+            own = ARM64     # Only the label of the status line: a soak of an unreadable workload is refused above.
         status[label] = reason or ("eligible" if own not in chosen else "eligible, lower priority")
         if fields and own not in chosen:
             chosen[own] = dict(fields, lane=own)
@@ -392,7 +436,11 @@ def start_soak(policy, lane=None):
 
 def pause_soaks(current):
     """A primary holds back the soaks of its own lane only: the other lane's boards are not its."""
-    for item in unfinished(lane_of(current)):
+    try:
+        mine = lane_of(current)
+    except LaneUnknown:
+        return
+    for item in unfinished(mine):
         if item.get("soak") and item["status"] == "running" and item["id"] != current["id"]:
             if not item.get("paused"):
                 item.update(paused=True, paused_at=time.time(), paused_for=current["id"])
