@@ -90,6 +90,9 @@ def report(identifier):
         public["failure"] = job["failure"]
     if "stowed" in job:
         public["stowed"] = job["stowed"]
+    for field in ("requeued_from", "requeued_to", "not_requeued"):
+        if job.get(field):
+            public[field] = job[field]
     if job["status"] not in DONE and (path(identifier) / "stop").is_file():
         public["stop_requested"] = True
     if job["status"] == "completed":
@@ -100,13 +103,15 @@ def report(identifier):
     return public
 
 
-def enqueue(policy, issue=None, workload=None):
+def enqueue(policy, issue=None, workload=None, after=None, **more):
+    """Queue a request. `after` (a request ID) puts it right behind that request's place in the FIFO
+    instead of at the tail: requeue() uses it. `more` are extra record fields, also requeue()'s."""
     extra = {}
     if workload is not None:
         if issue is not None:
             raise ValueError("Choose an issue or a workload")
         pin = general_job.fingerprint(policy, workload)
-        extra = dict(runner="general")
+        extra = dict(runner="general", manifest=general_job.approved(workload)[1])
     elif issue is None:
         workload, pin = SYNTHETIC, build(policy)
     elif issue == 5:
@@ -118,10 +123,95 @@ def enqueue(policy, issue=None, workload=None):
     parent = POOL / "requests"
     parent.mkdir(mode=0o700, exist_ok=True)
     identifier = str(time.time_ns()) + "-" + secrets.token_hex(6)
+    if after is not None:
+        # The original's own place: its stamp plus a nanosecond, so only requests queued after it follow.
+        stamp = int(path(after).name[:19]) + 1
+        while any(p.name.startswith("%019d-" % stamp) for p in parent.glob("*")):
+            stamp += 1
+        identifier = "%019d-%s" % (stamp, secrets.token_hex(6))
     path(identifier).mkdir(mode=0o700)
     save(dict(id=identifier, status="queued", created=time.time(), build=pin,
-              attempts=0, workload=workload, **extra))
+              attempts=0, workload=workload, **extra, **more))
     return report(identifier)
+
+
+# Stops that a restart or a code change caused: the controller queues the work again by itself.
+# An operator stop is not among them (the operator meant it), nor a timeout, low storage, a failed
+# wave or any other fault, and the other runners are never requeued. A detached x86 slot lost on a
+# restart does not end its request at all (the wave is reconciled as lost and the request goes on),
+# so it needs no requeue; only the restart limit, which does end it, is here.
+REQUEUE = ("reviewed build changed", "controller restart limit")
+REQUEUE_IDLE_LIMIT = 3   # consecutive restart stops that carried no new receipt, then the chain stops
+
+
+def requeue_log(job, outcome, why=None):
+    line = dict(utc=time.time(), request=job["id"], workload=job["workload"], outcome=outcome, why=why)
+    with (POOL / "requeue-log.jsonl").open("a") as out:
+        out.write(json.dumps(line, sort_keys=True) + "\n")
+    print("Requeue", job["id"], outcome, why or "", flush=True)
+
+
+def new_receipts(job):
+    """Receipts the last attempt accepted itself: its accepted files less the ones it carried in."""
+    if not job.get("attempts"):
+        return 0
+    root = POOL / "jobs" / (job["id"] + "-" + str(job["attempts"]))
+    accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+    carried = stow.credited(root) if (root / "carried").is_file() else {}
+    return len(accepted - set(carried))
+
+
+def requeue(policy, job):
+    """Queue an interrupted general primary again, once, in its own place. Returns the new ID or None.
+
+    The new request is an ordinary resume: stow.credit re-verifies every receipt it can take. It runs
+    under the registry as it is now, so a workload that was unregistered or re-registered under another
+    manifest pin is not requeued. The reason is recorded on the request and in requeue-log.jsonl.
+    """
+    def skip(why):
+        job.update(not_requeued=why)
+        save(job)
+        requeue_log(job, "not requeued", why)
+
+    if job.get("runner") != "general" or job.get("soak") or job.get("failure") not in REQUEUE:
+        return None   # A soak pass is started again by the soak scheduler; the other runners are not requeued.
+    name = job["workload"]
+    try:
+        registered = dict(general_job.REGISTRY.items())
+    except general_job.RegistryError:
+        skip("the registry file is invalid")
+        return None
+    if name not in registered:
+        skip("the workload is not registered")
+        return None
+    current = registered[name]
+    recorded = job.get("manifest")
+    if recorded is None and job.get("attempts"):
+        try:
+            recorded = json.loads((POOL / "jobs" / (job["id"] + "-1") / "context").read_bytes())["manifest"]
+        except (OSError, ValueError, KeyError):
+            recorded = None
+    if recorded is not None and recorded != current:
+        skip("the workload's manifest pin changed")
+        return None
+    try:
+        general_job.approved(name)
+    except (general_job.RegistryError, ValueError, KeyError, OSError):
+        skip("the workload is not approved: its job file differs from the pin")
+        return None
+    idle = job.get("idle_restarts", 0) + 1 if not new_receipts(job) else 0
+    if idle >= REQUEUE_IDLE_LIMIT:
+        skip("%d restart stops in a row carried no new receipt" % idle)
+        return None
+    try:
+        fresh = enqueue(policy, workload=name, after=job["id"], requeued_from=job["id"], idle_restarts=idle)
+    except (general_job.RegistryError, ValueError, KeyError, OSError):
+        skip("the workload cannot be queued: not approved or its bundle is not staged")
+        return None
+    job.update(requeued_to=fresh["id"])
+    save(job)
+    requeue_log(job, "requeued", fresh["id"])
+    return fresh["id"]
 
 
 def unfinished():
@@ -349,11 +439,14 @@ def consume(policy, state, audit, run):
                    failure="reviewed build changed")
         save(job)
         release_general(job)
+        if known:
+            requeue(policy, job)
         return
     if job["attempts"] >= 3:
         job.update(status=stop_status(job, "controller restart limit"), failure="controller restart limit")
         save(job)
         release_general(job)
+        requeue(policy, job)
         return
     if not general:
         # Only the general runner carries power tolerance to its worker and verifier.

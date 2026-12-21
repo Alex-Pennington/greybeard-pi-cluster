@@ -536,3 +536,40 @@ Alex ruled that the x86 nodes were added for their memory, so an x86 slot no lon
   - General fingerprint: every general workload's fingerprint changes, Pi workloads included, because `general_job.py` is in the pinned code list (`6580d6fa8b83` becomes `a61ec8f8f8d2`). An x86 workload's also covers `x86_general.py`, `x86.py`, `x86_hosts.py`, `x86_slot.py` and `x86_gate.py`, whose digests all change; `x86_task.py` does not. A queued or running general request fails once with "reviewed build changed" and is resubmitted. The Pi synthetic pins and soaks are unaffected.
 - Checked: PR #22's `modem-110-full-x86/job.yaml` (91 tasks) and PR #19's 512 MiB and 1800 s manifests (`28a6754`, `e7aee0d`, 792 tasks; the 4,752-task `e0bc325` with its limits raised to 512, 512 and 1800) pass `general_job.py check`; defc610 refuses them.
 - Tests: `provision/test_x86_large.py` (95 tests) covers per-task resource rejection, packing and order, budget overflow, per-task enforcement, the detached path with a scripted host and a real fork of the gate, the no-retry rule and the capacity check. A mutation run of 171 admission and limit mutants over `general_job.py`, `x86.py`, `x86_hosts.py`, `x86_slot.py` and `x86_general.py` left one equivalent survivor (`0 <= max_tasks` in the capacity check, where a task cap below 1 cannot occur).
+
+## 2026-12-21 UTC · One merge: registry file, stow and resume, interrupted, requeue and x86 large tasks (`integrate/registry-stow`)
+
+The branch carries `feat/registry-file`, `feat/stow-resume`, the PR 19 workload files, the interrupted status with feed version 6, automatic requeue and `feat/x86-large` (9d51baf).
+
+- Merge: `plan_wave(..., pack=None, carried=frozenset())` and `wave(..., pack=None, carried=...)` take both; the x86 route passes `pack=route, carried=carried`. A carried receipt still does not skip the ramp.
+- Per-task limits on resume: `stow.recheck` builds the assignment with `assignment()`, which now takes `task_limits(spec, task)`, and `verify()` requires those limits to equal the task's own. A carried x86 receipt is therefore judged against its own task's resources (a receipt over its task's limit is refused, one over only the manifest default is credited).
+- x86 worker digest: `x86_general.WORKER_FILES` is `x86_slot.py`, `x86_gate.py` (the detached relay lives there), `x86_task.py`, `x86_hosts.py`, `x86.py`.
+- Timeouts: a task over `NO_RETRY_SECONDS` that times out ends its request `interrupted` (`ValueError`), not `failed`: a resource outcome, not invalid evidence. Its receipt stays in the wave folder, the task is not accepted, so it is never stowed or credited. A task no host can hold also ends `interrupted`. A timeout at 3600 s or less keeps three attempts and ends `failed` (`InvalidEvidence`). Four `test_x86_large` assertions changed from `failed` to `interrupted`; the 3600 s case still asserts `failed`.
+- Requeue: `spool.requeue` (see MANAGEMENT.md, Stop, stow and resume). General primaries only; the two causes are a changed build and the restart limit. A detached x86 slot lost on a restart does not end its request, so it has no requeue of its own. Not requeued: operator stop, failures, timeouts, soak passes (the scheduler starts the next pass) and the other runners. The other runners are left out because an issue 5 or issue 6 ticket must never be resubmitted from a fresh checkout. `enqueue` takes `after=` (the new ID is the original's stamp plus one nanosecond) and records the manifest pin it queued under. Loop guard: three consecutive restart stops with no new accepted receipt stop the chain. Tests: `test_requeue.py` (11, 9 mutants killed).
+- The one older test that queued the resume by hand (`test_code_pin_change_then_requeue_reverifies_and_carries`) now reads the request the controller queued.
+- Suites: provision 724 tests and viewer 327 tests, both OK.
+
+**Pin effect against origin/main defc610**
+
+| Fingerprint | Changed | By |
+| --- | --- | --- |
+| General (arm64) | yes | `general_job.py`, `manage.py`, `spool.py`, `stow.py` (new, in `CODE`). `registry.json` is outside it. |
+| General (x86) | yes | the above plus `x86_general.py`, `x86.py`, `x86_hosts.py`, `x86_slot.py`, `x86_gate.py` |
+| x86 role (`x86.ROLE`) | yes | `x86_role.yml`, `x86_slot.py`, `x86_gate.py`, `x86_hosts.py`, `x86_general.py` |
+| x86 code hash (`x86.CODE`, on each host) | no | `x86_task.py`, `x86_worker.py` and the three shared files are unchanged |
+| Synthetic request pin | yes | `x86.py`, `x86_hosts.py` |
+| Issue 5 and issue 6 pins | yes | `manage.py`, `spool.py` |
+| Pi worker digest (stow) | no | an arm64 receipt stowed before the deploy still credits after it |
+| x86 worker digest | yes | no x86 receipt is stowed before the deploy |
+
+**Deploy, in order**
+
+1. Check what is queued: `./fleet status` and `./fleet jobs`. A general request may be queued or running: the deploy interrupts it once as `reviewed build changed` and the controller requeues it in place. A queued or running synthetic, issue 5 or issue 6 request is interrupted and not requeued, and the issue 5 and 6 tickets must not be resubmitted. Let those finish first, or accept their stop.
+2. Merge `integrate/registry-stow` and update the authoritative controller checkout to it. Keep the desktop services disabled.
+3. Run `python3 -B -m unittest discover -s provision` and `-s viewer` in that checkout. Both must pass.
+4. `./fleet x86 activate` (the role fingerprint changed), then `./fleet x86 apply` for each enabled x86 host. Leave `--mem-budget` and `--max-tasks` as they are unless the host table in MANAGEMENT.md says otherwise.
+5. `systemctl --user restart greybeard-manage.service`. The manager loads the new code, the running general request is interrupted and requeued in place, and the new request resumes.
+6. `systemctl --user restart greybeard-viewer.service`. Leave the public feed publisher on version 5.
+7. Verify: `./fleet jobs` shows the interrupted request with `requeued_to` and its new request with `requeued_from`, then progress that reports carried tasks. `requeue-log.jsonl` in the controller pool has one `requeued` line each. `python3 -B provision/general_job.py check workloads/mars-suite/kg7hf-110a-x86/job.yaml` accepts PR 19 (registry pin f9664300…).
+8. Stage the PR 19 bundle with `python3 -B provision/general_job.py stage mars-suite/kg7hf-110a-x86 BUNDLE.zip` and run `./fleet x86 apply` again so the hosts receive it. This step waits for the bundle.
+

@@ -197,7 +197,8 @@ class StopAndResume(Resume):
         self.consume("policy-2")                    # a policy release or a code change: a new fingerprint
         self.assertEqual(spool.get(first)["failure"], "reviewed build changed")
         self.assertEqual(spool.get(first)["stowed"], 6)
-        second = spool.enqueue("policy-2", workload=NAME)["id"]
+        second = spool.get(first)["requeued_to"]    # the controller queued it again by itself (2026-12-21)
+        self.assertEqual(spool.get(second)["requeued_from"], first)
         self.verified.clear()
         result = self.drive(second, policy="policy-2")
         self.assertEqual(result["status"], "completed", result)
