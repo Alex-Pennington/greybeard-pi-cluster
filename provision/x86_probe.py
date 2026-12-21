@@ -118,6 +118,10 @@ def temperature():
     return str(max(values)) if values else ""
 
 
+FAILURES = {}               # unit -> (returncode, stderr tail, stdout tail) of each unit_run, for the failure report.
+DIAG_BYTES = 600
+
+
 STARTED = set()              # Units this probe started, all stopped before hooks() lists anything.
 
 
@@ -131,8 +135,13 @@ def unit_run(launcher, properties, unit, mode, python="/usr/bin/python3"):
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL,
                               env=ENV, cwd=HOME)
+        FAILURES[unit] = (proc.returncode, proc.stderr.strip()[-DIAG_BYTES:], proc.stdout.strip()[-DIAG_BYTES:])
         row = json.loads(proc.stdout.strip().splitlines()[-1]) if proc.returncode == 0 else {}
-    except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+    except subprocess.TimeoutExpired:
+        FAILURES[unit] = ("timeout", "", "")
+        return {}
+    except (OSError, ValueError, IndexError) as error:
+        FAILURES[unit] = (type(error).__name__, "", "")
         return {}
     return row if isinstance(row, dict) else {}
 
@@ -164,6 +173,9 @@ def confinement(launcher, properties):
     finally:
         remove_check_scratch()
     return row
+
+
+LOOPBACK_ERROR = {}         # Why the loopback unit produced no row: its exit status and the tail of its output.
 
 
 LOOPBACK_PYTHON = "/usr/local/libexec/greybeard-x86-python"   # x86.LOOPBACK_PYTHON; a test keeps them equal.
@@ -205,6 +217,8 @@ def loopback(launcher, properties):
     finally:
         remove_check_scratch()
     if not row:
+        code, err, out = FAILURES.get(name, ("not run", "", ""))
+        LOOPBACK_ERROR.update(unit_exit=str(code), stderr=err, stdout=out)
         return {}
     row["profile"] = row.pop("label", "") == LOOPBACK_LABEL
     row["helper"] = helper()
@@ -431,6 +445,7 @@ def probe(launcher="", properties=(), loopback_properties=()):
         running=len([line for line in units.splitlines() if line.strip()]),
         confinement=confinement(launcher, properties),
         **(dict(loopback=loopback(launcher, loopback_properties)) if loopback_properties else {}),
+        **(dict(loopback_error=dict(LOOPBACK_ERROR)) if LOOPBACK_ERROR else {}),
         # On every host: is any of what setup-x86-account --loopback installs there? (x86.loopback_state)
         loopback_present=present(),
         home=layout(),

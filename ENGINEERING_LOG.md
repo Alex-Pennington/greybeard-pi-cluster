@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-21 · Loopback probe: why the role probe's loopback row was empty on Munin and Gangleri
+
+- Symptom: after `feat/slot-loopback` and `fix/loopback-pending`, `loopback_present` was `{helper: true, profile: true}` on both hosts and the `loopback` row was `{}`, so both were held as faulted.
+- Diagnosis, from a probe that records the unit's exit and output (streamed from the fix branch through the controller's pinned route; it wrote no snapshot): two separate causes.
+  - Munin (kernel 7.0, `apparmor_restrict_unprivileged_userns=1`): the unit exits 71, `x86 slot refused: network namespace: unshare errno 1`. The kernel log shows `userns_create ... transitioning profile` to `unprivileged_userns` by `systemd-executor` for the unit's `PrivateUsers=yes`, then `capable sys_admin DENIED profile="unprivileged_userns"` with the process label `greybeard-x86-python//&unprivileged_userns`. The helper's profile stacks with the restricted one instead of replacing it: the review's open question, answered no.
+  - Gangleri (kernel 6.14, restriction 0): the namespace was created; the unit then died in `observe_network` on `socket.if_nameindex()` (PermissionError EPERM), which opens an AF_NETLINK socket that `RestrictAddressFamilies=AF_INET AF_UNIX` refuses. The same call passed in setup-x86-account's check, which runs outside a unit.
+- Fix: the loopback class sets `PrivateUsers=no` (gate and probe compare it; the launcher creates the one user namespace, as before the `users` proof reads it after `netns()`); interface names come from `SIOCGIFNAME` by index; the probe row carries `loopback_error` (exit status, 600-byte tails) when the loopback unit produces nothing.
+- Evidence: the same probe from the fix branch, run against both hosts, returns a loopback row equal to `x86.expected_loopback()` and `loopback_state` `ready` on Munin and on Gangleri. Not yet run: a real loopback task through the gate (the gate's expected `PrivateUsers` for the class changes with this branch, so a role apply and a probe come first).
+- Pin effects (first 16 hex digits): role fingerprint `8ea70f4a05f8a504` becomes `307a3a1993f3e54d`; the x86 code hash stays `f58e202a0016630f` (it covers `x86_task.py`, unchanged). `x86.py`, `x86_slot.py` and `x86_probe.py` change, so the x86_64 general-workload pin changes. The role needs `x86 activate` and `x86 apply`, then a probe. The loopback class's expected `PrivateUsers` is `no`, so a loopback slot started before the apply is refused by the gate.
+
 ## 2026-12-21 · Soaks: priority orders the first pass, then round robin
 
 - Ruling: Alex, 2026-12-21: "round robin, a soak priority on effects its first run after that its round robin, same on the x86 soaks". Before this change `soak_due` always chose the highest-priority eligible entry, so an `until-removed` priority-1 soak starved every other soak of its lane.

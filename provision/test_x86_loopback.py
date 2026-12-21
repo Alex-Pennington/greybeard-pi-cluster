@@ -53,13 +53,14 @@ def run_in_unit(props, program, *args):
 
 
 class Constants(unittest.TestCase):
-    def test_the_class_differs_in_exactly_three_properties(self):
+    def test_the_class_differs_in_exactly_four_properties(self):
         base, loop = set(x86.CONFINEMENT), set(x86.LOOPBACK_CONFINEMENT)
         self.assertEqual(base - loop, {"RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=yes",
-                                       "SystemCallFilter=~@network-io"})
-        self.assertEqual(loop - base, {"RestrictAddressFamilies=AF_INET AF_UNIX", "RestrictNamespaces=user net"})
+                                       "SystemCallFilter=~@network-io", "PrivateUsers=yes"})
+        self.assertEqual(loop - base, {"RestrictAddressFamilies=AF_INET AF_UNIX", "RestrictNamespaces=user net",
+                                       "PrivateUsers=no"})
         self.assertEqual(len(x86.LOOPBACK_CONFINEMENT), len(x86.CONFINEMENT) - 1)
-        for kept in ("PrivateUsers=yes", "NoNewPrivileges=yes", "SystemCallFilter=~io_uring_setup",
+        for kept in ("NoNewPrivileges=yes", "SystemCallFilter=~io_uring_setup",
                      "SystemCallFilter=~userfaultfd", "MemoryDenyWriteExecute=yes", "SystemCallArchitectures=native"):
             self.assertIn(kept, x86.LOOPBACK_CONFINEMENT)
 
@@ -163,7 +164,7 @@ class Gate(unittest.TestCase):
                            ("RestrictAddressFamilies", "AF_INET AF_UNIX AF_PACKET"),
                            ("RestrictAddressFamilies", ""),
                            ("RestrictNamespaces", "net user mnt"), ("RestrictNamespaces", "no"),
-                           ("PrivateUsers", "no")):
+                           ("PrivateUsers", "yes")):
             self.assertIn(key, self.faults(lambda f: f["show"].update({key: value})), value)
 
     def test_the_interpreter_is_the_class_s(self):
@@ -269,6 +270,7 @@ class Filter(unittest.TestCase):
             "    socket.socket(socket.AF_UNIX).close(); out['unix'] = None\n"
             "except OSError as e: out['unix'] = errno.errorcode[e.errno]\n"
             "socket.socket(socket.AF_INET).close()\n"
+            "out['interfaces'] = ns['interface_names']()\n"
             "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).close()\n"
             "socket.socket(socket.AF_INET, socket.SOCK_STREAM | socket.SOCK_NONBLOCK, 6).close()\n"
             "out['beyond'] = []\n"
@@ -290,8 +292,28 @@ class Filter(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(SLOT_SOURCE)], capture_output=True,
                               text=True, timeout=30, stdin=subprocess.DEVNULL)
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual(json.loads(proc.stdout), dict(unshare="EPERM", setns="EPERM", unix="EPERM", pair=True,
-                                                       beyond=[], threads_and_fork=True, subprocess=0))
+        seen = json.loads(proc.stdout)
+        self.assertIn("lo", seen.pop("interfaces"))      # By ioctl: socket.if_nameindex() needs AF_NETLINK.
+        self.assertEqual(seen, dict(unshare="EPERM", setns="EPERM", unix="EPERM", pair=True,
+                                    beyond=[], threads_and_fork=True, subprocess=0))
+
+    def test_interface_names_never_open_a_netlink_socket_and_list_every_index(self):
+        """Measured on Gangleri: socket.if_nameindex() raised EPERM inside the loopback unit, whose
+        RestrictAddressFamilies has no AF_NETLINK. The names come from SIOCGIFNAME by index."""
+        names = {1: b"lo", 7: b"eth9"}
+
+        def ioctl(fd, request, arg):
+            self.assertEqual(request, slot.SIOCGIFNAME)
+            index = struct.unpack("16si", arg[:20])[1]
+            if index not in names:
+                raise OSError(19, "No such device")
+            return names[index].ljust(16, b"\0") + arg[16:]
+        with patch.object(slot.fcntl, "ioctl", ioctl), \
+                patch("socket.if_nameindex", side_effect=AssertionError("netlink")):
+            self.assertEqual(slot.interface_names(), ["eth9", "lo"])
+        with patch.object(slot.fcntl, "ioctl", side_effect=OSError(19, "x")):
+            self.assertEqual(slot.interface_names(), [])
+        self.assertGreaterEqual(slot.INTERFACE_SCAN, 1024)
 
     def test_a_stream_pair_cannot_connect_anywhere_and_the_state_is_what_the_receipt_says(self):
         """connect() on a connected STREAM pair fails for any path (EISCONN for the user bus and the
@@ -742,8 +764,11 @@ class Probe(unittest.TestCase):
                     x86.expected_confinement(loopback=True), label=label)), \
                     patch.object(x86_probe, "helper", return_value=True), patch.object(x86_probe, "remove_check_scratch"):
                 self.assertFalse(x86_probe.loopback("src", props)["profile"], label)
+        x86_probe.LOOPBACK_ERROR.clear()
         with patch.object(x86_probe, "unit_run", return_value={}), patch.object(x86_probe, "remove_check_scratch"):
             self.assertEqual(x86_probe.loopback("src", props), {})
+        self.assertEqual(x86_probe.LOOPBACK_ERROR, dict(unit_exit="not run", stderr="", stdout=""))
+        x86_probe.LOOPBACK_ERROR.clear()
         self.assertEqual(x86_probe.loopback("", props), {})
         self.assertEqual(x86_probe.loopback("src", ("RestrictNamespaces=user;net",)), {})
 
@@ -839,3 +864,31 @@ class PendingBeforeApply(unittest.TestCase):
             return "held"
         self.assertEqual(status(dict(base, role=False, code=False, loopback=False)), "pending")
         self.assertEqual(status(dict(base, loopback=False)), "held")
+
+
+class Diagnosis(unittest.TestCase):
+    """The probe says why the loopback unit produced no row (measured: Munin exit 71, unshare EPERM)."""
+
+    def tearDown(self):
+        x86_probe.LOOPBACK_ERROR.clear()
+        x86_probe.FAILURES.clear()
+
+    def test_a_failed_unit_reports_its_exit_status_and_the_tail_of_its_output(self):
+        proc = subprocess.CompletedProcess([], 71, stdout="", stderr="x" * 5000 + "x86 slot refused: network namespace: unshare errno 1\n")
+        with patch.object(x86_probe.subprocess, "run", return_value=proc):
+            self.assertEqual(x86_probe.unit_run("src", (), "u", "check", x86.LOOPBACK_PYTHON), {})
+        code, err, out = x86_probe.FAILURES["u"]
+        self.assertEqual(code, 71)
+        self.assertTrue(err.endswith("unshare errno 1"))
+        self.assertEqual(len(err), x86_probe.DIAG_BYTES)
+        with patch.object(x86_probe.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            x86_probe.unit_run("src", (), "t", "check")
+        self.assertEqual(x86_probe.FAILURES["t"][0], "timeout")
+
+    def test_the_loopback_row_carries_the_error_only_when_it_failed(self):
+        proc = subprocess.CompletedProcess([], 71, stdout="", stderr="x86 slot refused: network namespace: unshare errno 1\n")
+        with patch.object(x86_probe.subprocess, "run", return_value=proc), \
+                patch.object(x86_probe, "remove_check_scratch"):
+            self.assertEqual(x86_probe.loopback("src", x86.LOOPBACK_CONFINEMENT), {})
+        self.assertEqual(x86_probe.LOOPBACK_ERROR["unit_exit"], "71")
+        self.assertIn("unshare errno 1", x86_probe.LOOPBACK_ERROR["stderr"])
