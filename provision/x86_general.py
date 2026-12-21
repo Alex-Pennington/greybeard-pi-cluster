@@ -213,9 +213,10 @@ class Route:
                    if rec["enabled"] and self.staged_on(name)), default=0)
         for task in self.spec["tasks"]:
             peak = self.limits[task["id"]]["peak_ram_mib"]
-            general_job.require(
-                peak <= top, "Task %s declares peak_ram_mib %d, above the memory budget of every enabled "
-                "x86 host (the largest is %d MiB; ./fleet x86 set NAME --mem-budget MIB)" % (task["id"], peak, top))
+            if peak > top:
+                raise general_job.Unplaceable(
+                    "Task %s declares peak_ram_mib %d, above the memory budget of every enabled "
+                    "x86 host (the largest is %d MiB; ./fleet x86 set NAME --mem-budget MIB)" % (task["id"], peak, top))
 
     def ready(self):
         """{slot: facts} for every slot of a ready host whose role receipt lists this bundle. A

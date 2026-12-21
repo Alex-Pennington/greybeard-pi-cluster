@@ -34,7 +34,7 @@ BOARD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 # Failures that judged the evidence itself. Every other stop (a changed build, the restart limit, an
 # operator stop, a timeout, an Ansible or audit fault, low storage, a whole failed wave) still credits,
 # because each receipt is verified again before it counts.
-REFUSED = frozenset({general_job.InvalidEvidence.__name__})
+REFUSED = frozenset({general_job.InvalidEvidence.__name__, general_job.Unplaceable.__name__})
 # A request that ended without completing: "interrupted" since 2026-12-21, "failed" in older records.
 STOPPED = ("interrupted", "failed")
 MACHINE = general_job.MACHINE  # job file architecture -> receipt platform.machine(), one source

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -1292,7 +1293,7 @@ class Flow(base.X86Staged):
 
             def fits(self):
                 if outer.fit:
-                    raise ValueError(outer.fit)
+                    raise job.Unplaceable(outer.fit)
         return Ordered(self, slots=("x86-a.0", "x86-b.0", "x86-c.0"), **kw)
 
     admit = fit = None
@@ -1331,9 +1332,49 @@ class Flow(base.X86Staged):
         with patch.object(x86_general, "Route", return_value=route), self.assertRaises(ValueError) as error:
             spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         self.assertIn("99999", str(error.exception))
-        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("interrupted", "ValueError"))
+        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("failed", "Unplaceable"))
         self.assertFalse([c for c in route.calls if c[0] in ("audit", "play")])
         self.assertIn(("close",), route.calls)
+
+
+class Unplaceable(base.X86Staged):
+    """A task no host can hold is a refusal: refused at submit when a host has the bundle, else failed."""
+
+    def test_the_real_check_raises_the_refusal(self):
+        stub = types.SimpleNamespace(spec=dict(tasks=[dict(id="t")]), limits=dict(t=dict(peak_ram_mib=99999)),
+                                     staged_on=lambda name: True)
+        member = ("ready", dict(enabled=True), {}, None)
+        with patch.object(x86, "state", return_value={"x86-a": member}), \
+                patch.object(x86, "effective", return_value=(1000, 0)):
+            with self.assertRaises(job.Unplaceable):
+                x86_general.Route.fits(stub)
+            stub.limits = dict(t=dict(peak_ram_mib=1000))
+            x86_general.Route.fits(stub)                 # exactly the budget fits
+
+    def test_it_is_refused_at_submit_once_a_host_has_the_bundle(self):
+        class Route(base.FakeRoute):
+            def fits(self):
+                raise job.Unplaceable("Task t declares peak_ram_mib 99999, above every host")
+
+        with patch.object(x86_general, "Route", return_value=Route(self)):
+            with self.assertRaises(job.Unplaceable):
+                spool.enqueue("policy", workload=NAME)
+        self.assertEqual(spool.ids(), [])
+
+    def test_nothing_is_refused_at_submit_before_a_host_has_the_bundle(self):
+        class Route(base.FakeRoute):
+            def fits(self):
+                raise job.Unplaceable("never asked")
+
+        with patch.object(x86_general, "Route", return_value=Route(self, staged=False)):
+            key = spool.enqueue("policy", workload=NAME)["id"]
+        self.assertEqual(spool.get(key)["status"], "queued")
+
+    def test_an_unplaceable_request_is_failed_and_never_resumed(self):
+        from stow import eligible
+        self.assertEqual(spool.stop_status(dict(runner="general"), "Unplaceable"), "failed")
+        self.assertFalse(eligible(dict(runner="general", id="b", workload="w/x", status="failed",
+                                       failure="Unplaceable"), "a", "w/x"))
 
 
 class NoRetry(base.X86Staged):

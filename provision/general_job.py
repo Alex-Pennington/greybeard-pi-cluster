@@ -341,6 +341,11 @@ def worker_digest(target=ARM64):
     return h.hexdigest()
 
 
+class Unplaceable(ValueError):
+    """A task no enabled x86 host can ever hold (its peak_ram_mib is above every host's memory budget).
+    A refusal, not an interruption: stow.py never resumes it, and the request ends failed."""
+
+
 class InvalidEvidence(ValueError):
     """A request stopped because its evidence failed review. stow.py never credits its receipts."""
 

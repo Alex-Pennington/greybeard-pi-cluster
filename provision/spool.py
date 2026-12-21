@@ -103,6 +103,28 @@ def report(identifier):
     return public
 
 
+def refuse_unplaceable(workload):
+    """At submit: refuse an x86 workload with a task no enabled host that holds its bundle can ever
+    take (general_job.Unplaceable). Nothing is checked until some host has the bundle staged, and
+    anything else that goes wrong here is left for the manager, which checks again before each wave."""
+    if general_job.on_pis(workload):
+        return
+    spec, _ = general_job.approved(workload)
+    try:
+        route = general_job.x86_class().Route(workload, spec)
+    except (OSError, ValueError, KeyError):
+        return
+    try:
+        if route.staged_anywhere():
+            route.fits()
+    except general_job.Unplaceable:
+        raise
+    except (OSError, ValueError, KeyError):
+        pass
+    finally:
+        route.close()
+
+
 def enqueue(policy, issue=None, workload=None, after=None, **more):
     """Queue a request. `after` (a request ID) puts it right behind that request's place in the FIFO
     instead of at the tail: requeue() uses it. `more` are extra record fields, also requeue()'s."""
@@ -112,6 +134,7 @@ def enqueue(policy, issue=None, workload=None, after=None, **more):
             raise ValueError("Choose an issue or a workload")
         pin = general_job.fingerprint(policy, workload)
         extra = dict(runner="general", manifest=general_job.approved(workload)[1])
+        refuse_unplaceable(workload)
     elif issue is None:
         workload, pin = SYNTHETIC, build(policy)
     elif issue == 5:
