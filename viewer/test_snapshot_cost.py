@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import contextlib
@@ -98,6 +99,55 @@ class SlowBuildLog(unittest.TestCase):
     def test_a_quick_build_logs_nothing(self):
         self.assertEqual(self.build(0.4), "")
         self.assertEqual(self.build(5.0), "")
+
+
+class RunViewCost(unittest.TestCase):
+    """/api/runs over a 2,000-request ledger: finished requests are read once, so a warm build is quick."""
+    REQUESTS = 2000
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        root = Path(scratch.name)
+        (root / "enrolled").mkdir()
+        names = ("mars-suite/modem-110-short", "rhizomatica/mercury-rung-sweep", "mars-suite/modem-110-full-x86")
+        for index in range(self.REQUESTS):
+            key = "%019d-%012x" % (index, index)
+            name = names[index % 3]
+            status = "running" if index == self.REQUESTS - 1 else ("completed", "interrupted", "failed")[index % 3]
+            record = dict(id=key, workload=name, runner="general", attempts=1, status=status, created=index,
+                          started=10 + index, finished=20 + index, failure=None if status == "completed"
+                          else "reviewed build changed", lane="x86_64" if name.endswith("-x86") else "arm64")
+            if index % 7 == 3 and index > 0:
+                record["requeued_from"] = "%019d-%012x" % (index - 1, index - 1)
+            path = root / "requests" / key / "job"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(record))
+            if status == "completed":
+                (path.parent / "result").write_text(json.dumps(dict(workload=name, tasks=4, accepted=4, missing=0)))
+            folder = root / "jobs" / (key + "-1")
+            (folder / "accepted").mkdir(parents=True)
+            (folder / "context").write_text(json.dumps(dict(workload=name, manifest="m", bundle="b", worker="w")))
+            for task in range(4):
+                (folder / "accepted" / ("%032x.zip" % (index * 4 + task))).write_bytes(b"z")
+        for target, attribute, value in ((server.spool, "POOL", root),):
+            patcher = patch.object(target, attribute, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        server._link_cache.clear()
+        self.addCleanup(server._link_cache.clear)
+
+    def test_a_warm_run_view_build_stays_inside_its_budget(self):
+        started = time.monotonic()
+        first = server.runs_snapshot()
+        cold = time.monotonic() - started
+        started = time.monotonic()
+        again = server.runs_snapshot()
+        warm = time.monotonic() - started
+        self.assertEqual(first["requests"], self.REQUESTS)
+        self.assertEqual(len(again["runs"]), server.RUN_ROWS)
+        self.assertLess(cold, 30)   # once per viewer start
+        self.assertLess(warm, 1.0)  # every 5 s poll (0.18 s measured): far under the exporter's 30 s, which never reads it
 
 
 if __name__ == "__main__":

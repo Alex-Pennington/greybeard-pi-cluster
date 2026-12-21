@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 import datetime
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -29,7 +30,7 @@ JOBS = {
     spool.SYNTHETIC: (None, "Synthetic BPSK control", 1024, "tasks"),
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
-          "/style.css": ("style.css", "text/css")}
+          "/style.css": ("style.css", "text/css"), "/runs.js": ("runs.js", "text/javascript")}
 
 
 def number(value, maximum, minimum=0):
@@ -619,7 +620,7 @@ def soak_stop_text(stop, done):
     return f"{done}, stop not valid"
 
 
-def soak_row(index, entry, passes, state, lane, position):
+def soak_row(index, entry, passes, state, lane, position, detail=False):
     done = sum(p["status"] == "completed" for p in passes)
     last = max(passes, key=lambda p: p["created"], default=None)
     live = next((p for p in passes if p["status"] == "running" and p.get("paused") is not True), None)
@@ -635,14 +636,17 @@ def soak_row(index, entry, passes, state, lane, position):
         outcome_text = shown_status(last)
         if last["status"] in ("failed", "interrupted") and isinstance(last.get("failure"), str):
             outcome_text += ": " + last["failure"][:80]
-    return dict(position=position, lane=lane, workload=str(entry.get("workload"))[:80],
-                priority=entry["priority"] if type(entry.get("priority")) is int else None,
-                stop=soak_stop_text(entry.get("stop"), done), passes_done=done, progress=progress,
-                last_started=None if last is None else number(last.get("started") or last["created"], 4102444800),
-                last_outcome=outcome_text, state=state)
+    row = dict(position=position, lane=lane, workload=str(entry.get("workload"))[:80],
+               priority=entry["priority"] if type(entry.get("priority")) is int else None,
+               stop=soak_stop_text(entry.get("stop"), done), passes_done=done, progress=progress,
+               last_started=None if last is None else number(last.get("started") or last["created"], 4102444800),
+               last_outcome=outcome_text, state=state)
+    if detail:  # /api/runs only: /api/status rows keep exactly the fields above
+        row.update(issue=listed_issue(entry.get("issue")), **pass_strip(passes))
+    return row
 
 
-def soak_queue(jobs):
+def soak_queue(jobs, detail=False):
     """The soak queue per lane, in the order the scheduler will take it. Read-only; never raises.
 
     Order comes from spool.soak_rank, the function soak_due itself ranks with. The entry with a pass running
@@ -691,10 +695,12 @@ def soak_queue(jobs):
                     turn = place - (running is not None)
                     position = "next" if turn == 0 else str(turn + 1)
                 out.append(soak_row(index, entries[index], passes.get(spool.nomination(entries[index]), []),
-                                    text[index], lane, position))
-            out += [soak_row(i, entries[i], passes.get(spool.nomination(entries[i]), []), text[i], lane, None)
-                    for i in rest[lane]]
+                                    text[index], lane, position, detail))
+            out += [soak_row(i, entries[i], passes.get(spool.nomination(entries[i]), []), text[i], lane, None,
+                             detail) for i in rest[lane]]
             lanes.append(dict(lane=lane, rows=out))
+            if detail:
+                lanes[-1]["empty_reason"] = empty_reason(out, problem)
         return dict(available=True, problem=problem, lanes=lanes)
     except Exception as error:  # noqa: BLE001
         return dict(available=False, problem=type(error).__name__ + ": soak queue unreadable", lanes=[])
@@ -722,6 +728,365 @@ def x86_memory(name, rec, row, info):
         kib = whole(row.get("available"))
         out["available_mib"] = kib >> 10 if kib is not None else None
     return out
+
+
+# Runs (/api/runs). The LAN page's run view: one row per logical run, the lanes' current work and the soak
+# queue with each entry's pass history. Served on its own endpoint, never inside /api/status: the feed
+# exporter reads at most 64 KiB of /api/status (public_feed.py), and these rows grow with the ledger.
+# Read-only, like the rest of this module.
+RUN_ROWS = 500  # runs listed, newest activity first; run_counts still cover the whole ledger
+RUN_LINKS = 100  # links listed per run, newest kept
+SOAK_PASSES = 60  # passes listed per soak entry, newest kept
+PACE_WINDOW_S = 7200  # receipts landed in the live link over this window give the lane's pace
+PIN_FIELDS = ("workload", "manifest", "bundle", "worker")  # an attempt's context: what may credit what
+PIN_CHANGES = (("manifest", "new pin"), ("bundle", "new bundle"), ("worker", "new worker"))
+_link_cache = {}  # request id -> (signature, facts) for finished requests
+_link_lock = threading.Lock()
+
+
+def run_status(item):
+    """The status the run view shows. A build-change stop recorded as "failed" before the "interrupted" label
+    existed (spool.stop_status, 2026-12-21) shows as interrupted, as the controller records it today."""
+    if legacy_failed(item):
+        return spool.INTERRUPTED
+    return shown_status(item)
+
+
+def legacy_failed(item):
+    return item.get("status") == "failed" and item.get("failure") in spool.BUILD_STOPS
+
+
+def dir_key(path):
+    """The modification time (ns) of a directory that is not a symlink, else None."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    return info.st_mtime_ns if stat.S_ISDIR(info.st_mode) else None
+
+
+def attempt_roots(item):
+    count = item.get("attempts")
+    if type(count) is not int or not 0 < count <= 3:
+        return []
+    return [spool.POOL / "jobs" / f'{item["id"]}-{n}' for n in range(1, count + 1)]
+
+
+def folder_facts(root):
+    """(the attempt's pin, or None when its context cannot be read; the task keys its accepted/ holds)."""
+    if root.is_symlink():
+        return None, set()
+    key = None
+    try:
+        context = read(root / "context")
+        if isinstance(context, dict):
+            key = tuple(str(context.get(field)) for field in PIN_FIELDS)
+    except (OSError, ValueError):
+        pass
+    accepted = set()
+    try:
+        with os.scandir(root / "accepted") as entries:
+            for entry in entries:
+                if entry.name.endswith(".zip") and entry.is_file(follow_symlinks=False):
+                    accepted.add(entry.name[:-4])
+    except OSError:
+        pass
+    return key, accepted
+
+
+def build_link(item):
+    """What the run view needs from one request record. Never raises: an unreadable part is marked."""
+    error = None
+    try:
+        shown = describe(item)[0]
+    except Exception as exc:  # noqa: BLE001  one bad request leaves its row, never the page
+        shown, error = {}, type(exc).__name__
+    general = item.get("runner") == "general"
+    folders = [folder_facts(root) for root in attempt_roots(item)] if general else []
+    key = folders[-1][0] if folders else None
+    accepted = set()
+    for pin, tasks in folders:
+        if pin == key:
+            accepted |= tasks
+    try:
+        lane = shown.get("lane") or shown_lane(item)
+    except Exception:  # noqa: BLE001
+        lane = spool.ARM64
+    started = shown.get("started", number(item.get("started"), 4102444800))
+    ended = shown.get("finished", number(item.get("finished"), 4102444800))
+    roots = attempt_roots(item)
+    failure = item.get("failure")
+    return dict(
+        id=item["id"], workload=str(item.get("workload"))[:80], general=general, soak=bool(item.get("soak")),
+        synthetic=item.get("workload") == spool.SYNTHETIC, requeued_from=item.get("requeued_from"),
+        created=item.get("created"), soak_pass=item.get("soak_pass") if type(item.get("soak_pass")) is int else None,
+        yielded=yielded_soak(item) if "status" in item else False, raw_status=item.get("status"),
+        lane=lane, issue=shown.get("issue"), title=shown.get("title") or str(item.get("workload"))[:80],
+        unit=shown.get("declared_unit") or shown.get("unit"), total=shown.get("total") or 0,
+        completed=shown.get("completed") or 0, status=run_status(item) if error is None or "status" in item
+        else "unreadable", failure=failure[:80] if isinstance(failure, str) else None,
+        started=started, ended=ended, key=key, accepted=frozenset(accepted), error=error,
+        root=roots[-1] if roots else None)
+
+
+def link_facts(item):
+    """build_link, kept for a finished request until its record or an accepted/ folder changes. A
+    finished x86 request can still take receipts its draining units land, so accepted/ is in the key."""
+    if item.get("status") not in spool.DONE:
+        return build_link(item)
+    signature = (stat_key(spool.path(item["id"]) / "job"),
+                 tuple(dir_key(root / "accepted") for root in attempt_roots(item)))
+    known = _link_cache.get(item["id"])
+    if known is not None and known[0] == signature:
+        return known[1]
+    facts = build_link(item)
+    _link_cache[item["id"]] = (signature, facts)
+    return facts
+
+
+def unreadable_link(identifier, error):
+    return dict(id=identifier, workload=None, general=False, soak=False, synthetic=False, requeued_from=None,
+                created=None, soak_pass=None, yielded=False, raw_status=None, lane=spool.ARM64, issue=None,
+                title="Unreadable request record", unit=None, total=0, completed=0, status="unreadable",
+                failure=None, started=None, ended=None, key=None, accepted=frozenset(), error=error, root=None)
+
+
+def pin_change(before, after):
+    """", new pin" / ", new bundle" / ", new worker" when a link runs under another pin than the one before."""
+    if before is None or after is None or before == after:
+        return ""
+    fields = dict(zip(PIN_FIELDS, zip(before, after)))
+    for field, text in PIN_CHANGES:
+        old, new = fields[field]
+        if old != new:
+            return ", " + text
+    return ", new pin"
+
+
+def group_runs(links):
+    """Logical runs from link facts in request order (oldest first).
+
+    A primary joins the run its requeued_from names (a requeue always joins). Else a general primary joins
+    the open run of its workload: one that has not completed, whatever stopped it, an operator stop
+    included (Alex, 2026-12-21). A completed link closes its run. Every soak pass is a run of its own; the
+    synthetic controls fold into one row."""
+    runs, by_link, open_run, control = [], {}, {}, None
+    for link in links:
+        if link["soak"]:
+            runs.append(dict(kind="soak", links=[dict(link, how="soak pass")]))
+            continue
+        if link["synthetic"]:
+            if control is None:
+                control = dict(kind="control", links=[])
+                runs.append(control)
+            control["links"].append(dict(link, how="control"))
+            continue
+        run, how = None, "submitted"
+        if link["requeued_from"] in by_link:
+            run, how = by_link[link["requeued_from"]], "requeued"
+        elif link["general"] and link["workload"] in open_run:
+            run, how = open_run[link["workload"]], "resubmitted"
+        if run is None:
+            run = dict(kind="primary", links=[])
+            runs.append(run)
+        if run["links"]:
+            how += pin_change(run["links"][-1]["key"], link["key"])
+        run["links"].append(dict(link, how=how))
+        by_link[link["id"]] = run
+        if link["general"]:
+            if link["raw_status"] == "completed":
+                if open_run.get(link["workload"]) is run:
+                    del open_run[link["workload"]]
+            else:
+                open_run[link["workload"]] = run
+    return runs
+
+
+def run_row(run):
+    """The public shape of one run. Union, never sum: a receipt carried from link to link counts once,
+    and only links under the last link's pin count toward the run, since only they can credit it."""
+    links, last = run["links"], run["links"][-1]
+    shown, seen = [], {}
+    for n, link in enumerate(links, 1):
+        if link["general"]:
+            before = seen.get(link["key"], frozenset())
+            held = before | link["accepted"]
+            seen[link["key"]] = held
+            added, holds = len(held) - len(before), len(held)
+        else:
+            added = holds = link["completed"]
+        shown.append(dict(n=n, how=link["how"], status=link["status"],
+                          failure=None if link["status"] in ("running", "queued", "completed") else link["failure"],
+                          started=link["started"], ended=None if link["status"] in ("running", "queued")
+                          else link["ended"], added=added, held=holds, pin_reset=bool(pin_change(
+                              links[n - 2]["key"], link["key"])) if n > 1 else False,
+                          error=link["error"]))
+    status = last["status"]
+    if last["general"]:
+        cumulative = last["total"] if status == "completed" else len(seen.get(last["key"], ()))
+    else:
+        cumulative = last["completed"]
+    started = next((link["started"] for link in links if link["started"] is not None), None)
+    row = dict(key=hashlib.sha256(links[0]["id"].encode()).hexdigest()[:12], kind=run["kind"],
+               lane=last["lane"], issue=last["issue"], title=last["title"], workload=last["workload"],
+               unit=last["unit"], status=status, started=started,
+               finished=None if status in ("running", "queued") else last["ended"],
+               link_started=last["started"], total=last["total"], cumulative=cumulative,
+               current_completed=last["completed"],
+               restarts=sum(link["how"].startswith("requeued") for link in links[1:]),
+               resubmits=sum(link["how"].startswith("resubmitted") for link in links[1:]),
+               failed_attempts=sum(link["status"] == "failed" for link in links[:-1]),
+               pin_reset=any(item["pin_reset"] for item in shown),
+               links_total=len(shown), links=shown[-RUN_LINKS:])
+    if run["kind"] == "soak":
+        row["soak_pass"] = last["soak_pass"]
+        row["yielded"] = last["yielded"]
+    if run["kind"] == "control":
+        tally = Counter(link["status"] for link in links)
+        row["controls"] = dict(count=len(links), completed=tally["completed"], failed=tally["failed"],
+                               interrupted=tally["interrupted"])
+    return row
+
+
+def safe_row(run):
+    try:
+        return run_row(run)
+    except Exception as exc:  # noqa: BLE001  a bad run leaves its row, never the page
+        first = run["links"][0]
+        return dict(key=hashlib.sha256(str(first.get("id")).encode()).hexdigest()[:12], kind=run["kind"],
+                    lane=first.get("lane"), issue=None, title=first.get("title"), workload=first.get("workload"),
+                    unit=None, status="unreadable", started=None, finished=None, link_started=None, total=0,
+                    cumulative=0, current_completed=0, restarts=0, resubmits=0, failed_attempts=0,
+                    pin_reset=False, links_total=0, links=[], error=type(exc).__name__)
+
+
+def run_order(row):
+    rank = {"running": 0, "queued": 1}.get(row["status"], 2)
+    return rank, -(row["finished"] or row["link_started"] or row["started"] or 0)
+
+
+def pass_strip(passes):
+    """{passes: [{n, status, started, ended, failure}], passes_total}, oldest first, newest SOAK_PASSES kept."""
+    out = []
+    for item in sorted(passes, key=lambda p: (p.get("created") or 0, p["id"])):
+        status = run_status(item)
+        ended = number(item.get("finished"), 4102444800)
+        if ended is None and item.get("status") in spool.DONE:
+            ended = last_changed(item)
+        failure = item.get("failure")
+        out.append(dict(n=item.get("soak_pass") if type(item.get("soak_pass")) is int else None, status=status,
+                        started=number(item.get("started"), 4102444800), ended=ended,
+                        failure=failure[:80] if isinstance(failure, str) and status != "completed" else None))
+    return dict(passes=out[-SOAK_PASSES:], passes_total=len(out))
+
+
+def empty_reason(rows, problem):
+    """Why a lane's soak queue has nothing to run, or None when an entry is eligible."""
+    if problem:
+        return problem
+    if not rows:
+        return "No soak is nominated for this lane in soaks.json."
+    if any(row["position"] is not None for row in rows):
+        return None
+    states = list(dict.fromkeys(str(row["state"]) for row in rows))
+    return "No entry is eligible: " + "; ".join(states)
+
+
+def pace(link, now):
+    """Receipts the live link's own waves landed in the last PACE_WINDOW_S, from the accepted files' times.
+    Carried receipts are left out: they landed earlier, in another link."""
+    root = link.get("root")
+    if root is None or root.is_symlink():
+        return None
+    carried = set()
+    try:
+        carried = set(read(root / "carried")["tasks"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    landed = 0
+    try:
+        with os.scandir(root / "accepted") as entries:
+            for entry in entries:
+                if (entry.name.endswith(".zip") and entry.name[:-4] not in carried
+                        and entry.is_file(follow_symlinks=False)
+                        and entry.stat(follow_symlinks=False).st_mtime > now - PACE_WINDOW_S):
+                    landed += 1
+    except OSError:
+        return None
+    per_hour = landed * 3600 / PACE_WINDOW_S
+    remaining = max(0, (link["total"] or 0) - (link["completed"] or 0))
+    return dict(window_s=PACE_WINDOW_S, receipts=landed, per_hour=per_hour,
+                eta_s=int(remaining * 3600 / per_hour) if per_hour > 0 and remaining else None)
+
+
+def compact(row):
+    return None if row is None else {key: value for key, value in row.items() if key != "links"}
+
+
+def lane_views(pairs, soak, now):
+    """Per lane: the running primary, the running and the yielded soak pass, what runs next, the pace of
+    the live link, and why the soak queue is empty. pairs are (row, last link facts)."""
+    queues = {lane["lane"]: lane for lane in soak.get("lanes", [])}
+    out = {}
+    for lane in spool.LANES:
+        mine = [(row, link) for row, link in pairs if row["lane"] == lane]
+        primary = next(((r, l) for r, l in mine if r["kind"] != "soak" and r["status"] == "running"), None)
+        live = next(((r, l) for r, l in mine if r["kind"] == "soak" and l["raw_status"] == "running"
+                     and not l["yielded"]), None)
+        paused = next(((r, l) for r, l in mine if r["kind"] == "soak" and l["yielded"]), None)
+        waiting = sorted(((r, l) for r, l in mine if r["kind"] != "soak" and r["status"] == "queued"),
+                         key=lambda pair: str(pair[1]["id"]))
+        queue = queues.get(lane, {})
+        upcoming = None
+        if waiting:
+            upcoming = dict(kind="primary", title=waiting[0][0]["title"], issue=waiting[0][0]["issue"])
+        else:
+            row = next((r for r in queue.get("rows", []) if r["position"] == "next"), None)
+            if row is not None:
+                upcoming = dict(kind="soak", title=row["workload"], issue=row.get("issue"), priority=row["priority"])
+        focus = primary or live
+        out[lane] = dict(primary=compact(primary and primary[0]), soak=compact(live and live[0]),
+                         paused_soak=compact(paused and paused[0]), next=upcoming,
+                         pace=pace(focus[1], now) if focus else None,
+                         empty_reason=queue.get("empty_reason"))
+    return out
+
+
+def runs_snapshot():
+    """The /api/runs body. Local files only: no subprocess, no network, no write."""
+    now = time.time()
+    records = []
+    for identifier in spool.ids():
+        try:
+            records.append(spool.get(identifier))
+        except Exception as exc:  # noqa: BLE001
+            records.append(dict(id=identifier, unreadable=type(exc).__name__))
+    with _link_lock:
+        links = []
+        for item in records:
+            if item.get("unreadable"):
+                links.append(unreadable_link(item["id"], item["unreadable"]))
+                continue
+            try:
+                links.append(link_facts(item))
+            except Exception as exc:  # noqa: BLE001
+                links.append(unreadable_link(item["id"], type(exc).__name__))
+        present = {item["id"] for item in records}
+        for gone in [key for key in _link_cache if key not in present]:
+            del _link_cache[gone]
+    jobs = [item for item in records if not item.get("unreadable")]
+    soak = soak_queue(jobs, detail=True)
+    pairs = [(safe_row(run), run["links"][-1]) for run in group_runs(links)]
+    counts = {kind: dict.fromkeys(("running", "queued", "completed", "failed", "interrupted"), 0)
+              for kind in ("primary", "soak", "control")}
+    for row, _ in pairs:
+        tally = counts[row["kind"]]
+        tally[row["status"]] = tally.get(row["status"], 0) + 1
+    ordered = sorted(pairs, key=lambda pair: run_order(pair[0]))
+    return dict(version=1, generated_at=int(now), stale=False,
+                runs=[row for row, _ in ordered[:RUN_ROWS]], runs_total=len(ordered),
+                run_counts=counts, legacy_failed=sum(legacy_failed(item) for item in jobs),
+                requests=len(records), lanes=lane_views(pairs, soak, now), soak_queue=soak)
 
 
 # The Dispatch tab (/api/dispatch). It is served on its own endpoint, never inside /api/status, so the
@@ -1012,6 +1377,7 @@ class Viewer(ThreadingHTTPServer):
     def __init__(self, port=8787, bind="127.0.0.1", names=()):
         self.cache = Cache()
         self.dispatch = Cache(dispatch, "dispatch")  # its own endpoint; never part of /api/status
+        self.runs = Cache(runs_snapshot, "runs")  # its own endpoint; never part of /api/status
         super().__init__((bind, port), Handler)
         port = self.server_port
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"{bind}:{port}"}
@@ -1062,6 +1428,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(*self.server.cache.status())
         if self.path == "/api/dispatch":
             return self.reply(*self.server.dispatch.status())
+        if self.path == "/api/runs":
+            return self.reply(*self.server.runs.status())
         if self.path not in ASSETS:
             return self.send_error(404)
         name, mime = ASSETS[self.path]
