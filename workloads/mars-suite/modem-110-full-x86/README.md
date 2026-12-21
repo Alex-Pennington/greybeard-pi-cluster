@@ -25,7 +25,7 @@ So the 58 Appendix C and D stream tasks run, and **the 33 serial stream tasks fa
 
 ## Run on the cluster (general runner, x86 slots)
 
-`job.yaml` follows `workloads/_template/job.yaml` (schema_version 2) with `build.architecture` and `target.architecture` `x86_64`, the PR #19 shape. Source: `https://github.com/Alex-Pennington/mARScom-modem` at the commit in `modem_commit.txt` (the one place it is written): `integration/full-110-57`, an interim pin until the M2 final pin replaces it.
+`job.yaml` follows `workloads/_template/job.yaml` (schema_version 2) with `build.architecture` and `target.architecture` `x86_64`, the PR #19 shape. Source: `https://github.com/Alex-Pennington/mARScom-modem` at the commit in `modem_commit.txt` (the one place it is written): `integration/full-110-59` (43cab0e), the M2 final pin: integration/full-110-58 plus the debug-only fix of the `assert()` whose `__FILE__` made `m110a_rx` and `m110_lan` hash by build directory.
 
 - **Tasks:** 182. ID `conformance/<row>/d1c1` (file) and `conformance/<row>__stream/d1c1` (stream), seed 1 (the data and the channel seed), `params` `row` and `rx_path`. The 91 file tasks come first in `rows.txt` order, then the 91 stream tasks. Row list `rows.txt`; `row_table.tsv` holds the pinned table resolution (rate, kind, BER limit, SNR, family, duration).
 - **Command:** `/usr/bin/python3 -I full_task.py {task_id} {seed} {attempt_dir} {work_dir}`, exit codes 0 (pass) and 1 (fail). Exit 2 (run error, memory guard) and 3 (gap) fail the attempt. `full_task.py` calls `conformance/run_line.py` in its own process, because a confined slot cannot start `/usr/bin/python3` again; the runner starts the pinned binaries by absolute path. It inserts `<bundle>/pylib` first on `sys.path`, passes `--rx-path file` or `--rx-path stream` to match the task name, `--modem-commit` from `modem_commit.txt` with `--no-git-metadata` (no git in the bundle) and `--max-rss-mb` from the task's limit. The row's full duration is the runner's default: no `--seconds`, `--bits`, `--sim` or `--stream-pace`.
@@ -51,14 +51,14 @@ Unchanged from the intake, except the memory cap. The estimate per row is the la
 The stream path differs from the file path in what the receivers hold and how long they run:
 
 - **Memory.** `m110d_chan` runs the same for both paths and holds the signal (0.72 MiB per signal second), so it is the peak on Appendix C and D. Serial rows peak in `m110_lan` once a burst is accepted, about 1.05 MiB per signal second (4800Z: 1,024 MiB at 971 s, 2,028 MiB at 1,931 s) with a floor near 500 MiB (75L: 476 MiB at 131 s); `m110a_rx`, which held 6.6 GB at 3600 s on the file path, is not used. Fits (MiB, a + b x s): serial 500 + 1.15 s, Appendix C 100 + 0.75 s, Appendix D 100 + 0.75 s.
-- **Time.** `m110_lan --rx-fast` decodes a serial row in a fraction of `m110a_rx`'s time (4800Z: 83 s at 971 s, 181 s at 1,931 s; the file decoder took 116 s at 241 s). `appc_rx --stream-48k` runs at 0.36 to 0.38 s per signal second on Poor and sweep rows (347 s at 968 s), 0.1 on AWGN, and 0.8 to 0.9 on Doppler shift rows (214 s at 243 s). `m110d_rx --stream` through `live_110d.Audio` has a start-up near 17 s and then 0.045 to 0.065 s per signal second (80 s at 973 s). Fits (s, c + d x s): serial 10 + 0.20 s, Appendix C AWGN 10 + 0.15 s, Appendix C Poor and sweep 10 + 0.45 s, Appendix C Doppler shift 10 + 0.95 s, Appendix D 20 + 0.10 s.
+- **Time.** `m110_lan --rx-fast` decodes a serial row faster than `m110a_rx` (4800Z, no equaliser: 24.7 s at 482 s; the file decoder took 116 s at 241 s at the previous pin). At the final pin it runs block-incremental MMSE on 600L, 1200L and 2400L, which costs 0.3 s per signal second: 110A-2400L-2f-2ms-1hz 42.8 s at 131 s, 78.7 s at 251 s, 150.4 s at 491 s, 294.6 s at 971 s (linear, 0.30 s per signal second), the 5 Hz row 0.37, 1200L and 600L about 0.28. `appc_rx --stream-48k` runs at 0.36 to 0.38 s per signal second on Poor and sweep rows (347 s at 968 s), 0.1 on AWGN, and 0.8 to 0.9 on Doppler shift rows (214 s at 243 s). `m110d_rx --stream` through `live_110d.Audio` has a start-up near 17 s and then 0.045 to 0.065 s per signal second (80 s at 973 s). Fits (s, c + d x s): serial 10 + 0.45 s, Appendix C AWGN 10 + 0.15 s, Appendix C Poor and sweep 10 + 0.45 s, Appendix C Doppler shift 10 + 0.95 s, Appendix D 20 + 0.10 s.
 - **Disk.** The runner writes the 48 kHz stream as one file: 115.2 KB per signal second for every family (96 KB/s stream plus the 19.2 KB/s channel output it is made from; measured 111.6 KB/s at the peak, 210.4 MiB at 1,931 s), against 40 KB/s on the file path for Appendix C and D.
 
 `test_job.py` checks that every stream point in `evidence_stream.tsv` lies at or under its fit for memory, time and disk. The fits are extrapolated 2 to 19 times beyond the longest measured run (1,931 s serial, 973 s Appendix C and D), as the file path's were; nothing over 1,931 s was timed.
 
 | Group (stream) | Tasks | Peak RAM est / declared (MiB) | Runtime est / declared (s) | Scratch (MiB) |
 |---|---|---|---|---|
-| serial, 3600 s | 33 | 4653 / 5632 | 732 / 1500 | 640 |
+| serial, 3600 s | 33 | 4653 / 5632 | 1635 / 3300 | 640 |
 | Appendix C, 3600 s AWGN | 10 | 2808 / 3392 | 552 / 1140 | 640 |
 | Appendix C, 3600 s sweep | 2 | 2808 / 3392 | 1635 / 3300 | 640 |
 | Appendix C, 300 s Doppler shift | 4 | 333 / 448 | 305 / 660 | 64 |
@@ -68,7 +68,7 @@ The stream path differs from the file path in what the receivers hold and how lo
 | Appendix D, 3600 s | 15 | 2808 / 3392 | 381 / 780 | 640 |
 | Appendix D, 18000 s Poor | 12 | 13608 / 16384 | 1821 / 3660 | 3072 |
 
-Total estimated work: 87 CPU-hours on the file path (as at intake) and 40 on the stream path. Two Appendix D Doppler shift tasks on each path fit the 448 MiB / 200 s small slot (4 tasks); the other 178 need a large slot. Over the caps: none; no task is flagged `tight-mem` or `tight-time`. The 44 Poor tasks (22 per path) declare 14,208 MiB (file) and 16,384 MiB (stream), each 1.2 x its estimate. The serial stream rows' time is measured on rows the live receiver mostly rejects at this pin (`quality-rejected`; mARScom-modem#39 and #40 change that): a row that is accepted and decoded in full may run slower than the measured ones, and the 2x margin is what covers it. Run one Poor line of each family on each path first.
+Total estimated work: 87 CPU-hours on the file path (as at intake) and 48 on the stream path. Two Appendix D Doppler shift tasks on each path fit the 448 MiB / 200 s small slot (4 tasks); the other 178 need a large slot. Over the caps: none; no task is flagged `tight-mem` or `tight-time`. The 44 Poor tasks (22 per path) declare 14,208 MiB (file) and 16,384 MiB (stream), each 1.2 x its estimate. The serial stream time is measured on accepted rows at this pin (the 2400L, 1200L and 600L rows pass at 240 s and longer), and the fit sits 20 to 50 percent above them; the 2x margin covers the rest. Run one Poor line of each family on each path first.
 
 Peak RSS is checked by the slot against `peak_ram_mib`; the slot's address limit is `peak_ram_mib` + 256 MiB per process. The large rows were not run: the virtual size of `m110a_rx`, `m110_lan` and `m110d_chan` beyond their RSS is unmeasured.
 
@@ -99,9 +99,11 @@ A different compiler gives different binary hashes, so a rebuild needs a new pin
 
 ## Validation
 
-On Saga (Ubuntu 24.04, Python 3.12.3), from the extracted bundle, `taskset -c 4,5`, TMPDIR under the worktree, one job at a time: `evidence_stream.tsv` holds the 42 short stream runs and three file runs (`measure_stream.py` writes each line: `run_line.py` at `--seconds` 60 to 1920 of the row, whose record says `conformance: false`). No full-length row and no pass over the lines was run. The three stream receivers' command lines, as the records show them, are `m110_lan --rx-in - --rx-fast --rx-max 0 ... --rx-verdict-fd 5`, `appc_rx --stream-48k --out-dir` and `m110d_rx --stream -v`.
+On Saga (Ubuntu 24.04, Python 3.12.3), from the extracted bundle, `taskset -c 4,5`, TMPDIR under the worktree, one job at a time: `evidence_stream.tsv` holds the stream and file short runs (Appendix C and D and 110A-4800Z-1fixed at 580ef30, whose binaries `appc_rx`, `m110d_rx` and `m110d_chan` and whose 4800Z `m110_lan` memory are the same at the final pin; the serial MMSE rows and 110A-2400L-1fixed file at d03f2db, whose decoded output 43cab0e keeps byte for byte) (`measure_stream.py` writes each line: `run_line.py` at `--seconds` 60 to 1920 (serial MMSE rows to 971) of the row, whose record says `conformance: false`). No full-length row and no pass over the lines was run. The three stream receivers' command lines, as the records show them, are `m110_lan --rx-in - --rx-fast --rx-max 0 ... --rx-verdict-fd 5`, `appc_rx --stream-48k --out-dir` and `m110d_rx --stream -v`.
 
 The three file-path rows run at 240 s next to the same stream rows: 110A-4800Z-1fixed 115.7 s and 467.8 MiB (stream 12.2 s, 334.4 MiB), 110D-C-9600VL-poor 69.9 s and 213.5 MiB (stream 89.2 s, 210.1 MiB), 110D-D-wid10L-poor 23.3 s and 214.0 MiB (stream 28.6 s, 206.8 MiB).
+
+At the final pin `m110a_rx` changed too; the file path's limits stand: 110A-2400L-1fixed at 240 s took 138.6 s and 445.6 MiB (0.55 s per signal second, 2,000 s at 3,611 s against its 3,060 s limit).
 
 ## Re-pin
 
