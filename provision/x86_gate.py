@@ -42,6 +42,7 @@ import sys
 import time
 
 GATED = 72                   # x86.GATED: the gate refused or the slot wrote before release.
+RELAY_FAILED = 74            # x86.RELAY_FAILED: the relay could not keep the receipt.
 WAIT_SECONDS = 10
 ENV = dict(PATH="/usr/bin:/bin", XDG_RUNTIME_DIR="/run/user/%d" % os.getuid(), SYSTEMD_COLORS="0")
 FIELDS = ("LoadState", "ActiveState", "SubState", "Type", "MainPID", "ControlPID", "ControlGroup",
@@ -221,7 +222,20 @@ def fork_detached():
         _, status = os.waitpid(pid, 0)
         os._exit(os.waitstatus_to_exitcode(status) & 0xFF)
     os.close(ready)
+    close_inherited({release})
     return release
+
+
+def close_inherited(keep):
+    """Close every descriptor above stderr but keep: nothing of the SSH session but 0, 1 and 2
+    (which release_session replaces) may outlive the controller's session in the slot or relay."""
+    for entry in os.listdir("/proc/self/fd"):
+        try:
+            fd = int(entry)
+            if fd > 2 and fd not in keep:
+                os.close(fd)
+        except (ValueError, OSError):
+            pass
 
 
 def release_session(release):
@@ -242,7 +256,9 @@ def release_session(release):
 
 def relay_to_file(proc, name, limit):
     """Copy the slot's output into NAME.out, keep at most limit bytes (the rest is read and
-    dropped, so the slot never blocks), then publish NAME.rc with the slot's exit status."""
+    dropped, so the slot never blocks), then publish NAME.rc with the slot's exit status. The
+    marker is always published: if the receipt could not be kept (a write, fsync or rename
+    failed, however the relay ended) its status is RELAY_FAILED, after stdout was drained."""
     directory = long_dir(create=True)
     for entry in os.listdir(directory):
         try:
@@ -251,23 +267,59 @@ def relay_to_file(proc, name, limit):
         except OSError:
             pass
     part = os.path.join(directory, name + ".out.part")
-    kept = 0
-    with open(part, "wb") as out:
+    code, kept, failed, out = RELAY_FAILED, 0, False, None
+    try:
+        try:
+            out = open(part, "wb")
+        except OSError:
+            failed = True
         while True:
             chunk = proc.stdout.read1(65536)
             if not chunk:
                 break
-            piece = chunk[:max(0, limit - kept)]
-            out.write(piece)
-            kept += len(piece)
-        out.flush()
-        os.fsync(out.fileno())
-    code = proc.wait()
-    os.rename(part, os.path.join(directory, name + ".out"))
-    marker = os.path.join(directory, name + ".rc.part")
-    with open(marker, "w") as fp:
-        fp.write("%d\n" % code)
-    os.rename(marker, os.path.join(directory, name + ".rc"))
+            if out is not None and not failed:
+                try:
+                    piece = chunk[:max(0, limit - kept)]
+                    out.write(piece)
+                    kept += len(piece)
+                except OSError:
+                    failed = True
+        if out is not None:
+            try:
+                out.flush()
+                os.fsync(out.fileno())
+            except OSError:
+                failed = True
+        status = proc.wait()
+        if not failed:
+            try:
+                os.rename(part, os.path.join(directory, name + ".out"))
+                code = status
+            except OSError:
+                failed = True
+    finally:
+        if out is not None:
+            try:
+                out.close()
+            except OSError:
+                pass
+        if code == RELAY_FAILED:
+            try:
+                os.unlink(part)
+            except OSError:
+                pass
+        marker = os.path.join(directory, name + ".rc.part")
+        try:
+            with open(marker, "w") as fp:
+                fp.write("%d\n" % code)
+                fp.flush()
+                try:
+                    os.fsync(fp.fileno())      # Best effort: the marker's absence is the worse failure.
+                except OSError:
+                    pass
+            os.rename(marker, os.path.join(directory, name + ".rc"))
+        except OSError:
+            pass
 
 
 def unit_active(unit):
@@ -327,8 +379,11 @@ def main(argv):
     unit += ".service"
     python = os.path.realpath("/usr/bin/python3")
     release = fork_detached() if detach else None
+    # A detached slot must not inherit the SSH session's stderr (or anything else of it): sshd
+    # keeps the session open until every holder of the channel has closed it.
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=ENV,
-                            cwd=os.path.expanduser("~"))
+                            cwd=os.path.expanduser("~"), close_fds=True,
+                            **(dict(stderr=subprocess.DEVNULL) if detach else {}))
     wait_running(unit, proc, python)
     sys.stdout.write(json.dumps(facts(unit, proc, python)) + "\n")
     sys.stdout.flush()

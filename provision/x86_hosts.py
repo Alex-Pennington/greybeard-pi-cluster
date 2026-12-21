@@ -30,7 +30,9 @@ SLOT_MEMORY_MAX = "512M"
 FIELDS = {"name", "hw_class", "host", "user", "identity", "ssh", "digest", "slots", "enabled"}
 # Optional record fields for the general runner's per-task memory admission (MANAGEMENT.md, x86
 # worker class). Absent means "derive from the latest probe snapshot" (effective()).
-OPTIONAL = {"mem_budget_mib", "max_tasks"}
+OPTIONAL = {"mem_budget_mib", "max_tasks", "controller"}
+# controller: true marks a host that also runs the controller and the estate (Saga). It derives
+# no budget and no task cap: it stays held on the capacity check until both are set explicitly.
 # What a host keeps for itself when its budget is derived: the larger of this and a fifth of
 # MemTotal. An operator-set mem_budget_mib replaces it. A budget must also leave HOST_FLOOR_MIB
 # of MemTotal free (x86.HOST_RESERVE_KIB: the host's own services).
@@ -76,6 +78,8 @@ def check(rec, stem=None):
         raise ValueError("Invalid memory budget")
     if "max_tasks" in rec and (type(tasks) is not int or not 1 <= tasks <= MAX_SLOTS):
         raise ValueError("Invalid task cap")
+    if "controller" in rec and rec["controller"] is not True:
+        raise ValueError("controller is true or absent")
     return rec
 
 
@@ -92,10 +96,10 @@ def effective(rec, row=None):
         total, cpus = 0, 0
     budget = rec.get("mem_budget_mib")
     if budget is None:
-        budget = max(0, total - max(BUDGET_RESERVE_MIB, total // 5))
+        budget = 0 if rec.get("controller") else max(0, total - max(BUDGET_RESERVE_MIB, total // 5))
     tasks = rec.get("max_tasks")
     if tasks is None:
-        tasks = max(1, min(MAX_SLOTS, cpus - 2))
+        tasks = 0 if rec.get("controller") else max(1, min(MAX_SLOTS, cpus - 2))
     return budget, tasks
 
 
@@ -172,7 +176,7 @@ def add(name, host, user, identity, slots, enable, key=None, known_hosts=None, p
 
 
 def update(name, slots=None, enable=None, pool=None, user=None, identity=None,
-           mem_budget=None, max_tasks=None):
+           mem_budget=None, max_tasks=None, controller=None):
     """Change the slot cap, enabled flag, account, key, memory budget or task cap only. The host
     and pin stay as recorded. The string "auto" for mem_budget or max_tasks removes the field, so
     the value derives from the probe again."""
@@ -191,6 +195,11 @@ def update(name, slots=None, enable=None, pool=None, user=None, identity=None,
             rec.pop(field, None)
         elif value is not None:
             rec[field] = value
+    if controller is not None:
+        if controller:
+            rec["controller"] = True
+        else:
+            rec.pop("controller", None)
     if identity is not None:
         rec["identity"] = str(Path(identity).expanduser())
         if not Path(rec["identity"]).is_file():

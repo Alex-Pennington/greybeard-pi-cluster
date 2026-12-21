@@ -1131,8 +1131,8 @@ class Contract(unittest.TestCase):
         self.assertEqual(x86.confinement(None), x86.CONFINEMENT)
         big = x86.confinement(dict(peak_ram_mib=13312, timeout_seconds=21600))
         self.assertIn("MemoryMax=13376M", big)
-        self.assertIn("RuntimeMaxSec=21640", big)
-        self.assertEqual(set(big) ^ set(x86.CONFINEMENT), {"MemoryMax=13376M", "RuntimeMaxSec=21640",
+        self.assertIn("RuntimeMaxSec=22032", big)
+        self.assertEqual(set(big) ^ set(x86.CONFINEMENT), {"MemoryMax=13376M", "RuntimeMaxSec=22032",
                                                            "MemoryMax=512M", "RuntimeMaxSec=240"})
         self.assertEqual(len(big), len(x86.CONFINEMENT))
         self.assertEqual(slot.unit_limits(13312)["memory.max"], str(13376 << 20))
@@ -1288,6 +1288,9 @@ class FakeRoute:
     # The packing interface general_job.wave uses: any slot, one task each, in name order.
     def fits(self):
         pass
+
+    def recover(self, folder, plan):
+        self.calls.append(("recover", sorted(plan)))
 
     def order(self, workers):
         return sorted(workers)
@@ -1456,7 +1459,8 @@ class Dispatch(X86Staged):
 
     def test_ready_needs_the_bundle_in_the_role_receipt(self):
         route = self.route(lambda *a, **k: (0, b""))
-        member = ("ready", self.rec, dict(boot="boot-1", available=20 << 20, kib=32 << 20, cpus=8), {})
+        member = ("ready", self.rec, dict(boot="boot-1", available=20 << 20, kib=32 << 20, cpus=8,
+                   scratch_kib=100 << 20, scratch_total_kib=200 << 20), {})
         with patch.object(x86, "state", return_value={"x86-munin": member}):
             self.assertEqual(route.ready(), {})
             x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(bundles=[route.digest])))

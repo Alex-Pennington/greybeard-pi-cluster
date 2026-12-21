@@ -369,8 +369,23 @@ def peak_temp(samples):
 
 
 class TimedOut(ValueError):
-    """An x86 attempt stopped at its own timeout and said so in its receipt (x86_task: "Timeout").
-    A limit above NO_RETRY_SECONDS is not retried: the request fails with the receipt kept."""
+    """An x86 attempt stopped at its own timeout and said so in its receipt (x86_task: "Timeout"),
+    or that systemd killed at RuntimeMaxSec (the controller writes that receipt). A limit above
+    NO_RETRY_SECONDS is not retried: the task is set aside and the rest of the request runs."""
+
+
+class TaskTimeout(ValueError):
+    """Raised once nothing else is left to run: every task that could run has been accepted and
+    the tasks listed (tasks, sorted) timed out under a limit too long to repeat. The class name is
+    the stop reason, "task timeout": a runner that resumes stopped requests (stow.py) treats it as
+    resumable and not as invalid evidence, and a requeue starts a new request folder, whose waves
+    know nothing of the timeouts, so it runs exactly those tasks."""
+
+    def __init__(self, tasks, limits):
+        self.tasks = list(tasks)
+        super().__init__("task timeout: %s timed out at their limit (%s s, over %d s, not retried; "
+                         "the receipts stay in their wave folders)"
+                         % (", ".join(self.tasks), ", ".join(str(l) for l in limits), NO_RETRY_SECONDS))
 
 
 def metrics(row, spec_row, spec):
@@ -587,7 +602,7 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None):
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=()):
     """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all.
 
     pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
@@ -600,7 +615,7 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
         free = [n for n in (available if pack else sorted(available)) if n not in previous[smoke]]
         free = [n for n in free if admit(n, smoke, {})]
         return {free[0]: smoke} if free else {}
-    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in skip]
     if pack:
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
     done = len(accepted)
@@ -642,9 +657,14 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
     refusals, timed_out = collections.Counter(), set()
+    target = arch(spec)
+    if target == X86:
+        route = route or x86_class().Route(name, spec)
     for folder in waves:
         plan = read(folder / "plan")
         if not (folder / "checked").exists():
+            if target == X86:   # Detached slots a dead run left: collect what they published.
+                route.recover(folder, plan["assignments"])
             reconcile_wave(root, folder, spec, bundle, interrupted=plan.get("run") != RUN_ID)
         lost = set(read(folder / "checked").get("lost", ()))
         turned = set(read(folder / "checked").get("refused", ()))
@@ -665,25 +685,24 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
                 timed_out.add(row["task"])
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
     stuck = sorted(t for t in timed_out if key(t) not in accepted)
-    if stuck:
-        slow = next(t for t in spec["tasks"] if t["id"] == stuck[0])
-        raise ValueError("Task %s timed out at its %d s limit; a limit over %d s is not retried "
-                         "(the attempt's receipt stays in its wave folder)"
-                         % (stuck[0], task_limits(spec, slow)["timeout_seconds"], NO_RETRY_SECONDS))
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
-    target = arch(spec)
+    runnable = [t for t in pending if t not in stuck]
+    if stuck and (not runnable or (not smoke_done and spec["smoke"]["task"] in stuck)):
+        # The other tasks are done (or cannot start without the smoke task): stop here, naming
+        # the tasks that timed out. Not an invalid-evidence failure.
+        by_id = {t["id"]: t for t in spec["tasks"]}
+        raise TaskTimeout(stuck, [task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
     if not pending and smoke_done:
         return complete(name, pin, spec, root, bundle, audit, waves, used, play, target)
-    if any(attempts[t] >= ATTEMPTS for t in pending) or (
+    if any(attempts[t] >= ATTEMPTS for t in runnable) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
         raise ValueError("Repeated invalid evidence, retained for review")  # spool releases the cache
-    if any(refusals[t] >= REFUSALS for t in pending):
+    if any(refusals[t] >= REFUSALS for t in runnable):
         raise ValueError("Repeated board refusals, retained for review")
     if target == X86:
-        route = route or x86_class().Route(name, spec)
         try:
             require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
                     "(./fleet x86 apply) after registering the workload, then resubmit")
@@ -691,7 +710,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
             facts = route.ready()
             return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
                         route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target,
-                        pack=route)
+                        pack=route, skip=stuck)
         finally:
             route.close()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
@@ -701,7 +720,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
 
 
 def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
-         tolerated, target, pack=None):
+         tolerated, target, pack=None, skip=()):
     """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts}).
     pack (the x86 route) orders the workers, ranks the tasks and admits each by memory."""
     if not facts:
@@ -709,7 +728,7 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = [n for n in facts if facts[n].get("available", 0) >= floor]
     ready = pack.order(ready) if pack else sorted(ready)
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack)
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, skip)
     if not tasks:
         return None
     # Identity and health immediately before dispatch. The x86 route also needs the tasks, to
