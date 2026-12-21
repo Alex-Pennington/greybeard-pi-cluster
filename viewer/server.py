@@ -592,6 +592,7 @@ def x86_group():
                 probe_age_s=max(0, int(now - stamp)) if known else None,
                 booked_mib=booked.get(name, {}).get("booked_mib", 0),
                 booking_owners=booked.get(name, {}).get("owners", []),
+                **x86_memory(name, rec, row, info),
                 not_applicable=sorted(set(info["not_applicable"]) | set(x86.NOT_APPLICABLE))))
         keys = ("designated", "enabled", "ready", "slots_ready", "pending", "held", "stale",
                 "offline", "disabled")
@@ -695,6 +696,30 @@ def soak_queue(jobs):
         return dict(available=True, problem=problem, lanes=lanes)
     except Exception as error:  # noqa: BLE001
         return dict(available=False, problem=type(error).__name__ + ": soak queue unreadable", lanes=[])
+
+
+def x86_memory(name, rec, row, info):
+    """Memory facts of one x86 host for the LAN page: its memory budget and task cap, the MiB the
+    cluster's running tasks have declared (the live wave's reservation, x86_book.reservations), the
+    tasks the last probe saw running, and the host's free memory at that probe. None where unknown."""
+    def whole(value):
+        return value if type(value) is int and 0 <= value < 2 ** 40 else None
+    out = dict(mem_budget_mib=None, max_tasks=None, tasks_mib=None, tasks_running=None, available_mib=None)
+    try:
+        out["mem_budget_mib"] = whole(info.get("mem_budget_mib"))
+        out["max_tasks"] = whole(info.get("max_tasks"))
+    except AttributeError:
+        pass
+    try:
+        import x86_book
+        out["tasks_mib"] = whole(x86_book.reservations(name))
+    except Exception:  # noqa: BLE001
+        pass
+    if isinstance(row, dict):
+        out["tasks_running"] = whole(row.get("running"))
+        kib = whole(row.get("available"))
+        out["available_mib"] = kib >> 10 if kib is not None else None
+    return out
 
 
 def snapshot():

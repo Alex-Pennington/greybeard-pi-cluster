@@ -143,6 +143,17 @@ function renderX86(group) {
     fact("Slots ready", number(host.slots_ready) + " of " + number(host.slots));
     fact("Arch", typeof host.arch === "string" ? host.arch : "—");
     fact("Last probe", Number.isFinite(host.probe_age_s) ? sampleAge(host.probe_age_s) : "—");
+    if (Number.isFinite(host.mem_budget_mib)) {
+      fact("Memory budget", number(host.mem_budget_mib) + " MiB" +
+        (Number.isFinite(host.max_tasks) ? " · up to " + number(host.max_tasks) + " tasks" : ""));
+    }
+    if (Number.isFinite(host.tasks_mib)) {
+      fact("Memory in use by cluster tasks", number(host.tasks_mib) + " MiB declared" +
+        (Number.isFinite(host.tasks_running) ? " · " + number(host.tasks_running) + " running at last probe" : ""));
+    }
+    if (Number.isFinite(host.available_mib)) {
+      fact("Host free memory", number(host.available_mib) + " MiB at last probe");
+    }
     if (Number.isFinite(host.booked_mib)) {
       const owners = Array.isArray(host.booking_owners) ? host.booking_owners.map(String).join(", ") : "";
       fact("Memory booked", number(host.booked_mib) + " MiB" + (owners ? " · " + owners : ""));
