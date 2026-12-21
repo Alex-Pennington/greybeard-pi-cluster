@@ -11,6 +11,7 @@ from inventory import POOL, atomic
 import functools
 
 import general_job
+import stow
 import tolerance
 from power_window import power_ok
 import kg7hf
@@ -71,6 +72,10 @@ def report(identifier):
             public["progress"] = json.loads(progress.read_bytes())
     if job.get("failure"):
         public["failure"] = job["failure"]
+    if "stowed" in job:
+        public["stowed"] = job["stowed"]
+    if job["status"] not in DONE and (path(identifier) / "stop").is_file():
+        public["stop_requested"] = True
     if job["status"] == "completed":
         summary = json.loads((path(identifier) / "result").read_bytes())
         summary.pop("manifest", None)
@@ -264,11 +269,34 @@ def release_general(job):
     except Exception as error:  # Recorded; the failure verdict stands either way.
         left = type(error).__name__
     job["unconfirmed_cleanup"] = left
+    try:
+        job["stowed"] = stow.stow(job)  # Receipts stay in place, indexed for a later resume.
+    except Exception as error:  # Never masks the verdict; a resume rebuilds the index from the ledger.
+        job["stowed"] = type(error).__name__
     save(job)
+
+
+def apply_stops():
+    """End every request the operator stopped. Runs at a wave boundary, under the workload lock."""
+    for item in unfinished():
+        marker = path(item["id"]) / "stop"
+        if not marker.is_file():
+            continue
+        if item.get("runner") != "general":
+            marker.unlink(missing_ok=True)  # ./fleet stop refuses these; a stray marker is not a stop.
+            print("Ignored a stop marker on a non-general request", item["id"], flush=True)
+            continue
+        if item["status"] == "running" and (POOL / "jobs" / (item["id"] + "-" + str(item["attempts"]))
+                                            / "summary").is_file():
+            continue  # Already complete: consume publishes it.
+        item.update(status="failed", failure="operator stop", finished=time.time())
+        save(item)
+        release_general(item)
 
 
 def consume(policy, state, audit, run):
     """Called under the workload lock. No request can choose code or a target."""
+    apply_stops()
     job = next_job() or start_soak(policy)
     if not job:
         return
@@ -333,6 +361,8 @@ def consume(policy, state, audit, run):
         save(job)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
+        if general and not job.get("soak") and not stow.credit(job, folder, tolerated=tolerance.marked()):
+            return  # Still re-verifying stowed receipts; continue at the next call.
         result = run(state, audit, folder_name=folder.name)
         if waves and result is None:
             return  # Resume at the next wave with the same private ledger.
@@ -340,7 +370,9 @@ def consume(policy, state, audit, run):
     except general_job.RegistryError:
         raise  # A bad registry file refuses work but does not fail the request; it resumes once fixed.
     except Exception as error:
-        job.update(status="failed", failure=type(error).__name__, finished=time.time())
+        # The class name tells stow.py an evidence failure (InvalidEvidence) from any other stop.
+        job.update(status="failed", failure=type(error).__name__, failure_reason=str(error)[:140],
+                   finished=time.time())
         save(job)
         release_general(job)
         raise

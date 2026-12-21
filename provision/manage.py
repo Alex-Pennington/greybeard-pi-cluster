@@ -407,7 +407,7 @@ def reconcile():
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("status", "inventory", "enqueue", "jobs", "result", "activate", "apply", "verify", "pilot",
+    parser.add_argument("action", choices=("status", "inventory", "enqueue", "jobs", "result", "stop", "activate", "apply", "verify", "pilot",
                                            "watch", "reconcile", "submit", "recovery"))
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--job", help="Queued campaign ID")
@@ -440,6 +440,11 @@ def main():
         if not args.job:
             parser.error("Use --job with a queued campaign ID")
         result = spool.report(args.job)
+    elif args.action == "stop":
+        if not args.job:
+            parser.error("Use --job with a general-runner request ID")
+        import stow  # Writes the stop marker only; the manager ends the request at its next wave boundary.
+        result = stow.request_stop(args.job)
     elif args.action == "inventory":
         result = export_inventory()
     elif args.action == "activate":

@@ -32,7 +32,15 @@ REGISTRY_FILE = HERE / "registry.json"
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
-        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py")
+        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py")
+# The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
+# and the health checks. A request records this digest so stow.py credits a receipt only to a request
+# whose worker code is the same. A controller-only change leaves it unchanged.
+WORKER = ("general.yml", "general_worker.py", "power_window.py", "worker_health.py")
+# The same for an x86 slot: the launcher it streams, the gate and the task runner it runs, and x86.py,
+# which holds the confinement properties and the host and temperature limits a slot honours.
+# A change to any of them leaves earlier x86 receipts uncredited.
+X86_WORKER = ("x86_slot.py", "x86_gate.py", "x86_task.py", "x86.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -306,6 +314,18 @@ def fingerprint(policy, name):
     for filename in files:
         h.update(hashlib.sha256((HERE / filename).read_bytes()).digest())
     return h.hexdigest()
+
+
+def worker_digest(target=ARM64):
+    """The digest of the code that produces a receipt on this target. The target is part of the digest."""
+    h = hashlib.sha256(b"" if target == ARM64 else target.encode() + b"\0")
+    for filename in (WORKER if target == ARM64 else X86_WORKER):
+        h.update(filename.encode() + b"\0" + hashlib.sha256((HERE / filename).read_bytes()).digest())
+    return h.hexdigest()
+
+
+class InvalidEvidence(ValueError):
+    """A request stopped because its evidence failed review. stow.py never credits its receipts."""
 
 
 def check_zip(z, total):
@@ -619,14 +639,17 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def plan_wave(spec, accepted, attempts, previous, available, smoke_done):
-    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all."""
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done, carried=frozenset()):
+    """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all.
+
+    The ramp counts only receipts this request ran: carried receipts (stow.py) do not skip it.
+    """
     smoke = spec["smoke"]["task"]
     if not smoke_done:
         free = sorted(n for n in available if n not in previous[smoke])
         return {free[0]: smoke} if free else {}
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
-    done = len(accepted)
+    done = len(set(accepted) - set(carried))
     size = 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available)
     free, tasks = sorted(available), {}
     for task in pending:
@@ -658,7 +681,8 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     if not (root / "context").exists():
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         atomic(root / "context", json.dumps(dict(started=time.time(), revision=revision, workload=name,
-                                                 manifest=pin, bundle=spec["bundle"]["sha256"])))
+                                                 manifest=pin, bundle=spec["bundle"]["sha256"],
+                                                 worker=worker_digest(arch(spec)))))
     context = read(root / "context")
     require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"], "Workload changed")
     (root / "paused").unlink(missing_ok=True)
@@ -683,6 +707,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
             attempts[row["task"]] += 1
             previous[row["task"]].add(worker)
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+    carried = set(read(root / "carried")["tasks"]) if (root / "carried").is_file() else set()
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
@@ -692,9 +717,9 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
         return complete(name, pin, spec, root, bundle, audit, waves, used, play, target)
     if any(attempts[t] >= ATTEMPTS for t in pending) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
-        raise ValueError("Repeated invalid evidence, retained for review")  # spool releases the cache
+        raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
     if any(refusals[t] >= REFUSALS for t in pending):
-        raise ValueError("Repeated board refusals, retained for review")
+        raise InvalidEvidence("Repeated board refusals, retained for review")
     if target == X86:
         route = route or x86_class().Route(name, spec)
         try:
@@ -702,23 +727,24 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
                     "(./fleet x86 apply) after registering the workload, then resubmit")
             facts = route.ready()
             return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
-                        route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target)
+                        route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target,
+                        carried)
         finally:
             route.close()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
     return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit,
                 lambda folder, plan: play("general", sorted(plan), folder, ("-e", "@" + str(folder / "plan"))),
-                tolerated, target)
+                tolerated, target, carried)
 
 
 def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
-         tolerated, target):
+         tolerated, target, carried=frozenset()):
     """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts})."""
     if not facts:
         return None
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = sorted(n for n in facts if facts[n].get("available", 0) >= floor)
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done)
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, carried)
     if not tasks:
         return None
     _, admitted = audit(sorted(tasks))  # Identity and health immediately before dispatch.
@@ -731,12 +757,13 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     plan = {n: assignment(n, by_id[t], spec, facts[n], n in tolerated) for n, t in tasks.items()}
     atomic(folder / "plan", json.dumps(options(root, spec["bundle"]["sha256"], plan, bundle, target=target)))
     atomic(root / "progress", json.dumps(dict(completed=len(accepted), wave=len(waves) + 1,
-                                             assigned=len(tasks), total=len(spec["tasks"]))))
+                                             assigned=len(tasks), total=len(spec["tasks"]),
+                                             carried=len(carried))))
     dispatch(folder, plan)
     result = reconcile_wave(root, folder, spec, bundle)
     atomic(root / "progress", json.dumps(dict(completed=len(accepted) + len(result["accepted"]),
                                              wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
-                                             last_failed=len(result["failed"]))))
+                                             last_failed=len(result["failed"]), carried=len(carried))))
     if not result["accepted"] and len(result["failed"]) > 1:
         raise ValueError("Whole wave failed")  # spool releases the cache on every terminal path
     return None
@@ -762,9 +789,10 @@ def complete(name, pin, spec, root, bundle, audit, waves, used, play, target=ARM
     for task in spec["tasks"]:
         require((root / "accepted" / (key(task["id"]) + ".zip")).is_file(), "Missing accepted task")
     ctx = read(root / "context")
+    import stow  # Carried, carried_from and fresh; stow imports this module, so not at the top.
     out = summarize(name, pin, spec, root, waves, dict(
         seconds=time.time() - ctx["started"], postflight_workers=len(healthy),
-        unconfirmed_cleanup=unconfirmed))
+        unconfirmed_cleanup=unconfirmed, **stow.summary(root, len(spec["tasks"]))))
     validate(out, name)
     atomic(root / "summary", json.dumps(out, sort_keys=True, allow_nan=False))
     return out
