@@ -196,6 +196,30 @@ class X86Tests(unittest.TestCase):
         self.assertEqual(json.dumps(feed.project_v3(with_x86, v2.NOW, running=lambda: True), sort_keys=True),
                          json.dumps(feed.project_v3(plain, v2.NOW, running=lambda: True), sort_keys=True))
 
+    def test_hosts_show_budget_cluster_task_memory_and_free_memory_outside_the_public_feed(self):
+        import os
+        import x86_book
+        self.admit()
+        before = server.x86_group()
+        munin = self.hosts(before)["x86-munin"]
+        self.assertEqual(munin["tasks_mib"], 0)
+        self.assertIsInstance(munin["available_mib"], int)
+        self.assertIn("mem_budget_mib", munin)
+        self.assertIn("max_tasks", munin)
+        x86_book.reserve("x86-munin", 7000, 1 << 30)                   # A live wave's declared peaks.
+        try:
+            group = server.x86_group()
+            self.assertEqual(self.hosts(group)["x86-munin"]["tasks_mib"], 7000)
+            self.assertEqual(self.hosts(group)["x86-saga"]["tasks_mib"], 0)
+            self.assertEqual(feed.x86_totals(group), feed.x86_totals(before))
+            plain = v2.viewer()
+            self.assertEqual(json.dumps(feed.project_v3(dict(copy.deepcopy(plain), x86=group), v2.NOW,
+                                                        running=lambda: True), sort_keys=True),
+                             json.dumps(feed.project_v3(plain, v2.NOW, running=lambda: True), sort_keys=True))
+        finally:
+            x86_book.unreserve()
+        self.assertEqual(self.hosts()["x86-munin"]["tasks_mib"], 0)
+
     def test_a_broken_booking_store_leaves_the_group_whole(self):
         self.admit()
         with patch("x86_book.summary", side_effect=OSError("gone")):
