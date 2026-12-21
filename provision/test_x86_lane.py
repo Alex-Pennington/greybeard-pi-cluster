@@ -716,6 +716,11 @@ class Apply(unittest.TestCase):
         p = patch.object(x86_hosts, "POOL", Path(area.name))
         p.start()
         self.addCleanup(p.stop)
+        # The controller's own spool too: unadopted() globs its .detached notes, and a live controller's
+        # running wave must never leak into a test (it held munin here on Saga).
+        q = patch.object(job, "POOL", Path(area.name))
+        q.start()
+        self.addCleanup(q.stop)
         self.members = {n: ("ready", dict(name=n), dict(python="3.12"), {}) for n in ("x86-munin", "x86-gangleri")}
         self.seen = []
 
