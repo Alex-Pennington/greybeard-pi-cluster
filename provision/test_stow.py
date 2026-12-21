@@ -4,6 +4,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -248,7 +251,7 @@ class StopAndResume(Resume):
         data = json.loads(context.read_bytes())
         data["bundle"] = "f" * 64
         context.write_text(json.dumps(data))
-        self.assertEqual(stow.sources("x", NAME, job.REGISTRY[NAME], self.spec["bundle"]["sha256"], "aarch64"), [])
+        self.assertEqual(stow.sources("x", NAME, job.REGISTRY[NAME], self.spec["bundle"]["sha256"], "aarch64", job.worker_digest()), [])
         second = self.enqueue()
         self.assertEqual(self.drive(second)["status"], "completed")
         self.assertEqual(spool.report(second)["result"]["carried"], 0)
@@ -262,14 +265,14 @@ class StopAndResume(Resume):
         self.arch = "aarch64"
         first = self.stopped_after(3)
         pin, bundle = job.REGISTRY[NAME], self.spec["bundle"]["sha256"]
-        self.assertEqual(len(stow.sources("x", NAME, pin, bundle, "aarch64")), 1)
-        self.assertEqual(stow.sources("x", NAME, pin, bundle, "x86_64"), [])     # an x86 manifest takes none
+        self.assertEqual(len(stow.sources("x", NAME, pin, bundle, "aarch64", job.worker_digest())), 1)
+        self.assertEqual(stow.sources("x", NAME, pin, bundle, "x86_64", job.worker_digest()), [])     # an x86 manifest takes none
         # A stowed receipt that now reports another machine is refused at re-verification.
         old = self.folder(first)
         index = json.loads((old / "stowed").read_bytes())["tasks"]
         for wave, board in index.values():
             rewrite(old / wave / (board + ".zip"), arch="x86_64")
-        self.assertEqual(stow.sources("x", NAME, pin, bundle, "aarch64"), [])
+        self.assertEqual(stow.sources("x", NAME, pin, bundle, "aarch64", job.worker_digest()), [])
         second = self.enqueue()
         self.assertEqual(self.drive(second)["status"], "completed")
         self.assertEqual(spool.report(second)["result"]["carried"], 0)
@@ -278,16 +281,51 @@ class StopAndResume(Resume):
         first = self.enqueue()
         for _ in range(2):
             self.consume()                       # smoke and one task accepted
-        self.receipts = False
-        with self.assertRaises(ValueError):
-            for _ in range(5):
-                self.consume()                   # the 4-board wave returns nothing: whole wave failed
-        self.assertEqual(spool.get(first)["failure"], "ValueError")
-        self.receipts = True
+        self.reject.add(self.spec["tasks"][2]["params"]["row"])   # one task fails review every time
+        with self.assertRaises(job.InvalidEvidence):
+            for _ in range(10):
+                self.consume()
+        item = spool.get(first)
+        self.assertEqual(item["failure"], "InvalidEvidence")
+        self.assertIn("Repeated invalid evidence", item["failure_reason"])
+        self.reject.clear()
         second = self.enqueue()
         self.assertEqual(self.drive(second)["status"], "completed")
         self.assertEqual(spool.report(second)["result"]["carried"], 0)
         self.assertEqual(sorted(self.tasks_of(second)), sorted(self.ids()))
+
+    def test_a_refusal_cap_is_invalid_evidence(self):
+        self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefghijklmnop"}
+        first = self.enqueue()
+        self.consume()
+
+        def refuse(what, names, folder, extra):
+            plan = json.loads((folder / "plan").read_bytes())
+            if plan["action"] == "cleanup":
+                return names
+            (folder / "log").write_text("".join(
+                "%s : ok=0 changed=0 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n" % n for n in names))
+            return {}
+        import manage
+        with patch.object(manage, "play", refuse), self.assertRaises(job.InvalidEvidence):
+            for _ in range(job.REFUSALS + 1):
+                self.consume()
+        self.assertEqual(spool.get(first)["failure"], "InvalidEvidence")
+        self.assertFalse(stow.eligible(spool.get(first), "x", NAME))
+
+    def test_a_whole_failed_wave_still_carries(self):
+        first = self.enqueue()
+        for _ in range(2):
+            self.consume()                       # smoke and one task accepted
+        self.receipts = False
+        with self.assertRaises(ValueError):
+            for _ in range(5):
+                self.consume()                   # the 4-board wave returns nothing
+        self.assertEqual(spool.get(first)["failure"], "ValueError")
+        self.receipts = True
+        second = self.enqueue()
+        self.assertEqual(self.drive(second)["status"], "completed")
+        self.assertEqual(spool.report(second)["result"]["carried"], 1)   # the non-smoke task, re-verified
 
     def test_smoke_runs_fresh_and_gates_completion(self):
         self.stopped_after(4)                    # every task but one accepted, smoke included
@@ -318,7 +356,7 @@ class StopAndResume(Resume):
         with patch.object(stow, "BUDGET", 250.0):
             stow_clock = lambda: next(ticks)
             real = stow.credit
-            with patch.object(stow, "credit", lambda j, r: real(j, r, clock=stow_clock)):
+            with patch.object(stow, "credit", lambda j, r, **kw: real(j, r, clock=stow_clock, **kw)):
                 self.consume()
                 self.assertFalse((self.folder(second) / "carried").exists())
                 self.assertTrue(spool.report(second)["progress"]["crediting"])
@@ -414,7 +452,7 @@ class Recheck(Resume):
         for t in self.spec["tasks"]:
             (root / "accepted" / (job.key(t["id"]) + ".zip")).write_bytes(b"other")
         item = spool.get(second)
-        self.assertRaises(ValueError, stow.credit, item, root)
+        self.assertRaises(stow.CarriedConflict, stow.credit, item, root)
 
     def test_two_stopped_requests_credit_each_task_once_from_the_oldest(self):
         first = self.stopped_after(3)
@@ -506,17 +544,170 @@ class Index(Resume):
         item = spool.get(key)
         self.assertEqual((item["failure"], item["stowed"]), ("operator stop", "OSError"))
 
-    def test_stowable_failures(self):
-        self.assertEqual(stow.STOWABLE, {"reviewed build changed", "controller restart limit",
-                                         "operator stop", "VerifierUnreachable"})
+    def test_eligible_failures(self):
+        self.assertEqual(stow.REFUSED, {"InvalidEvidence"})
         base = dict(id="b", runner="general", workload=NAME, status="failed")
-        self.assertTrue(stow.eligible(dict(base, failure="operator stop"), "a", NAME))
-        for change in (dict(failure="ValueError"), dict(failure="InvalidEvidence"), dict(soak=True, failure="operator stop"),
+        for failure in ("operator stop", "reviewed build changed", "controller restart limit", "VerifierUnreachable",
+                        "TimeoutExpired", "RuntimeError", "ValueError", "CalledProcessError", "OSError"):
+            with self.subTest(failure):
+                self.assertTrue(stow.eligible(dict(base, failure=failure), "a", NAME))
+        for change in (dict(failure="InvalidEvidence"), dict(failure=None), dict(soak=True, failure="operator stop"),
                        dict(status="completed", failure=None), dict(workload="x/y", failure="operator stop"),
                        dict(runner=None, failure="operator stop"), dict(id="a", failure="operator stop"),
                        dict(status="running", failure="operator stop")):
             with self.subTest(change):
                 self.assertFalse(stow.eligible(dict(base, **change), "a", NAME))
+
+    def test_attempts_are_bounded(self):
+        for value, expected in ((1, [1]), (3, [1, 2, 3]), (99, [1, 2, 3]), (0, []), (-2, []), ("x", []),
+                                (None, []), (2.0, [])):
+            with self.subTest(value):
+                self.assertEqual(list(stow.attempts(dict(attempts=value))), expected)
+
+
+class Worker(Resume):
+    """F1: a receipt is credited only to a request whose worker code produced it."""
+
+    def changed(self, filename):
+        new = Path(tempfile.mkdtemp(dir=self.root))
+        for name in job.CODE:
+            shutil.copy(job.HERE / name, new / name)
+        (new / filename).write_bytes((new / filename).read_bytes() + b"\n# changed\n")
+        return patch.object(job, "HERE", new)
+
+    def test_worker_digest_covers_the_worker_files_only(self):
+        self.assertEqual(set(job.WORKER), {"general.yml", "general_worker.py", "power_window.py", "worker_health.py"})
+        self.assertTrue(set(job.WORKER) <= set(job.CODE))
+        base = job.worker_digest()
+        for name in job.WORKER:
+            with self.subTest(name), self.changed(name):
+                self.assertNotEqual(job.worker_digest(), base)
+        for name in ("spool.py", "stow.py", "manage.py", "general_job.py"):
+            with self.subTest(name), self.changed(name):
+                self.assertEqual(job.worker_digest(), base)
+
+    def test_a_controller_only_change_still_resumes(self):
+        first = self.enqueue()
+        for _ in range(3):
+            self.consume()
+        with self.changed("spool.py"):
+            self.consume()
+            self.assertEqual(spool.get(first)["failure"], "reviewed build changed")
+            second = self.enqueue()
+            self.assertEqual(self.drive(second)["status"], "completed")
+            self.assertEqual(spool.report(second)["result"]["carried"], 5)
+
+    def test_an_origin_without_a_worker_digest_is_not_credited(self):
+        first = self.stopped_after(3)
+        context = self.folder(first) / "context"
+        data = json.loads(context.read_bytes())
+        self.assertEqual(data["worker"], job.worker_digest())
+        del data["worker"]
+        context.write_text(json.dumps(data))
+        second = self.enqueue()
+        self.assertEqual(self.drive(second)["status"], "completed")
+        self.assertEqual(spool.report(second)["result"]["carried"], 0)
+
+    def test_tolerance_comes_from_todays_marks_not_the_origin_plan(self):
+        first = self.stopped_after(3)
+        old = self.folder(first)
+        index = json.loads((old / "stowed").read_bytes())["tasks"]
+        by_key = {job.key(t["id"]): t for t in self.spec["tasks"]}
+        k = next(x for x in sorted(index) if by_key[x]["id"] != self.smoke)
+        wave, board = index[k]
+        plan = json.loads((old / wave / "plan").read_bytes())
+        plan["assignments"][board]["tolerate_power"] = True     # the origin tolerated it; today nobody does
+        (old / wave / "plan").write_text(json.dumps(plan))
+        args = (old, index[k], by_key[k], job.load(self.raw), job.bundle_path(NAME, self.spec), "aarch64")
+        with patch.object(job, "power_ok", return_value=False), patch.object(job, "power_tolerable", return_value=True):
+            self.assertFalse(stow.recheck(*args)[0])
+            self.assertEqual(stow.recheck(*args, tolerated=frozenset({board}))[0], True)
+
+    def test_a_stray_stop_marker_on_another_runner_is_removed(self):
+        synthetic = f"{1:019d}-000000000000"
+        spool.path(synthetic).mkdir(parents=True)
+        spool.save(dict(id=synthetic, status="queued", created=0, build="x", attempts=0, workload=spool.SYNTHETIC))
+        (spool.path(synthetic) / "stop").write_text("{}")
+        with patch("sys.stdout"):
+            spool.apply_stops()
+        self.assertEqual(spool.get(synthetic)["status"], "queued")
+        self.assertFalse((spool.path(synthetic) / "stop").exists())
+
+
+class Review(Resume):
+    """Tyr's adversarial review tests (local/review-stow/test_review_stow.py), ported."""
+
+    def test_F1_worker_code_change_must_not_credit_receipts_the_old_worker_produced(self):
+        first = self.enqueue()
+        for _ in range(3):
+            self.consume()
+        new = Path(tempfile.mkdtemp(dir=self.root))
+        for name in job.CODE:
+            shutil.copy(job.HERE / name, new / name)
+        (new / "general_worker.py").write_bytes((new / "general_worker.py").read_bytes() + b"\n# fixed sampling\n")
+        with patch.object(job, "HERE", new):
+            self.consume()
+            self.assertEqual(spool.get(first)["failure"], "reviewed build changed")
+            second = self.enqueue()
+            result = self.drive(second)
+            self.assertEqual(result["status"], "completed", result)
+            summary = spool.report(second)["result"]
+        self.assertEqual(summary["carried"], 0, "receipts from the previous worker code were credited")
+
+    def test_F2_a_play_timeout_or_ansible_fault_loses_every_earlier_receipt(self):
+        import manage
+        first = self.enqueue()
+        for _ in range(3):
+            self.consume()
+        with patch.object(manage, "play", side_effect=subprocess.TimeoutExpired("ansible", 4500)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                self.consume()
+        self.assertEqual(spool.get(first)["failure"], "TimeoutExpired")
+        second = self.enqueue()
+        result = self.drive(second)
+        self.assertEqual(result["status"], "completed", result)
+        self.assertGreater(spool.report(second)["result"]["carried"], 0)
+
+    def test_F3_a_malformed_neighbour_wedges_every_new_primary(self):
+        first = self.stopped_after(3)
+        plan = next(self.folder(first).glob("wave-*/plan"))
+        plan.write_text(json.dumps(dict(assignments=[])))
+        second = self.enqueue()
+        with patch("sys.stderr"):
+            result = self.drive(second)
+        self.assertEqual(result["status"], "completed", result)
+
+    def test_F3b_a_non_numeric_attempts_wedges_every_new_primary(self):
+        first = self.stopped_after(3)
+        item = spool.get(first)
+        item["attempts"] = "x"
+        spool.save(item)
+        second = self.enqueue()
+        result = self.drive(second)
+        self.assertEqual(result["status"], "completed", result)
+
+    def test_F4_the_receipt_linked_is_the_receipt_verified(self):
+        first = self.stopped_after(3)
+        second = self.enqueue()
+        real, done = job.verify, []
+
+        def swapping(file, spec_row, spec, bundle):
+            out = real(file, spec_row, spec, bundle)
+            accepted = self.folder(first) / "accepted" / (spec_row["key"] + ".zip")
+            if not done and accepted.exists():
+                done.append(spec_row["key"])
+                bad = accepted.with_suffix(".evil")
+                shutil.copyfile(accepted, bad)
+                rewrite(bad, rss_kib=10**9)
+                os.replace(bad, accepted)
+            return out
+
+        with patch.object(job, "verify", swapping):
+            result = self.drive(second)
+        self.assertEqual(result["status"], "completed", result)
+        with zipfile.ZipFile(self.folder(second) / "accepted" / (done[0] + ".zip")) as z:
+            rss = json.loads(z.read("metrics.json"))["rss_kib"]
+        self.assertLess(rss, 10**9, "an unverified, over-limit receipt was credited")
 
 
 if __name__ == "__main__":

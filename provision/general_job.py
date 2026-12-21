@@ -40,6 +40,10 @@ WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
         "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py")
+# The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
+# and the health checks. A request records this digest so stow.py credits a receipt only to a request
+# whose worker code is the same. A controller-only change leaves it unchanged.
+WORKER = ("general.yml", "general_worker.py", "power_window.py", "worker_health.py")
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -203,6 +207,17 @@ def fingerprint(policy, name):
     for filename in CODE:
         h.update(hashlib.sha256((HERE / filename).read_bytes()).digest())
     return h.hexdigest()
+
+
+def worker_digest():
+    h = hashlib.sha256()
+    for filename in WORKER:
+        h.update(filename.encode() + b"\0" + hashlib.sha256((HERE / filename).read_bytes()).digest())
+    return h.hexdigest()
+
+
+class InvalidEvidence(ValueError):
+    """A request stopped because its evidence failed review. stow.py never credits its receipts."""
 
 
 def check_zip(z, total):
@@ -525,7 +540,8 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
     if not (root / "context").exists():
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         atomic(root / "context", json.dumps(dict(started=time.time(), revision=revision, workload=name,
-                                                 manifest=pin, bundle=spec["bundle"]["sha256"])))
+                                                 manifest=pin, bundle=spec["bundle"]["sha256"],
+                                                 worker=worker_digest())))
     context = read(root / "context")
     require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"], "Workload changed")
     (root / "paused").unlink(missing_ok=True)
@@ -559,9 +575,9 @@ def submit(state, audit, folder_name, name, tolerated=frozenset()):
         return complete(name, pin, spec, root, bundle, audit, waves, used, play)
     if any(attempts[t] >= ATTEMPTS for t in pending) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
-        raise ValueError("Repeated invalid evidence, retained for review")  # spool releases the cache
+        raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
     if any(refusals[t] >= REFUSALS for t in pending):
-        raise ValueError("Repeated board refusals, retained for review")
+        raise InvalidEvidence("Repeated board refusals, retained for review")
     ready = sorted(n for n, (s, _) in state.items() if s == "ready")
     if not ready:
         return None

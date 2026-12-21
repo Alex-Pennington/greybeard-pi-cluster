@@ -4,7 +4,8 @@ A general request that ends without completing keeps its verified receipts where
 attempt folder gets a "stowed" index naming each receipt its own waves accepted, under its
 workload, manifest pin, bundle hash and receipt architecture. Nothing is deleted.
 
-A later primary request for the same workload, manifest pin, bundle hash and architecture credits
+A later primary request for the same workload, manifest pin, bundle hash, worker code and
+architecture credits
 those receipts before its first wave, only after re-checking each one under the code running now:
 the receipt shape and metrics, the arch and class, and the project verifier again through the
 verify sandbox. Only receipts that pass count. The smoke task is never carried: it runs fresh on
@@ -18,7 +19,9 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
+import sys
 import time
 import zipfile
 
@@ -28,10 +31,10 @@ import general_job
 REQUEST = re.compile(r"\d{19}-[a-f0-9]{12}")
 WAVE = re.compile(r"wave-[0-9]{4}")
 BOARD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-# Failures that say nothing against the evidence. Every other failure carries nothing: a ValueError
-# can be "Repeated invalid evidence" or "Whole wave failed", so it is never credited.
-STOWABLE = frozenset({"reviewed build changed", "controller restart limit", "operator stop",
-                      "VerifierUnreachable"})
+# Failures that judged the evidence itself. Every other stop (a changed build, the restart limit, an
+# operator stop, a timeout, an Ansible or audit fault, low storage, a whole failed wave) still credits,
+# because each receipt is verified again before it counts.
+REFUSED = frozenset({general_job.InvalidEvidence.__name__})
 MACHINE = {"arm64": "aarch64", "x86_64": "x86_64"}  # job file architecture -> receipt platform.machine()
 BUDGET = 240.0  # Seconds of re-verification per manager call; the request yields and continues after.
 CHECKS = (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
@@ -94,9 +97,17 @@ def index(job, root):
         except CHECKS:
             arches.add(None)
     return dict(request=job["id"], folder=root.name, workload=context["workload"],
-                manifest=context["manifest"], bundle=context["bundle"],
+                manifest=context["manifest"], bundle=context["bundle"], worker=context.get("worker"),
                 arch=arches.pop() if len(arches) == 1 else None if not arches else "mixed",
                 failure=job.get("failure"), tasks=tasks)
+
+
+def attempts(job):
+    """The attempt numbers of a request, bounded like the controller's own restart limit."""
+    count = job.get("attempts")
+    if type(count) is not int:
+        return range(0)
+    return range(1, min(count, general_job.ATTEMPTS) + 1)
 
 
 def stow(job):
@@ -107,7 +118,7 @@ def stow(job):
     if job.get("runner") != "general" or job.get("soak") or job.get("status") != "failed":
         return 0
     count = 0
-    for attempt in range(1, int(job.get("attempts") or 0) + 1):
+    for attempt in attempts(job):
         root = POOL / "jobs" / (job["id"] + "-" + str(attempt))
         if not (root / "context").is_file():
             continue
@@ -118,16 +129,18 @@ def stow(job):
 
 
 def eligible(job, current, name):
-    """A terminal general primary of the same workload whose failure says nothing against its evidence."""
+    """A failed general primary of the same workload whose failure did not judge its evidence invalid."""
     return (job.get("id") != current and job.get("runner") == "general" and job.get("workload") == name
-            and not job.get("soak") and job.get("status") == "failed" and job.get("failure") in STOWABLE)
+            and not job.get("soak") and job.get("status") == "failed"
+            and type(job.get("failure")) is str and job["failure"] not in REFUSED)
 
 
-def sources(current, name, manifest, bundle, arch):
+def sources(current, name, manifest, bundle, arch, worker):
     """Earlier attempt folders that may hold stowed work for this pin, oldest request first.
 
-    Never another manifest pin, another bundle or another architecture, never a soak pass, and
-    never a request whose failure was invalid evidence.
+    Never another manifest pin, bundle, worker code or architecture, never a soak pass, never a
+    completed request and never one whose failure was invalid evidence. An origin that cannot be
+    read is skipped and logged: one malformed ledger never blocks a new request.
     """
     out = []
     folder = POOL / "requests"
@@ -135,32 +148,53 @@ def sources(current, name, manifest, bundle, arch):
     for identifier in names:
         try:
             job = read(folder / identifier / "job")
-        except (OSError, ValueError):
-            continue
-        if job.get("id") != identifier or not eligible(job, current, name):
-            continue
-        for attempt in range(1, int(job.get("attempts") or 0) + 1):
-            root = POOL / "jobs" / (identifier + "-" + str(attempt))
-            if root.is_symlink() or not (root / "context").is_file():
+            if not isinstance(job, dict) or job.get("id") != identifier or not eligible(job, current, name):
                 continue
-            try:
+            for attempt in attempts(job):
+                root = POOL / "jobs" / (identifier + "-" + str(attempt))
+                if root.is_symlink() or not (root / "context").is_file():
+                    continue
                 record = index(job, root)
-            except CHECKS:
-                continue
-            if (record["workload"], record["manifest"], record["bundle"]) != (name, manifest, bundle):
-                continue
-            if not record["tasks"] or record["arch"] != arch:
-                continue  # Nothing stowed, or receipts from another machine (or a mix): never crossed.
-            out.append((identifier, root, record["tasks"]))
+                if (record["workload"], record["manifest"], record["bundle"]) != (name, manifest, bundle):
+                    continue
+                if record["worker"] is None or record["worker"] != worker:
+                    continue  # Receipts from other worker code, or from before the digest was recorded.
+                if not record["tasks"] or record["arch"] != arch:
+                    continue  # Nothing stowed, or receipts from another machine (or a mix): never crossed.
+                out.append((identifier, root, record["tasks"]))
+        except Exception as exc:  # A malformed origin is skipped, never fatal to the new request.
+            print("Stow skipped origin", identifier, type(exc).__name__, file=sys.stderr, flush=True)
+            continue
     return out
 
 
-def recheck(origin, where, task, spec, bundle, arch):
+class CarriedConflict(RuntimeError):
+    """The new request already holds a different receipt for a task. Stops the request for review."""
+
+
+def link_verified(fd, target):
+    """Hard-link the open inode itself: linkat(/proc/self/fd, "N", ..., AT_SYMLINK_FOLLOW).
+
+    os.link calls link(2), which does not follow the /proc link, unless a dir_fd is given.
+    """
+    proc = os.open("/proc/self/fd", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.link(str(fd), target, src_dir_fd=proc, follow_symlinks=True)
+    except FileExistsError:
+        pass  # Compared by the caller: the same inode is a repeat, another is a conflict.
+    finally:
+        os.close(proc)
+
+
+def recheck(origin, where, task, spec, bundle, arch, tolerated=frozenset(), link_to=None):
     """Re-verify one stowed receipt under the current code. Returns (True, None) or (False, reason).
 
-    VerifierUnreachable propagates: an unreachable verifier judges nothing.
+    The accepted file is opened once. Those bytes are verified, and with link_to that same inode is
+    linked into the new request and compared again after linking, so a file swapped in between is
+    never credited. VerifierUnreachable and CarriedConflict propagate.
     """
     wave, board = where
+    fd = None
     try:
         require = general_job.require
         require(WAVE.fullmatch(wave) and BOARD.fullmatch(board), "Stowed receipt path")
@@ -169,14 +203,25 @@ def recheck(origin, where, task, spec, bundle, arch):
         task_key = general_job.key(task["id"])
         require(row["key"] == task_key and row["task"] == task["id"], "Stowed receipt names another task")
         receipt, accepted = folder / (board + ".zip"), origin / "accepted" / (task_key + ".zip")
-        require(not receipt.is_symlink() and not accepted.is_symlink()
-                and os.path.samefile(receipt, accepted), "Stowed receipt is not the accepted one")
-        spec_row = general_job.assignment(board, task, spec, dict(boot=row["boot"]),
-                                          bool(row.get("tolerate_power")))
-        out = general_job.verify(receipt, spec_row, spec, bundle)
+        fd = os.open(accepted, os.O_RDONLY | os.O_NOFOLLOW)
+        held, made = os.fstat(fd), os.stat(receipt, follow_symlinks=False)
+        require(stat.S_ISREG(held.st_mode) and stat.S_ISREG(made.st_mode)
+                and (held.st_dev, held.st_ino) == (made.st_dev, made.st_ino),
+                "Stowed receipt is not the accepted one")
+        # Power tolerance is today's decision for that board, not the one the origin's plan made.
+        spec_row = general_job.assignment(board, task, spec, dict(boot=row["boot"]), board in tolerated)
+        out = general_job.verify(Path("/proc/self/fd/%d" % fd), spec_row, spec, bundle)
         require(out["arch"] == arch, "Receipt architecture differs from the manifest")
+        if link_to is not None:
+            link_verified(fd, link_to)
+            now = os.stat(link_to, follow_symlinks=False)
+            if (now.st_dev, now.st_ino) != (held.st_dev, held.st_ino):
+                raise CarriedConflict("The new request holds another receipt for a carried task")
     except CHECKS as exc:
         return False, [type(exc).__name__, str(exc)[:140]]
+    finally:
+        if fd is not None:
+            os.close(fd)
     return True, None
 
 
@@ -186,7 +231,7 @@ def credited(root):
     return read(path)["tasks"] if path.is_file() else {}
 
 
-def credit(job, root, clock=time.monotonic):
+def credit(job, root, clock=time.monotonic, tolerated=frozenset()):
     """Carry stowed receipts into a new primary before its first wave. True when crediting is done.
 
     False means the time budget ran out: the request yields and continues at the next call. Each
@@ -211,7 +256,7 @@ def credit(job, root, clock=time.monotonic):
     smoke = general_job.key(spec["smoke"]["task"])
     ledger = read(root / "credit") if (root / "credit").is_file() else dict(decided={})
     decided = ledger["decided"]
-    found = sources(job["id"], name, pin, bundle_sha, arch)
+    found = sources(job["id"], name, pin, bundle_sha, arch, general_job.worker_digest())
     deadline = clock() + BUDGET
 
     def save(finished):
@@ -238,16 +283,11 @@ def credit(job, root, clock=time.monotonic):
         for identifier, origin, tasks in found:
             if task_key not in tasks:
                 continue
-            ok, why = recheck(origin, tasks[task_key], task, spec, bundle, arch)
+            ok, why = recheck(origin, tasks[task_key], task, spec, bundle, arch, tolerated,
+                              link_to=root / "accepted" / (task_key + ".zip"))
             if not ok:
                 verdict["refused"].append([identifier, why])
                 continue
-            target = root / "accepted" / (task_key + ".zip")
-            source = origin / "accepted" / (task_key + ".zip")
-            try:
-                os.link(source, target)
-            except FileExistsError:
-                general_job.require(os.path.samefile(source, target), "Conflicting carried receipt")
             verdict["from"] = identifier
             break
         verdict.setdefault("from", None)

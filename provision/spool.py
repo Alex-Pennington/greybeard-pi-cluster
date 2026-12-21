@@ -275,7 +275,12 @@ def release_general(job):
 def apply_stops():
     """End every request the operator stopped. Runs at a wave boundary, under the workload lock."""
     for item in unfinished():
-        if not (path(item["id"]) / "stop").is_file():
+        marker = path(item["id"]) / "stop"
+        if not marker.is_file():
+            continue
+        if item.get("runner") != "general":
+            marker.unlink(missing_ok=True)  # ./fleet stop refuses these; a stray marker is not a stop.
+            print("Ignored a stop marker on a non-general request", item["id"], flush=True)
             continue
         if item["status"] == "running" and (POOL / "jobs" / (item["id"] + "-" + str(item["attempts"]))
                                             / "summary").is_file():
@@ -345,14 +350,16 @@ def consume(policy, state, audit, run):
         save(job)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
-        if general and not job.get("soak") and not stow.credit(job, folder):
+        if general and not job.get("soak") and not stow.credit(job, folder, tolerated=tolerance.marked()):
             return  # Still re-verifying stowed receipts; continue at the next call.
         result = run(state, audit, folder_name=folder.name)
         if waves and result is None:
             return  # Resume at the next wave with the same private ledger.
         publish(job, folder)
     except Exception as error:
-        job.update(status="failed", failure=type(error).__name__, finished=time.time())
+        # The class name tells stow.py an evidence failure (InvalidEvidence) from any other stop.
+        job.update(status="failed", failure=type(error).__name__, failure_reason=str(error)[:140],
+                   finished=time.time())
         save(job)
         release_general(job)
         raise
