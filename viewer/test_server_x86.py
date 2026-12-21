@@ -57,7 +57,8 @@ class X86Tests(unittest.TestCase):
         row = good_row(**changes)
         x86.atomic(x86.base() / "snapshots" / "x86-munin.json", json.dumps(row))
         x86.atomic(x86.base() / "managed" / "x86-munin.json", json.dumps(dict(
-            boot=row["boot"], role=x86.role_fingerprint(), slots=4, user="op", smoke=dict(conditions=4))))
+            boot=row["boot"], role=x86.role_fingerprint(), slots=4, user="op", smoke=dict(conditions=4),
+            cap=x86.cap({r["name"]: r for r in x86_hosts.records()}["x86-munin"], row))))
         return row
 
     def hosts(self, group=None):
