@@ -292,7 +292,8 @@ class Route:
                 code, reply = x86.long_call(rec, "poll", unit, unit, timeout=40, run=run)
                 state = json.loads(reply) if code == 0 else None
                 if state is not None:
-                    state["rc"], state["active"]
+                    state = dict(rc=state["rc"], size=state["size"], active=state["active"])
+                    general_job.require(type(state["rc"]) in (int, type(None)), "Poll status")
             except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
                 state = None
             if state is None:

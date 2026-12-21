@@ -198,7 +198,7 @@ def load(raw):
     require(type(spec["outputs"]) is list, "Outputs")
     for task in tasks:   # x86 only: the key is refused above for an arm64 manifest.
         own = task.get("resources")
-        require(own is None or (isinstance(own, dict) and set(own) == set(TASK_RESOURCES)
+        require("resources" not in task or (isinstance(own, dict) and set(own) == set(TASK_RESOURCES)
                                 and all(limit(own[k], bounds[k][0], res[k]) for k in TASK_RESOURCES)),
                 "Per-task resources: exactly %s, each within the top-level resources" % ", ".join(TASK_RESOURCES))
     return spec
