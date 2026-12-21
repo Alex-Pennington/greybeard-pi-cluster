@@ -753,3 +753,12 @@ The role staged each bundle member with one Ansible file task; for the 399-membe
 ## 2026-12-21 UTC · The LAN viewer shows x86 memory in use
 
 Alex saw x86 work running while "Memory booked" read 0: that field counts agent bookings only. Each x86 host on the LAN page now also shows its memory budget and task cap, the MiB the running cluster wave has declared (the live reservation `x86_book.reservations` reads), the tasks the last probe saw running, and the host's free memory at that probe. The public feed is unchanged.
+
+## 2026-12-21 UTC · An x86 receipt never holds a member name twice
+
+An x86 general-runner task exited 2 at once, and its slot receipt held `attempt/runner.log` twice: the task wrote that file itself, and `x86_task.pack` also stored the runner's capture (`work/runner.log`) under the same name. `general_job.check_zip` refused the zip as "Unbounded archive", so the request ended InvalidEvidence instead of failing the attempt as "Exit status outside the declared codes".
+- Precedence: the task's own `attempt/runner.log` keeps the name. When it exists, the runner's capture is receipted as the top-level `runner-capture.log`, which no task file can take (task files are all under `attempt/`). With no collision the layout is unchanged (`attempt/runner.log` is the runner's capture).
+- `check_zip` keeps its refusal and now says `duplicate archive member 'NAME'`. "Unbounded archive" stays for count, size and name-shape failures.
+- Tests: `test_x86_bundle.TaskRunner` (a task that writes its own `attempt/runner.log`; a task that fails fast with one error line; each yields unique members and the declared-codes reason), `test_general_job.ArchiveMembers`.
+- Not changed: `general_worker.pack` (the Pi worker) has the same construction and the same latent collision. It is a Pi worker-digest file; left for a decision.
+- Pin effects: `x86_task.py` is in `x86_general.WORKER_FILES`, so the x86 worker digest changes: earlier x86 receipts are no longer credited at the new digest and x86 hosts need `./fleet x86 apply` after activation. `x86_slot.py` is untouched. `x86_task.py` is also in `PIN_FILES`, so queued x86 general requests are requeued. `general_job.py` is controller-side and in neither worker set, so the Pi worker digest does not move. Nothing was applied; no fleet command was run.

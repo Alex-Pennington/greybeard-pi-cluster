@@ -906,6 +906,36 @@ class TaskRunner(unittest.TestCase):
         _, row = self.receipt()
         self.assertEqual((row["exit"], row["reason"]), (3, "Exit status outside the declared codes"))
 
+    def test_a_task_that_writes_its_own_runner_log_keeps_the_name_and_the_capture_moves(self):
+        (self.bundle / "ownlog.py").write_text(
+            "import os\n"
+            "os.makedirs('../work/attempt', exist_ok=True)\n"
+            "with open('../work/attempt/runner.log', 'w') as fp:\n"
+            "    fp.write('task: bad argument\\n')\n"
+            "print('captured')\n"
+            "raise SystemExit(2)\n")
+        with self.assertRaises(SystemExit):
+            x86_task.run(self.assignment(["/usr/bin/python3", "-I", "ownlog.py"]), str(self.bundle),
+                         str(self.work), 0, self.procs)
+        z, row = self.receipt()
+        names = z.namelist()
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(z.read("attempt/runner.log"), b"task: bad argument\n")
+        self.assertEqual(z.read("runner-capture.log"), b"captured\n")
+        self.assertEqual((row["exit"], row["reason"]), (2, "Exit status outside the declared codes"))
+
+    def test_a_task_that_fails_fast_with_one_error_line_has_a_single_log_and_the_real_reason(self):
+        (self.bundle / "fast.py").write_text("import sys\nsys.stderr.write('usage: bad flag\\n')\nraise SystemExit(2)\n")
+        with self.assertRaises(SystemExit):
+            x86_task.run(self.assignment(["/usr/bin/python3", "-I", "fast.py"]), str(self.bundle),
+                         str(self.work), 0, self.procs)
+        z, row = self.receipt()
+        names = z.namelist()
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(z.read("attempt/runner.log"), b"usage: bad flag\n")
+        self.assertNotIn("runner-capture.log", names)
+        self.assertEqual((row["exit"], row["reason"]), (2, "Exit status outside the declared codes"))
+
     def test_commands_outside_the_bundle_refuse(self):
         for argv in (["/usr/bin/true"], ["../true"], ["/usr/bin/python3", "-I", "../x.py"],
                      ["/usr/bin/python3", "task.py"], ["/bin/sh", "-c", "true"]):

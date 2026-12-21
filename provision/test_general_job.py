@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+import warnings
 import zipfile
 
 import yaml
@@ -99,6 +100,24 @@ class Contract(unittest.TestCase):
         for label, change in cases.items():
             with self.subTest(label):
                 self.assertRaises(ValueError, job.load, mutate(change))
+
+
+class ArchiveMembers(unittest.TestCase):
+    def archive(self, *names):
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z, warnings.catch_warnings():
+            warnings.simplefilter("ignore")   # zipfile warns on a duplicate name; that is the case.
+            for name in names:
+                z.writestr(name, "x")
+        return zipfile.ZipFile(io.BytesIO(buffer.getvalue()))
+
+    def test_a_duplicate_member_is_refused_and_named(self):
+        z = self.archive("attempt/runner.log", "attempt/exit", "attempt/runner.log")
+        with self.assertRaisesRegex(ValueError, "duplicate archive member 'attempt/runner.log'"):
+            job.check_zip(z, 1000)
+
+    def test_distinct_members_pass(self):
+        job.check_zip(self.archive("attempt/runner.log", "runner-capture.log"), 1000)
 
 
 class Staged(unittest.TestCase):
