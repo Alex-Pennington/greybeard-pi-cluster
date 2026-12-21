@@ -51,7 +51,7 @@ FIELDS = ("LoadState", "ActiveState", "SubState", "Type", "MainPID", "ControlPID
           "MemoryDenyWriteExecute", "RestrictSUIDSGID", "NoNewPrivileges", "LockPersonality",
           "PrivateUsers", "KeyringMode", "CPUQuotaPerSecUSec", "MemoryMax", "MemorySwapMax",
           "TasksMax", "UnsetEnvironment", "Environment", "PassEnvironment", "EnvironmentFiles",
-          "RuntimeMaxUSec", "TimeoutStopUSec")
+          "RuntimeMaxUSec", "TimeoutStopUSec", "OOMScoreAdjust", "CPUWeight")
 EXEC = ("ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecReload", "ExecStop",
         "ExecStopPost")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
