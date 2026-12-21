@@ -721,3 +721,13 @@ The public feed froze from 09:21Z: /api/status took 9 to 22 s, almost all of it 
 ## 2026-12-21 UTC · The viewer lists the soak queue
 
 The watch page now shows a Soak queue after the recent jobs, one table per lane, rows in the order the scheduler will take them: the running pass, then next, 2, 3, then halted or awaiting entries with the reason from `soak-status.json`. The order is `spool.soak_rank`, split out of `soak_due`, which now ranks and numbers its entries with it; a provision test checks that the two agree, and a viewer test that the viewer calls it. The data is the new `soak_queue` key of `/api/status`; the public feed projections do not read it, and a test shows every version's output is unchanged by it. No manifest is parsed beyond the cached `general_job.approved` the lane lookup already used.
+
+## 2026-12-21 UTC · Feed freshness alarm and snapshot-cost guards
+
+The public feed froze 09:21Z to 10:20Z with "export refused check=none error=TimeoutError" on every run and nothing alerted: `/api/status` took 9 to 22 s against a 5 s export timeout. The fix (a parse cache, a 30 s timeout) was already in; this adds the guards.
+
+- `viewer/test_snapshot_cost.py`: 30 registered job files of 5,000 tasks; a snapshot parses each pin at most once and later snapshots parse nothing (counted, not timed, with a fast stand-in for the YAML parser). Mutation: removing the `_SPECS` check makes it fail.
+- `viewer/feed_freshness.py` and `publish_feed.py`: the last successful send (seq, time) is recorded in `publish-state-v6.json.sent`. A run with that older than 180 s (three timer intervals) logs `STALE last_sent=... age=...s` and exits 5 (an earlier failure keeps its code), so the unit fails visibly. A publisher that never sends is measured from its first run. The refused-run tests still leave no state file.
+- `./fleet status` reports `feed` (state, age_s, last_sent, last_seq, stale). `provision/test_fleet_feed.py`.
+- Viewer `Cache` logs one line when a snapshot build exceeds 5 s.
+- The feed contract (versions 1 to 6) is unchanged. Not done: the timer and units are templates and were not touched; the running publisher picks the check up when it next starts the new code. No live service was touched. Not done: a viewer page badge (the status report carries it instead).

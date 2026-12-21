@@ -4,7 +4,8 @@
 There is no default URL. The Bearer token is read from a private file and never printed.
 Exit codes: 0 sent or nothing new, 1 not delivered (try again next run), 2 refused before
 sending (bad setup, invalid snapshot or stop marker), 3 the site rejected the request,
-4 token fault (401 or 403; a stop marker is written).
+4 token fault (401 or 403; a stop marker is written), 5 stale (the last successful send is older than
+three publish intervals, so the unit shows as failed; a run that already failed keeps its own code).
 """
 import argparse
 import http.client
@@ -21,8 +22,9 @@ from urllib.parse import urlsplit
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import public_feed as feed  # noqa: E402  (the producer's own validator)
+import feed_freshness  # noqa: E402
 
-OK, UNDELIVERED, REFUSED, REJECTED, TOKEN = 0, 1, 2, 3, 4
+OK, UNDELIVERED, REFUSED, REJECTED, TOKEN, STALE = 0, 1, 2, 3, 4, 5
 DEFAULT_OUTBOX = HERE.parent / "local" / "cluster-watch" / "cluster-watch.json"
 DEFAULT_TOKEN = Path("~/.config/marscom-cluster/token")
 STATE_NAME = "publish-state.json"
@@ -168,9 +170,32 @@ def check_url(url):
 
 
 def run(url, outbox, token_path, state_path=None, sleep=time.sleep, clock=time.time, timeout=TIMEOUT):
-    """Send once, with the contract's retries. Returns the exit code."""
+    """Send once, with the contract's retries, then check freshness. Returns the exit code.
+
+    The last successful send is recorded beside the state file. When it is older than three publish
+    intervals the run logs a STALE line and exits non-zero (5, unless it already failed), so systemd marks
+    the unit failed. A run that finds nothing new is stale too once the snapshot stops advancing.
+    """
     outbox = Path(outbox)
-    state = State(state_path or outbox.parent / STATES.get(claimed_version(outbox), STATE_NAME))
+    state_path = Path(state_path or outbox.parent / STATES.get(claimed_version(outbox), STATE_NAME))
+    fresh = feed_freshness.path_for(state_path)
+    try:
+        feed_freshness.note_start(fresh, clock())
+    except OSError:
+        pass  # a read-only folder must not stop a send
+    code = _run(url, outbox, token_path, state_path, sleep, clock, timeout, fresh)
+    info = feed_freshness.assess(fresh, clock())
+    if info["stale"]:
+        log("STALE last_sent=%s age=%ds seq=%s (limit %ds)" % (
+            "never" if info["last_sent"] is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(info["last_sent"])),
+            info["age_s"], info["last_seq"], feed_freshness.STALE_AFTER))
+        if code == OK:
+            code = STALE
+    return code
+
+
+def _run(url, outbox, token_path, state_path, sleep, clock, timeout, fresh):
+    state = State(state_path)
     try:
         where = check_url(url)
         if state.stop.exists():
@@ -193,6 +218,10 @@ def run(url, outbox, token_path, state_path=None, sleep=time.sleep, clock=time.t
         status, text = post(url, token, body, timeout)
         if status == 200:
             state.ack(seq)
+            try:
+                feed_freshness.record_sent(fresh, seq, clock())
+            except OSError:
+                log("could not record the send time")
             log("sent seq %d to %s" % (seq, where))
             return OK
         if status in (400, 413):

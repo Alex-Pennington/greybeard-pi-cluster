@@ -5,8 +5,13 @@ without editing it. Every existing field keeps its meaning. No network operation
 """
 import json
 import os
+from pathlib import Path
+import sys
+import time
 
 import manage
+
+VIEWER = Path(__file__).resolve().parent.parent / "viewer"
 
 
 def status():
@@ -20,6 +25,20 @@ def status():
     return result
 
 
+def feed(path=None, now=None):
+    """The public feed's last-sent age and stale flag, read from the publisher's file. Never raises."""
+    try:
+        sys.path.insert(0, str(VIEWER))
+        import feed_freshness
+        path = path or feed_freshness.path_for(VIEWER.parent / "local" / "cluster-watch" / "publish-state-v6.json")
+        info = feed_freshness.assess(path, time.time() if now is None else now)
+        if info["age_s"] is None:
+            return {"state": "no publisher record"}
+        return dict(info, state="STALE" if info["stale"] else "fresh", limit_s=feed_freshness.STALE_AFTER)
+    except Exception as error:  # noqa: BLE001  the feed report never hides the Pi report
+        return {"error": type(error).__name__}
+
+
 if __name__ == "__main__":
     os.umask(0o077)
-    print(json.dumps(status(), sort_keys=True))
+    print(json.dumps(dict(status(), feed=feed()), sort_keys=True))  # beside status(), whose keys test_x86 pins

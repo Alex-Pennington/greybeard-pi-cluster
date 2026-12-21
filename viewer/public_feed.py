@@ -1175,9 +1175,12 @@ def project_v6(data, now, running=manager_running, dropped=None):
     return doc
 
 
+EXPORT_TIMEOUT_S = 30  # /api/status is slow when many large job files are registered; 5 s froze the feed
+
+
 def export(now=None, version=1, running=manager_running, dropped=None):
     """Read only loopback. Never resolve a remote host, follow redirects or consult proxies."""
-    client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=30)
+    client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=EXPORT_TIMEOUT_S)
     try:
         client.request("GET", "/api/status")
         response = client.getresponse()
