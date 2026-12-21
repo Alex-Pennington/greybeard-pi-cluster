@@ -29,6 +29,7 @@ import test_x86_bundle as base  # noqa: E402
 import test_x86_gate as gate_tests  # noqa: E402
 import x86  # noqa: E402
 import x86_general  # noqa: E402
+import x86_lane  # noqa: E402
 import x86_gate  # noqa: E402
 import x86_hosts  # noqa: E402
 from test_general_job import NAME, dump, issue1_shaped  # noqa: E402
@@ -1527,7 +1528,7 @@ class Restart(base.X86Staged):
         """Run the smoke wave, then make it look like a dead controller's: no verdict, no receipt."""
         route = base.FakeRoute(self)
         key = spool.enqueue("policy", workload=NAME)["id"]
-        with patch.object(x86_general, "Route", return_value=route):
+        with patch.object(x86_lane, "LaneRoute", return_value=route):
             spool.consume("policy", {}, None, None)
         folder = next((self.root / "jobs").iterdir())
         wave = folder / "wave-0000"
@@ -1933,7 +1934,7 @@ class Flow(base.X86Staged):
 
     def request(self, route, rounds=1):
         key = spool.enqueue("policy", workload=NAME)["id"]
-        with patch.object(x86_general, "Route", return_value=route):
+        with patch.object(x86_lane, "LaneRoute", return_value=route):
             for _ in range(rounds):
                 spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         return key
@@ -1962,7 +1963,7 @@ class Flow(base.X86Staged):
         self.fit = "Task t declares peak_ram_mib 99999, above the memory budget of every enabled x86 host"
         route = self.route()
         key = spool.enqueue("policy", workload=NAME)["id"]
-        with patch.object(x86_general, "Route", return_value=route), self.assertRaises(ValueError) as error:
+        with patch.object(x86_lane, "LaneRoute", return_value=route), self.assertRaises(ValueError) as error:
             spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
         self.assertIn("99999", str(error.exception))
         self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("failed", "Unplaceable"))
@@ -2066,7 +2067,7 @@ class NoRetry(base.X86Staged):
         self.slows = {self.spec["tasks"][i]["id"] for i in (1, *self.extra)}
         self.modes = list(self.script)
         key = spool.enqueue("policy", workload=NAME)["id"]
-        with patch.object(x86_general, "Route", side_effect=lambda *a, **k: self.route()):
+        with patch.object(x86_lane, "LaneRoute", side_effect=lambda *a, **k: self.route()):
             try:
                 for _ in range(40):
                     spool.consume("policy", {}, None, None)
