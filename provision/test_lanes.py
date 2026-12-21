@@ -182,6 +182,26 @@ class Soaks(Lanes):
         status = json.loads((self.root / "soak-status.json").read_text())
         self.assertEqual(sorted(status.values()), ["eligible", "eligible"])
 
+    def test_an_x86_soak_never_takes_a_pi_turn_and_each_lane_rotates_alone(self):
+        self.completed(PI, self.pi_pin)
+        self.completed(self.x86, self.pin)
+        pi = [dict(workload=PI, manifest=self.pi_pin, priority=p, issue=i, stop="until-removed")
+              for p, i in ((1, 1), (2, 2))]
+        x = dict(workload=self.x86, manifest=self.pin, priority=1, issue=9, stop="until-removed")
+        (self.root / "soaks.json").write_text(json.dumps(dict(soaks=[pi[0], x, pi[1]])))
+        clock = [1000.0]
+
+        def turn(lane):
+            ticket = spool.start_soak("policy", lane)
+            clock[0] += 10
+            spool.save(dict(spool.get(ticket["id"]), created=clock[0], status="completed", attempts=1))
+            return ticket["issue"]
+
+        self.assertEqual([turn(spool.ARM64) for _ in range(4)], [1, 2, 1, 2])   # four Pi turns, no x86 turn
+        self.assertEqual(spool.soak_due("policy", spool.X86)["soak_pass"], 1)    # its first pass is still to come
+        self.assertEqual([turn(spool.X86) for _ in range(3)], [9, 9, 9])
+        self.assertEqual(spool.soak_due("policy", spool.ARM64)["issue"], 1)      # and it took none of the Pi's
+
     def test_the_status_file_reads_the_same_from_either_lane(self):
         self.completed(PI, self.pi_pin)
         self.completed(self.x86, self.pin)
