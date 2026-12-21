@@ -5,8 +5,10 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -367,6 +369,123 @@ class MainTest(Base):
             rc = setup.main(["--dry-run", "--controller-key", self.key(), "--from", "127.0.0.1"],
                             host=fake.host)
         self.assertEqual(rc, 1)
+
+
+class LoopbackTest(Base):
+    """setup-x86-account --loopback: the helper interpreter, its AppArmor profile, the load and the check."""
+
+    def fake(self, account="gbx86"):
+        fake = FakeRoot(self.scratch, account=account)
+        unit(fake.root, "usr/bin/python3.12", "#!interpreter bytes\n")
+        link(fake.root, "usr/bin/python3", "python3.12")
+        unit(fake.root, "etc/apparmor.d/abi/4.0", "")
+        unit(fake.root, "usr/sbin/apparmor_parser", "")
+        return fake
+
+    def key(self):
+        path = Path(self.scratch) / "k.pub"
+        path.write_text("ssh-ed25519 %s c\n" % BLOB)
+        return str(path)
+
+    def ran(self, calls, label=setup.LABEL, namespace=True):
+        def run(argv, **kw):
+            calls.append(argv)
+            out = json.dumps(dict(label=label, namespace=namespace)) if "runuser" in argv[0] else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        return run
+
+    def test_constants_match_the_controller(self):
+        self.assertEqual(setup.HELPER, x86.LOOPBACK_PYTHON)
+        self.assertEqual(setup.PROFILE_NAME, x86.LOOPBACK_PROFILE)
+        self.assertIn("profile %s %s flags=(unconfined)" % (setup.PROFILE_NAME, setup.HELPER), setup.PROFILE)
+        self.assertIn("userns,", setup.PROFILE)
+        # Nothing else: no include of a local file, no rule beyond userns.
+        body = [l for l in setup.PROFILE.splitlines() if l.startswith("  ")]
+        self.assertEqual(body, ["  userns,"])
+
+    def test_the_profile_is_the_shape_ubuntu_ships(self):
+        shipped = Path("/etc/apparmor.d/lxc-usernsexec")
+        if not shipped.is_file():
+            self.skipTest("no shipped userns profile on this host")
+        text = shipped.read_text()
+        for line in ("abi <abi/4.0>,", "include <tunables/global>", "flags=(unconfined) {", "  userns,"):
+            self.assertIn(line, text)
+            self.assertIn(line, setup.PROFILE)
+
+    @unittest.skipUnless(os.path.exists("/usr/sbin/apparmor_parser"), "no apparmor_parser")
+    def test_the_profile_parses(self):
+        path = Path(self.scratch) / "profile"
+        path.write_text(setup.PROFILE)
+        proc = subprocess.run(["/usr/sbin/apparmor_parser", "-QTK", str(path)], capture_output=True, text=True)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+
+    def test_without_the_flag_nothing_loopback_is_planned(self):
+        fake = self.fake()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = setup.main(["--dry-run", "--controller-key", self.key(), "--from", "127.0.0.1"], host=fake.host)
+        self.assertEqual(rc, 0)
+        for word in ("greybeard-x86-python", "apparmor", "loopback"):
+            self.assertNotIn(word, out.getvalue())
+
+    def test_dry_run_plans_and_changes_nothing(self):
+        fake = self.fake()
+        key = self.key()
+        before = sorted(str(p) for p in fake.root.rglob("*"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = setup.main(["--dry-run", "--loopback", "--controller-key", key, "--from", "127.0.0.1"],
+                            host=fake.host)
+        self.assertEqual(rc, 0)
+        self.assertEqual(before, sorted(str(p) for p in fake.root.rglob("*")))
+        for text in ("install " + setup.HELPER, "write " + setup.PROFILE_PATH, "apparmor_parser -r"):
+            self.assertIn(text, out.getvalue())
+
+    def test_apply_installs_loads_and_checks(self):
+        fake, calls = self.fake(), []
+        actions, refusals, notes = setup.loopback_plan(fake.host, "gbx86")
+        self.assertEqual(refusals, [])
+        setup.Applier(fake.host, "gbx86", run=self.ran(calls)).apply(actions)
+        helper = fake.root / setup.HELPER.lstrip("/")
+        self.assertEqual(helper.read_bytes(), b"#!interpreter bytes\n")
+        self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o750)
+        self.assertEqual(helper.stat().st_gid, os.getgid())
+        profile = fake.root / setup.PROFILE_PATH.lstrip("/")
+        self.assertEqual(profile.read_text(), setup.PROFILE)
+        self.assertEqual(stat.S_IMODE(profile.stat().st_mode), 0o644)
+        self.assertEqual(calls[0], ["/usr/sbin/apparmor_parser", "-r", setup.PROFILE_PATH])
+        self.assertEqual(calls[1][:6], ["/usr/sbin/runuser", "-u", "gbx86", "--", setup.HELPER, "-I"])
+
+    def test_a_second_run_changes_nothing(self):
+        fake, calls = self.fake(), []
+        actions, _, _ = setup.loopback_plan(fake.host, "gbx86")
+        setup.Applier(fake.host, "gbx86", run=self.ran(calls)).apply(actions)
+        again, refusals, _ = setup.loopback_plan(fake.host, "gbx86")
+        self.assertEqual(refusals, [])
+        self.assertEqual([op for _, op, _ in again], ["load"])    # Only the idempotent load and check remain.
+
+    def test_a_changed_interpreter_is_refreshed(self):
+        fake, calls = self.fake(), []
+        setup.Applier(fake.host, "gbx86", run=self.ran(calls)).apply(setup.loopback_plan(fake.host, "gbx86")[0])
+        (fake.root / "usr/bin/python3.12").write_text("newer\n")
+        again, _, _ = setup.loopback_plan(fake.host, "gbx86")
+        self.assertEqual([op for _, op, _ in again], ["helper", "load"])
+
+    def test_a_helper_that_does_not_work_refuses(self):
+        fake = self.fake()
+        actions, _, _ = setup.loopback_plan(fake.host, "gbx86")
+        for label, namespace in ((setup.LABEL, False), ("unconfined", True)):
+            with self.assertRaises(setup.Refused):
+                setup.Applier(fake.host, "gbx86", run=self.ran([], label, namespace)).apply(actions)
+
+    def test_a_missing_apparmor_or_a_linked_helper_refuses_before_changing_anything(self):
+        fake = self.fake()
+        (fake.root / "usr/sbin/apparmor_parser").unlink()
+        self.assertTrue(setup.loopback_plan(fake.host, "gbx86")[1])
+        (fake.root / "usr/sbin/apparmor_parser").write_text("")
+        link(fake.root, setup.HELPER.lstrip("/"), "/usr/bin/python3")
+        refusals = setup.loopback_plan(fake.host, "gbx86")[1]
+        self.assertTrue(any("regular file" in r for r in refusals))
 
 
 if __name__ == "__main__":

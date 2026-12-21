@@ -78,6 +78,11 @@ PI_TEMP_LIMIT = 75000           # The Pi class limit, millidegrees.
 X86_TEMP_LIMIT = 90000          # x86_task.TEMP_LIMIT, the x86 class source; a test keeps them equal.
 X86_MIN_LANDLOCK = 6             # x86_slot.MIN_ABI: the ABI that carries the signal scope.
 X86_SCOPE = "signal"             # x86_task.SCOPE, recorded once the task's scope is in force.
+# What a loopback task's receipt must record (x86.NETNS): the namespace its process observed. A task
+# that declares `network: loopback` (itself or the manifest) runs only on a loopback host, in a unit
+# with a private network namespace holding only lo; a task that does not has no network at all.
+X86_NETNS = dict(interfaces=["lo"], lo_up=True, outbound_refused=True, loopback_tcp=True, loopback_udp=True,
+                 unix=dict(socket_refused=True, pair=True, pair_connect_refused=True))
 # This controller process. A wave plan records it, so a wave left unchecked by an earlier
 # process (a manager restart or controller reboot) is told apart from a worker failure.
 RUN_ID = secrets.token_hex(8)
@@ -196,7 +201,9 @@ def load(raw):
         spec = yaml.safe_load(raw)
     except yaml.YAMLError as error:
         raise ValueError("Job file is not YAML") from error
-    require(isinstance(spec, dict) and set(spec) == TOP, "Job file sections")
+    require(isinstance(spec, dict) and set(spec) - {"network"} == TOP, "Job file sections")
+    require("network" not in spec or (spec["network"] == "loopback" and spec.get("target", {}).get("architecture") == X86),
+            "network is loopback, for x86_64 manifests only")
     require(spec["schema_version"] == 2, "Job file schema_version 2 is required")
     for key in ("project", "job_name"):
         require(type(spec[key]) is str and re.fullmatch(r"[a-z0-9][a-z0-9-]*", spec[key]), key)
@@ -224,8 +231,11 @@ def load(raw):
     for task in tasks:
         require(not (isinstance(task, dict) and "resources" in task) or target["architecture"] == X86,
                 "Per-task resources are for x86_64 manifests")
+        require(not (isinstance(task, dict) and "network" in task)
+                or (task["network"] == "loopback" and target["architecture"] == X86),
+                "A task's network is loopback, for x86_64 manifests only")
         require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params"}
-                | ({"resources"} if target["architecture"] == X86 else set())
+                | ({"resources", "network"} if target["architecture"] == X86 else set())
                 and type(task.get("id")) is str and TASK.fullmatch(task["id"])
                 and ".." not in task["id"].split("/") and task["id"] not in seen, "Stable unique task ID")
         seed = task.get("seed")
@@ -274,6 +284,12 @@ def task_limits(spec, task):
     when it declares them, the top-level resources otherwise. Every other limit stays global."""
     own = task.get("resources", {})
     return {k: own.get(k, spec["resources"][k]) for k in LIMITS}
+
+
+def network(spec, task):
+    """"loopback" when this task needs the loopback-only network namespace (its own `network` or the
+    manifest's), else "none". Only x86 manifests may ask."""
+    return task.get("network", spec.get("network", "none"))
 
 
 def arch(spec):
@@ -406,6 +422,8 @@ def assignment(name, task, spec, facts, tolerate=False):
         out.update(bundle=spec["bundle"]["sha256"], tolerate_power=False)
         if spec["build"].get("static_only") is True:
             out["static_only"] = True   # Only when set, so every other x86 argv is unchanged.
+        if network(spec, task) == "loopback":
+            out["network"] = "loopback"   # Likewise: a task without it has an unchanged assignment.
     return out
 
 
@@ -481,6 +499,14 @@ class TaskTimeout(ValueError):
                          % (", ".join(self.tasks), ", ".join(str(l) for l in limits), NO_RETRY_SECONDS))
 
 
+def network_ok(row, spec_row):
+    """A loopback task's receipt records the namespace its process observed (X86_NETNS) and says
+    network loopback; any other x86 receipt records neither."""
+    if spec_row.get("network") == "loopback":
+        return row.get("network") == "loopback" and row.get("netns") == X86_NETNS
+    return "network" not in row and "netns" not in row
+
+
 def metrics(row, spec_row, spec):
     if (arch(spec) == X86 and row.get("failure") and row.get("reason") == "Timeout"
             and row.get("task") == spec_row["task"] and row.get("key") == spec_row["key"]):
@@ -499,6 +525,8 @@ def metrics(row, spec_row, spec):
     if arch(spec) == X86:   # A slot below ABI 6, or a task that ran without its signal scope.
         require(type(row.get("landlock_abi")) is int and row["landlock_abi"] >= X86_MIN_LANDLOCK
                 and row.get("scope") == X86_SCOPE, "Landlock ABI or signal scope")
+    if arch(spec) == X86:
+        require(network_ok(row, spec_row), "Network namespace")
     for s in row["samples"]:
         require(sample_ok(s, spec_row.get("tolerate_power"), arch(spec)), "Operating limits")
 
@@ -580,6 +608,8 @@ def verify(file, spec_row, spec, bundle):
         row = json.loads(z.read("metrics.json"))
         task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
         require(spec_row["limits"] == task_limits(spec, task), "Limits differ from the manifest")
+        require(spec_row.get("network", "none") == network(spec, task) if arch(spec) == X86 else True,
+                "Network differs from the manifest")
         metrics(row, spec_row, spec)
         names = [n for n in z.namelist() if n.startswith("attempt/")]
         require("attempt/exit" in names and z.read("attempt/exit").strip() == str(row["exit"]).encode(),

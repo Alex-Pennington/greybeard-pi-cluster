@@ -297,7 +297,7 @@ class Records(unittest.TestCase):
         self.assertNotIn("mem_budget_mib", rec)
         self.assertNotIn("max_tasks", rec)
         self.assertEqual(x86_hosts.check(dict(rec)), rec)
-        self.assertEqual(x86_hosts.OPTIONAL, {"mem_budget_mib", "max_tasks", "controller"})
+        self.assertEqual(x86_hosts.OPTIONAL, {"mem_budget_mib", "max_tasks", "controller", "loopback"})
 
     def test_set_and_clear(self):
         out = x86_hosts.update("x86-munin", mem_budget=24576, max_tasks=6)
@@ -732,7 +732,7 @@ class Packing(base.X86Staged):
             slots = route.ready()
         self.assertEqual(sorted(slots), [f"x86-munin.{i}" for i in range(6)])
         # 20 GiB available less the 4 GiB host floor is 16384 MiB, under the 24576 budget.
-        self.assertEqual(route.info, {"x86-munin": dict(budget=24576, tasks=6, free=16384, disk=81920)})
+        self.assertEqual(route.info, {"x86-munin": dict(budget=24576, tasks=6, free=16384, disk=81920, loopback=False)})
         member = ("ready", rec, dict(boot="b", available=30 << 20, kib=32 << 20, cpus=8, **DISK), {})
         with patch.object(x86, "state", return_value={"x86-munin": member}):
             route.ready()

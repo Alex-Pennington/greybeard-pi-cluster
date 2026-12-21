@@ -394,6 +394,9 @@ def run(spec, bundle, work, slot, procs):
                bundle=spec["bundle"], arch=platform.machine(), python=platform.python_version(),
                kernel=platform.release(), samples=[], tolerate_power=False, slot=slot,
                landlock_abi=landlock_abi())
+    if spec.get("network") == "loopback":
+        # The launcher observed the namespace from inside this task's own domain (x86_slot.run_bundle).
+        row.update(network="loopback", netns=spec.get("netns"))
     cores = sorted(os.sched_getaffinity(0))
     os.sched_setaffinity(0, {cores[slot % len(cores)]})
     try:

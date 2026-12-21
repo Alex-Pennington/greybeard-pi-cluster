@@ -152,7 +152,7 @@ def bundle_argv(unit, gate, digest, slots, assignment, conf=x86.CONFINEMENT):
     assignment all travel in the argv, which the gate compares exactly. conf is the unit's
     properties: x86.confinement(assignment limits)."""
     return [*x86.UNIT, "--unit=" + unit, *("-p" + p for p in conf),
-            "--", "/usr/bin/python3", "-I", "-B", "-c", x86.launcher(), "bundle", unit, gate,
+            "--", x86.interpreter(conf), "-I", "-B", "-c", x86.launcher(), "bundle", unit, gate,
             x86.code_hash(), digest, str(slots), json.dumps(assignment, sort_keys=True, separators=(",", ":"))]
 
 
@@ -194,7 +194,9 @@ class Route:
         self.hosts = {}
         # Each task's declared limits, by task ID: what packing and the units are sized from.
         self.limits = {t["id"]: general_job.task_limits(spec, t) for t in spec["tasks"]}
-        self.info = {}      # host -> dict(budget, tasks, free), from the last ready() or audit().
+        # Each task's network ("loopback" or "none"): a loopback task routes only to a loopback host.
+        self.networks = {t["id"]: general_job.network(spec, t) for t in spec["tasks"]}
+        self.info = {}      # host -> dict(budget, tasks, free, loopback), from the last ready() or audit().
 
     def close(self):
         self.stack.close()
@@ -223,10 +225,21 @@ class Route:
     def fits(self):
         """Fail the request when a task's peak_ram_mib is above the memory budget of every enabled
         host that has this bundle. Nothing could ever run it, so it never waits."""
-        top = max((x86.effective(rec, row)[0] for name, (status, rec, row, _) in x86.state().items()
-                   if rec["enabled"] and self.staged_on(name)), default=0)
+        top, top_loop = 0, 0
+        for name, (status, rec, row, _) in x86.state().items():
+            if rec["enabled"] and self.staged_on(name):
+                budget = x86.effective(rec, row)[0]
+                top = max(top, budget)
+                top_loop = max(top_loop, budget if rec.get("loopback") else 0)
         for task in self.spec["tasks"]:
             peak = self.limits[task["id"]]["peak_ram_mib"]
+            if getattr(self, "networks", {}).get(task["id"]) == "loopback":
+                if peak > top_loop:
+                    raise general_job.Unplaceable(
+                        "Task %s needs a loopback network and declares peak_ram_mib %d; no enabled "
+                        "x86 host with the loopback capability has that budget (the largest is %d MiB; "
+                        "./fleet x86 set NAME --loopback)" % (task["id"], peak, top_loop))
+                continue
             if peak > top:
                 raise general_job.Unplaceable(
                     "Task %s declares peak_ram_mib %d, above the memory budget of every enabled "
@@ -240,7 +253,8 @@ class Route:
             if status != "ready" or not self.staged_on(name):
                 continue
             budget, tasks, free, disk = self.free(rec, row)
-            self.info[name] = dict(budget=budget, tasks=tasks, free=free, disk=disk)
+            self.info[name] = dict(budget=budget, tasks=tasks, free=free, disk=disk,
+                                   loopback=bool(rec.get("loopback")))
             for index in range(tasks):
                 out[f"{name}.{index}"] = dict(boot=row["boot"], available=row["available"])
         return out
@@ -260,6 +274,8 @@ class Route:
         """A task starts on a host only if the declared peak_ram_mib of the tasks already chosen
         for it plus this one fits its free budget."""
         host = SLOT.fullmatch(worker)[1]
+        if getattr(self, "networks", {}).get(task) == "loopback" and not self.info[host].get("loopback"):
+            return False        # A loopback task never routes to a host without the capability.
         mine = [self.limits[t] for w, t in chosen.items() if SLOT.fullmatch(w)[1] == host] + [self.limits[task]]
         return (sum(l["peak_ram_mib"] for l in mine) <= self.info[host]["free"]
                 and sum(l["scratch_mib"] + l["output_mib"] for l in mine) <= self.info[host]["disk"])
@@ -418,8 +434,11 @@ class Route:
                 return worker, "refused"
             unit = unit_name(root, worker)
             limits = plan[worker]["limits"]
+            loop = plan[worker].get("network") == "loopback"
+            if loop and not rec.get("loopback"):
+                return worker, "refused"     # No capability on this host: nothing started, no attempt.
             try:
-                conf = x86.confinement(limits, rec["mem_budget_mib"])
+                conf = x86.confinement(limits, rec["mem_budget_mib"], loopback=loop)
             except ValueError:
                 return worker, "refused"     # Above the host's budget: nothing started, no attempt.
             for again in (False, True):

@@ -435,7 +435,7 @@ class Launch(Home):
                 patch.object(slot, "watch_faults", side_effect=lambda fds, pids, limits=None: seen.append(limits) or []), \
                 patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
             slot.bundle_slot(self.argv(digest, assignment))
-        refuse.assert_called_once_with(UNIT, want)
+        refuse.assert_called_once_with(UNIT, want, False)
         self.assertEqual(seen, [want])               # The re-read after the run.
         self.assertNotEqual(want, slot.LIMITS)
 

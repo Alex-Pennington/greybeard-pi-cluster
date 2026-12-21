@@ -60,6 +60,16 @@ Reads are allowed beneath /usr, the thermal zones and the three /proc files the 
 abstract unix sockets and signals scoped to the slot's own domain. A kernel without Landlock or
 below MIN_ABI refuses to run the slot. The handled filesystem rights follow the kernel's ABI.
 
+Loopback class. A launcher whose interpreter is LOOPBACK_PYTHON (x86.LOOPBACK_CONFINEMENT: the
+root-installed copy an AppArmor profile lets create a user namespace) first runs netns(): it
+unshares a user and a network namespace, maps the slot's uid and gid, raises lo, drops every
+capability and the bounding set, installs its own seccomp filter (no unshare, setns or clone with a
+namespace flag; clone3 answers ENOSYS), and verifies from inside that the namespace holds only lo,
+up, that a connect to a non-loopback address is refused and that TCP and UDP work on 127.0.0.1.
+Any failure refuses the slot. Landlock then handles no TCP (the namespace is the isolation) and
+keeps the abstract unix socket and signal scopes. The unit allows AF_INET and AF_UNIX (AF_INET6 is
+refused); the launcher's filter refuses socket(AF_UNIX), so socketpair() is the only AF_UNIX call.
+
 What this does not stop: Landlock's EXECUTE right governs execve only. A slot can still map a
 file it wrote in work/ with PROT_EXEC, or load it with ctypes or dlopen, so "no execve" does not
 mean "no native code". MemoryDenyWriteExecute stops W+X anonymous memory, not file mappings.
@@ -162,7 +172,17 @@ CLONE_NEWNS, CLONE_NEWUSER, CLONE_NEWNET, CLONE_PTRACE = 0x20000, 0x10000000, 0x
 PTRACE_ATTACH, NO_PID = 16, 0x3fffffff
 UFFD_USER_MODE_ONLY, UFFD_INVALID = 1, 2
 PROT_RW, PROT_RWX, MAP_PRIVATE_ANON = 3, 7, 0x22
-AF_UNIX, AF_INET, AF_INET6, AF_NETLINK = 1, 2, 10, 16
+AF_UNIX, AF_INET, AF_INET6, AF_NETLINK, AF_PACKET = 1, 2, 10, 16, 17
+LOOPBACK_PYTHON = "/usr/local/libexec/greybeard-x86-python"   # x86.LOOPBACK_PYTHON; a test keeps them equal.
+SYS_SETNS, SYS_CLONE, SYS_CLONE3, SYS_CAPSET = 308, 56, 435, 126
+PR_CAPBSET_DROP, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 24, 47, 4, 22, 2
+# CLONE_NEWNS, _NEWCGROUP, _NEWUTS, _NEWIPC, _NEWUSER, _NEWPID and _NEWNET.
+CLONE_NS_FLAGS = 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8913, 0x8914, 1
+OUTSIDE = ("192.0.2.1", 9)   # TEST-NET-1: never routed, and no route exists in a loopback-only namespace.
+NETNS = dict(interfaces=["lo"], lo_up=True, outbound_refused=True, loopback_tcp=True,
+             loopback_udp=True, unix=dict(socket_refused=True, pair=True, pair_connect_refused=True))   # x86.NETNS; a test keeps them equal.
+NETWORK = [False]            # True once netns() has put this process in its loopback namespace.
 SOCK_STREAM, SOCK_DGRAM, SOCK_RAW = 1, 2, 3
 IPC_KEY = 0x67627836         # Looked up, never created: an allowed call returns ENOENT.
 PER_LINUX32 = 0x0008
@@ -233,7 +253,9 @@ def landlock(work, code=None, bundle=None, interpreter=True):
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
     handled = fs_rights(version)
-    attr = struct.pack("=QQQ", handled, NET_BIND_TCP | NET_CONNECT_TCP,
+    # TCP is handled (every bind and connect denied) except in the loopback class, where the
+    # private namespace holding only lo is the isolation and a port rule cannot say "any port".
+    attr = struct.pack("=QQQ", handled, 0 if NETWORK[0] else NET_BIND_TCP | NET_CONNECT_TCP,
                        SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL)
     buf = ctypes.create_string_buffer(attr, len(attr))
     ruleset, err = syscall(SYS_LANDLOCK_CREATE_RULESET, buf, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
@@ -440,7 +462,7 @@ def x32_refused():
     return in_child(call) in (1, -31)
 
 
-def selfcheck(unit, limits=LIMITS):
+def selfcheck(unit, limits=LIMITS, loopback=False):
     """Every way this unit's confinement can be seen to differ from x86.CONFINEMENT. Empty when
     all hold. Run before the launcher sets no_new_privs itself, and before Landlock, so each
     entry reflects the unit, not the launcher. A tripwire behind the controller's gate, never a
@@ -471,18 +493,31 @@ def selfcheck(unit, limits=LIMITS):
             close_watch(fds)
     except (OSError, IndexError):
         faults.append("cgroup")
-    for family, kind in ((AF_UNIX, SOCK_STREAM), (AF_INET, SOCK_STREAM), (AF_INET, SOCK_DGRAM),
-                         (AF_INET6, SOCK_STREAM), (AF_NETLINK, SOCK_RAW)):
-        if denied_errno(SYS_SOCKET, ctypes.c_int(family), ctypes.c_int(kind), ctypes.c_int(0),
-                        close=True) != errno.EPERM:
-            faults.append("socket:%d:%d" % (family, kind))
     pair = (ctypes.c_int * 2)()
     result, err = syscall(SYS_SOCKETPAIR, ctypes.c_int(AF_UNIX), ctypes.c_int(SOCK_STREAM), ctypes.c_int(0), pair)
     if result >= 0:
         os.close(pair[0])
         os.close(pair[1])
-    if result >= 0 or err != errno.EPERM:
-        faults.append("socketpair")
+    if loopback:
+        # The loopback class: AF_INET sockets and socketpair(AF_UNIX) work (inside the namespace
+        # netns() makes next); every other family, AF_INET6 included, is refused by RestrictAddressFamilies.
+        for family, kind in ((AF_INET, SOCK_STREAM), (AF_INET, SOCK_DGRAM)):
+            if denied_errno(SYS_SOCKET, ctypes.c_int(family), ctypes.c_int(kind), ctypes.c_int(0), close=True):
+                faults.append("socket:%d:%d" % (family, kind))
+        for family, kind in ((AF_INET6, SOCK_STREAM), (AF_NETLINK, SOCK_RAW), (AF_PACKET, SOCK_DGRAM)):
+            if denied_errno(SYS_SOCKET, ctypes.c_int(family), ctypes.c_int(kind), ctypes.c_int(0),
+                            close=True) != errno.EAFNOSUPPORT:
+                faults.append("socket:%d:%d" % (family, kind))
+        if result < 0:        # socketpair(AF_UNIX) works; socket(AF_UNIX) is the launcher's filter, after netns().
+            faults.append("socketpair")
+    else:
+        for family, kind in ((AF_UNIX, SOCK_STREAM), (AF_INET, SOCK_STREAM), (AF_INET, SOCK_DGRAM),
+                             (AF_INET6, SOCK_STREAM), (AF_NETLINK, SOCK_RAW)):
+            if denied_errno(SYS_SOCKET, ctypes.c_int(family), ctypes.c_int(kind), ctypes.c_int(0),
+                            close=True) != errno.EPERM:
+                faults.append("socket:%d:%d" % (family, kind))
+        if result >= 0 or err != errno.EPERM:
+            faults.append("socketpair")
     bad = ctypes.c_void_p(1)          # An unmapped address: the kernel would answer EFAULT.
     for name, number, args in (
             ("io_uring", SYS_IO_URING_SETUP, (ctypes.c_uint32(0), ctypes.create_string_buffer(120))),
@@ -493,6 +528,8 @@ def selfcheck(unit, limits=LIMITS):
             ("mq_open", SYS_MQ_OPEN, (ctypes.c_char_p(b"greybeard-x86-check"), ctypes.c_int(os.O_RDONLY),
                                       ctypes.c_int(0), ctypes.c_void_p(None))),
             # RestrictNamespaces: CLONE_PTRACE is not an unshare flag, so the kernel says EINVAL.
+            # The loopback class allows user and network namespaces to its launcher until netns()
+            # installs the launcher's own filter, so the kernel's EINVAL is the right answer there.
             ("unshare:user", SYS_UNSHARE, (ctypes.c_ulong(CLONE_NEWUSER | CLONE_PTRACE),)),
             ("unshare:mount", SYS_UNSHARE, (ctypes.c_ulong(CLONE_NEWNS | CLONE_PTRACE),)),
             ("unshare:net", SYS_UNSHARE, (ctypes.c_ulong(CLONE_NEWNET | CLONE_PTRACE),)),
@@ -505,7 +542,8 @@ def selfcheck(unit, limits=LIMITS):
             ("add_key", SYS_ADD_KEY, (bad, ctypes.c_void_p(None), ctypes.c_void_p(None), ctypes.c_size_t(0),
                                       ctypes.c_int(-2))),
             ("request_key", SYS_REQUEST_KEY, (bad, ctypes.c_void_p(None), ctypes.c_void_p(None), ctypes.c_int(0)))):
-        if denied_errno(number, *args, close=name in ("io_uring", "mq_open", "userfaultfd")) != errno.EPERM:
+        want = errno.EINVAL if loopback and name in ("unshare:user", "unshare:net") else errno.EPERM
+        if denied_errno(number, *args, close=name in ("io_uring", "mq_open", "userfaultfd")) != want:
             faults.append(name)
     for name in vm_denied():
         faults.append(name)
@@ -522,6 +560,188 @@ def selfcheck(unit, limits=LIMITS):
     if not suid_refused():
         faults.append("suid")
     return faults
+
+
+def loopback_class():
+    """True when this launcher runs under the loopback interpreter. The controller's gate compared
+    the unit's exact ExecStart, so this is the class the controller asked for."""
+    try:
+        return os.readlink("/proc/self/exe") == LOOPBACK_PYTHON
+    except OSError:
+        return False
+
+
+def observe_network():
+    """The network this process sees, as x86.NETNS states it: interface names, whether lo is up,
+    whether a connect to a non-loopback address is refused, and whether TCP and UDP exchange a byte
+    on 127.0.0.1. Reads and sends nothing outside the process."""
+    import socket
+    result = dict(interfaces=sorted(name for _, name in socket.if_nameindex()), lo_up=False,
+                  outbound_refused=False, loopback_tcp=False, loopback_udp=False)
+    try:
+        with socket.socket(AF_INET, SOCK_DGRAM) as probe:
+            flags = struct.unpack("16sH", fcntl.ioctl(probe.fileno(), SIOCGIFFLAGS, struct.pack("16sH", b"lo", 0)))[1]
+        result["lo_up"] = bool(flags & IFF_UP)
+    except OSError:
+        pass
+    try:
+        with socket.socket(AF_INET, SOCK_STREAM) as out:
+            out.settimeout(2)
+            out.connect(OUTSIDE)
+    except OSError:
+        result["outbound_refused"] = True
+    try:
+        with socket.socket(AF_INET, SOCK_STREAM) as server, socket.socket(AF_INET, SOCK_STREAM) as client:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            client.settimeout(2)
+            client.connect(server.getsockname())
+            peer, _ = server.accept()
+            with peer:
+                peer.settimeout(2)
+                client.sendall(b"x")
+                result["loopback_tcp"] = peer.recv(1) == b"x"
+    except OSError:
+        pass
+    try:
+        with socket.socket(AF_INET, SOCK_DGRAM) as one, socket.socket(AF_INET, SOCK_DGRAM) as two:
+            one.bind(("127.0.0.1", 0))
+            one.settimeout(2)
+            two.sendto(b"y", one.getsockname())
+            result["loopback_udp"] = one.recv(1) == b"y"
+    except OSError:
+        pass
+    result["unix"] = unix_state()
+    return result
+
+
+def unix_state():
+    """AF_UNIX as a loopback slot may hold it: socket() refused (EPERM, the launcher's filter),
+    socketpair() working for SOCK_DGRAM and SOCK_STREAM with CLOEXEC or NONBLOCK, and connect() on a
+    connected stream pair refused (EISCONN), so a pair is no route to a pathname socket."""
+    import socket
+    state = dict(socket_refused=False, pair=False, pair_connect_refused=False)
+    try:
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
+    except PermissionError:
+        state["socket_refused"] = True
+    except OSError:
+        pass
+    try:
+        for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+            for flag in (socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK):
+                a, b = socket.socketpair(socket.AF_UNIX, kind | flag)
+                a.close()
+                b.close()
+        state["pair"] = True
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        with a, b:
+            try:
+                a.connect("/dev/null")        # Connected already: a stream pair connects nowhere.
+            except OSError:
+                state["pair_connect_refused"] = True
+    except OSError:
+        pass
+    return state
+
+
+def drop_capabilities():
+    """Drop the bounding set, then the effective, permitted and inheritable sets and the ambient
+    set. The caps the new user namespace granted are needed only to raise lo."""
+    with open("/proc/sys/kernel/cap_last_cap") as fp:
+        last = int(fp.read())
+    for cap in range(last + 1):
+        result, err = syscall(SYS_PRCTL, ctypes.c_int(PR_CAPBSET_DROP), ctypes.c_ulong(cap),
+                              ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0))
+        if result < 0:
+            fail("prctl(PR_CAPBSET_DROP) errno %d" % err, REFUSED)
+    syscall(SYS_PRCTL, ctypes.c_int(PR_CAP_AMBIENT), ctypes.c_ulong(PR_CAP_AMBIENT_CLEAR_ALL),
+            ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0))
+    header = ctypes.create_string_buffer(struct.pack("=Ii", 0x20080522, 0), 8)
+    data = ctypes.create_string_buffer(24)
+    result, err = syscall(SYS_CAPSET, header, data)
+    if result < 0:
+        fail("capset errno %d" % err, REFUSED)
+
+
+def capabilities_dropped():
+    info = status()
+    return all(int(info.get(key, "1").strip() or "1", 16) == 0 for key in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
+
+
+def namespace_filter():
+    """The launcher's own seccomp filter for a loopback slot, as sock_filter instructions: unshare
+    and setns answer EPERM, clone with any namespace flag answers EPERM, clone3 (whose flags sit
+    behind a pointer) answers ENOSYS so a libc falls back to clone, and any other architecture is
+    killed. socket() with family AF_UNIX answers EPERM: socketpair() stays allowed (an anonymous pair
+    is the only AF_UNIX object a slot may hold; a pathname bind or connect needs socket()). Everything
+    else passes to the unit's own filter, which still applies."""
+    eperm, enosys = 0x00050000 | errno.EPERM, 0x00050000 | errno.ENOSYS
+    ld, jeq, jset, ret = 0x20, 0x15, 0x45, 0x06
+    prog = [
+        (ld, 0, 0, 4),                                  # 0 arch
+        (jeq, 1, 0, 0xC000003E),                        # 1 AUDIT_ARCH_X86_64
+        (ret, 0, 0, 0x80000000),                        # 2 kill
+        (ld, 0, 0, 0),                                  # 3 syscall number
+        (jeq, 9, 0, SYS_UNSHARE),                       # 4 -> 14
+        (jeq, 8, 0, SYS_SETNS),                         # 5 -> 14
+        (jeq, 8, 0, SYS_CLONE3),                        # 6 -> 15
+        (jeq, 3, 0, SYS_SOCKET),                        # 7 -> 11
+        (jeq, 0, 4, SYS_CLONE),                         # 8 -> 9, else 13
+        (ld, 0, 0, 16),                                 # 9 clone flags, low word
+        (jset, 3, 2, CLONE_NS_FLAGS),                   # 10 -> 14, else 13
+        (ld, 0, 0, 16),                                 # 11 socket family
+        (jeq, 1, 0, AF_UNIX),                           # 12 -> 14, else 13
+        (ret, 0, 0, 0x7FFF0000),                        # 13 allow
+        (ret, 0, 0, eperm),                             # 14
+        (ret, 0, 0, enosys),                            # 15
+    ]
+    return b"".join(struct.pack("=HBBI", code, jt, jf, k) for code, jt, jf, k in prog), len(prog)
+
+
+def install_namespace_filter():
+    blob, count = namespace_filter()
+    insns = ctypes.create_string_buffer(blob, len(blob))
+    prog = ctypes.create_string_buffer(struct.pack("=HxxxxxxQ", count, ctypes.addressof(insns)), 16)
+    result, err = syscall(SYS_PRCTL, ctypes.c_int(PR_SET_NO_NEW_PRIVS), ctypes.c_ulong(1),
+                          ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0))
+    if result >= 0:
+        result, err = syscall(SYS_PRCTL, ctypes.c_int(PR_SET_SECCOMP), ctypes.c_ulong(SECCOMP_MODE_FILTER),
+                              prog, ctypes.c_ulong(0), ctypes.c_ulong(0))
+    if result < 0:
+        fail("seccomp filter errno %d" % err, REFUSED)
+
+
+def netns():
+    """The loopback class, before Landlock: unshare a user and a network namespace, map this uid
+    and gid onto themselves, raise lo, drop every capability, install the namespace filter, then
+    prove from inside that the namespace is what x86.NETNS says. Any failure refuses the slot.
+    Returns the observation. The AppArmor profile on LOOPBACK_PYTHON is what lets the first step
+    keep its capabilities; without it (or on a host that never installed it) lo stays down and
+    this refuses."""
+    uid, gid = os.getuid(), os.getgid()
+    result, err = syscall(SYS_UNSHARE, ctypes.c_ulong(CLONE_NEWUSER | CLONE_NEWNET))
+    if result < 0:
+        fail("network namespace: unshare errno %d" % err, REFUSED)
+    try:
+        for name, text in (("setgroups", "deny"), ("gid_map", "%d %d 1" % (gid, gid)), ("uid_map", "%d %d 1" % (uid, uid))):
+            with open("/proc/self/" + name, "w") as fp:
+                fp.write(text)
+        import socket
+        with socket.socket(AF_INET, SOCK_DGRAM) as probe:
+            flags = struct.unpack("16sH", fcntl.ioctl(probe.fileno(), SIOCGIFFLAGS, struct.pack("16sH", b"lo", 0)))[1]
+            fcntl.ioctl(probe.fileno(), SIOCSIFFLAGS, struct.pack("16sH", b"lo", flags | IFF_UP))
+    except OSError as error:
+        fail("network namespace: %s" % error, REFUSED)
+    drop_capabilities()
+    install_namespace_filter()
+    NETWORK[0] = True
+    observed = observe_network()
+    if not capabilities_dropped():
+        fail("network namespace: capabilities remain", REFUSED)
+    if observed != NETNS:
+        fail("network namespace differs: " + json.dumps(observed, sort_keys=True), REFUSED)
+    return observed
 
 
 def landlocked(bundle=None):
@@ -614,8 +834,8 @@ def claim(slots):
     fail("all x86 slots on this host are busy")
 
 
-def refuse_unless_confined(unit, limits=LIMITS):
-    faults = selfcheck(unit, limits)
+def refuse_unless_confined(unit, limits=LIMITS, loopback=False):
+    faults = selfcheck(unit, limits, loopback)
     if faults:
         fail("confinement differs: " + ", ".join(faults), REFUSED)
 
@@ -806,6 +1026,8 @@ def slot(argv):
     version = abi()      # Before any work, so an unconfinable host never holds a slot lock.
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
+    if loopback_class():
+        fail("a synthetic slot never runs in the loopback class", REFUSED)
     refuse_unless_confined(unit)
     code = verified(expected)
     index, handle = claim(slots)
@@ -1056,6 +1278,12 @@ def run_bundle(scratch, assignment, index, task_module=None):
                                                unit_limits(int(assignment["limits"]["peak_ram_mib"])))
     procs = watch.pop("cgroup.procs")
     close_watch(watch)
+    if NETWORK[0]:
+        # Observed again here, inside the Landlock domain the task will run in: the receipt records it.
+        seen = observe_network()
+        if seen != NETNS:
+            faults.append("netns")
+        assignment = dict(assignment, netns=seen)
     if faults:
         fail("confinement differs: " + ", ".join(faults), REFUSED)
     close_inherited(procs)
@@ -1095,7 +1323,12 @@ def bundle_slot(argv):
     version = abi()
     if version < MIN_ABI:
         fail("Landlock ABI %d is below the required %d" % (version, MIN_ABI))
-    refuse_unless_confined(unit, want)
+    loop = loopback_class()
+    if loop != (assignment.get("network") == "loopback"):
+        fail("the unit's network class differs from the assignment's", REFUSED)
+    refuse_unless_confined(unit, want, loop)
+    if loop:
+        netns()      # Before the code, the bundle and the lock: nothing below runs outside it.
     code = verified(expected)
     files = staged_bundle(digest)
     index, handle = claim(slots)
@@ -1207,9 +1440,11 @@ def check(unit):
         return lambda: open(path, "rb").close()
 
     # The unit's own state, read before Landlock narrows what may be read.
-    faults = selfcheck(unit)
+    loop = loopback_class()
+    faults = selfcheck(unit, loopback=loop)
     info = status()
     cgroup = own_cgroup()
+    proof = netns() if loop else None      # After the unit's own state; before Landlock.
 
     def limit(name):
         try:
@@ -1219,6 +1454,10 @@ def check(unit):
             return ""
     uid = os.getuid()
     users = open("/proc/self/uid_map").read().split() == [str(uid), str(uid), "1"]
+    extra = {}
+    if loop:      # The probe turns the AppArmor label into `profile` and reads the helper's own facts.
+        with open("/proc/self/attr/current") as fp:
+            extra = dict(netns=proof, caps=capabilities_dropped(), label=fp.read().strip("\0\n "))
     limits = dict(cpu=limit("cpu.max"), memory=limit("memory.max"), swap=limit("memory.swap.max"),
                   tasks=limit("pids.max"))
     handle = lock(CHECK)
@@ -1238,11 +1477,16 @@ def check(unit):
         devnull=not denied(devnull),
         proc_self=denied(readable("/proc/self/net/tcp")) and denied(readable("/proc/self/status")),
         signal=denied(lambda: os.kill(os.getppid(), 0)),
-        socket=errno_of(SYS_SOCKET, ctypes.c_int(socket.AF_INET), ctypes.c_int(socket.SOCK_STREAM), ctypes.c_int(0)) == errno.EPERM,
-        network=all(map(denied, (sock(socket.AF_INET, socket.SOCK_DGRAM), sock(socket.AF_INET6, socket.SOCK_STREAM),
-                                 sock(socket.AF_NETLINK, socket.SOCK_RAW), sock(socket.AF_PACKET, socket.SOCK_DGRAM),
-                                 sock(socket.AF_UNIX, socket.SOCK_STREAM), sock(socket.AF_UNIX, socket.SOCK_DGRAM),
-                                 socket.socketpair))),
+        socket=(not denied(sock(socket.AF_INET, socket.SOCK_STREAM)) if loop else
+                errno_of(SYS_SOCKET, ctypes.c_int(socket.AF_INET), ctypes.c_int(socket.SOCK_STREAM), ctypes.c_int(0)) == errno.EPERM),
+        network=(not denied(sock(socket.AF_INET, socket.SOCK_DGRAM))
+                 and all(map(denied, (sock(socket.AF_INET6, socket.SOCK_STREAM), sock(socket.AF_NETLINK, socket.SOCK_RAW), sock(socket.AF_PACKET, socket.SOCK_DGRAM),
+                                      sock(socket.AF_UNIX, socket.SOCK_STREAM), sock(socket.AF_UNIX, socket.SOCK_DGRAM))))
+                 and not denied(socket.socketpair) if loop else
+                 all(map(denied, (sock(socket.AF_INET, socket.SOCK_DGRAM), sock(socket.AF_INET6, socket.SOCK_STREAM),
+                                  sock(socket.AF_NETLINK, socket.SOCK_RAW), sock(socket.AF_PACKET, socket.SOCK_DGRAM),
+                                  sock(socket.AF_UNIX, socket.SOCK_STREAM), sock(socket.AF_UNIX, socket.SOCK_DGRAM),
+                                  socket.socketpair)))),
         io_uring=errno_of(SYS_IO_URING_SETUP, ctypes.c_uint32(1), ctypes.create_string_buffer(120)) == errno.EPERM,
         ipc=all(errno_of(number, *args) == errno.EPERM for number, args in (
             (SYS_SHMGET, (ctypes.c_int(IPC_KEY), ctypes.c_size_t(0), ctypes.c_int(0))),
@@ -1259,7 +1503,7 @@ def check(unit):
         seccomp=info.get("Seccomp", "").strip() == "2",
         wx=denied(lambda: mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC).close()),
         suid=denied(suid),
-        users=users, **limits)))
+        users=users, **limits, **extra)))
 
 
 if __name__ == "__main__":

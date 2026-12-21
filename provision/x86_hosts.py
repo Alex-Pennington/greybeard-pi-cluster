@@ -30,7 +30,7 @@ SLOT_MEMORY_MAX = "512M"
 FIELDS = {"name", "hw_class", "host", "user", "identity", "ssh", "digest", "slots", "enabled"}
 # Optional record fields for the general runner's per-task memory admission (MANAGEMENT.md, x86
 # worker class). Absent means "derive from the latest probe snapshot" (effective()).
-OPTIONAL = {"mem_budget_mib", "max_tasks", "controller"}
+OPTIONAL = {"mem_budget_mib", "max_tasks", "controller", "loopback"}
 # controller: true marks a host that also runs the controller and the estate (Saga). It derives
 # no budget and no task cap: it stays held on the capacity check until both are set explicitly.
 # What a host keeps for itself when its budget is derived: the larger of this and a fifth of
@@ -80,6 +80,8 @@ def check(rec, stem=None):
         raise ValueError("Invalid task cap")
     if "controller" in rec and rec["controller"] is not True:
         raise ValueError("controller is true or absent")
+    if "loopback" in rec and (rec["loopback"] is not True or rec.get("controller")):
+        raise ValueError("loopback is true or absent, and never on a controller host")
     return rec
 
 
@@ -176,7 +178,7 @@ def add(name, host, user, identity, slots, enable, key=None, known_hosts=None, p
 
 
 def update(name, slots=None, enable=None, pool=None, user=None, identity=None,
-           mem_budget=None, max_tasks=None, controller=None):
+           mem_budget=None, max_tasks=None, controller=None, loopback=None):
     """Change the slot cap, enabled flag, account, key, memory budget or task cap only. The host
     and pin stay as recorded. The string "auto" for mem_budget or max_tasks removes the field, so
     the value derives from the probe again."""
@@ -200,6 +202,13 @@ def update(name, slots=None, enable=None, pool=None, user=None, identity=None,
             rec["controller"] = True
         else:
             rec.pop("controller", None)
+    if loopback is not None:
+        if loopback:
+            if rec.get("controller"):
+                raise ValueError("A controller host never takes the loopback capability")
+            rec["loopback"] = True
+        else:
+            rec.pop("loopback", None)
     if identity is not None:
         rec["identity"] = str(Path(identity).expanduser())
         if not Path(rec["identity"]).is_file():

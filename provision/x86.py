@@ -139,6 +139,45 @@ CONFINEMENT = (
     # The estate wins under contention: a slot is the first thing the kernel's OOM killer takes
     # and gets a fifth of the default CPU weight (cgroup v2, 100 by default).
     "OOMScoreAdjust=500", "CPUWeight=20")
+# The loopback class (MANAGEMENT.md, "Loopback slots"). Only a host whose record says loopback
+# runs it, and only for a task whose manifest says network loopback. The unit differs from
+# CONFINEMENT in exactly three properties: the interpreter is LOOPBACK_PYTHON (a root-installed
+# copy that an AppArmor profile lets create a user namespace), socket() and its network calls are
+# no longer removed, and RestrictAddressFamilies and RestrictNamespaces widen to what the launcher
+# needs. systemd's own PrivateNetwork is silently ignored by a user manager on a host that restricts
+# unprivileged user namespaces (measured: "proceeding without"), so the launcher itself unshares a
+# user and network namespace, maps the slot's uid, raises lo and verifies it (x86_slot.netns),
+# before Landlock, and then denies every further namespace call with its own filter.
+LOOPBACK_PYTHON = "/usr/local/libexec/greybeard-x86-python"
+LOOPBACK_PROFILE = "greybeard-x86-python"      # The AppArmor profile name, attached to that path.
+# AF_UNIX is in the unit's list only for socketpair(): systemd cannot split socket() from
+# socketpair(), and the stream tasks pass m110_lan an anonymous pair (--rx-verdict-fd). Landlock
+# (ABI 8) does not mediate a connect() to a pathname unix socket (measured: /run/user/UID/bus,
+# systemd/private and the system bus all connect from inside a Landlock domain), so the launcher's
+# own filter (x86_slot.namespace_filter) refuses socket(AF_UNIX) with EPERM: the pair is the only
+# AF_UNIX object a slot can hold, and a connected STREAM pair cannot connect() anywhere (EISCONN).
+# A DGRAM pair can: connect() or sendto() a pathname datagram socket (journald's /dev/log, the
+# user manager's notify socket, measured). That is the residual, see MANAGEMENT.md, threat model.
+# AF_INET6 is left out: the modem's socket list has none. Adding it later is this one word (and
+# AF_INET6 in x86_slot.selfcheck/check, which then expect it to work).
+LOOPBACK_FAMILIES = "AF_INET AF_UNIX"
+LOOPBACK_NAMESPACES = "user net"
+LOOPBACK_SWAPS = {"RestrictAddressFamilies=AF_UNIX": "RestrictAddressFamilies=" + LOOPBACK_FAMILIES,
+                  "RestrictNamespaces=yes": "RestrictNamespaces=" + LOOPBACK_NAMESPACES}
+LOOPBACK_DROPS = ("SystemCallFilter=~@network-io",)
+LOOPBACK_CONFINEMENT = tuple(LOOPBACK_SWAPS.get(p, p) for p in CONFINEMENT if p not in LOOPBACK_DROPS)
+
+
+def is_loopback(conf):
+    """True when conf is a loopback unit's property list (a sized variant included)."""
+    return "RestrictAddressFamilies=" + LOOPBACK_FAMILIES in conf
+
+
+def interpreter(conf):
+    """The interpreter a unit with these properties runs the launcher under."""
+    return LOOPBACK_PYTHON if is_loopback(conf) else "/usr/bin/python3"
+
+
 # The launcher's exit status when the unit's confinement differs from CONFINEMENT. A slot that
 # exits with it marks its host faulted: the host is held until `./fleet x86 clear NAME`.
 REFUSED = 71
@@ -260,6 +299,7 @@ def role_fingerprint():
     for name in ROLE:
         h.update(hashlib.sha256((HERE / name).read_bytes()).digest())
     h.update(hashlib.sha256("\n".join(CONFINEMENT).encode()).digest())
+    h.update(hashlib.sha256("\n".join(LOOPBACK_CONFINEMENT + (LOOPBACK_PYTHON,)).encode()).digest())
     h.update(hashlib.sha256("\n".join(UNIT).encode()).digest())
     h.update(hashlib.sha256(json.dumps([MANAGER_ENV, differences()], sort_keys=True).encode()).digest())
     return h.hexdigest()
@@ -322,31 +362,54 @@ def manager_env(name):
     return env
 
 
-def confinement(limits=None, budget=None):
+def confinement(limits=None, budget=None, loopback=False):
     """CONFINEMENT with one task's MemoryMax and RuntimeMaxSec. limits is the assignment's limits
     (peak_ram_mib and timeout_seconds); none gives the constant tuple. A peak_ram_mib above the
-    host's memory budget (MiB) is refused here, before any unit starts."""
+    host's memory budget (MiB) is refused here, before any unit starts. loopback gives the
+    loopback class (LOOPBACK_CONFINEMENT) instead."""
+    base_conf = LOOPBACK_CONFINEMENT if loopback else CONFINEMENT
     if limits is None:
-        return CONFINEMENT
+        return base_conf
     peak, seconds = limits["peak_ram_mib"], limits["timeout_seconds"]
     if budget is not None and peak > budget:
         raise ValueError(f"peak_ram_mib {peak} is above the host's memory budget {budget}")
     size = {"MemoryMax": f"{peak + MARGIN_MIB}M", "RuntimeMaxSec": str(seconds + runtime_margin(seconds))}
     return tuple(f"{key}={size[key]}" if (key := prop.partition("=")[0]) in size else prop
-                 for prop in CONFINEMENT)
+                 for prop in base_conf)
 
 
-def expected_confinement():
-    """What x86_slot.check() must observe inside a unit started under CONFINEMENT."""
+# What a loopback slot's network namespace must show, from inside it (x86_slot.netns()): only lo,
+# up; an outbound connect to a non-loopback address refused; a TCP and a UDP exchange on 127.0.0.1.
+NETNS = dict(interfaces=["lo"], lo_up=True, outbound_refused=True, loopback_tcp=True, loopback_udp=True,
+             unix=dict(socket_refused=True, pair=True, pair_connect_refused=True))
+
+
+def expected_confinement(loopback=False):
+    """What x86_slot.check() must observe inside a unit started under CONFINEMENT, or under
+    LOOPBACK_CONFINEMENT with loopback: there `socket` and `network` are the loopback class's
+    (AF_INET sockets work inside the namespace, socketpair(AF_UNIX) works, socket(AF_UNIX), AF_INET6
+    and every other family are refused), `netns` is
+    NETNS, and there is no landlock_tcp (Landlock handles no TCP: the namespace is the isolation)."""
     # selfcheck lists what x86_slot.selfcheck() and landlocked() found differing: a slot refuses
     # on any entry. landlock_tcp comes from a second unit whose filter allows socket(), so it is
     # Landlock's own TCP denial; in a slot seccomp denies socket() first (`socket`).
-    return dict(landlock=True, selfcheck=[], scratch_write=True, code_readonly=True,
-                outside_write=True, devnull=True, proc_self=True, signal=True, landlock_tcp=True,
-                socket=True, network=True, io_uring=True, ipc=True, personality=True, x32=True,
-                keyring=True, process_vm=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
-                suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
-                memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
+    row = dict(landlock=True, selfcheck=[], scratch_write=True, code_readonly=True,
+               outside_write=True, devnull=True, proc_self=True, signal=True, landlock_tcp=True,
+               socket=True, network=True, io_uring=True, ipc=True, personality=True, x32=True,
+               keyring=True, process_vm=True, namespaces=True, no_new_privs=True, seccomp=True, wx=True,
+               suid=True, users=True, cpu=f"{int(SLOT_CPU_QUOTA.rstrip('%')) * 1000} 100000",
+               memory=str(SLOT_KIB << 10), swap="0", tasks=str(SLOT_TASKS_MAX))
+    if loopback:
+        del row["landlock_tcp"]
+        row.update(netns=dict(NETNS), caps=True)
+    return row
+
+
+def expected_loopback():
+    """What the probe's loopback check must find on a host whose record says loopback: the
+    loopback class's observed effects, the helper interpreter as the setup script installs it
+    (`helper`) and the AppArmor profile attached to it (`profile`)."""
+    return dict(expected_confinement(loopback=True), helper=True, profile=True)
 
 
 def expected_hooks(name):
@@ -404,6 +467,8 @@ def gate_expected(conf=CONFINEMENT):
     quota = int(props["CPUQuota"][0].rstrip("%"))
     size = props["MemoryMax"][0]
     expected = {key: props[key][0] for key in same}
+    if expected["RestrictNamespaces"] != "yes":      # systemd lists the allowed namespaces sorted.
+        expected["RestrictNamespaces"] = " ".join(sorted(expected["RestrictNamespaces"].split()))
     expected.update(
         SystemCallErrorNumber=str(getattr(errno, props["SystemCallErrorNumber"][0])),
         UnsetEnvironment=" ".join(props["UnsetEnvironment"]),
@@ -414,7 +479,11 @@ def gate_expected(conf=CONFINEMENT):
         # Nothing added to the unit: no environment, no drop-in, no other command.
         Environment="", PassEnvironment="", EnvironmentFiles="", DropInPaths="",
         LoadState="loaded", ActiveState="active", SubState="running", Type="simple",
-        ControlPID="0", Transient="yes")
+        ControlPID="0", Transient="yes",
+        # A simple unit's own processes may not speak to the manager's notify socket. A loopback
+        # slot can still send datagrams there (a DGRAM socketpair can sendto a pathname datagram
+        # socket, MANAGEMENT.md threat model); this is what makes the manager ignore them.
+        NotifyAccess="none")
     return expected
 
 
@@ -433,12 +502,12 @@ def resolve(name, groups, seen=()):
     return found
 
 
-def filter_faults(shown, groups):
+def filter_faults(shown, groups, conf=CONFINEMENT):
     """The unit's SystemCallFilter must be an allow list, no wider than CONFINEMENT resolved
     through the host's own groups, and must keep the Landlock calls. Narrower is not a fault
     (systemd 255 drops riscv_hwprobe from @system-service, measured); wider is."""
     allow, deny = set(), set()
-    for prop in CONFINEMENT:
+    for prop in conf:
         key, _, value = prop.partition("=")
         if key == "SystemCallFilter":
             names = resolve(value.lstrip("~"), groups)
@@ -486,9 +555,15 @@ def gate_faults(found, argv, name, conf=CONFINEMENT, budget=None):
             faults.append("ExecStart")
         faults += [key for key in ("ExecCondition", "ExecStartPre", "ExecStartPost", "ExecReload",
                                    "ExecStop", "ExecStopPost") if lines.get(key) != []]
-        faults += filter_faults(shown.get("SystemCallFilter", ""), found["groups"])
+        faults += filter_faults(shown.get("SystemCallFilter", ""), found["groups"], conf)
         main, python = found["main"], found["python"]
-        if not (python.startswith("/usr/bin/python3") and main.get("exe") == python):
+        # The interpreter is the one the unit's class names: a loopback unit runs the installed
+        # copy and nothing else, an ordinary unit /usr/bin/python3.
+        if is_loopback(conf):
+            exe_ok = command[0] == LOOPBACK_PYTHON == python
+        else:
+            exe_ok = command[0] == "/usr/bin/python3" and python.startswith("/usr/bin/python3")
+        if not (exe_ok and main.get("exe") == python):
             faults.append("exe")
         for key, want in (("seccomp", "2"), ("no_new_privs", "1"), ("threads", "1")):
             if main.get(key) != want:
@@ -628,7 +703,8 @@ def probe(rec, keep_evidence=False):
     """
     require(rec["enabled"], "A disabled x86 host is never probed")
     try:
-        rc, out = remote(rec, ["/usr/bin/python3", "-I", "-B", "-", launcher(), *CONFINEMENT],
+        rc, out = remote(rec, ["/usr/bin/python3", "-I", "-B", "-", launcher(), *CONFINEMENT,
+                              *(("--loopback", *LOOPBACK_CONFINEMENT) if rec.get("loopback") else ())],
                          (HERE / "x86_probe.py").read_bytes(), timeout=40)
         row = json.loads(out) if rc == 0 else {}
         if not isinstance(row, dict):
@@ -713,6 +789,9 @@ def checks(rec, row, receipt, release, now):
         home=test(lambda: row["home"] == HOME_LAYOUT),
         # No drop-in, runtime unit, manager environment change, crontab or desktop service.
         hooks=test(lambda: row["hooks"] == expected_hooks(rec["name"])),
+        # A record that says loopback: the helper, its profile and a working namespace, observed in a
+        # loopback-class unit (expected_loopback). A host without the flag has nothing to show.
+        loopback=test(lambda: not rec.get("loopback") or row["loopback"] == expected_loopback()),
         # No slot on this host has refused its confinement since the operator last cleared it.
         fault=test(lambda: not fault_path(rec["name"]).exists()),
     )
@@ -1124,6 +1203,9 @@ def main(argv=None):
     change.add_argument("--controller", dest="controller", action="store_true", default=None,
                         help="This host also runs the controller: no derived budget or task cap")
     change.add_argument("--not-controller", dest="controller", action="store_false")
+    change.add_argument("--loopback", dest="loopback", action="store_true", default=None,
+                        help="This host has the loopback network capability (setup-x86-account --loopback)")
+    change.add_argument("--no-loopback", dest="loopback", action="store_false")
     change.add_argument("--user", help="Account the slots run under on that host")
     change.add_argument("--identity", help="Controller private key for that account. Must exist")
     toggle = change.add_mutually_exclusive_group()
@@ -1147,7 +1229,7 @@ def main(argv=None):
         result = x86_hosts.update(args.name, slots=args.slots, enable=args.enable,
                                   user=args.user, identity=args.identity,
                                   mem_budget=args.mem_budget, max_tasks=args.max_tasks,
-                                  controller=args.controller)
+                                  controller=args.controller, loopback=args.loopback)
     elif args.action == "list":
         result = {"hosts": [dict(rec, ssh="<pinned>") for rec in records()]}
     elif args.action == "probe":

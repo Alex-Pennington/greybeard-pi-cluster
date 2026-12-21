@@ -2,7 +2,7 @@
 """Set up the x86 slot account on this host, once, as root. MANAGEMENT.md, "x86 host setup".
 
     sudo provision/setup-x86-account --controller-key KEY.pub --from ADDR [--from ADDR ...]
-                                     [--account NAME] [--dry-run]
+                                     [--account NAME] [--loopback] [--dry-run]
 
 It creates or completes the slot account (`gbx86` unless --account names another) exactly as
 MANAGEMENT.md's "Slot account and confinement", "Home layout" and "Account hooks" describe and as
@@ -18,6 +18,17 @@ x86.HOME_LAYOUT and x86.expected_hooks() require:
   this host, except dbus.socket and dbus.service;
 - linger, enabled last, so the user manager first starts with the masks in place.
 
+With --loopback (opt-in; never on the controller host) it also installs what a loopback slot needs
+on this host, and nothing else changes without the flag:
+
+- /usr/local/libexec/greybeard-x86-python, a copy of this host's python3 (root:ACCOUNT 0750, so only
+  the slot account can run it), refreshed when the distribution's interpreter changes;
+- /etc/apparmor.d/greybeard-x86-python, an AppArmor profile attached to exactly that path, in the
+  shape Ubuntu ships for its own userns programs (`flags=(unconfined) { userns, }`), loaded with
+  `apparmor_parser -r`;
+- a check, run as the account, that the helper carries the profile and can create a user and a
+  network namespace and raise lo there. The probe verifies the same, every time.
+
 It plans everything first and changes nothing when any check refuses. It never deletes a file,
 removes a group membership or replaces another key: an existing account whose shape would need
 that is reported and left alone. --dry-run prints the plan and changes nothing; it runs without
@@ -28,6 +39,7 @@ import argparse
 import base64
 import grp
 import ipaddress
+import json
 import os
 import pwd
 import re
@@ -70,6 +82,42 @@ LAYOUT = (
     (".ansible", "user", 0o700, "dir"),
 )
 ABSENT = (".ssh/rc", ".config/environment.d")
+# The loopback capability (MANAGEMENT.md, "Loopback slots"). x86.LOOPBACK_PYTHON and
+# x86.LOOPBACK_PROFILE; a test keeps them equal.
+HELPER = "/usr/local/libexec/greybeard-x86-python"
+PROFILE_NAME = "greybeard-x86-python"
+PROFILE_PATH = "/etc/apparmor.d/greybeard-x86-python"
+PROFILE = """# Written by setup-x86-account --loopback. Lets the slot account's loopback interpreter create a
+# user namespace, which kernel.apparmor_restrict_unprivileged_userns=1 otherwise empties of every
+# capability. It allows everything else, as Ubuntu's own userns profiles do, and attaches to
+# exactly one path that only root can write and only the slot account can run.
+
+abi <abi/4.0>,
+include <tunables/global>
+
+profile %s %s flags=(unconfined) {
+  userns,
+}
+""" % (PROFILE_NAME, HELPER)
+LABEL = PROFILE_NAME + " (unconfined)"
+# Run as the account under the helper: its profile label, and whether it can make a user and a
+# network namespace, keep its capabilities there and raise lo. Prints one JSON line.
+CHECK = r"""
+import ctypes, fcntl, json, os, socket, struct
+label = open('/proc/self/attr/current').read().strip('\0\n ')
+libc = ctypes.CDLL(None, use_errno=True)
+ok = libc.unshare(0x50000000) == 0
+if ok:
+    caps = [l for l in open('/proc/self/status') if l.startswith('CapEff')][0].split()[1]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            flags = struct.unpack('16sH', fcntl.ioctl(s.fileno(), 0x8913, struct.pack('16sH', b'lo', 0)))[1]
+            fcntl.ioctl(s.fileno(), 0x8914, struct.pack('16sH', b'lo', flags | 1))
+        ok = int(caps, 16) != 0 and [n for _, n in socket.if_nameindex()] == ['lo']
+    except OSError:
+        ok = False
+print(json.dumps(dict(label=label, namespace=ok)))
+"""
 # Directories that may hold nothing beyond these names: anything else is a key, a hook or a
 # user site directory the script would have to delete.
 ONLY = {".ssh": {"authorized_keys"}, ".config/systemd": {"user"}, ".local/lib": {"greybeard-x86"}}
@@ -472,6 +520,41 @@ def plan(host, account, key, froms):
     return actions, refusals, notes, wanted
 
 
+def loopback_plan(host, account):
+    """(actions, refusals, notes) for --loopback: the helper interpreter, its AppArmor profile, the
+    profile load and the check. Nothing here writes."""
+    actions, refusals, notes = [], [], []
+    source = host.path("usr/bin/python3")
+    if not source.exists():
+        refusals.append("/usr/bin/python3 is missing: nothing to copy")
+    if not host.path("etc/apparmor.d/abi/4.0").exists():
+        refusals.append("/etc/apparmor.d/abi/4.0 is missing: the profile is written for AppArmor 4")
+    if not host.path("usr/sbin/apparmor_parser").exists():
+        refusals.append("/usr/sbin/apparmor_parser is missing: the profile cannot be loaded")
+    helper = host.path(HELPER)
+    if os.path.lexists(helper) and (os.path.islink(helper) or not os.path.isfile(helper)):
+        refusals.append("%s exists and is not a regular file; remove it by hand" % HELPER)
+    elif source.exists():
+        try:
+            current = helper.read_bytes() if helper.exists() else None
+        except PermissionError:
+            current = None
+            notes.append("%s is unreadable as this user: run the dry run as root to see it" % HELPER)
+        if current is None or current != source.resolve().read_bytes():
+            actions.append(("install %s, a copy of python3, root:%s 0750" % (HELPER, account),
+                            "helper", (str(source.resolve()),)))
+    path = host.path(PROFILE_PATH)
+    if os.path.lexists(path) and (os.path.islink(path) or not os.path.isfile(path)):
+        refusals.append("%s exists and is not a regular file; remove it by hand" % PROFILE_PATH)
+    elif not path.exists() or host.text(PROFILE_PATH) != PROFILE:
+        actions.append(("write %s: userns for %s only" % (PROFILE_PATH, HELPER), "profile", (PROFILE,)))
+    actions.append(("load the profile (apparmor_parser -r) and check, as %s, that the helper carries it "
+                    "and can make a user and network namespace with lo up" % account, "load", ()))
+    notes.append("loopback is for a worker host, never the controller host: record it with "
+                 "`./fleet x86 set NAME --loopback`, then probe")
+    return actions, refusals, notes
+
+
 # --- applying ----------------------------------------------------------------------------------
 
 class Applier:
@@ -597,6 +680,58 @@ class Applier:
     def linger(self, account):
         self.run(["/usr/bin/loginctl", "enable-linger", account], check=True)
 
+    def helper(self, source):
+        """Install the interpreter copy: root:ACCOUNT 0750 in a root-owned directory, replaced
+        atomically through a temporary name, never through a link."""
+        user = self.host.user(self.account)
+        dest = self.host.path(HELPER)
+        parent = dest.parent
+        parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        tmp = parent / ("." + dest.name + ".setup-x86-account")
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            with open(source, "rb") as src:
+                while block := src.read(1 << 20):
+                    os.write(fd, block)
+            self.chown(fd, None, ROOT_UID, user["gid"])
+            os.fchmod(fd, 0o750)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, dest)
+
+    def profile(self, text):
+        path = self.host.path(PROFILE_PATH)
+        path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+        tmp = path.parent / ("." + path.name + ".setup-x86-account")
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, text.encode())
+            self.chown(fd, None, ROOT_UID, 0 if ROOT_UID == 0 else os.getgid())
+            os.fchmod(fd, 0o644)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.rename(tmp, path)
+
+    def load(self):
+        """Load the profile, then prove it: the check runs as the account under the helper and must
+        show the profile's label and a namespace with lo up. Refuses (the files stay) otherwise."""
+        self.run(["/usr/sbin/apparmor_parser", "-r", PROFILE_PATH], check=True)
+        proc = self.run(["/usr/sbin/runuser", "-u", self.account, "--", HELPER, "-I", "-B", "-c", CHECK],
+                        check=True, capture_output=True, text=True)
+        try:
+            seen = json.loads(proc.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError, AttributeError):
+            seen = {}
+        if seen != dict(label=LABEL, namespace=True):
+            raise Refused("the helper does not work as the account (saw %s); the files are installed, "
+                          "the host is not usable for loopback" % json.dumps(seen, sort_keys=True))
+
     def apply(self, actions):
         for text, op, args in actions:
             getattr(self, op)(*args)
@@ -612,6 +747,8 @@ def main(argv=None, host=None):
                         help="the controller's ed25519 public key for this account")
     parser.add_argument("--from", dest="froms", action="append", default=[], metavar="ADDR",
                         help="an address or network for authorized_keys from=; repeat for each")
+    parser.add_argument("--loopback", action="store_true",
+                        help="also install the loopback helper and its AppArmor profile (worker hosts only)")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     args = parser.parse_args(argv)
     account = args.account if args.account is not None else DEFAULT_ACCOUNT
@@ -629,6 +766,9 @@ def main(argv=None, host=None):
         print("refused: %s" % exc, file=sys.stderr)
         return 2
     actions, refusals, notes, wanted = plan(host, account, key, froms)
+    if args.loopback:
+        more, stop, hints = loopback_plan(host, account)
+        actions, refusals, notes = actions + more, refusals + stop, notes + hints
     controllers, dropin = delegation(host)
     print("setup-x86-account: account %s on this host%s" % (account, " (dry run)" if args.dry_run else ""))
     print("masks (%d), what a fresh user manager here would start, dbus kept:" % len(wanted))
@@ -652,7 +792,11 @@ def main(argv=None, host=None):
     if args.dry_run:
         print("dry run: nothing changed")
         return 0
-    Applier(host, account).apply(actions)
+    try:
+        Applier(host, account).apply(actions)
+    except Refused as exc:
+        print("refused: %s" % exc, file=sys.stderr)
+        return 1
     if dropin:
         print("still needed: the delegation drop-in above")
     return 0
