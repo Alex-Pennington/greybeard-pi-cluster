@@ -259,6 +259,16 @@ class Lifetime(Pool):
                           out["hosts"]["x86-munin"]["state"]), (500, 2, "ready"))
         self.assertEqual(out["hosts"]["x86-saga"]["booked_mib"], 0)
 
+    def test_status_shows_the_scratch_kills_the_probe_read(self):
+        snapshots = self.pool / "x86" / "snapshots"
+        snapshots.mkdir(parents=True, exist_ok=True)
+        kills = dict(readable=True, entries=[dict(unit="u", utc=1.0, message="exceeded scratch_mib (9 bytes used)")])
+        (snapshots / "x86-munin.json").write_text(json.dumps(dict(scratch_kills=kills)))
+        report = dict(hosts={"x86-munin": dict(state="ready"), "x86-saga": dict(state="ready")}, ready=1)
+        out = x86_book.annotate(report)
+        self.assertEqual(out["hosts"]["x86-munin"]["scratch_kills"], kills)
+        self.assertIsNone(out["hosts"]["x86-saga"]["scratch_kills"])
+
     def test_the_command_line(self):
         def run(*args):
             code = ("import sys; from pathlib import Path; sys.path.insert(0, %r); import x86_hosts; "

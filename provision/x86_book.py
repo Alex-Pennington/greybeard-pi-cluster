@@ -262,6 +262,8 @@ def annotate(report, now=None):
     for name, info in report.get("hosts", {}).items():
         info["booked_mib"] = found.get(name, {}).get("booked_mib", 0)
         info["bookings"] = found.get(name, {}).get("count", 0)
+        # The last scratch kills the host's probe read from its journal (x86_probe.scratch_kills).
+        info["scratch_kills"] = x86.read(x86.base() / "snapshots" / (name + ".json")).get("scratch_kills")
     report["booked_mib"] = sum(row["booked_mib"] for row in found.values())
     report["bookings"] = sum(row["count"] for row in found.values())
     return report
