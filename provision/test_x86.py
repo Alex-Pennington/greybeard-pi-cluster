@@ -1082,6 +1082,8 @@ class HostSide(unittest.TestCase):
             self.assertEqual(row[name], "n/a")
         for name in ("boot", "arch", "available", "speed", "temp", "running", "delegated", "code"):
             self.assertIn(name, row)
+        self.assertIn("readable", row["scratch_kills"])          # What the launcher logged for scratch kills.
+        self.assertIsInstance(row["scratch_kills"]["entries"], list)
 
 
 class Status(Pool):

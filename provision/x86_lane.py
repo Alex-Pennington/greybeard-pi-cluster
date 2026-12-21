@@ -424,6 +424,32 @@ def adopt(route, root, folder, worker, row, note):
     return True
 
 
+def scratch_reason(rec, folder, worker, unit):
+    """A slot ended with the launcher's scratch status (73) and no receipt: read what the launcher logged
+    (the bytes used, the limit and the cause) from the host's journal, through the probe's `--scratch-kills`
+    mode (x86_probe.py, which runs as the slot account that owns the user journal). Kept beside the batch as
+    WORKER.scratch and printed to the controller log. Never raises: a host that cannot answer leaves a record
+    that says so."""
+    try:
+        rc, out = x86.remote(rec, ["/usr/bin/python3", "-I", "-B", "-", "--scratch-kills", unit],
+                             (Path(__file__).resolve().parent / "x86_probe.py").read_bytes(), timeout=30)
+        found = json.loads(out) if rc == 0 else dict(readable=False, entries=[], error="probe exit %d" % rc)
+        assert isinstance(found, dict) and type(found.get("entries")) is list
+        entries = [e for e in found["entries"] if isinstance(e, dict) and e.get("unit") == unit]
+        record = dict(unit=unit, host=rec["name"], readable=bool(found.get("readable")), entries=entries,
+                      error=str(found.get("error", ""))[:200])
+    except Exception as exc:    # noqa: BLE001  the reason is evidence, never a reason to stop the step
+        record = dict(unit=unit, host=rec["name"], readable=False, entries=[], error=type(exc).__name__)
+    try:
+        x86.atomic(folder / (worker + ".scratch"), json.dumps(record))
+    except OSError as exc:
+        deferred("scratch record " + unit, exc)
+    why = record["entries"][-1]["message"] if record["entries"] else (
+        "journal unreadable: " + record["error"] if not record["readable"] else "no journal entry for the unit")
+    print("Scratch kill", unit, "on", rec["name"] + ":", why, flush=True)
+    return record
+
+
 def host_of(name):
     return {r["name"]: r for r in x86_hosts.records()}.get(name)
 
@@ -499,6 +525,8 @@ def service(route, root, spec, bundle):
                 finish(root, folder, spec, bundle, worker, row, "lost", False, lost=got == "never")
             else:
                 outcome = route.settle(folder, worker, host_of(note["host"]), unit, got[0], got[1] or b"", limit, row)
+                if outcome == "scratch" and host_of(note["host"]) is not None:
+                    scratch_reason(host_of(note["host"]), folder, worker, unit)
                 finish(root, folder, spec, bundle, worker, row, outcome, outcome == "refused")
             settled(route, entry)       # After the verdict, and only then: the host held the one copy.
         except Exception as exc:    # noqa: BLE001

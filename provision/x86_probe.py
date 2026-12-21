@@ -442,6 +442,46 @@ def code():
     return hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
 
 
+JOURNAL_LINES = 3000        # The newest journal entries read for the scratch kills
+KILL_TEXT = "exceeded scratch_mib"
+UNIT_NAME = re.compile(r"greybeard-x86-slot-[a-z0-9-]+")
+
+
+def scratch_kills(unit=None, keep=5):
+    """The last `keep` lines the launcher logged when it killed a run for scratch (x86_slot.scratch_message),
+    from this account's own user journal, with the unit that logged each: {readable, entries, error}.
+    A unit name narrows the read to that unit. `readable` is False, with the reason, when journalctl cannot
+    be run or read the journal (no persistent journal, no access), so "no entries" and "cannot look" differ."""
+    args = ["/usr/bin/journalctl", "--user", "--no-pager", "-o", "json", "-n", str(JOURNAL_LINES),
+            "--output-fields=MESSAGE,_SYSTEMD_USER_UNIT"]
+    if unit:
+        args.append("_SYSTEMD_USER_UNIT=%s.service" % unit)
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=15, env=ENV)
+    except (subprocess.TimeoutExpired, OSError) as error:
+        return dict(readable=False, entries=[], error=type(error).__name__)
+    if proc.returncode != 0:
+        return dict(readable=False, entries=[], error=(proc.stderr.strip() or "exit %d" % proc.returncode)[-200:])
+    entries = []
+    for line in proc.stdout.splitlines():
+        try:
+            row = json.loads(line)
+            message, name = row.get("MESSAGE"), row.get("_SYSTEMD_USER_UNIT") or ""
+            stamp = int(row["__REALTIME_TIMESTAMP"]) / 1e6
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        if isinstance(message, str) and KILL_TEXT in message:
+            entries.append(dict(unit=name[:-len(".service")] if name.endswith(".service") else name,
+                                utc=stamp, message=message[-400:]))
+    return dict(readable=True, entries=entries[-keep:])
+
+
+def kills_mode(args):
+    """The controller's settle of a scratch ending: just the journal, for the one slot unit named (any other
+    word reads every unit's lines rather than becoming a journalctl match)."""
+    return scratch_kills(args[0] if args and UNIT_NAME.fullmatch(args[0]) else None)
+
+
 def scratch_space():
     """The probe's scratch_kib (available) and scratch_total_kib of the filesystem under the slot
     account's scratch directory: what the general runner's disk admission measures. Both 0 when
@@ -477,6 +517,7 @@ def probe(launcher="", properties=(), loopback_properties=()):
         os=read("/etc/os-release").splitlines()[0] if read("/etc/os-release") else "",
         cpus=os.cpu_count(), kib=info.get("MemTotal", 0), available=info.get("MemAvailable", 0),
         **scratch_space(),
+        scratch_kills=scratch_kills(),
         swap=info.get("SwapTotal", 0) - info.get("SwapFree", 0),
         synced=query("/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"),
         now=time.time(), load=read("/proc/loadavg").split()[:3],
@@ -505,6 +546,9 @@ def probe(launcher="", properties=(), loopback_properties=()):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--scratch-kills"]:
+        print(json.dumps(kills_mode(sys.argv[2:])))
+        raise SystemExit(0)
     args = sys.argv[2:]
     split = args.index("--loopback") if "--loopback" in args else len(args)
     print(json.dumps(probe(sys.argv[1] if len(sys.argv) > 1 else "", tuple(args[:split]), tuple(args[split + 1:]))))

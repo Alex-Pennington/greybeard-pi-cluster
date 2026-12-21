@@ -1876,6 +1876,184 @@ class Review(Lane):
         self.assertNotIn(job.key(tb), set(self.accepted()))
 
 
+class ScratchReason(Lane):
+    """A scratch ending (the launcher's status 73, no receipt) gets the launcher's own reason from the host's
+    journal, through the probe, without touching the worker files."""
+    cap = 2
+
+    def answer(self, entries=None, readable=True, error="", fail=None):
+        calls = []
+
+        def remote(rec, argv, stdin=b"", timeout=60, **kw):
+            calls.append((argv, stdin))
+            if fail:
+                raise fail
+            return 0, json.dumps(dict(readable=readable, error=error, entries=entries or [])).encode()
+        return calls, patch.object(x86, "remote", remote)
+
+    def kill(self):
+        self.step()
+        unit = self.sim.running()[0]
+        self.sim.finish(unit, rc=x86_general.SCRATCH_EXCEEDED, out=b"")
+        return unit
+
+    def record(self, unit):
+        batch = next(p.parent for p in self.batches())
+        return json.loads((batch / "x86-munin.0.scratch").read_bytes())
+
+    def test_the_launchers_reason_is_kept_beside_the_batch(self):
+        self.step()
+        unit = self.sim.running()[0]
+        entries = [dict(unit=unit, utc=1.0, message="x86 slot refused: work/ exceeded scratch_mib + output_mib "
+                                                    "(3221225472 bytes used, limit 1048576 bytes); the run was killed"),
+                   dict(unit="greybeard-x86-slot-other", utc=2.0, message="exceeded scratch_mib elsewhere")]
+        calls, patcher = self.answer(entries)
+        self.sim.finish(unit, rc=x86_general.SCRATCH_EXCEEDED, out=b"")
+        with patcher:
+            self.step()
+        record = self.record(unit)
+        self.assertEqual((record["unit"], record["host"], record["readable"]), (unit, "x86-munin", True))
+        self.assertEqual(len(record["entries"]), 1)                          # Only this unit's line.
+        self.assertIn("3221225472 bytes used", record["entries"][0]["message"])
+        argv, stdin = calls[0]
+        self.assertEqual(argv[-2:], ["--scratch-kills", unit])
+        self.assertEqual(stdin, (Path(x86_lane.__file__).resolve().parent / "x86_probe.py").read_bytes())
+        batch = next(p.parent for p in self.batches())
+        self.assertEqual(json.loads((batch / "x86-munin.0.outcome").read_bytes()), "scratch")
+
+    def test_an_unreadable_journal_is_recorded_as_such(self):
+        self.step()
+        unit = self.sim.running()[0]
+        calls, patcher = self.answer(readable=False, error="No journal files were opened due to insufficient permissions.")
+        self.sim.finish(unit, rc=x86_general.SCRATCH_EXCEEDED, out=b"")
+        with patcher:
+            self.step()
+        record = self.record(unit)
+        self.assertFalse(record["readable"])
+        self.assertIn("insufficient permissions", record["error"])
+        self.assertEqual(record["entries"], [])
+
+    def test_a_host_that_cannot_answer_never_stops_the_step(self):
+        self.step()
+        unit = self.sim.running()[0]
+        calls, patcher = self.answer(fail=OSError("down"))
+        self.sim.finish(unit, rc=x86_general.SCRATCH_EXCEEDED, out=b"")
+        with patcher:
+            self.step()
+        record = self.record(unit)
+        self.assertEqual((record["readable"], record["error"]), (False, "OSError"))
+        self.assertEqual(len(self.accepted()), 0)
+
+    def test_an_ordinary_ending_asks_the_host_nothing(self):
+        self.step()
+        calls, patcher = self.answer()
+        self.finish_task(0)
+        with patcher:
+            self.step()
+        self.assertEqual(calls, [])
+        self.assertFalse(list(self.root.glob("jobs/*/wave-*/*.scratch")))
+
+    def test_a_failed_probe_is_not_read_as_an_answer(self):
+        self.step()
+        unit = self.sim.running()[0]
+        self.sim.finish(unit, rc=x86_general.SCRATCH_EXCEEDED, out=b"")
+        good = json.dumps(dict(readable=True, entries=[dict(unit=unit, utc=1.0, message="exceeded scratch_mib")])).encode()
+        with patch.object(x86, "remote", lambda rec, argv, stdin=b"", timeout=60, **kw: (1, good)):
+            self.step()
+        record = self.record(unit)
+        self.assertEqual((record["readable"], record["entries"], record["error"]), (False, [], "probe exit 1"))
+
+    def test_a_malformed_answer_is_recorded_not_raised(self):
+        self.step()
+        unit = self.sim.running()[0]
+        self.sim.finish(unit, rc=x86_general.SCRATCH_EXCEEDED, out=b"")
+        with patch.object(x86, "remote", lambda rec, argv, stdin=b"", timeout=60, **kw: (0, b"not json")):
+            self.step()
+        self.assertFalse(self.record(unit)["readable"])
+
+
+class ScratchKills(unittest.TestCase):
+    """x86_probe.scratch_kills(): the last launcher lines in the slot account's own journal."""
+
+    def run_with(self, stdout="", returncode=0, stderr="", error=None, **kw):
+        calls = []
+
+        def fake(args, **options):
+            calls.append(args)
+            if error:
+                raise error
+            return subprocess.CompletedProcess(args, returncode, stdout, stderr)
+        with patch.object(x86_probe.subprocess, "run", fake):
+            return x86_probe.scratch_kills(**kw), calls
+
+    @staticmethod
+    def line(message, unit="greybeard-x86-slot-gabc-munin-0-111111.service", stamp=1_700_000_000_000_000):
+        return json.dumps({"MESSAGE": message, "_SYSTEMD_USER_UNIT": unit, "__REALTIME_TIMESTAMP": str(stamp)})
+
+    def test_only_the_launchers_scratch_lines_come_back_with_their_units(self):
+        out = "\n".join([self.line("something else"),
+                         self.line("x86 slot refused: work/ exceeded scratch_mib + output_mib (5 bytes used, limit 4 bytes)"),
+                         self.line("exceeded scratch_mib again", unit="greybeard-x86-slot-gdef-gangleri-1-222222.service")])
+        found, calls = self.run_with(out)
+        self.assertTrue(found["readable"])
+        self.assertEqual([e["unit"] for e in found["entries"]],
+                         ["greybeard-x86-slot-gabc-munin-0-111111", "greybeard-x86-slot-gdef-gangleri-1-222222"])
+        self.assertEqual(found["entries"][0]["utc"], 1_700_000_000.0)
+        self.assertIn("5 bytes used", found["entries"][0]["message"])
+        self.assertEqual(calls[0][:3], ["/usr/bin/journalctl", "--user", "--no-pager"])
+
+    def test_only_the_last_few_are_kept(self):
+        out = "\n".join(self.line("exceeded scratch_mib %d" % i) for i in range(9))
+        found, _ = self.run_with(out, keep=3)
+        self.assertEqual([e["message"][-1] for e in found["entries"]], ["6", "7", "8"])
+        found, _ = self.run_with(out)
+        self.assertEqual(len(found["entries"]), 5)
+
+    def test_a_unit_narrows_the_read_to_that_unit(self):
+        _, calls = self.run_with("", unit="greybeard-x86-slot-gabc-munin-0-111111")
+        self.assertIn("_SYSTEMD_USER_UNIT=greybeard-x86-slot-gabc-munin-0-111111.service", calls[0])
+        _, calls = self.run_with("")
+        self.assertFalse([a for a in calls[0] if a.startswith("_SYSTEMD_USER_UNIT")])
+
+    def test_a_journal_that_cannot_be_read_says_why(self):
+        found, _ = self.run_with(returncode=1, stderr="No journal files were opened due to insufficient permissions.")
+        self.assertEqual((found["readable"], found["entries"]), (False, []))
+        self.assertIn("insufficient permissions", found["error"])
+        found, _ = self.run_with(returncode=1)
+        self.assertEqual(found["error"], "exit 1")
+        found, _ = self.run_with(error=subprocess.TimeoutExpired("journalctl", 15))
+        self.assertEqual((found["readable"], found["error"]), (False, "TimeoutExpired"))
+        found, _ = self.run_with(error=FileNotFoundError())
+        self.assertFalse(found["readable"])
+
+    def test_malformed_lines_are_skipped(self):
+        out = "\n".join(["{", self.line("exceeded scratch_mib ok"), json.dumps({"MESSAGE": [1, 2]}),
+                         json.dumps({"MESSAGE": "exceeded scratch_mib", "__REALTIME_TIMESTAMP": "x"})])
+        found, _ = self.run_with(out)
+        self.assertEqual(len(found["entries"]), 1)
+
+    def test_the_command_line_mode_prints_just_the_journal_answer(self):
+        done = subprocess.run([sys.executable, "-I", "-B", str(Path(x86_probe.__file__)), "--scratch-kills",
+                               "not-a-slot-name"], capture_output=True, text=True, env=dict(PATH="/usr/bin:/bin"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        answer = json.loads(done.stdout)
+        self.assertIn("readable", answer)
+        self.assertIsInstance(answer["entries"], list)
+
+    def test_the_mode_passes_only_a_slot_unit_name_on(self):
+        with patch.object(x86_probe, "scratch_kills", return_value={}) as kills:
+            x86_probe.kills_mode(["greybeard-x86-slot-gabc-munin-0-111111"])
+            x86_probe.kills_mode(["sshd.service"])
+            x86_probe.kills_mode([])
+        self.assertEqual([c.args for c in kills.call_args_list],
+                         [("greybeard-x86-slot-gabc-munin-0-111111",), (None,), (None,)])
+
+    def test_only_a_slot_unit_name_narrows_the_read(self):
+        self.assertTrue(x86_probe.UNIT_NAME.fullmatch("greybeard-x86-slot-gabc-munin-0-111111"))
+        self.assertFalse(x86_probe.UNIT_NAME.fullmatch("sshd.service; rm"))
+        self.assertFalse(x86_probe.UNIT_NAME.fullmatch("greybeard-x86-slot-g1.service"))
+
+
 class ProbeVouching(unittest.TestCase):
     """x86_probe.lane_units, relay_of and scan: what the probe vouches for."""
 
