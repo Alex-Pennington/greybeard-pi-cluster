@@ -272,3 +272,14 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
   .soak-lane td::before { content: attr(data-label) " "; }
   .soak-lane td:first-child::before, .soak-lane td:nth-child(2)::before, .soak-lane td:last-child::before { content: none; }
 }
+
+.views { grid-column: 1 / -1; width: max-content; }
+main[data-view=dispatch] > [data-view=cluster], main:not([data-view=dispatch]) > [data-view=dispatch] { display: none; }
+.panel.wide { grid-column: 1 / -1; }
+.dispatch-sub { font-size: 15px; font-weight: 600; margin: 18px 0 4px; }
+#dispatch-queue-summary { margin: 10px 0 14px; }
+#dispatch-reason, #dispatch-bookings-reason { margin-top: 8px; color: var(--amber); }
+.dispatch-table td .badge { display: inline-flex; }
+@media (max-width: 805px) {
+  .dispatch-table td::before { content: attr(data-label) " "; }
+}

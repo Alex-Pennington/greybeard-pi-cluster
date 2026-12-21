@@ -29,8 +29,12 @@
     </div>
   </header>
   <main class="wrap">
+    <div class="views switch" id="views" role="group" aria-label="View">
+      <button type="button" data-view="cluster" aria-pressed="true">Cluster</button>
+      <button type="button" data-view="dispatch" aria-pressed="false">Dispatch</button>
+    </div>
     <p id="notice" role="alert" hidden></p>
-    <section id="work" class="panel" aria-labelledby="title">
+    <section data-view="cluster" id="work" class="panel" aria-labelledby="title">
       <div class="head">
         <div class="tags">
           <span id="job-state" class="badge" hidden></span>
@@ -68,7 +72,7 @@
       <p id="work-empty" class="muted">Connecting to the controller…</p>
     </section>
 
-    <section class="panel" aria-labelledby="fleet-heading">
+    <section data-view="cluster" class="panel" aria-labelledby="fleet-heading">
       <div class="head">
         <h2 id="fleet-heading">Fleet availability</h2>
         <span class="hint" id="enrolled"></span>
@@ -82,7 +86,7 @@
       <p class="hint fleet-caption">One tile per board, grouped by status.</p>
     </section>
 
-    <section id="x86" class="panel" aria-labelledby="x86-heading" hidden>
+    <section data-view="cluster" id="x86" class="panel" aria-labelledby="x86-heading" hidden>
       <div class="head">
         <h2 id="x86-heading">x86 workers</h2>
         <span class="hint" id="x86-summary"></span>
@@ -92,7 +96,7 @@
       <p class="hint">Separate from the 80-board Pi grid. Power, GPIO, LED and SD card do not apply to x86 hosts. A disabled host is designated but not in service.</p>
     </section>
 
-    <section class="panel" aria-labelledby="wave-heading">
+    <section data-view="cluster" class="panel" aria-labelledby="wave-heading">
       <div class="head">
         <h2 id="wave-heading">Wave history</h2>
         <div class="switch" id="metrics" role="group" aria-label="Chart metric">
@@ -112,7 +116,7 @@
       <div id="chart-empty" class="empty">Waiting for wave data…</div>
     </section>
 
-    <section class="panel" aria-labelledby="health-heading">
+    <section data-view="cluster" class="panel" aria-labelledby="health-heading">
       <h2 id="health-heading">Worker health</h2>
       <dl class="health">
         <div>
@@ -139,7 +143,7 @@
       <p class="hint">Recovered boards can retain historical warnings.</p>
     </section>
 
-    <section id="queue" class="panel" aria-labelledby="queue-heading">
+    <section data-view="cluster" id="queue" class="panel" aria-labelledby="queue-heading">
       <div class="head">
         <h2 id="queue-heading">Recent jobs</h2>
         <select id="filter" aria-label="Filter recent jobs by status">
@@ -159,13 +163,70 @@
       <p id="table-empty" class="muted" hidden></p>
     </section>
 
-    <section id="soak" class="panel" aria-labelledby="soak-heading" hidden>
+    <section data-view="cluster" id="soak" class="panel" aria-labelledby="soak-heading" hidden>
       <div class="head">
         <h2 id="soak-heading">Soak queue</h2>
         <span class="hint">Scheduler order, by lane</span>
       </div>
       <p id="soak-problem" class="hint" hidden></p>
       <div id="soak-lanes"></div>
+    </section>
+    <section id="dispatch-hosts" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-hosts-heading">
+      <div class="head">
+        <h2 id="dispatch-hosts-heading">Pool hosts</h2>
+        <span class="hint" id="dispatch-age">—</span>
+      </div>
+      <p id="dispatch-reason" class="hint" hidden></p>
+      <table class="dispatch-table">
+        <thead><tr><th>Host</th><th>Status</th><th>Failing checks</th><th>Providers</th><th>Caps</th><th>Last probe</th></tr></thead>
+        <tbody id="dispatch-host-rows"></tbody>
+      </table>
+      <p id="dispatch-hosts-empty" class="muted" hidden></p>
+      <p class="hint">Read from the Sindri pool status file that greybeard-dispatch writes. Flagged stale past <span id="dispatch-stale-after">120 s</span>. Ages read as of now.</p>
+    </section>
+
+    <section id="dispatch-jobs" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-jobs-heading">
+      <div class="head">
+        <h2 id="dispatch-jobs-heading">Running pool jobs</h2>
+        <span class="hint" id="dispatch-jobs-count"></span>
+      </div>
+      <table class="dispatch-table">
+        <thead><tr><th>Name</th><th>Host</th><th>Provider</th><th>Mode</th><th>Owner</th><th>Age</th><th>Booking</th></tr></thead>
+        <tbody id="dispatch-job-rows"></tbody>
+      </table>
+      <p id="dispatch-jobs-empty" class="muted" hidden></p>
+    </section>
+
+    <section id="dispatch-queue" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-queue-heading">
+      <div class="head">
+        <h2 id="dispatch-queue-heading">Spawn queue</h2>
+        <span class="hint" id="dispatch-queue-host"></span>
+      </div>
+      <div id="dispatch-queue-summary" class="outputs"></div>
+      <table class="dispatch-table">
+        <thead><tr><th>Ticket</th><th>Name</th><th>State</th><th>Waiting</th></tr></thead>
+        <tbody id="dispatch-ticket-rows"></tbody>
+      </table>
+      <p id="dispatch-queue-empty" class="muted" hidden></p>
+    </section>
+
+    <section id="dispatch-bookings" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-bookings-heading">
+      <div class="head">
+        <h2 id="dispatch-bookings-heading">x86 bookings</h2>
+        <span class="hint" id="dispatch-bookings-count"></span>
+      </div>
+      <p id="dispatch-bookings-reason" class="hint" hidden></p>
+      <table class="dispatch-table">
+        <thead><tr><th>Host</th><th>Memory booked</th><th>Memory in use by cluster tasks</th><th>Bookings</th><th>Owners</th></tr></thead>
+        <tbody id="dispatch-booking-hosts"></tbody>
+      </table>
+      <h3 class="dispatch-sub">Live bookings</h3>
+      <table class="dispatch-table">
+        <thead><tr><th>Booking</th><th>Host</th><th>Memory</th><th>Owner</th><th>Expires in</th></tr></thead>
+        <tbody id="dispatch-booking-rows"></tbody>
+      </table>
+      <p id="dispatch-bookings-empty" class="muted" hidden></p>
+      <p class="hint">From the x86 booking store. Admission subtracts booked memory from each host's budget; this page does not recompute it.</p>
     </section>
   </main>
   <footer class="wrap"><span>Greybeard Pi Cluster</span><span>Read-only · Refreshes every 5 s</span></footer>
