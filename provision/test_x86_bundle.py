@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -798,7 +799,7 @@ class TaskRunner(unittest.TestCase):
                   patch.object(x86_task, "emit", self.out.append),
                   patch.object(x86_task, "members", side_effect=lambda procs: descendants(os.getpid())),
                   # Landlock scope needs ABI 6; the real call is tested where the kernel has it.
-                  patch.object(x86_task, "scope_signals", side_effect=lambda: self.scoped.append(os.getpid()))):
+                  patch.object(x86_task, "scope_signals", side_effect=lambda work: self.scoped.append(os.getpid()))):
             p.start()
             self.addCleanup(p.stop)
         self.addCleanup(not_a_subreaper)
@@ -866,7 +867,7 @@ class TaskRunner(unittest.TestCase):
             "x86_task.health = lambda: dict(utc=time.time(), temp=None, available=8 << 20, load=0.0)\n"
             "x86_task.emit = out.append\n"
             "x86_task.members = lambda procs: descendants(os.getpid())\n"
-            "x86_task.scope_signals = lambda: None\n"
+            "x86_task.scope_signals = lambda work: None\n"
             "rows = []\n"
             "for peak in (448, %d):\n"
             "    spec = json.loads(sys.argv[4])\n"
@@ -980,7 +981,7 @@ class TaskRunner(unittest.TestCase):
         self.assertEqual(len(self.scoped), 0)   # Called in the task process, never in the runner.
 
     def test_without_the_scope_no_bundle_code_runs(self):
-        def refuse():
+        def refuse(work):
             raise OSError(22, "landlock_restrict_self (scope)")
         with patch.object(x86_task, "scope_signals", side_effect=refuse), self.assertRaises(SystemExit):
             x86_task.run(self.assignment(["/usr/bin/python3", "-I", "marker.py"]), str(self.bundle),
@@ -1013,7 +1014,7 @@ class TaskRunner(unittest.TestCase):
                         x86_task.syscall(x86_task.SYS_PRCTL, x86_task.ctypes.c_int(38), x86_task.ctypes.c_ulong(1),
                                          x86_task.ctypes.c_ulong(0), x86_task.ctypes.c_ulong(0),
                                          x86_task.ctypes.c_ulong(0))   # PR_SET_NO_NEW_PRIVS
-                        REAL_SCOPE()
+                        REAL_SCOPE(str(self.work))
                         os.kill(os.getppid(), 0)
                         result = 3
                     except PermissionError:
@@ -1024,6 +1025,95 @@ class TaskRunner(unittest.TestCase):
             finally:
                 os._exit(code)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+
+    def test_the_scope_layer_handles_and_grants_refer_on_work_alone(self):
+        # Recorded syscalls, nothing restricted: the layer's one rule is REFER on the work path.
+        calls = []
+
+        def record(number, *args):
+            if number == x86_task.SYS_LANDLOCK_CREATE_RULESET and args[0] is not None and len(args) == 3 \
+                    and args[2].value == 0:
+                calls.append(("create", struct.unpack("=QQQ", args[0].raw)))
+                return 99, 0
+            if number == x86_task.SYS_LANDLOCK_ADD_RULE:
+                access, fd = struct.unpack("=Qi", args[2].raw[:12])
+                calls.append(("rule", access, os.readlink("/proc/self/fd/%d" % fd)))
+                return 0, 0
+            if number == x86_task.SYS_LANDLOCK_RESTRICT_SELF:
+                calls.append(("restrict",))
+                return 0, 0
+            return 8, 0   # The ABI query.
+        with patch.object(x86_task, "syscall", record), patch.object(x86_task.os, "close"):
+            REAL_SCOPE(str(self.work))
+        self.assertEqual(calls, [("create", (x86_task.FS_REFER, 0, x86_task.SCOPE_SIGNAL)),
+                                 ("rule", x86_task.FS_REFER, str(self.work)), ("restrict",)])
+
+    def test_the_scope_layer_needs_a_kernel_that_has_refer(self):
+        with patch.object(x86_task, "landlock_abi", return_value=1), \
+                patch.object(x86_task, "syscall", side_effect=AssertionError("restricted without REFER")), \
+                self.assertRaises(OSError):
+            REAL_SCOPE(str(self.work))
+
+    @unittest.skipUnless(x86_task.landlock_abi() >= 6, "needs Landlock ABI 6 on this kernel")
+    def test_real_nested_layers_let_work_reparent_and_nothing_else(self):
+        # The slot's real ruleset, then the task's real scope layer, then renames and links: a
+        # scope layer that handled no REFER made every one of these fail with EXDEV (PR #19).
+        root = Path(tempfile.mkdtemp(dir=self.work.parent))
+        self.addCleanup(shutil.rmtree, root, True)
+        work, code, bundle = (root / name for name in ("work", "code", "bundle"))
+        for d in (work / "attempt", work / "scratch", code, bundle, root / "outside"):
+            d.mkdir(parents=True)
+        for f in (work / "scratch" / "a", work / "scratch" / "b", bundle / "x", code / "y",
+                  root / "outside" / "z"):
+            f.write_text("1")
+        (work / "scratch" / "tree").mkdir()
+        (work / "scratch" / "tree" / "f").write_text("1")
+        reader, writer = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            code_out = 1
+            try:
+                os.close(reader)
+                got = {}
+
+                def attempt(label, call):
+                    try:
+                        call()
+                        got[label] = 0
+                    except OSError as err:
+                        got[label] = err.errno
+                os.chdir(work)
+                slot.landlock(str(work), str(code), str(bundle), interpreter=False)
+                REAL_SCOPE(str(work))
+                attempt("rename", lambda: os.rename(work / "scratch" / "a", work / "attempt" / "a"))
+                attempt("link", lambda: os.link(work / "scratch" / "b", work / "attempt" / "b"))
+                attempt("directory", lambda: os.rename(work / "scratch" / "tree", work / "attempt" / "tree"))
+                attempt("replace", lambda: os.replace(work / "attempt" / "tree" / "f", work / "attempt" / "f"))
+                attempt("from bundle", lambda: os.rename(bundle / "x", work / "x"))
+                attempt("from code", lambda: os.rename(code / "y", work / "y"))
+                attempt("to code", lambda: os.rename(work / "attempt" / "a", code / "a"))
+                attempt("to bundle", lambda: os.rename(work / "attempt" / "b", bundle / "b"))
+                attempt("out", lambda: os.rename(work / "attempt" / "f", root / "f"))
+                attempt("in", lambda: os.rename(root / "outside" / "z", work / "z"))
+                attempt("link out", lambda: os.link(work / "attempt" / "f", root / "outside" / "f"))
+                os.write(writer, json.dumps(got).encode())
+                code_out = 0
+            finally:
+                os._exit(code_out)
+        os.close(writer)
+        raw = b""
+        while chunk := os.read(reader, 4096):
+            raw += chunk
+        os.close(reader)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+        got = json.loads(raw)
+        for label in ("rename", "link", "directory", "replace"):
+            self.assertEqual(got[label], 0, label)
+        for label in ("from bundle", "from code", "to code", "to bundle", "out", "in", "link out"):
+            self.assertNotEqual(got[label], 0, label)
+        self.assertTrue((work / "attempt" / "tree").is_dir() and (work / "attempt" / "f").is_file())
+        self.assertTrue((bundle / "x").is_file() and (code / "y").is_file() and (root / "outside" / "z").is_file())
+        self.assertFalse((root / "f").exists() or (root / "outside" / "f").exists())
 
     @unittest.skipUnless(user_scope(), "needs a systemd user manager for a private scope")
     def test_a_real_cgroup_is_emptied_of_a_setsid_orphan(self):
@@ -1039,7 +1129,7 @@ class TaskRunner(unittest.TestCase):
             "out = []\n"
             "x86_task.health = lambda: dict(utc=0, temp=None, available=8 << 20, load=0.0)\n"
             "x86_task.emit = out.append\n"
-            "x86_task.scope_signals = lambda: None\n"
+            "x86_task.scope_signals = lambda work: None\n"
             "try:\n"
             "    x86_task.run(spec, sys.argv[2], sys.argv[3], 0, procs)\n"
             "except SystemExit as stop:\n"

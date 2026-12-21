@@ -54,7 +54,7 @@ TOP = {"schema_version", "project", "job_name", "source", "bundle", "build", "ta
 CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
 MIB = 1 << 20
 ATTEMPTS = 3
-REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request stops for review.
+REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request ends interrupted (BoardRefusals).
 # Target architectures: the job file's name -> the receipt's platform.machine(). An arm64 manifest
 # runs only on the Pi boards and an x86_64 manifest only on the confined x86 slots, never both and
 # never one in place of the other.
@@ -350,6 +350,14 @@ class Unplaceable(ValueError):
 
 class InvalidEvidence(ValueError):
     """A request stopped because its evidence failed review. stow.py never credits its receipts."""
+
+
+class BoardRefusals(ValueError):
+    """A task was refused by REFUSALS different workers before any of them staged or ran it. A refusal
+    has no receipt, so it is no evidence of any kind: the boards were busy (a wave a restart orphaned
+    still holds the worker lock), short of memory, not ready or of another identity. The request ends
+    interrupted and resumable (stow.py credits its receipts); it is not an evidence failure and is
+    never requeued by itself."""
 
 
 def check_zip(z, total):
@@ -825,7 +833,8 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
         raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
     if any(refusals[t] >= REFUSALS for t in pending):
-        raise InvalidEvidence("Repeated board refusals, retained for review")
+        raise BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
+                            "resume by submitting the workload again")
     if target == X86:
         try:
             require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
@@ -880,13 +889,29 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     return None
 
 
+PAUSE_RETRY_SECONDS = 300   # An unconfirmed pause cleanup is tried again after this long, at most.
+
+
 def pause(folder_name, name):
-    """A soak yields to a primary request: clear its RAM cache once, keep its ledger."""
+    """A soak yields to a primary request: clear its RAM cache, keep its ledger.
+
+    The marker records how many boards did not confirm the cleanup. A pause that left none is done
+    once. A pause that left some (a board busy with a wave a restart orphaned, or unreachable) is
+    tried again, at most every PAUSE_RETRY_SECONDS, until every board confirms: a cache that stays in
+    a board's RAM starves the primary that the soak yielded to."""
     root = POOL / "jobs" / folder_name
-    if not (root / "context").is_file() or (root / "paused").exists():
+    if not (root / "context").is_file():
         return 0
+    marker = root / "paused"
+    if marker.exists():
+        try:
+            held = read(marker)
+            if not held.get("unconfirmed_cleanup") or time.time() - held["utc"] < PAUSE_RETRY_SECONDS:
+                return 0
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
     left = release(folder_name)  # Needs no approved spec: a changed pin must not keep the cache.
-    atomic(root / "paused", json.dumps(dict(utc=time.time(), unconfirmed_cleanup=left)))
+    atomic(marker, json.dumps(dict(utc=time.time(), unconfirmed_cleanup=left)))
     return left
 
 

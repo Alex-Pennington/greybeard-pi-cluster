@@ -29,13 +29,16 @@ Peak memory. After the sweep, the runner takes the larger of the leader's wait4 
 own RUSAGE_CHILDREN ru_maxrss, so a child that exited before the leader without being waited for
 (reaped by the runner as subreaper) still counts toward the receipt's rss_kib and peak_ram_mib.
 
-Signal scope. The task process calls landlock_restrict_self a second time, with a scope-only
-ruleset (LANDLOCK_SCOPE_SIGNAL), before any bundle code runs. The task and everything it starts
+Signal scope. The task process calls landlock_restrict_self a second time, with a ruleset that
+scopes signals (LANDLOCK_SCOPE_SIGNAL) and handles only REFER, granted on work/, before any bundle
+code runs. Without that REFER rule a nested domain makes every rename or link between directories
+fail with EXDEV (see scope_signals). The task and everything it starts
 sit in a domain nested inside the runner's, so the task cannot signal (or stop) the runner, while
 the runner can still kill the task. The outer domain already keeps the runner from signalling the
 launcher. The receipt records the Landlock ABI and the scope.
 """
 import ctypes
+import errno
 import io
 import json
 import os
@@ -63,8 +66,9 @@ HOST_RESERVE_KIB = 4 << 20   # x86.HOST_RESERVE_KIB: the host keeps 4 GiB for it
 POLL = .15
 # Linux UAPI: prctl(2) and the Landlock calls (include/uapi/linux/landlock.h), x86_64 numbers.
 SYS_PRCTL, PR_SET_CHILD_SUBREAPER = 157, 36
-SYS_LANDLOCK_CREATE_RULESET, SYS_LANDLOCK_RESTRICT_SELF = 444, 446
+SYS_LANDLOCK_CREATE_RULESET, SYS_LANDLOCK_ADD_RULE, SYS_LANDLOCK_RESTRICT_SELF = 444, 445, 446
 CREATE_RULESET_VERSION, SCOPE_SIGNAL = 1, 2
+RULE_PATH_BENEATH, FS_REFER = 1, 1 << 13
 SCOPE = "signal"             # Recorded in the receipt once the task's scope is in force.
 SWEEP_ROUNDS, SWEEP_PAUSE = 200, .01   # At most about 2 s to empty the unit after the task.
 LIBC = ctypes.CDLL(None, use_errno=True)
@@ -97,15 +101,36 @@ def subreaper():
     check(result == 0, "Subreaper errno %d" % err)
 
 
-def scope_signals():
-    """In the task process, before any bundle code: a nested Landlock domain that handles no
-    filesystem or network right and scopes signals, so nothing in it can signal the runner."""
-    attr = struct.pack("=QQQ", 0, 0, SCOPE_SIGNAL)
+def scope_signals(work):
+    """In the task process, before any bundle code: a nested Landlock domain that scopes signals,
+    so nothing in it can signal the runner, and that handles one filesystem right, REFER,
+    granted beneath work and nowhere else.
+
+    A domain that handles no filesystem rights is not neutral: the kernel counts a layer that
+    does not handle REFER as one that forbids reparenting, so every rename or link between
+    directories (work/scratch into work/attempt, a temporary directory into its parent) fails
+    with EXDEV even though the launcher's own layer grants REFER on work. The rule here gives
+    the second layer the same REFER the first layer gives. It adds no other right, and REFER
+    cannot widen the first layer: a move still needs write rights at both ends, which only
+    work has, so the bundle, the code and everything outside work stay unreachable."""
+    version = landlock_abi()
+    if version < 2:
+        raise OSError(errno.ENOSYS, "landlock_create_ruleset (scope): ABI %d has no REFER" % version)
+    attr = struct.pack("=QQQ", FS_REFER, 0, SCOPE_SIGNAL)
     buf = ctypes.create_string_buffer(attr, len(attr))
     ruleset, err = syscall(SYS_LANDLOCK_CREATE_RULESET, buf, ctypes.c_size_t(len(attr)), ctypes.c_uint32(0))
     if ruleset < 0:
         raise OSError(err, "landlock_create_ruleset (scope)")
     try:
+        fd = os.open(work, os.O_PATH | os.O_CLOEXEC)
+        try:
+            rule = ctypes.create_string_buffer(struct.pack("=Qi", FS_REFER, fd), 12)
+            result, err = syscall(SYS_LANDLOCK_ADD_RULE, ctypes.c_int(ruleset),
+                                  ctypes.c_int(RULE_PATH_BENEATH), rule, ctypes.c_uint32(0))
+            if result < 0:
+                raise OSError(err, "landlock_add_rule (scope)")
+        finally:
+            os.close(fd)
         result, err = syscall(SYS_LANDLOCK_RESTRICT_SELF, ctypes.c_int(ruleset), ctypes.c_uint32(0))
         if result < 0:
             raise OSError(err, "landlock_restrict_self (scope)")
@@ -221,7 +246,7 @@ def child(kind, target, argv, bundle, work, limits, log_fd, procs, ready):
         os.dup2(log_fd, 1)
         os.dup2(log_fd, 2)
         os.close(log_fd)
-        scope_signals()
+        scope_signals(work)
         os.write(ready, b"1")
         os.close(ready)
         space = (limits["peak_ram_mib"] + 256) * MIB

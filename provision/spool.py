@@ -238,6 +238,25 @@ def requeue(policy, job):
     return fresh["id"]
 
 
+def recover_requeues(policy, lane=None):
+    """Queue again an interrupted primary that a restart cut off between its stop and its requeue.
+
+    consume saves the interrupted status first and queues the new request after, so a controller killed
+    in between leaves a primary that stopped for a restart reason with no successor and no recorded
+    reason for none. With no unfinished primary left in the lane, a soak would start in its place. The
+    same rules as requeue(): a refusal is recorded on the request, so this runs at most once."""
+    for item in map(get, ids()):
+        if (item["status"] == INTERRUPTED and item.get("runner") == "general" and not item.get("soak")
+                and item.get("failure") in REQUEUE and not item.get("requeued_to")
+                and not item.get("not_requeued")):
+            try:
+                if lane is not None and lane_of(item, owner=lane) != lane:
+                    continue
+            except LaneUnknown:
+                continue
+            requeue(policy, item)
+
+
 # One lane per hardware class. The manager runs at most one request per lane at a time, each lane in
 # FIFO order within the shared spool. A general request is in the lane of its manifest's target
 # (arm64 Pi boards, or x86 slots); synthetic, issue 5 and issue 6 requests are always in the arm64
@@ -338,6 +357,26 @@ def soak_entries():
     return [e for e in entries if isinstance(e, dict)], None
 
 
+def lineage(identifier, jobs):
+    """The request IDs of one requeue chain that contains identifier (itself alone when never requeued).
+    Followed both ways over requeued_to and requeued_from, so it does not matter which link a nomination
+    names or which one completed."""
+    links = {}
+    for j in jobs:
+        for field in ("requeued_to", "requeued_from"):
+            other = j.get(field)
+            if isinstance(other, str):
+                links.setdefault(j["id"], set()).add(other)
+                links.setdefault(other, set()).add(j["id"])
+    seen, todo = {identifier}, [identifier]
+    while todo:
+        for nxt in links.get(todo.pop(), ()):
+            if nxt not in seen:
+                seen.add(nxt)
+                todo.append(nxt)
+    return seen
+
+
 def soak_decision(policy, entry, jobs):
     """Return (request fields, None) when a new pass may start, else (None, reason)."""
     try:
@@ -362,7 +401,10 @@ def soak_decision(policy, entry, jobs):
     primary = [j for j in mine if not j.get("soak") and j["status"] == "completed"
                and json.loads((path(j["id"]) / "result").read_bytes()).get("manifest") == entry["manifest"]]
     if entry.get("primary") is not None:
-        primary = [j for j in primary if j["id"] == entry["primary"]]
+        # The entry names a request; a controller requeue of it (requeued_to / requeued_from) is the same
+        # request resumed, so the completion of any link of the chain satisfies the entry.
+        chain = lineage(entry["primary"], jobs)
+        primary = [j for j in primary if j["id"] in chain]
     if not primary:
         return None, "awaiting a completed primary request for this workload and manifest"
     key = nomination(entry)
@@ -512,6 +554,7 @@ def consume(policy, state, audit, run, lane=None):
     """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
     With a lane, only that lane's requests are considered."""
     apply_stops(lane)
+    recover_requeues(policy, lane)
     job = next_job(lane) or start_soak(policy, lane)
     if not job:
         return
