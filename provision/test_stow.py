@@ -137,6 +137,8 @@ class StopAndResume(Resume):
         fresh = self.tasks_of(second)
         self.assertEqual(fresh[0], self.smoke)                       # smoke first, fresh
         self.assertEqual(sorted(fresh), sorted([self.smoke] + [t for t in self.ids() if t not in done]))
+        # The ramp counts only this request's own receipts: smoke, then 1 and 1 (carried ones would make it 1, 2).
+        self.assertEqual([len(t) for f, t in self.dispatched if f.startswith(second)], [1, 1, 1])
         summary = spool.report(second)["result"]
         self.assertEqual((summary["carried"], summary["carried_from"], summary["fresh"]), (5, [first], 3))
         self.assertEqual(summary["accepted"], 8)
@@ -345,6 +347,90 @@ class StopAndResume(Resume):
         root = self.folder(second)
         self.assertFalse((root / "carried").exists())
         self.assertEqual(list((root / "accepted").iterdir()), [])
+
+
+class Recheck(Resume):
+    """recheck() on its own: it never trusts the index that named the receipt."""
+
+    def stowed(self):
+        first = self.stopped_after(3)
+        old = self.folder(first)
+        index = json.loads((old / "stowed").read_bytes())["tasks"]
+        by_key = {job.key(t["id"]): t for t in self.spec["tasks"]}
+        task_key = next(k for k in sorted(index) if by_key[k]["id"] != self.smoke)
+        return old, index, by_key, task_key
+
+    def recheck(self, old, where, task):
+        return stow.recheck(old, where, task, job.load(self.raw), job.bundle_path(NAME, self.spec), "aarch64")
+
+    def test_a_good_receipt_passes(self):
+        old, index, by_key, k = self.stowed()
+        self.assertEqual(self.recheck(old, index[k], by_key[k]), (True, None))
+
+    def test_a_copy_of_the_wave_receipt_is_refused(self):
+        old, index, by_key, k = self.stowed()
+        accepted = old / "accepted" / (k + ".zip")
+        data = accepted.read_bytes()
+        accepted.unlink()
+        accepted.write_bytes(data)
+        ok, why = self.recheck(old, index[k], by_key[k])
+        self.assertFalse(ok)
+        self.assertIn("not the accepted one", why[1])
+
+    def test_a_receipt_named_for_another_task_is_refused(self):
+        old, index, by_key, k = self.stowed()
+        other = next(x for x in sorted(index) if x != k)
+        ok, why = self.recheck(old, index[other], by_key[k])
+        self.assertFalse(ok)
+        self.assertIn("another task", why[1])
+
+    def test_a_receipt_from_another_machine_is_refused_even_if_verify_passes(self):
+        old, index, by_key, k = self.stowed()
+        with patch.object(job, "verify", return_value=dict(arch="x86_64")):
+            ok, why = self.recheck(old, index[k], by_key[k])
+        self.assertFalse(ok)
+        self.assertIn("architecture", why[1])
+
+    def test_an_unsafe_path_is_refused(self):
+        old, index, by_key, k = self.stowed()
+        for where in (["../wave-0000", "a"], ["wave-0000", "../a"]):
+            with self.subTest(where):
+                self.assertFalse(self.recheck(old, where, by_key[k])[0])
+
+    def test_credit_checks_the_verifier_before_judging_any_receipt(self):
+        self.stopped_after(3)
+        second = self.enqueue()
+        self.verified.clear()
+        with patch.object(job, "preflight", side_effect=job.VerifierUnreachable("down")):
+            self.assertRaises(job.VerifierUnreachable, self.consume)
+        self.assertEqual(self.verified, [])
+        self.assertFalse((self.folder(second) / "credit").exists())
+
+    def test_a_conflicting_receipt_in_the_new_folder_stops_the_credit(self):
+        self.stopped_after(3)
+        second = self.enqueue()
+        root = self.folder(second)
+        (root / "accepted").mkdir(parents=True)
+        for t in self.spec["tasks"]:
+            (root / "accepted" / (job.key(t["id"]) + ".zip")).write_bytes(b"other")
+        item = spool.get(second)
+        self.assertRaises(ValueError, stow.credit, item, root)
+
+    def test_two_stopped_requests_credit_each_task_once_from_the_oldest(self):
+        first = self.stopped_after(3)
+        second = self.enqueue()
+        with patch.object(stow, "credit", return_value=True):   # runs its own waves, carries nothing
+            for _ in range(3):
+                self.consume()
+        stow.request_stop(second)
+        self.consume()
+        self.assertEqual(len(json.loads((self.folder(second) / "stowed").read_bytes())["tasks"]), 6)
+        third = self.enqueue()
+        self.assertEqual(self.drive(third)["status"], "completed")
+        self.assertEqual(spool.report(third)["result"]["carried_from"], [first])
+
+    def test_stow_is_a_pin_input(self):
+        self.assertIn("stow.py", job.CODE)
 
 
 class Soaks(Resume):
