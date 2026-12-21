@@ -626,15 +626,20 @@ class Records(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check(loopback=True, controller=True)
 
-    def test_the_admission_check_holds_a_host_whose_probe_fails(self):
+    def test_a_failed_loopback_probe_holds_the_loopback_class_not_the_host(self):
+        """Ordinary slots are proven by role, code and smoke; a failed loopback check refuses loopback
+        tasks only. A helper or profile on an unflagged host still holds the whole host."""
         rec = dict(self.rec(loopback=True))
         ok = x86.expected_loopback()
-        self.assertTrue(x86.checks(rec, dict(loopback=ok), {}, {}, 0)["loopback"])
+        self.assertTrue(x86.loopback_ready(rec, dict(loopback=ok)))
         for mutate in ({}, dict(ok, netns=dict(ok["netns"], interfaces=["lo", "eth0"])),
                        dict(ok, profile=False), dict(ok, caps=False), dict(ok, socket=False), dict(ok, selfcheck=["x"]),
                        {k: v for k, v in ok.items() if k != "helper"}, dict(ok, helper=1)):
-            self.assertFalse(x86.checks(rec, dict(loopback=mutate), {}, {}, 0)["loopback"], mutate)
-        self.assertFalse(x86.checks(rec, {}, {}, {}, 0)["loopback"])
+            self.assertFalse(x86.loopback_ready(rec, dict(loopback=mutate)), mutate)
+            self.assertTrue(x86.checks(rec, dict(loopback=mutate), {}, {}, 0)["loopback"], mutate)
+        self.assertFalse(x86.loopback_ready(rec, {}))
+        plain = dict(self.rec(loopback=False))
+        self.assertFalse(x86.checks(plain, dict(loopback_present=dict(helper=True, profile=False)), {}, {}, 0)["loopback"])
 
     def test_a_stale_helper_holds_only_the_loopback_class(self):
         """After an apt upgrade the helper no longer equals python3: ordinary slots keep running, loopback
@@ -646,7 +651,7 @@ class Records(unittest.TestCase):
         self.assertFalse(x86.loopback_ready(rec, stale))
         self.assertTrue(x86.loopback_ready(rec, dict(loopback=ok)))
         self.assertIn("setup-x86-account --loopback-only", x86.LOOPBACK_NOTES["stale"])
-        # Anything else wrong in the loopback check is still a whole-host hold.
+        # Anything else wrong in the loopback check is "faulted": still loopback-class only.
         self.assertEqual(x86.loopback_state(rec, dict(loopback=dict(ok, profile=False, helper=False))), "faulted")
 
     def test_a_host_with_the_helper_or_profile_and_no_flag_is_held(self):
