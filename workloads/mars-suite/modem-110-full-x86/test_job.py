@@ -107,8 +107,8 @@ class Job(unittest.TestCase):
         self.assertEqual(set(ev), {(l["class"], l["rx_path"]) for l in self.lim.values()})   # no unused, none missing
         for l in self.lim.values():
             e = ev[l["class"], l["rx_path"]]
-            self.assertEqual(int(e["seconds"]), int(l["segment_s"]), l["task"])      # measured at the length that runs
-            space, rss, wall = float(e["vmpeak_mib"]), float(e["rss_mib"]), float(e["wall_s"])
+            self.assertEqual(e["seconds"], int(l["segment_s"]), l["task"])           # measured at the length that runs
+            space, rss, wall = e["vmpeak_mib"], e["rss_mib"], e["wall_s"]
             self.assertGreaterEqual(int(l["peak_ram_mib"]), L.MEM_MARGIN * max(space, rss), l["task"])
             self.assertLess(int(l["peak_ram_mib"]), L.MEM_MARGIN * max(space, rss) + 64, l["task"])
             self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.TIME_MARGIN * wall, L.CAP_S), l["task"])
@@ -121,7 +121,7 @@ class Job(unittest.TestCase):
         over = {(l["class"], l["rx_path"]) for l in self.lim.values() if int(l["peak_ram_mib"]) > L.TARGET_MEM_MIB}
         ev = L.read_evidence()
         for key in over:
-            self.assertGreater(L.MEM_MARGIN * max(float(ev[key]["vmpeak_mib"]), float(ev[key]["rss_mib"])),
+            self.assertGreater(L.MEM_MARGIN * max(ev[key]["vmpeak_mib"], ev[key]["rss_mib"]),
                                L.TARGET_MEM_MIB - 64, key)
 
     def test_one_commit_one_command_x86(self):

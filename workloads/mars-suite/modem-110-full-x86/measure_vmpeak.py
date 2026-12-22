@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure one run per class and receive path at the length its tasks run, and print evidence_vmpeak.tsv lines.
+"""Measure every class and receive path at the length its tasks run, and print evidence_vmpeak.tsv lines.
 Standard library only; Linux.
 
 Usage: python3 -I measure_vmpeak.py BUNDLE_DIR SCRATCH CPUS [CLASS:PATH ...]
@@ -20,7 +20,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import limits as L
 
-# The row each class is measured on: the longest-running or highest-rate row of the class.
+# The row each class is measured on: the longest-running or highest-rate row of the class. ALSO holds further rows of
+# a class on one path (a receiver that accepts the burst can hold more and run longer than on a row that fails):
+# limits.py takes the largest of the class's lines.
 ROWS = {"serial-4800Z": "110D-4800Z-2f-2ms-0p5hz", "serial-2400L": "110D-2400L-2f-2ms-5hz",
         "serial-1200L": "110D-1200L-2f-2ms-1hz", "serial-600L": "110D-600L-2f-2ms-1hz",
         "serial-300L": "110D-300L-2f-5ms-5hz", "serial-150L": "110D-150L-2f-5ms-5hz",
@@ -29,6 +31,8 @@ ROWS = {"serial-4800Z": "110D-4800Z-2f-2ms-0p5hz", "serial-2400L": "110D-2400L-2
         "appd-awgn": "110D-D-wid12L-awgn", "appd-poor": "110D-D-wid10L-poor",
         "appd-sweep": "110D-D-wid10L-doppler-sweep", "appd-static": "110D-D-static-3k-wid12L",
         "appd-shift": "110D-D-wid10L-doppler-shift-p75"}
+ALSO = {("serial-4800Z", "file"): ["110D-4800Z-1fixed"], ("serial-4800Z", "stream"): ["110D-4800Z-1fixed"],
+        ("serial-2400L", "stream"): ["110D-2400L-1fixed", "110D-2400L-2f-2ms-1hz", "110D-2400L-2f-5ms-1hz"]}
 
 
 def processes(root):
@@ -43,9 +47,8 @@ def processes(root):
     return todo
 
 
-def measure(bundle, scratch, cpus, cls, path):
+def measure(bundle, scratch, cpus, cls, path, row):
     """One run -> its evidence line, as a dict keyed by limits.EVIDENCE."""
-    row = ROWS[cls]
     fam, dur = next((f, d) for r, f, d, _ in L.read_table() if r == row)
     assert L.row_class(row, fam) == cls
     secs, n = L.segment_plan(row, fam, dur)
@@ -97,7 +100,8 @@ def main(argv):
     bundle, scratch, cpus = Path(argv[0]).resolve(), Path(argv[1]).resolve(), argv[2]
     want = [a.split(":") for a in argv[3:]] or [(c, p) for p in ("file", "stream") for c in ROWS]
     for cls, path in want:
-        print("\t".join(str(v) for v in measure(bundle, scratch, cpus, cls, path).values()), flush=True)
+        for row in [ROWS[cls], *ALSO.get((cls, path), [])]:
+            print("\t".join(str(v) for v in measure(bundle, scratch, cpus, cls, path, row).values()), flush=True)
     return 0
 
 

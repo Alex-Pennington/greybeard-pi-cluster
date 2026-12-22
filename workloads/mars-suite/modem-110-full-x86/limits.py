@@ -2,18 +2,18 @@
 """The segment plan and each task's limits, written to limits.tsv. Standard library only.
 
 Usage: python3 -I limits.py [OUT]     (default: limits.tsv beside this file)
-Inputs: row_table.tsv (family, required signal length) and evidence_vmpeak.tsv (one measured run per class and
+Inputs: row_table.tsv (family, required signal length) and evidence_vmpeak.tsv (measured runs of every class and
 receive path, at the length the class's tasks run). No other input.
 
 Segment plan (README "Segments"): a row of 600 s or less is one task, at seed 1. A longer row is split into equal
 segments that together carry the required time: serial rows SERIAL_SEGMENT_S, Appendix C and D rows SEGMENT_S.
 Segment k of n (k = 1..n) takes data seed and channel seed SEGMENT_SEED_BASE + k, on both receive paths.
 
-Limits, from the class's measurement (`vmpeak_mib` is the largest address space of any one process, `rss_mib` the
-largest resident total of the run's processes together):
+Limits, from the largest of the class's measurements (`vmpeak_mib` is the largest address space of any one process,
+`rss_mib` the largest resident total of the run's processes together, `wall` the longest run):
   peak_ram_mib    = MEM_MARGIN x max(vmpeak, rss), rounded up to 64 MiB. A slot caps each process's address space
                     at peak_ram_mib + 256 MiB and the run's resident memory at peak_ram_mib.
-  timeout_seconds = TIME_MARGIN x wall + TIME_PAD_S, rounded up to 60 s, at most CAP_S
+  timeout_seconds = TIME_MARGIN x wall + TIME_PAD_S, rounded up to 60 s, at least MIN_TIMEOUT_S, at most CAP_S
   scratch_mib     = DISK_MARGIN x KB per signal second x (segment + LEAD_TAIL_S), rounded up to 64 MiB
 `flags` holds `over-30min` for a class whose measured wall passes FLAG_WALL_S.
 """
@@ -28,6 +28,7 @@ WHOLE_MAX_S = 600                      # rows this long or shorter are not split
 SEGMENT_SEED_BASE = 100
 WHOLE_SEED = 1
 CAP_S = 3600                           # no task over one hour
+MIN_TIMEOUT_S = 300
 SPLIT_WALL_S = 1500                    # a host twice as slow as the measuring host still finishes inside CAP_S
 FLAG_WALL_S = 1800
 MEM_MARGIN, TIME_MARGIN, TIME_PAD_S, DISK_MARGIN = 1.20, 2.0, 120, 1.5
@@ -78,13 +79,18 @@ def segment_plan(rid, fam, dur):
 
 
 def read_evidence():
-    """{(class, rx_path): dict} from evidence_vmpeak.tsv."""
-    out = {}
+    """{(class, rx_path): dict} from evidence_vmpeak.tsv: the largest vmpeak_mib, rss_mib and wall_s of the class's
+    measured rows, and the one length they all ran."""
+    out, seen = {}, set()
     for line in (HERE / "evidence_vmpeak.tsv").read_text().splitlines():
         if line and not line.startswith("#"):
             e = dict(zip(EVIDENCE, line.split("\t"), strict=True))
-            assert (e["class"], e["rx_path"]) not in out, f"two measurements of {e['class']} {e['rx_path']}"
-            out[e["class"], e["rx_path"]] = e
+            assert (e["row"], e["rx_path"]) not in seen, f"two measurements of {e['row']} {e['rx_path']}"
+            seen.add((e["row"], e["rx_path"]))
+            c = out.setdefault((e["class"], e["rx_path"]), dict(seconds=int(e["seconds"]), vmpeak_mib=0.0, rss_mib=0.0, wall_s=0.0))
+            assert c["seconds"] == int(e["seconds"]), f"{e['class']} {e['rx_path']} was measured at two lengths"
+            for k in ("vmpeak_mib", "rss_mib", "wall_s"):
+                c[k] = max(c[k], float(e[k]))
     return out
 
 
@@ -96,11 +102,10 @@ def rows():
             seg_s, n = segment_plan(rid, fam, dur)
             cls = row_class(rid, fam)
             e = ev[cls, path]
-            assert int(e["seconds"]) == seg_s, f"{cls} {path} was measured at {e['seconds']} s, its tasks run {seg_s} s"
-            mem = max(float(e["vmpeak_mib"]), float(e["rss_mib"]))
-            wall = float(e["wall_s"])
+            assert e["seconds"] == seg_s, f"{cls} {path} was measured at {e['seconds']} s, its tasks run {seg_s} s"
+            mem, wall = max(e["vmpeak_mib"], e["rss_mib"]), e["wall_s"]
             peak_ram = up(mem * MEM_MARGIN, 64)
-            timeout = min(up(wall * TIME_MARGIN + TIME_PAD_S, 60), CAP_S)
+            timeout = min(max(up(wall * TIME_MARGIN + TIME_PAD_S, 60), MIN_TIMEOUT_S), CAP_S)
             kb = STREAM_DISK_KB_PER_S if path == "stream" else DISK_KB_PER_S[fam]
             scratch = up(kb * (seg_s + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
             base = rid + (STREAM_SUFFIX if path == "stream" else "")
