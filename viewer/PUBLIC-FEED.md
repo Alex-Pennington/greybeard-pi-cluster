@@ -210,7 +210,7 @@ The export and the send are two commands. The publisher sends nothing, exits 2 a
 
 - Each lane lists its running primaries in `primaries`: up to 6 rows, the oldest `started` first, with `total` the number running. An empty list means none is running. If a primary that would be listed cannot be read, the whole lane is `null`, never a shorter list. One beyond the first 6 is only counted.
 - Every title follows the contract's "Titles, version 7": the workload name, else the known job's title, else the name made to fit, else `General job`. No title drops a row, nulls a lane or holds back the snapshot.
-- `x86` is `null` only when the group cannot be read. With no host designated it is an object of zeros. Versions 4 to 6 still send `null` then.
+- `x86` is `null` only when the group cannot be read. With no host designated it is an object of zeros, which needs a host records folder that can be listed and holds no record; a missing or unreadable folder, a file in its place or any bad record is `null`. Versions 4 to 6 still send `null` then.
 - `throughput.hour` is sent as read, from 70 minutes before `utc` to 10 minutes after it. Versions 5 and 6 keep their window.
 - A workload whose primary was interrupted and not queued again is `blocked`, with `latest.status` `interrupted`.
 - `per_hour` divides the results the current attempt checked in the last 2 hours by the time it has run, up to 2 hours. The viewer's lane pace uses the same rule.

@@ -2,6 +2,10 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Version 7: an unreadable x86 record folder is null (`feat/feed-v7`)
+
+- The host record reader takes a missing folder, a file in its place and an unlistable folder as no hosts. Version 7 now sends `x86: null` for these, and zeros only for a listable folder with no record. A bad record already made the whole group unavailable. Versions 4 to 6 and the pinned worker files are unchanged. Version 7 stays off.
+
 ## 2026-12-22 · Version 7 follows the contract at a77e743 (`feat/feed-v7`)
 
 - Change, version 7 only: `x86` is `null` only when unread and all zeros with no host designated; every title is made valid instead of costing a row or a lane; `throughput.hour` may run from 70 minutes before `utc` to 10 after. Workload status mapping confirmed and pinned by test.
