@@ -14,7 +14,7 @@ from indicator_controller import HERE, PRIVATE, PINS, HOME, check, inventory, re
 
 def run(name, operation, packages):
     require(re.fullmatch(r"gb-[0-9a-f]{12}", name))
-    require(operation in ("probe", "refresh", "install", "upgrade", "reboot", "restore-pv"))
+    require(operation in ("probe", "refresh", "install", "upgrade", "reboot", "restore-pv", "swap-off", "swap-on"))
     require(bool(packages) == (operation in ("install", "upgrade")))
     require(all(re.fullmatch(r"[a-z0-9][a-z0-9+.-]+(?:=[A-Za-z0-9:.+~_-]+)?", k) for k in packages))
     r = read(PINS / (name+".json"))

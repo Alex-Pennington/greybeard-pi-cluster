@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Pi workers never swap (`fix/pi-no-swap`)
+
+- Evidence: request 1797936711936057030, wave 1. 14 of 66 finished attempts of `m110a-study-arm64` stopped with `Health` because swap was in use (1 to 235 MiB). The lowest available memory was 256 to 324 MiB, the same as in attempts that passed. Each stop cost an attempt and held its board until a reboot.
+- Change: `./fleet maintain BOARD|all swap-off|swap-on|swap-status` ([No swap](MANAGEMENT.md#no-swap)). The unprivileged role cannot do this: the worker account has no sudo. The root part runs in the protected maintenance play. The zero-swap rule and health checks are unchanged.
+- No digest moves: controller policy, arm64 and x86 worker digests, general request code and x86 pin files are identical before and after. No `./fleet activate`. Finished receipts stay creditable.
+- Verified offline: the provision and viewer suites, Ansible syntax checks, and an unprivileged run of the status play and of the root task's templating on the controller, where it refused as not root.
+- Not verified: no board was contacted. The swap setup of the workers, the masked-unit behaviour across a reboot, the time per board and memory headroom without swap are open. Trial one board, reboot it and read `swap-status` before the fleet run.
+- Limit: without swap, pages that were swapped out stay in RAM. A task near the margin can now stop on the 128 MiB floor. Watch the lowest available memory in the next waves.
+
 ## 2026-12-22 · Finished pool jobs on the Dispatch tab (`feat/dispatch-finished`)
 
 - Request: Alex, 2026-12-22: cleanup of a finished pool job is fine; report its disposition in the cluster watch.
