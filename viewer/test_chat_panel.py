@@ -59,7 +59,7 @@ const ASK = {question_id: "q1", questions: [{question: "Merge it?", header: "Mer
 async function load({at = "/dispatch/watch/", hash = "#dispatch", coarse = false, storage = true} = {}) {
   const ids = {}, p = {asked: [], polls: [], posts: [], timers: [], now: 1000, seq: 0};
   p.at = id => { if (!ids[id]) { ids[id] = new Node("div"); ids[id].id = id; } return ids[id]; };
-  for (const name of ["cluster", "dispatch", "workloads"]) {
+  for (const name of ["cluster", "host", "dispatch", "workloads"]) {
     const b = new Node("button"); b.dataset.view = name; b.textContent = name; p.at("views").append(b); p[name] = b;
   }
   for (const id of ["chat-panel", "chat-question", "chat-note", "chat-stop", "chat-newer"]) p.at(id).hidden = true;
@@ -152,14 +152,16 @@ class Panel(unittest.TestCase):
     def test_it_polls_only_while_the_panel_is_visible(self):
         self.run_page("""
           const p = await load({hash: ""});
-          assert.equal(p.asked.length, 0);
+          const events = () => p.asked.filter(c => /events/.test(c.url));
+          assert.equal(events().length, 0);
+          await p.poll().answer(200, state());      // the question check, not the long poll
           await p.tab("dispatch");
           await p.say();
           const open = p.poll();
           await p.tab("cluster");
           assert.ok(open.aborted); assert.equal(p.polls.length, 0);
-          await p.pass(200000);
-          assert.equal(p.polls.length, 0);
+          for (let i = 0; i < 4; i++) { await p.pass(50000); if (p.polls.length) await p.poll().answer(200, state()); }
+          assert.equal(events().length, 2);
           await p.tab("dispatch");
           assert.equal(p.wait(), 0);
           await p.look(true);
@@ -383,6 +385,82 @@ class Panel(unittest.TestCase):
           await p.say([{kind: "answered", question_id: "q1", answers: {"Merge it?": "No"}}], {state: "working"});
           assert.equal(p.document.title, "Cluster watch · Greybeard"); assert.equal(p.dispatch.textContent, "dispatch");
           assert.match(p.log()[0], /Merge it\\?/); assert.equal(p.log()[2], "No");""")
+
+    # ---- a question noticed on every tab
+
+    def test_on_another_tab_it_asks_for_the_state_once_a_minute_and_marks_a_question(self):
+        self.run_page("""
+          for (const tab of ["cluster", "host", "workloads"]) {
+            const p = await load({hash: tab === "cluster" ? "" : "#" + tab});
+            assert.match(p.poll().url, /^\\.\\.\\/chat\\/state$/);
+            assert.deepEqual([p.poll().opts.credentials, p.poll().opts.redirect], ["same-origin", "manual"]);
+            await p.poll().answer(200, state());
+            assert.equal(p.document.title, "Cluster watch · Greybeard");
+            await p.pass(59000); assert.equal(p.polls.length, 0);
+            await p.pass(1000); assert.match(p.poll().url, /chat\\/state$/);
+            await p.poll().answer(200, state({state: "waiting_for_answer", question: ASK}));
+            assert.match(p.document.title, /^Tyr asks/); assert.match(p.dispatch.textContent, /\\?/);
+            await p.pass(60000); await p.poll().answer(200, state({state: "waiting_for_answer", question: ASK}));
+            assert.match(p.document.title, /^Tyr asks/);
+            await p.pass(60000); await p.poll().answer(200, state({state: "working"}));
+            assert.equal(p.document.title, "Cluster watch · Greybeard"); assert.equal(p.dispatch.textContent, "dispatch");
+            assert.ok(p.asked.every(c => /chat\\/state$/.test(c.url)));
+          }""")
+
+    def test_it_keeps_asking_while_the_browser_tab_is_in_the_background(self):
+        self.run_page("""
+          const p = await load(); await p.say();
+          await p.look(true);
+          assert.equal(p.polls.length, 0);
+          await p.pass(60000); assert.match(p.poll().url, /chat\\/state$/);
+          await p.poll().answer(200, state({state: "waiting_for_answer", question: ASK}));
+          assert.match(p.document.title, /^Tyr asks/);
+          await p.look(false);
+          assert.match(p.poll().url, /events/);""")
+
+    def test_after_an_error_or_a_sign_out_it_waits_longer_never_less_than_a_minute(self):
+        self.run_page("""
+          const p = await load({hash: ""});
+          const gaps = [];
+          for (let i = 0; i < 6; i++) {
+            await [() => p.poll().answer(401, {}), () => p.poll().fail(), () => p.poll().redirect(), () => p.poll().answer(502)][i % 4]();
+            let waited = 0;
+            while (!p.polls.length) { await p.pass(1000); waited++; assert.ok(waited < 2000); }
+            gaps.push(waited);
+          }
+          assert.deepEqual(gaps, [120, 240, 480, 600, 600, 600]);
+          await p.poll().answer(200, state());
+          await p.pass(59000); assert.equal(p.polls.length, 0);
+          await p.pass(1000); assert.equal(p.polls.length, 1);""")
+
+    def test_an_answer_that_never_comes_is_given_up_and_counts_as_an_error(self):
+        self.run_page("""
+          const p = await load({hash: ""});
+          const open = p.poll();
+          await p.pass(20000); assert.ok(open.aborted);
+          await p.pass(119000); assert.equal(p.polls.length, 0);
+          await p.pass(1000); assert.equal(p.polls.length, 1);""")
+
+    def test_opening_the_dispatch_tab_stops_the_check_and_the_long_poll_takes_over(self):
+        self.run_page("""
+          const p = await load({hash: ""});
+          const check = p.poll();
+          await p.tab("dispatch");
+          assert.ok(check.aborted);
+          assert.match(p.poll().url, /events/); await p.say();
+          for (let i = 0; i < 4; i++) { await p.pass(30000); await p.say(); }
+          assert.ok(p.asked.slice(1).every(c => /events/.test(c.url)));
+          await p.tab("host");
+          await p.pass(59000); assert.equal(p.polls.length, 0);
+          await p.pass(1000); assert.match(p.poll().url, /chat\\/state$/);""")
+
+    def test_the_open_page_never_asks_for_the_state(self):
+        self.run_page("""
+          for (const at of ["/", "/dispatch/"]) {
+            const p = await load({at, hash: ""});
+            await p.pass(600000); await p.look(true); await p.pass(600000);
+            assert.equal(p.asked.length, 0);
+          }""")
 
     def test_several_choices_and_own_words(self):
         self.run_page("""

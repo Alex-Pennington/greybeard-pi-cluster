@@ -123,7 +123,7 @@
     if (fleet.held > 0) {
       const causes = Object.keys(fleet.holds || {}).filter(c => fleet.holds[c] > 0).map(c => fleet.holds[c] + " " + c);
       items.push(["held", plural(fleet.held, "Pi board") + " held" + (causes.length ? ": " + causes.join(", ") : "") +
-        ". The controller readmits a board after five minutes of good power and verified controls."]);
+        ". The controller readmits a board after five minutes of good power and verified controls.", null, null, "#host"]);
     }
     (rv.soak_queue.lanes || []).forEach(lane => lane.rows.forEach(row => {
       const tail = (row.passes || []).filter(p => p.status !== "running" && p.status !== "queued").slice(-4);
@@ -149,7 +149,9 @@
         items.push(["queued", "The " + name + " lane is idle with no soak to run. " + lane.empty_reason]);
       }
     });
-    if (st.x86 && st.x86.available !== true) items.push(["failed", "x86 status unavailable: " + (st.x86.reason || "unknown")]);
+    if (st.x86 && st.x86.available !== true) {
+      items.push(["failed", "x86 status unavailable: " + (st.x86.reason || "unknown"), null, null, "#x86"]);
+    }
     if (rv.soak_queue.available === false) items.push(["failed", rv.soak_queue.problem || "Soak queue unavailable."]);
     // Intake watch rows come composed from /api/intake: {level, text, url, command}. Without it, none show.
     const intake = state.intake && state.intake.version === 1 && Array.isArray(state.intake.items) ?
@@ -171,6 +173,13 @@
       if (typeof item[3] === "string" && item[3]) {
         li.appendChild(document.createTextNode(" "));
         li.appendChild(el("code", item[3]));
+      }
+      // An item about a host leads to its section on the Host health tab (app.js opens the tab from the address).
+      if (item[4]) {
+        const show = el("a", "show", "rv-link");
+        show.href = item[4];
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(show);
       }
       return li;
     }));
@@ -621,7 +630,8 @@
   }
   function poll() {
     clearTimeout(state.timer);
-    // Everything this draws is on the Cluster tab. No data-view (no app.js) is the Cluster tab too.
+    // Everything this draws is on Cluster watch, but throughput and hardware, which are on Host health.
+    // No data-view (no app.js) shows both.
     if (main.dataset.view === "dispatch" || main.dataset.view === "workloads") {
       state.timer = setTimeout(poll, 5000);
       return;

@@ -24,3 +24,29 @@ Session `window-chat-panel-1222-b696` (worker), branch `pool/window-chat-panel-1
 - `viewer/test_public_feed_v6.py:296` should use the default temporary folder.
 - greybeard-dispatch `window_chat.py`: `events` ends a long poll for an event, not for a change of state alone, so the panel polls at 2 s or 5 s while a change is due. The two "asleep" cases can be told from other `down` states only by the wording of `reason`; a field for it would be safer.
 - A question that arrives while the Dispatch tab is hidden is noticed only when the tab is shown again, because the panel polls only while visible.
+
+## 2026-12-22
+
+Session `viewer-host-tab-1222-a17d` (worker), branch `pool/viewer-host-tab-1222-a17d`.
+
+**Changed**
+
+- `viewer/index.html`, `viewer/app.js`, `viewer/style.css`: the Cluster tab becomes **Cluster watch** (tiles, Needs a look, lanes, Soak queue, Runs) and a new **Host health** tab next to it holds Throughput, Hardware, Fleet availability, x86 workers, Wave history and the old-look Worker health. The old-look job panel, Recent jobs and older soak table are about jobs and stay on Cluster watch beside their counterparts (lanes, Runs, Soak queue). `/` and `#cluster` still open Cluster watch on both pages; `#host` opens Host health; an anchor to a section (`#x86`) opens the tab that holds it, also when a link on the page changes the address. `/api/hosts` is fetched on Host health only. Without `app.js` both tabs' sections show together, as the one tab did. The tab buttons may wrap rather than widen the page.
+- `viewer/runs.js`: in Needs a look, held boards link to `#host` and an unavailable x86 status to `#x86`. Before this, no item linked into the page.
+- `viewer/chat.js`: while the panel is not visible (another tab, or the browser tab in the background), the signed-in page asks `../chat/state` once a minute and marks or clears the Dispatch button and the title through the existing question drawing. After a 401 or an error it waits 2, 4, 8, then 10 minutes. Opening the Dispatch tab cancels the check and the long poll takes over.
+- `viewer/layout_check.py`: prints each tab's address; Cluster watch and Host health show made-up runs (request records in its scratch pool), boards, throughput, waves and x86 hosts.
+- `viewer/test_app_tabs.py` (new, 10 tests); `viewer/test_chat_panel.py`: 6 new tests, the visibility test updated for the check; `viewer/README.md`.
+
+**Verified**
+
+- `TMPDIR=$CLAUDE_JOB_DIR/tmp python3 -B -m unittest MODULE`, one process for each of the 31 `viewer/test_*.py` modules, with an empty `.tmp/` at the repository root for `test_public_feed_v6`: 693 tests, all modules exit 0, 48 skipped (`test_feed_contract`).
+- The new tests failed before the change (10 of 10 tab tests that test new behaviour, 6 chat tests); two mutations of `chat.js` (no back-off, no abort on opening Dispatch) each fail the chat tests.
+- `node --check` on `app.js`, `chat.js`, `runs.js`: exit 0.
+- `layout_check.py --port 8796` serves sample `/api/status` and `/api/runs` that `app.js` and `runs.js` draw under node without an error (lanes, four runs, job panel).
+
+**Not verified**: the look in a browser at any width, including that the four buttons fit at 390 px (estimated from the CSS only); the check against the real chat service; background-tab timer throttling in real browsers.
+
+**Next** (not filed: left to the coordinator)
+
+- `viewer/test_public_feed_v6.py:296` should use the default temporary folder; it needs a `.tmp/` at the repository root.
+- Host health is drawn by both `app.js` (fleet, x86, waves, health) and `runs.js` (throughput, hardware); `runs.js` keeps polling on Host health for those two panels.

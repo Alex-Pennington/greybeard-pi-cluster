@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Look at the Dispatch tab with sample data: python3 -B viewer/layout_check.py [--port 8790] [--chat STATE]
+"""Look at the tabs with sample data: python3 -B viewer/layout_check.py [--port 8790] [--chat STATE]
 
 It prints two loopback addresses, the open page and the signed-in look with the chat and the launch form, and runs
-until Ctrl+C. --chat picks what the chat shows: conversation (Tyr works), question (one waits) or asleep.
+until Ctrl+C, with the address of each tab. --chat picks what the chat shows: conversation (Tyr works), question
+(one waits) or asleep. Cluster watch and Host health show a few made-up runs, boards, waves and x86 hosts.
 The data is made up and lives in a temporary folder. No controller file, status file or booking is read or
 written, and the stand-in for the spawn service starts nothing: it answers every launch the same way.
 The stand-in for the chat service takes messages, answers and Stop, and forgets them; no Tyr is behind it.
@@ -109,6 +110,52 @@ TALK = [
     dict(kind="error", text="munin cannot be reached: Connection timed out."),
     dict(kind="alex", uuid="sample-2", text="Go ahead with the review, and start the bug hunt again with more memory."),
     dict(kind="delivered", uuid="sample-2")]
+
+
+CLUSTER_RUNS = (  # (workload, lane, status, accepted, total, started hours ago)
+    ("mars-suite/modem-110-full-x86", "x86_64", "running", 412, 1200, 5),
+    ("mars-suite/modem-110-short", "arm64", "completed", 960, 960, 30),
+    ("mars-suite/modem-110-short", "arm64", "interrupted", 140, 960, 50),
+    ("rhizomatica/mercury-rung-sweep", "arm64", "failed", 12, 400, 20))
+
+
+def cluster_pool(pool, now):
+    """A few request records in the scratch pool, in the controller's own layout, so /api/runs is the real build."""
+    for n, (workload, lane, state, accepted, total, ago) in enumerate(CLUSTER_RUNS, 1):
+        key = "%019d-%012x" % (n, n)
+        record = dict(id=key, workload=workload, runner="general", lane=lane, attempts=1, status=state,
+                      created=now - ago * HOUR - 60, started=now - ago * HOUR, build="sample")
+        if state != "running":
+            record["finished"] = now - (ago - 4) * HOUR
+        if state == "failed":
+            record["failure"] = "worker refused the bundle"
+        folder = pool / "requests" / key
+        folder.mkdir(parents=True)
+        (folder / "job").write_text(json.dumps(record))
+        if state == "completed":
+            (folder / "result").write_text(json.dumps(dict(workload=workload, tasks=total, accepted=accepted, missing=0)))
+        root = pool / "jobs" / (key + "-1")
+        (root / "accepted").mkdir(parents=True)
+        (root / "context").write_text(json.dumps(dict(workload=workload, manifest="m" * 64, bundle="b" * 64, worker="w1")))
+        for task in range(accepted):
+            (root / "accepted" / ("%032x.zip" % task)).write_bytes(b"z")
+        if state != "completed":
+            (root / "progress").write_text(json.dumps(dict(total=total)))
+
+
+def cluster_status(data):
+    """Made-up boards, throughput, waves and x86 hosts over the real /api/status of the scratch pool."""
+    data["fleet"].update(ready=73, held=2, offline=3, pending=1, drained=1, enrolled=80, peak_c=61.5, min_available_mib=612,
+                         swap_mib=0, history_warnings=3, oldest_sample_s=42, holds=dict(power=2, swap=0, temperature=0, memory=0, other=0))
+    data["throughput"]["checked"] = [40, 38, 44, 41, 0, 0, 12, 47, 52, 50, 49, 51, 48, 46, 50, 53, 49, 47, 51, 50, 52, 48, 50, 33]
+    data["throughput"]["failed"] = [0, 1, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]
+    data["waves"] = [dict(wave=n, accepted=76 - n % 3, assigned=78, failed=n % 3 and 1, seconds=540 + 13 * (n % 5), peak_c=55 + n % 7)
+                     for n in range(1, 19)]
+    host = dict(state="ready", slots=8, slots_ready=6, arch="x86_64", probe_age_s=25)
+    data["x86"].update(hosts=[dict(host, name="munin"), dict(host, name="gangleri", slots_ready=8, probe_age_s=31),
+                              dict(host, name="saga", state="disabled", slots_ready=0, probe_age_s=None)],
+                       designated=3, enabled=2, ready=2, slots_ready=14, disabled=1)
+    return data
 
 
 class SampleChat:
@@ -233,10 +280,14 @@ def main():
         patch.object(server.spool, "POOL", pool).start()
         patch.object(x86_hosts, "POOL", pool).start()
         patch.object(server.manage, "state", return_value={}).start()
+        cluster_pool(pool, time.time())
+        patch.object(server, "snapshot", lambda real=server.snapshot: cluster_status(real())).start()
         with server.Viewer(port) as local, signed_in(port + 1, local, SampleChat(options.chat)) as look:
             threading.Thread(target=local.serve_forever, daemon=True).start()
-            print("Open page:      http://127.0.0.1:%d/#dispatch\nSigned-in look: http://127.0.0.1:%d/dispatch/watch/#dispatch\n"
-                  "Sample data only. Ctrl+C stops it." % (port, port + 1), flush=True)
+            for tab in ("cluster", "host", "dispatch", "workloads"):
+                print("%-10s open page http://127.0.0.1:%d/#%s   signed-in look http://127.0.0.1:%d/dispatch/watch/#%s"
+                      % (tab, port, tab, port + 1, tab))
+            print("Sample data only. Ctrl+C stops it.", flush=True)
             try:
                 look.serve_forever()
             except KeyboardInterrupt:
