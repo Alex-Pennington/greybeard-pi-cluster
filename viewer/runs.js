@@ -1,6 +1,7 @@
 "use strict";
 // Run view: summary tiles, "Needs a look", one card per lane, the soak queue with pass strips, runs with
-// their links, throughput and a hardware summary. Reads /api/status and /api/runs, both read-only.
+// their links, throughput and a hardware summary. Reads /api/status and /api/runs, both read-only, and
+// /api/intake (pending submissions and failed requests from the intake watch) for "Needs a look".
 // When /api/runs does not answer, nothing here shows and app.js renders the page as before.
 // Plain ES2015 with XMLHttpRequest, so older engines (and the wkhtmltoimage renderer) run it too.
 (function () {
@@ -14,7 +15,8 @@
   const LANE_NAME = {arm64: "arm64 \u00B7 Pi lane", x86_64: "x86_64 \u00B7 x86 hosts"};
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const SVG = "http://www.w3.org/2000/svg";
-  const state = {kind: "primary", lane: "", status: "", open: new Set(), status_data: null, runs: null, timer: null};
+  const state = {kind: "primary", lane: "", status: "", open: new Set(), status_data: null, runs: null, intake: null,
+    timer: null};
 
   function el(tag, text, css) {
     const node = document.createElement(tag);
@@ -144,11 +146,27 @@
     });
     if (st.x86 && st.x86.available !== true) items.push(["failed", "x86 status unavailable: " + (st.x86.reason || "unknown")]);
     if (rv.soak_queue.available === false) items.push(["failed", rv.soak_queue.problem || "Soak queue unavailable."]);
+    // Intake watch rows come composed from /api/intake: {level, text, url, command}. Without it, none show.
+    const intake = state.intake && state.intake.version === 1 && Array.isArray(state.intake.items) ?
+      state.intake.items : [];
+    intake.forEach(row => items.push([row.level, row.text, row.url, row.command]));
     $("attention").hidden = !items.length;
     fill($("attention-items"), items.map(item => {
-      const li = el("li", null, item[0]);
+      const li = el("li", null, ["held", "interrupted", "queued", "failed"].indexOf(item[0]) >= 0 ? item[0] : "queued");
       li.appendChild(el("i"));
       li.appendChild(el("span", item[1]));
+      if (typeof item[2] === "string" && item[2].indexOf("https://github.com/") === 0) {
+        const a = el("a", "open", "rv-link");
+        a.href = item[2];
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(a);
+      }
+      if (typeof item[3] === "string" && item[3]) {
+        li.appendChild(document.createTextNode(" "));
+        li.appendChild(el("code", item[3]));
+      }
       return li;
     }));
   }
@@ -516,10 +534,12 @@
       state.timer = setTimeout(poll, 5000);
       return;
     }
-    Promise.all([get("/api/status"), get("/api/runs")]).then(pair => {
+    // /api/intake is optional: if it does not answer, the strip shows the rest as before.
+    Promise.all([get("/api/status"), get("/api/runs"), get("/api/intake").catch(() => null)]).then(pair => {
       if (!valid(pair[0], pair[1])) throw new Error("shape");
       state.status_data = pair[0];
       state.runs = pair[1];
+      state.intake = pair[2];
       main.classList.add("runs-on");
       render();
     }).catch(() => {
