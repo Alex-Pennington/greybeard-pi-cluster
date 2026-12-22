@@ -36,7 +36,7 @@ WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
         "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py",
-        "general_stop.py", "general_stop.yml", "general_flow.py")
+        "general_stop.py", "general_stop.yml", "general_flow.py", "dispatch.cfg")
 # The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
 # and the health checks. A request records this digest so stow.py credits a receipt only to a request
 # whose worker code is the same. A controller-only change leaves it unchanged.

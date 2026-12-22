@@ -1085,3 +1085,8 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - In `m110a-study-ref-arm64` the project's verifier rejects each of the 48 white-noise tasks tried so far with "channel metadata": it requires `paths` 1 where the reference simulator reports 0. The job holds 576 such tasks.
 - The Pi lane stopped a request after 8 failed attempts in a row, or a wave of 4 with none accepted. Both lanes now count a task's first failure only, and allow a run of a quarter of the verified results, between 8 and 128 (`general_job.fail_limit`).
 - Offline tests only.
+
+## 2026-12-22 · Slower Ansible polling for general waves
+
+- Measured on Saga over 30 s at 23:55Z: `greybeard-manage` 4.09 cores, of which 14 `ansible-playbook` main processes 2.92 and the manager itself 0.41. They wait for tasks and poll every 1 ms.
+- General waves now use `dispatch.cfg` with a 20 ms poll. On one local 15 s task the play's CPU fell from 1.56 s to 0.92 s, start-up included. The effect on the fleet is not measured yet.

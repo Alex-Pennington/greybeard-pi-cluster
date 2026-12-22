@@ -211,7 +211,11 @@ def play(what, names, folder, extra=(), halt=None):
         raise ValueError("Require distinct enrolled workers")
     selected = folder / "selected"
     selected.write_text("\n".join(sorted(names)) + "\n")
-    env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"),
+    # A general wave waits up to an hour. By default Ansible asks every 1 ms whether a task has ended, which
+    # cost Saga 3 of its 6 cores with 14 waves open. dispatch.cfg is ansible.cfg with a slower interval;
+    # ansible.cfg itself is inside the policy digest.
+    config = "dispatch.cfg" if what == "general" else "ansible.cfg"
+    env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / config),
                ANSIBLE_HOME=str(POOL / "ansible-home"),
                ANSIBLE_LOCAL_TEMP=str(POOL / "ansible-home/tmp"),
                ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")

@@ -166,6 +166,17 @@ class Case(Staged):
                 self.assertLessEqual(end, start)
 
 
+class DispatchConfig(unittest.TestCase):
+    LINE = "internal_poll_interval = 0.02\n"
+
+    def test_it_is_the_policy_config_with_a_slower_poll(self):
+        text = Path(flow.__file__).resolve().parent / "dispatch.cfg"
+        self.assertEqual(text.read_text().count(self.LINE), 1)
+        self.assertEqual(text.read_text().replace(self.LINE, ""), text.with_name("ansible.cfg").read_text())
+        self.assertIn("dispatch.cfg", job.CODE)
+        self.assertNotIn("dispatch.cfg", manage.POLICY)
+
+
 class Overlap(Case):
     def test_a_slow_task_holds_one_board_and_no_other(self):
         slow = self.ids[5]
