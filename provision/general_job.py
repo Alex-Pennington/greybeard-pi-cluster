@@ -882,6 +882,35 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     return tasks
 
 
+TASK_HOUR = 3600       # no task may be projected to run longer (MANAGEMENT.md, "Submission rules")
+# A line that reads as a memory measurement: what was measured or observed, with a size or RSS, or the
+# heading of a table of peaks.
+MEASURED = re.compile(r"(?i)\b(measured|observed|maxrss|gnu time|pilot)\b.*(\d\s*[KMG]i?B\b|\bRSS\b)"
+                      r"|(\d\s*[KMG]i?B\b|\bRSS\b).*\b(measured|observed|maxrss|gnu time|pilot)\b"
+                      r"|\bpeak RSS \([KMG]iB\)")
+
+
+def warnings(path, spec):
+    """What `check` says about a job file that loads but does not meet the submission rules. Warnings only:
+    load() does not apply these, so a workload registered before them still runs."""
+    out = []
+    long = [t["id"] for t in spec["tasks"] if task_limits(spec, t)["timeout_seconds"] > TASK_HOUR]
+    if long:
+        out.append("%d of %d tasks have timeout_seconds above %d (first: %s). No task may be projected to run "
+                   "longer than one hour: split it, or the cluster hands the job back. Exceptions are Alex's."
+                   % (len(long), len(spec["tasks"]), TASK_HOUR, long[0]))
+    text = ""
+    for name in (path, path.with_name("README.md")):
+        try:
+            text += name.read_text(errors="replace") + "\n"
+        except OSError:
+            pass
+    if not any(map(MEASURED.search, text.splitlines())):
+        out.append("No memory measurement is evident for peak_ram_mib. State the measured peak per task, and how "
+                   "it was measured, in the README.md beside the job file.")
+    return out
+
+
 STORAGE_RESERVE = 20 * 2**30
 _reserve = threading.Lock()
 _held = {}      # token -> bytes: what each running wave may still write to the controller
@@ -1266,8 +1295,10 @@ def complete(name, pin, spec, root, bundle, audit, waves, used, play, target=ARM
 if __name__ == "__main__":
     os.umask(0o077)
     if len(sys.argv) == 3 and sys.argv[1] == "check":
-        print(json.dumps(dict(sha256=sha(Path(sys.argv[2]).read_bytes()),
-                              tasks=len(load(Path(sys.argv[2]).read_bytes())["tasks"]))))
+        spec = load(Path(sys.argv[2]).read_bytes())
+        for line in warnings(Path(sys.argv[2]), spec):
+            print("WARNING:", line, file=sys.stderr)
+        print(json.dumps(dict(sha256=sha(Path(sys.argv[2]).read_bytes()), tasks=len(spec["tasks"]))))
     elif len(sys.argv) == 4 and sys.argv[1] == "stage":
         print(stage(sys.argv[2], Path(sys.argv[3])))
     else:

@@ -212,5 +212,32 @@ class PiLane(Base):
         pause.assert_not_called()
 
 
+class SubmissionWarnings(unittest.TestCase):
+    """`general_job.py check` warns; loading a job file does not apply these rules."""
+
+    def warned(self, seconds, readme):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        path = Path(scratch.name) / "job.yaml"
+        path.write_text("verifier: {memory_mib: 256}\n")
+        if readme is not None:
+            (path.parent / "README.md").write_text(readme)
+        spec = dict(tasks=[dict(id="a", resources={}), dict(id="b", resources=dict(timeout_seconds=seconds))],
+                    resources=dict.fromkeys(job.LIMITS, 60))
+        return job.warnings(path, spec)
+
+    def test_a_task_over_an_hour_is_warned_about(self):
+        good = "Measured peak RSS 212 MiB, GNU time."
+        self.assertEqual(self.warned(3600, good), [])
+        (line,) = self.warned(3601, good)
+        self.assertIn("1 of 2 tasks", line)
+
+    def test_a_missing_measurement_is_warned_about(self):
+        for readme in (None, "Peak RAM 160 MiB cap.", "Measure CPU and peak RSS."):
+            (line,) = self.warned(60, readme)
+            self.assertIn("memory measurement", line, readme)
+        self.assertEqual(self.warned(60, "Local x86 pilot used 11 MiB receiver RSS."), [])
+
+
 if __name__ == "__main__":
     unittest.main()
