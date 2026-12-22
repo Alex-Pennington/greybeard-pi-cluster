@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tarfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -26,6 +27,7 @@ import test_public_feed_v3 as v3
 import test_public_feed_v4 as v4
 import test_public_feed_v5 as v5
 import test_public_feed_v6 as v6
+import test_public_feed_v7 as v7
 import test_public_feed_heal as heal
 
 SITE = Path.home() / "greybeard-marscomap"
@@ -97,6 +99,13 @@ REFS_V6 = ("0096151", "origin/feat/cluster-watch-v6", "feat/cluster-watch-v6")
 SITE_V6, WHY_V6 = load_receiver(REFS_V6, "site_cluster_v6.py", "interrupted")
 if SITE_V6 is None and not WHY_V6.startswith(("the site repository", "the receiver")):
     WHY_V6 = "the site's cluster.py on %s has no version 6 yet" % " or ".join(REFS_V6)
+
+
+# The site's version 7 receiver, pinned: greybeard-marscomap feat/cluster-watch-v7 at 88b9e57.
+REFS_V7 = ("88b9e57", "origin/feat/cluster-watch-v7", "feat/cluster-watch-v7")
+SITE_V7, WHY_V7 = load_receiver(REFS_V7, "site_cluster_v7.py", "primaries")
+if SITE_V7 is None and not WHY_V7.startswith(("the site repository", "the receiver")):
+    WHY_V7 = "the site's cluster.py on %s has no version 7 yet" % " or ".join(REFS_V7)
 
 
 def needs_twenty(module):
@@ -604,6 +613,145 @@ class ContractV6Test(unittest.TestCase):
             SITE_V5.validate(SITE_V5.parse(body), v6.NOW)
         SITE_V6.validate(SITE_V6.parse(body), v6.NOW)
 
+
+@unittest.skipIf(SITE_V7 is None, WHY_V7)
+class ContractV7Test(unittest.TestCase):
+    """Version 7 bodies through the site's own receiver at the pinned ref: stored, and drawn on a page its
+    public rules do not hold."""
+
+    BLOCKS = ("counts", "soaks", "runs", "workloads", "x86", "throughput")
+
+    def accepts(self, body, now=v7.NOW):
+        db = sqlite3.connect(":memory:")
+        SITE_V7.ensure(db)
+        self.assertEqual(SITE_V7.ingest(db, body, now), (True, json.loads(body)["seq"]))
+        self.assertEqual(SITE_V7.latest(db), json.loads(body))
+        page = SITE_V7.render(db, now)
+        self.assertEqual(SITE_V7.held(page), [])
+        return page.html
+
+    def rejects(self, body, now=v7.NOW):
+        with self.assertRaises(ValueError):
+            SITE_V7.validate(SITE_V7.parse(body), now)
+
+    def ours_and_theirs(self, doc):
+        feed.validate_v7(doc, v7.NOW)
+        return self.accepts(v7.body_of(doc))
+
+    def test_the_contracts_example(self):
+        self.accepts(v7.FIXTURE.read_bytes())
+
+    def test_each_nullable_block_null(self):
+        for path in (*((b,) for b in self.BLOCKS), ("lanes", "pi"), ("lanes", "x86")):
+            with self.subTest(block=path):
+                self.ours_and_theirs(v7.put(v7.sample(), path, None))
+        doc = v7.sample()
+        doc.update(dict.fromkeys(self.BLOCKS), lanes=dict(pi=None, x86=None))
+        self.ours_and_theirs(doc)
+
+    def test_an_empty_lane_and_empty_lists(self):
+        doc = v7.sample()
+        empty = dict(total=0, rows=[])
+        lane = dict(primaries=empty, soak=None, next=None)
+        doc.update(dispatch="idle", lanes=dict(pi=lane, x86=lane), soaks=dict(pi=empty, x86=empty), runs=empty,
+                   workloads=dict(total=0, rows=[], counts=dict.fromkeys(feed.V7_WORKLOAD_WORDS, 0)))
+        self.ours_and_theirs(doc)
+
+    def ledger(self):
+        """The real builder over a scratch ledger (v7.FromTheLedger's harness)."""
+        case = v7.FromTheLedger("test_history_counts_every_numbering")
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        return case
+
+    def test_several_x86_primaries_and_more_than_six_from_the_ledger(self):
+        for count in (1, 3, 6, 9):
+            with self.subTest(count=count):
+                case = self.ledger()
+                for n in range(count):
+                    case.request("p/w%d-x86" % n, status="running", started=case.now - 1000 - n)
+                doc, _ = case.built()
+                block = doc["lanes"]["x86"]["primaries"]
+                self.assertEqual((len(block["rows"]), block["total"]), (min(count, 6), count))
+                self.accepts(v7.body_of(doc), case.now)
+                case.doCleanups()
+
+    def test_a_completed_run_with_checked_below_total_from_the_ledger(self):
+        case = self.ledger()
+        pin = case.workload("p/done")
+        key = case.request("p/done", manifest=pin, failed_tasks=1)
+        v7.w.put(case.pool / "requests" / key / "result",
+                 dict(workload="p/done", tasks=4, accepted=3, missing=0, failed_tasks={"a": "x"}))
+        with patch.object(v7.server, "declared", return_value=(4, "tasks")):
+            doc, _ = case.built()
+        run, = doc["runs"]["rows"]
+        self.assertEqual((run["status"], run["checked"], run["total"]), ("completed", 3, 4))
+        self.accepts(v7.body_of(doc), case.now)
+
+    def full(self):
+        data = v7.source()
+        data["runs"] = dict(total=55, rows=data["runs"]["rows"] * 10)
+        data["workloads"].update(total=60, rows=data["workloads"]["rows"] * 20)
+        soak = dict(data["soaks"]["pi"]["rows"][0], history=["completed"] * 25, history_total=25)
+        data["soaks"] = {g: dict(total=30, rows=[soak] * 25) for g in ("pi", "x86")}
+        row = data["lanes"]["x86"]["primaries"]["rows"][0]
+        for lane in data["lanes"].values():
+            lane["primaries"] = dict(total=9, rows=[row] * 9)
+        return v7.make(data)
+
+    def test_every_list_at_its_limit_and_cut_with_the_full_total(self):
+        doc = self.full()
+        self.assertEqual([(len(b["rows"]), b["total"]) for b in
+                          (doc["runs"], doc["workloads"], doc["soaks"]["pi"], doc["soaks"]["x86"],
+                           doc["lanes"]["pi"]["primaries"], doc["lanes"]["x86"]["primaries"])],
+                         [(20, 55), (40, 60), (20, 30), (20, 30), (6, 9), (6, 9)])
+        self.assertEqual(len(doc["soaks"]["pi"]["rows"][0]["history"]), 20)
+        self.ours_and_theirs(doc)
+
+    def test_one_over_a_limit_is_refused_by_both(self):
+        for path, limit in ((("runs",), 20), (("soaks", "x86"), 20), (("workloads",), 40),
+                            (("lanes", "x86", "primaries"), 6)):
+            doc = v7.sample()
+            block = doc
+            for key in path:
+                block = block[key]
+            block.update(rows=[block["rows"][0]] * (limit + 1), total=100)
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    feed.validate_v7(doc, v7.NOW)
+                self.rejects(v7.body_of(doc))
+
+    def test_the_widest_valid_body(self):
+        body = v7.body_of(v7.widest())
+        self.assertLessEqual(len(body), SITE_V7.MAX_BYTES7)
+        self.accepts(body)
+
+    def test_the_sites_rules_refuse_what_ours_refuses(self):
+        for path, value in ((("runs", "rows", 0, "checked"), 6), (("runs", "rows", 0, "pass"), None),
+                            (("runs", "total"), 0), (("soaks", "pi", "rows", 0, "history_total"), 2),
+                            (("lanes", "x86", "primaries", "total"), 0), (("lanes", "x86", "primaries"), None),
+                            (("lanes", "x86", "soak", "per_hour"), 1.234), (("workloads", "rows", 0, "on"), []),
+                            (("dispatch",), "off"), (("counts", "soak", "failed"), -1)):
+            doc = v7.put(v7.sample(), path, value)
+            with self.subTest(path=path):
+                with self.assertRaises(ValueError):
+                    feed.validate_v7(doc, v7.NOW)
+                self.rejects(v7.body_of(doc))
+
+    def test_version_6_is_still_accepted_across_the_switch_and_back(self):
+        body = v6.FIXTURE.read_bytes()
+        SITE_V7.validate(SITE_V7.parse(body), v6.NOW)
+        db = sqlite3.connect(":memory:")
+        SITE_V7.ensure(db)
+        for step, sample in enumerate((v6.sample(), v7.sample(), v6.sample())):
+            at = v7.NOW + 60 * step
+            sample.update(seq=at, utc=feed.stamp_of(at))
+            if "throughput" in sample:
+                sample["throughput"] = None
+            self.assertEqual(SITE_V7.ingest(db, v7.body_of(sample), at), (True, at))
+            self.assertEqual(SITE_V7.held(SITE_V7.render(db, at)), [])
+        for fixture in (v3.FIXTURE, v4.FIXTURE, v5.FIXTURE):
+            SITE_V7.validate(SITE_V7.parse(fixture.read_bytes()), v7.NOW)
 
 if __name__ == "__main__":
     unittest.main()

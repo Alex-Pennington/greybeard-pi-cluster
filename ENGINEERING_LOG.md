@@ -2,6 +2,17 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Version 7 follows the contract at a77e743 (`feat/feed-v7`)
+
+- Change, version 7 only: `x86` is `null` only when unread and all zeros with no host designated; every title is made valid instead of costing a row or a lane; `throughput.hour` may run from 70 minutes before `utc` to 10 after. Workload status mapping confirmed and pinned by test.
+- The site's receiver at 88b9e57 predates this text and refuses an hour outside the old window. Rerun `test_feed_contract.py` against the new receiver before the switch. Version 7 stays off.
+
+## 2026-12-22 · Version 7 against the site's receiver, and the switch guarded (`feat/feed-v7`)
+
+- Tested offline against greybeard-marscomap 88b9e57: `test_feed_contract.py` runs our bodies through its `ingest`, `render` and public-rules check. A rehearsal on loopback sent version 6, a live version 7, the widest version 7 and version 6 again through its route handler; all were stored and no page was held.
+- Change: the publisher refuses to send when the export and the send name different versions. See [the switch steps](viewer/PUBLIC-FEED.md#switching).
+- Not tested: the deployed site, the installed unit with the variable, a real switch.
+
 ## 2026-12-22 · Public feed version 7: each lane lists its running primaries (`feat/feed-v7`)
 
 - Contract: greybeard-marscomap `docs/cluster-feed.md` at f4a2837. `lanes.*.primary` is now `primaries` (`rows`, at most 6, oldest start first, and `total`), ready for several x86 primaries at once. Version 7 stays off.
@@ -16,6 +27,15 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Tested: `unittest discover -s viewer`, 480 tests OK, 7 skipped. `test_ci_bundle` and `test_general_job`, 86 OK. `test_fleet_feed`, 5 OK. Version 3 to 6 exports of one captured live `/api/status` are byte-identical between `main` and the branch (versions 1 and 2 refuse it on both). Version 7 bodies built from the live ledger, read-only, validate at about 13 KB with no block null. A cold `/api/feed7` build took about 14 s and a warm one 0.4 s, against a 30 s export timeout. The largest valid body in the tests is 46,165 bytes.
 - Not tested: the site's receiver (not written), a send, the installed units, the runs page's new "too early to say" line in a browser.
 - Next: the owner switches after the site accepts version 7 and the viewer is restarted.
+
+## 2026-12-22 · Drop a host that cannot run a workload (`fix/x86-host-unsuited`)
+
+- Finding: `m110a-study-x86` ended `interrupted` with `Whole wave failed`. Its bundle needs CPython 3.12 and x86-thridi runs 3.14.4. The first two tasks placed there exited at once and formed a batch with no accepted receipt, while Munin and Gangleri had only accepted receipts.
+- Change: the [unsuited-host rule](MANAGEMENT.md#x86-unsuited) in `x86_lane.py`.
+- Not done: no placement by declared Python version. `target.dependencies` is free text and the manifest has no field for it.
+- Limits: a batch with one failure on the new host and one real failure elsewhere, none accepted, still stops the request. Each new request, soak passes included, spends two attempts finding an unsuited host; they are not charged.
+- Pin effects: `x86_lane.py` is in `PIN_FILES`, so queued and running x86 requests see `reviewed build changed` on activation. Worker digests and the role fingerprint do not move.
+- Tests: `test_x86_unsuited.py` (16). The first case fails on the previous code with `Whole wave failed`. Offline only; not run on any host.
 
 ## 2026-12-22 · x86-thridi joins the x86 pool (`feat/x86-thridi`)
 

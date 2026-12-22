@@ -1,6 +1,6 @@
 """Schema version 7 producer, validator and viewer-source tests. All data is synthetic.
 
-The contract is greybeard-marscomap docs/cluster-feed.md at f4a2837. public-v7.json.example is its version 7
+The contract is greybeard-marscomap docs/cluster-feed.md at a77e743. public-v7.json.example is its version 7
 JSON example, verbatim. The site's receiver for version 7 is not written yet, so nothing here depends on it.
 Scratch pool only. Nothing here touches the live controller or the network.
 """
@@ -9,6 +9,9 @@ import http.client
 import json
 import os
 from pathlib import Path
+import random
+import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -105,7 +108,7 @@ class Projection(unittest.TestCase):
         self.assertEqual(doc["fleet"], sample()["fleet"])
 
     def test_a_bad_row_is_left_out_and_still_counted(self):
-        for path in (("runs", "rows", 1, "checked"), ("workloads", "rows", 1, "title"),
+        for path in (("runs", "rows", 1, "checked"), ("workloads", "rows", 1, "status"),
                      ("soaks", "pi", "rows", 1, "history_total")):
             dropped = []
             doc = make(put(source(), path, "bad:value"), dropped)
@@ -148,9 +151,61 @@ class Projection(unittest.TestCase):
         data["fleet"]["holds"] = dict(data["fleet"]["holds"])
         self.assertEqual(make(data), sample())
 
-    def test_throughput_and_x86_are_the_version_6_blocks(self):
+    def test_throughput_and_x86_are_null_only_when_unread(self):
         self.assertIsNone(make(dict(source(), throughput=None))["throughput"])
-        self.assertIsNone(make(dict(source(), x86=dict(available=False)))["x86"])
+        for group in (None, dict(available=False, reason=MARK), dict(available=True),
+                      dict(available=True, hosts=None), dict(available=True, hosts=[dict(state="ready")])):
+            self.assertIsNone(make(dict(source(), x86=group))["x86"], group)
+
+    def test_no_designated_host_is_an_object_of_zeros_in_version_7_only(self):
+        group = dict(available=True, hosts=[])
+        self.assertEqual(make(dict(source(), x86=group))["x86"],
+                         dict(hosts=dict.fromkeys(feed.X86_STATES, 0), slots_ready=0, slots_cap=0,
+                              oldest_probe_s=None))
+        self.assertIsNone(feed.x86_totals(group))  # versions 4 to 6, as before
+
+    def test_the_hour_is_sent_as_read_within_the_version_7_window(self):
+        # The contract's two cases: the hour turned just after utc was stamped, and just before.
+        for utc, hour, ok in ((NOW - 2, NOW, True), (NOW + 5, NOW - 3600, True), (NOW - 3600, NOW, False),
+                              (NOW + 3600, NOW - 3600, False)):
+            with self.subTest(utc=utc - NOW, hour=hour - NOW):
+                data = dict(source(), generated_at=utc, throughput=dict(source()["throughput"], hour=hour),
+                            counts=None, lanes=None, soaks=None, runs=None, workloads=None)
+                doc = feed.project_v7(data, utc, lambda: True)
+                if ok:
+                    self.assertEqual(doc["throughput"]["hour"], feed.stamp_of(hour))
+                else:
+                    self.assertIsNone(doc["throughput"])
+
+    def test_the_hour_window_edges(self):
+        for utc, ok in ((NOW - 601, False), (NOW - 600, True), (NOW + 4200, True), (NOW + 4201, False)):
+            block = dict(hour=feed.stamp_of(NOW), checked=[0] * 24, failed=[0] * 24)
+            with self.subTest(utc=utc - NOW):
+                if ok:
+                    feed.check_throughput_v7(block, utc)
+                else:
+                    with self.assertRaises(ValueError):
+                        feed.check_throughput_v7(block, utc)
+                if utc < NOW or utc > NOW + 3600:  # versions 5 and 6 keep their window
+                    with self.assertRaises(ValueError):
+                        feed.check_throughput(block, utc)
+
+    def test_no_title_costs_a_row_a_lane_or_the_snapshot(self):
+        data = source()
+        places = (("lanes", "x86", "primaries", "rows", 0), ("lanes", "x86", "soak"), ("lanes", "x86", "next"),
+                  ("soaks", "pi", "rows", 0), ("runs", "rows", 0), ("workloads", "rows", 0))
+        for bad in (None, 7, "", "  ", "_a_b_", "a" * 200, "x:\ny", "\u00e9\u00e9"):
+            for path in places:
+                put(data, (*path, "title"), bad)
+            dropped = []
+            doc = make(data, dropped)
+            self.assertEqual(dropped, [])
+            for path in places:
+                target = doc
+                for key in path:
+                    target = target[key]
+                self.assertTrue(feed.valid_title(target["title"]), (bad, path))
+            self.assertEqual(len(doc["runs"]["rows"]), 3)
 
     def test_a_stale_source_is_refused(self):
         for change in (dict(stale=True), dict(generated_at=NOW - 400), dict(version=2)):
@@ -226,6 +281,60 @@ class Validator(unittest.TestCase):
         for count in (0, 6):
             feed.validate_v7(put(sample(), ("lanes", "x86", "primaries"), dict(total=9, rows=[row] * count)), NOW)
         self.reject(put(sample(), ("lanes", "x86", "primaries"), dict(total=9, rows=[row] * 7)))
+
+
+def contract_titles():
+    """The contract's own Python for "Titles, version 7", verbatim (greybeard-marscomap a77e743)."""
+    TITLE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 .,()/+-]*[A-Za-z0-9.)])?")
+
+    def valid(text):
+        return (isinstance(text, str) and len(text) <= 80 and "  " not in text
+                and TITLE.fullmatch(text) is not None)
+
+    def feed_title(name, job_title):
+        for text in (name, job_title):
+            if valid(text):
+                return text
+        text = re.sub(r"[^A-Za-z0-9 .,()/+-]", "-", name or "")
+        text = re.sub(r" {2,}", " ", text)[:80]
+        text = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9.)]+$", "", text)
+        return text or "General job"
+
+    return valid, feed_title
+
+
+class Titles(unittest.TestCase):
+    def test_ours_matches_the_contracts_over_many_names(self):
+        valid, theirs = contract_titles()
+        alphabet = "aZ09 .,()/+-_:#&<>'\"\\\t\n\r\u00e9\u0660\u2014\x00"
+        random.seed(7)
+
+        def name():
+            pick = random.random()
+            if pick < 0.03:
+                return None
+            if pick < 0.2:  # around the cut
+                return "".join(random.choice("ab -/_.") for _ in range(random.randint(76, 90)))
+            weights = alphabet if pick < 0.7 else "a   -/._)("
+            return "".join(random.choice(weights) for _ in range(random.randint(0, 100)))
+
+        fallbacks = 0
+        for _ in range(60000):
+            first, second = name(), name()
+            got = feed.feed_title(first, second)
+            self.assertEqual(got, theirs(first, second), (first, second))
+            self.assertTrue(valid(got), (first, second, got))
+            feed.title(got)  # the rule our validator applies
+            fallbacks += got not in (first, second)
+        self.assertGreater(fallbacks, 1000)
+
+    def test_the_fallback_order(self):
+        self.assertEqual(feed.feed_title("p/name", "Job title"), "p/name")
+        self.assertEqual(feed.feed_title("p/a_b", "Job title"), "Job title")
+        self.assertEqual(feed.feed_title("p/a_b", "p/a_b"), "p/a-b")
+        self.assertEqual(feed.feed_title("_" + "a" * 78 + "_b", None), "a" * 78)
+        for nothing in (None, "", "___", " - "):
+            self.assertEqual(feed.feed_title(nothing, None), "General job")
 
 
 def widest():
@@ -315,6 +424,105 @@ class Wire(unittest.TestCase):
             self.assertEqual(fleet_status.feed(now=210)["last_seq"], 200)
             (box / "publish-state-v6.json.sent").write_text(json.dumps(dict(seq=300, time=300)))
             self.assertEqual(fleet_status.feed(now=310)["last_seq"], 300)
+
+
+class Switch(unittest.TestCase):
+    """The export and the send must name one version, or nothing is sent."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.box = Path(scratch.name) / "cluster-watch"
+        self.box.mkdir()
+        token = Path(scratch.name) / "secret" / "token"
+        token.parent.mkdir(mode=0o700)
+        token.write_text("t0ken")
+        token.chmod(0o600)
+        self.token = token
+        self.posted = []
+        self.lines = []
+        for patcher in (patch.object(publish_feed, "post",
+                                     side_effect=lambda url, token, body, timeout: (self.posted.append(body), (200, ""))[1]),
+                        patch.object(publish_feed, "log", side_effect=self.lines.append),
+                        patch.dict(os.environ)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("CLUSTER_FEED_VERSION", None)
+
+    def write(self, version, age=0, name=None):
+        """A valid snapshot of one version, `age` seconds older than NOW."""
+        doc = sample() if version == 7 else json.loads((HERE / "public-v6.json.example").read_text())
+        doc.update(seq=NOW - age, utc=feed.stamp_of(NOW - age))
+        if version == 6:
+            for row in [doc["job"], *doc["recent"]]:
+                row.update(started=None, finished=feed.stamp_of(NOW - 86400), status="failed")
+            doc["queue"].update(failed=100, interrupted=0)
+        doc["throughput"] = None  # its hour belongs to the unshifted utc
+        path = self.box / (name or feed.FILES[version])
+        path.write_bytes(body_of(doc))
+        return path
+
+    def send(self, path):
+        return publish_feed.run("http://127.0.0.1:1/", path, self.token, clock=lambda: NOW)
+
+    def refused(self, path, words):
+        self.assertEqual(self.send(path), publish_feed.REFUSED)
+        self.assertEqual(self.posted, [])
+        self.assertTrue(any("version mismatch" in line and words in line for line in self.lines), self.lines)
+
+    def test_both_sides_on_one_version_send(self):
+        for setting, version in (("6", 6), ("7", 7)):
+            os.environ["CLUSTER_FEED_VERSION"] = setting
+            self.posted.clear()
+            path = self.write(version)
+            self.assertEqual(publish_feed.mismatch(path, json.loads(path.read_bytes()), NOW, setting), None)
+            self.assertEqual(self.send(path), publish_feed.OK)
+            self.assertEqual(self.posted, [path.read_bytes()])
+            path.unlink()
+
+    def test_a_leftover_older_file_of_another_version_does_not_stop_a_send(self):
+        for version, other in ((7, 6), (6, 7)):  # after the switch, and after the rollback
+            self.posted.clear()
+            self.write(other, age=3600)
+            self.assertEqual(self.send(self.write(version)), publish_feed.OK)
+            self.assertEqual(len(self.posted), 1)
+            for path in self.box.iterdir():
+                path.unlink()
+
+    def test_the_setting_and_the_file_sent_disagree(self):
+        os.environ["CLUSTER_FEED_VERSION"] = "7"      # a drop-in over a unit that names v6 literally
+        self.refused(self.write(6), "CLUSTER_FEED_VERSION is '7'")
+
+    def test_the_export_moved_and_the_send_did_not(self):
+        sent = self.write(6, age=600)                 # the v5 freeze: an old file offered for ever
+        self.write(7)
+        self.refused(sent, "version 7 is being exported and version 6 sent")
+
+    def test_the_send_moved_and_the_export_did_not(self):
+        sent = self.write(7, age=600)
+        self.write(6)
+        self.refused(sent, "version 6 is being exported and version 7 sent")
+
+    def test_an_already_sent_file_is_still_refused(self):
+        sent = self.write(6, age=600)
+        self.assertEqual(self.send(sent), publish_feed.OK)
+        self.posted.clear()
+        self.write(7)
+        self.refused(sent, "version 7 is being exported")
+
+    def test_a_file_named_for_another_version_is_refused(self):
+        self.refused(self.write(6, name="cluster-watch-v7.json"), "holds a version 6 snapshot")
+
+    def test_a_missing_new_file_sends_nothing_and_not_the_old_one(self):
+        self.write(6)
+        self.assertEqual(self.send(self.box / "cluster-watch-v7.json"), publish_feed.REFUSED)
+        self.assertEqual(self.posted, [])
+
+    def test_the_unit_names_the_version_only_through_the_setting(self):
+        text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
+        commands = [line for line in text.splitlines() if line.startswith("Exec")]
+        self.assertFalse([line for line in commands if "cluster-watch-v6" in line or "--version 6" in line])
+        self.assertEqual(sum("${CLUSTER_FEED_VERSION}" in line for line in commands), 2)
 
 
 class FromTheLedger(w.Scratch):
@@ -431,6 +639,52 @@ class FromTheLedger(w.Scratch):
         data = json.loads(response.read())
         self.assertEqual((response.status, data["stale"], data["open"]), (200, False, 0))
         self.assertEqual(feed.project_v7(data, data["generated_at"], lambda: True)["version"], 7)
+
+    def test_an_unusual_name_keeps_every_row(self):
+        for name in ("p/a_b", "p/" + "long" * 30, "p/__"):
+            with self.subTest(name=name[:12]):
+                self.registry.clear()
+                for folder in ("requests", "jobs"):
+                    shutil.rmtree(self.pool / folder, ignore_errors=True)
+                server._link_cache.clear()
+                self.registry[name] = MARK
+                self.request(name, status="completed", manifest=MARK)
+                self.request(name, status="running", soak=True, nomination=server.spool.nomination(self.entry(name)))
+                self.soaks(self.entry(name))
+                dropped = []
+                with patch.object(server, "declared", return_value=(4, "tasks")):
+                    doc, _ = self.built(dropped)
+                self.assertEqual(dropped, [])
+                title = feed.feed_title(name, name[:80])
+                self.assertEqual([r["title"] for r in doc["runs"]["rows"]], [title] * 2)
+                soak, = doc["soaks"]["pi"]["rows"]
+                self.assertEqual((soak["title"], soak["turn"], soak["history"]), (title, 0, ["running"]))
+                self.assertEqual(doc["lanes"]["pi"]["soak"]["title"], title)
+                listed = [r["latest"]["status"] for r in doc["workloads"]["rows"] if r["title"] == title]
+                # The Workloads tab itself lists no name over 120 characters (workload_view).
+                self.assertEqual(listed, ["running"] if len(name) <= 120 else [])
+
+    def test_the_workload_status_mapping(self):
+        self.assertEqual(feed7_view.WORKLOAD_STATUS,
+                         {"running": "running", "queued": "queued", "completed": "completed",
+                          "failed-awaiting-fix": "failed", "blocked": "blocked"})
+        self.assertEqual(set(workload_view.ORDER) - set(feed7_view.WORKLOAD_STATUS),
+                         {"not-submitted", "under-review", "retired"})
+
+    def test_interrupted_and_not_requeued_is_blocked_with_an_interrupted_latest_run(self):
+        pin = self.workload("p/stopped")
+        self.request("p/stopped", status="interrupted", manifest=pin, failure="operator stop")
+        for note in (None, "waiting"):
+            if note:
+                w.ledger.note("p/stopped", dict(blocker=note), pool=self.pool, now=self.now)
+            doc, _ = self.built()
+            row, = [r for r in doc["workloads"]["rows"] if r["title"] == "p/stopped"]
+            self.assertEqual((row["status"], row["latest"]["status"]), ("blocked", "interrupted"))
+        self.request("p/stopped", status="queued", manifest=pin)
+        w.ledger.note("p/stopped", {}, clear=("blocker",), pool=self.pool, now=self.now)
+        doc, _ = self.built()
+        row, = [r for r in doc["workloads"]["rows"] if r["title"] == "p/stopped"]
+        self.assertEqual(row["status"], "queued")
 
     def test_the_synthetic_control_is_in_no_count_or_run(self):
         key = self.request(server.spool.SYNTHETIC, general=False)

@@ -52,6 +52,7 @@ class Source:
     def runs(self, records):
         """[{run fields}] for every run on record with a known status, controls included (kind "control")."""
         server = self.server
+        names = {item.get("id"): item.get("workload") for item in records}
         links = []
         with server._link_lock:
             for item in records:
@@ -68,24 +69,21 @@ class Source:
             # A completed general request may have completed with failed tasks: its result's accepted count
             # is what was checked, not the whole total that run_row shows.
             checked = last["completed"] if row["status"] == "completed" else row["cumulative"]
+            workload = str(names.get(last["id"], last["workload"]))
             out.append(dict(
-                kind=kind, link=last, workload=last["workload"],
+                kind=kind, link=last, workload=workload,
                 pass_=row.get("soak_pass") if kind == "soak" else None, on=self.group.get(row["lane"]),
-                issue=server.listed_issue(row["issue"]), title=self.title(last["workload"]),
+                issue=server.listed_issue(row["issue"]), title=self.title(workload),
                 status=row["status"], checked=checked, total=row["total"] or None,
                 unit=UNIT.get(row["unit"]), started=row["started"], finished=row["finished"],
                 readable=last["error"] is None and "error" not in row))
         return out
 
     def title(self, workload):
-        """The workload's name; the job's title for a name the contract's title rule does not take."""
+        """A title the contract takes, for any workload name (public_feed.feed_title)."""
         import public_feed
-        try:
-            public_feed.title(workload)
-            return workload
-        except ValueError:
-            job = self.server.JOBS.get(workload)
-            return job[1] if job else None
+        job = self.server.JOBS.get(workload)
+        return public_feed.feed_title(workload, job[1] if job else None)
 
 
 def run_fields(run):
@@ -178,10 +176,12 @@ def soak_queue(source, records, runs):
         raise ValueError("owner ledger unreadable")  # it says which workloads are retired
     submitted = {item.get("workload") for item in records}
     by_link = {r["link"]["id"]: r for r in runs if r["kind"] == "soak"}
+    # soak_queue cuts a workload name to 80; match it back to the full name.
+    full = {str(e.get("workload"))[:80]: str(e.get("workload")) for e in entries}
     out = {group: [] for group in GROUPS}
     for lane in queue["lanes"]:
         for row in lane["rows"]:
-            name = row["workload"]
+            name = full.get(row["workload"], row["workload"])
             passes = sorted((j for j in records if j.get("soak") and j.get("workload") == name),
                             key=lambda j: (j.get("created") or 0, j["id"]))
             if name not in registered or name not in submitted or ledger.get(name, {}).get("retired"):
@@ -234,7 +234,7 @@ def workloads_block(source, view, records, runs, queue):
         on = lanes.get(name, set()) | {source.group.get(lane) for lane in item["lanes"]}
         on = [group for group in GROUPS if group in on]
         title = source.title(name)
-        if not on or title is None:
+        if not on:
             continue
         run = newest.get(name)
         if run is not None and not run["readable"]:
