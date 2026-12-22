@@ -1029,3 +1029,12 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - Change (`x86_lane.py`): `recheck_held` probes a hooks-only held host after 5, 10, 20, then every 60 s; the pace counts it; a skipped scheduled refresh retries for up to 30 s while such a host is held. Tests: `test_x86_held.py`.
 - Not changed: the probe's vouching (`x86_probe.py` is in `x86.ROLE`; a change needs `./fleet x86 activate` and `apply`). The spurious hold can still happen; it now lasts seconds while a request is stepping.
 - Pin effects: `x86_lane.py` is in `PIN_FILES`, so queued and running x86 general requests are requeued once at activation. Role fingerprint, x86 worker digest, arm64 worker digest and `manage.POLICY` are unchanged.
+
+## 2026-12-22 · A requeue no longer idles a lane (`fix/x86-requeue-credit`)
+
+- Observed (journal): after a restart with a code change, the requeued x86 request verified 4,752 stowed receipts before starting anything, about 20 minutes, and no request behind it stepped.
+- Measured: period between two verifier calls, median 167 ms: sudo to unit start 41 ms, the verifier unit 117 ms, unit end to the next call 32 ms. The controller's own work per receipt, offline with the sandbox stubbed, 2.7 ms. Reading the candidates from 4,752 receipts, 2.7 s, repeated every 240 s call before this change.
+- Change: crediting runs in 10 second slices beside dispatch on the x86 lane and in the Pi flow. Only tasks with no stowed receipt start before their receipt is judged, and the requests behind step. The candidates are read once per process.
+- Also fixed: the x86 hand-over linked every receipt a chain predecessor had accepted, including one that crediting had just refused.
+- Not done: parallel verification (Saga is shared and hot, and crediting no longer holds a lane); skipping verification on recorded evidence (no record names the verifier or the receipt bytes).
+- Tested: offline. Not tested against the live controller, a host or a board. Idle time after the change is an estimate.

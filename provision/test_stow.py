@@ -387,7 +387,7 @@ class StopAndResume(Resume):
             real = stow.credit
             with patch.object(stow, "credit", lambda j, r, **kw: real(j, r, clock=stow_clock, **kw)):
                 self.consume()
-                self.assertFalse((self.folder(second) / "carried").exists())
+                self.assertTrue(stow.awaiting(self.folder(second)))      # receipts still to judge
                 self.assertTrue(spool.report(second)["progress"]["crediting"])
                 self.assertFalse(self.tasks_of(second))          # no wave while crediting
                 for _ in range(10):
