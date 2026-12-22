@@ -318,8 +318,12 @@ def on_pis(name):
     return arch(approved(name)[0]) == ARM64
 
 
-def x86_class():
-    """The x86 slot route, loaded only for an x86_64 manifest. The Pi path never imports it."""
+def x86_class(lane=False):
+    """The x86 slot route, loaded only for an x86_64 manifest. The Pi path never imports it. lane: the x86
+    lane's own module, for a call that has no wrapper in x86_general (part of the x86 role's fingerprint)."""
+    if lane:
+        import x86_lane
+        return x86_lane
     import x86_general
     return x86_general
 

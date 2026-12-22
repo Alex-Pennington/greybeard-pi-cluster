@@ -45,7 +45,7 @@ SYNTHETIC_X86_INPUTS = {"x86_synthetic.py", "x86.py", "x86_hosts.py", "x86_worke
 # The only places a Pi module may name the x86 class: the synthetic pin's file list and the
 # function that lazily loads the x86 share. Never a module-level import.
 SCOPED = {"spool.py": "def build(policy):", "campaign.py": "def x86_class():",
-          "general_job.py": "def x86_class():"}
+          "general_job.py": "def x86_class(lane=False):"}
 
 
 def unscoped(path):
