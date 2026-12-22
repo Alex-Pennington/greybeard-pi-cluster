@@ -2,6 +2,12 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Renew x86 memory bookings
+
+- Added [renewal](MANAGEMENT.md#x86-bookings) to the local CLI and forced SSH command. A matching owner can reset a live booking to 1–604,800 seconds from now. The controller checks expiry under the booking lock and atomically updates only the deadline.
+- Offline coverage includes release and expiry during lock acquisition, a held host with all memory booked and no probe, and remote exit codes. No live deployment or host operations.
+- Changing `x86_book.py` changes the x86 general request fingerprint through `x86_general.PIN_FILES`. Account for queued and running requests before rollout. The worker digest and role stay unchanged.
+
 ## 2026-12-22 · Local page: waiting requests and x86 host usage (`fix/viewer-waiting`)
 
 - Observed: three x86 requests read "running" while all 18 slots belonged to one of them.

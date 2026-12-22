@@ -1,5 +1,5 @@
 """Memory bookings on the x86 hosts: how an agent job (Claude or Codex) reserves memory through
-cluster admission. `./fleet x86 book|release|bookings|status` run this module.
+cluster admission. `./fleet x86 book|renew|release|bookings|status` run this module.
 
 A booking is a promise of N MiB on one enabled x86 host for at most MAX_SECONDS. Admission counts
 it exactly as it counts a running task's declared peak_ram_mib: the general runner's free budget on
@@ -272,6 +272,36 @@ def book(host, mib, seconds, owner, allow_controller=False, now=None):
     return dict(record, seconds=seconds, memory_max="%dM" % mib)
 
 
+class InvalidRenewal(ValueError):
+    pass
+
+
+class NoLiveBooking(ValueError):
+    pass
+
+
+def renew(booking, owner, seconds):
+    """Reset a live booking's expiry under the same lock as admission and release."""
+    if not isinstance(booking, str) or not ID.fullmatch(booking):
+        raise InvalidRenewal("Invalid booking id")
+    if not isinstance(owner, str) or not OWNER.fullmatch(owner):
+        raise InvalidRenewal("--owner is a ccd session name")
+    if not whole(seconds, 1, MAX_SECONDS):
+        raise InvalidRenewal("--seconds is a whole number from 1 to %d" % MAX_SECONDS)
+    with locked():
+        path = folder() / (booking + ".json")
+        try:
+            rec = check(json.loads(path.read_bytes()), booking)
+        except FileNotFoundError:
+            rec = None
+        now = time.time()
+        if rec is None or rec["owner"] != owner or now >= rec["expires"]:
+            raise NoLiveBooking("No matching live booking")
+        rec["expires"] = now + seconds
+        x86.atomic(path, json.dumps(rec, sort_keys=True))
+    return dict(rec, seconds=seconds, memory_max="%dM" % rec["mib"])
+
+
 def release(booking, owner=None, now=None):
     """Release a booking by id. With `owner`, only that owner's. ValueError when it is not live."""
     now = time.time() if now is None else now
@@ -337,6 +367,10 @@ def main(argv=None):
     one.add_argument("--owner", required=True, help="Your ccd session name")
     one.add_argument("--allow-controller", action="store_true",
                      help="Allow a host that runs the controller (refused by default)")
+    renewal = sub.add_parser("renew", help="Reset a live booking's expiry", allow_abbrev=False)
+    renewal.add_argument("booking")
+    renewal.add_argument("--owner", required=True)
+    renewal.add_argument("--seconds", required=True, type=int)
     two = sub.add_parser("release", help="Release a booking by id")
     two.add_argument("booking")
     two.add_argument("--owner", help="Refuse unless this owner holds it")
@@ -349,6 +383,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.action == "book":
         result = book(args.host, args.mib, args.seconds, args.owner, args.allow_controller)
+    elif args.action == "renew":
+        try:
+            result = renew(args.booking, args.owner, args.seconds)
+        except InvalidRenewal as error:
+            renewal.error(str(error))
+        except NoLiveBooking as error:
+            renewal.exit(3, str(error) + "\n")
     elif args.action == "release":
         result = release(args.booking, args.owner)
     elif args.action == "set":

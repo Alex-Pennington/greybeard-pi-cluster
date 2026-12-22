@@ -6,10 +6,11 @@ An agent job on Munin or Gangleri reaches the controller with a key whose author
     command="/PATH/greybeard-pi-cluster/provision/x86-book-gate",restrict ssh-ed25519 AAAA... NAME
 
 sshd then runs only this script and puts what the caller typed in SSH_ORIGINAL_COMMAND. The script
-accepts exactly three commands and nothing else, each matched whole against a strict pattern (no
+accepts exactly four commands and nothing else, each matched whole against a strict pattern (no
 shell, no globbing, no option the pattern does not spell out):
 
     book --host x86-NAME --mib N --seconds S --owner SESSION
+    renew bk-HEX16 --owner SESSION --seconds S
     release bk-HEX16 --owner SESSION
     bookings
 
@@ -27,6 +28,7 @@ OWNER = r"([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)"          # x86_book.OWNER
 NUMBER = r"([1-9][0-9]{0,8})"
 PATTERNS = (
     ("book", re.compile(r"book --host %s --mib %s --seconds %s --owner %s" % (HOST, NUMBER, NUMBER, OWNER))),
+    ("renew", re.compile(r"renew (bk-[0-9a-f]{16}) --owner %s --seconds %s" % (OWNER, NUMBER))),
     ("release", re.compile(r"release (bk-[0-9a-f]{16}) --owner %s" % OWNER)),
     ("bookings", re.compile(r"bookings")),
 )
@@ -45,10 +47,12 @@ def parse(command, only=()):
             if only and args[0] not in only:
                 raise ValueError("refused: this key may not book that host")
             return ["book", args[0], "--mib", args[1], "--seconds", args[2], "--owner", args[3]]
+        if verb == "renew":
+            return ["renew", args[0], "--owner", args[1], "--seconds", args[2]]
         if verb == "release":
             return ["release", args[0], "--owner", args[1]]
         return ["bookings"]
-    raise ValueError("refused: only book, release and bookings are allowed")
+    raise ValueError("refused: only book, renew, release and bookings are allowed")
 
 
 def only_hosts(argv):

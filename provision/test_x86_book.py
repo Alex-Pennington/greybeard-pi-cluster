@@ -4,7 +4,7 @@ A booking is a promise of memory from the controller's admission. These tests pi
 a running task's declared peak (parity with Route.free and Route.audit), that it is refused when it
 does not fit beside bookings and running tasks, that it expires, releases and survives a restart,
 that it races a wave without double-claiming memory, and that the forced SSH command refuses
-anything but its three commands.
+anything but its four commands.
 """
 import contextlib
 import importlib.machinery
@@ -188,6 +188,70 @@ class Booking(Pool):
         self.assertIn("Too many", str(error.exception))
 
 
+class Renewal(Pool):
+    def test_reset_on_full_held_host_without_probe(self):
+        old = self.book(LIMIT)
+        with contextlib.redirect_stderr(io.StringIO()):
+            x86.hold(dict(name=old["host"]), "unit", self.pool)
+        (x86.base() / "snapshots" / (old["host"] + ".json")).unlink()
+        for offset, seconds in enumerate((x86_book.MAX_SECONDS, 1), 10):
+            now = old["created"] + offset
+            with patch.object(time, "time", return_value=now):
+                new = x86_book.renew(old["id"], old["owner"], seconds)
+                self.assertEqual(new, dict(old, seconds=seconds, expires=now + seconds))
+                self.assertEqual(x86_book.load(), ([{k: new[k] for k in x86_book.FIELDS}], []))
+
+    def test_release_or_expiry_while_waiting_for_lock(self):
+        lock = x86_book.locked
+        for release in (True, False):
+            old = self.book()
+            clock = [old["created"]]
+
+            @contextlib.contextmanager
+            def delayed():
+                if release:
+                    with patch.object(x86_book, "locked", lock):
+                        x86_book.release(old["id"])
+                else:
+                    clock[0] = old["expires"]
+                with lock():
+                    yield
+
+            with patch.object(time, "time", side_effect=lambda: clock[0]), patch.object(x86_book, "locked", delayed):
+                with self.assertRaises(x86_book.NoLiveBooking):
+                    x86_book.renew(old["id"], old["owner"], 3600)
+                self.assertEqual(x86_book.load()[0], [])
+
+    def test_gate_exit_codes_and_output_in_scratch_pool(self):
+        # Run the actual execve chain with only the controller directory redirected.
+        gate = self.pool / "x86-book-gate"
+        gate.write_bytes((HERE / gate.name).read_bytes())
+        (self.pool / "x86_book.py").write_text(
+            "import runpy, sys, pathlib; sys.path.insert(0, %r); import x86_hosts; "
+            "x86_hosts.POOL = pathlib.Path(%r); runpy.run_module('x86_book', run_name='__main__')"
+            % (str(HERE), str(self.pool)))
+        old = self.book()
+
+        def run(booking=old["id"], owner=old["owner"], seconds=60):
+            command = f"renew {booking} --owner {owner} --seconds {seconds}"
+            return subprocess.run([sys.executable, "-B", str(gate)], capture_output=True, text=True,
+                                  env={"SSH_ORIGINAL_COMMAND": command})
+
+        done = run()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        new = json.loads(done.stdout)
+        self.assertEqual(new, dict(old, seconds=60, expires=new["expires"]))
+        self.assertEqual(new["expires"], x86_book.load()[0][0]["expires"])
+        self.assertEqual(run(seconds=x86_book.MAX_SECONDS + 1).returncode, 2)
+        wrong = run(owner="other")
+        self.assertEqual(wrong.returncode, 3)
+        self.assertEqual(wrong.stdout, "")
+        self.assertEqual(wrong.stderr, "No matching live booking\n")
+        x86_book.release(old["id"])
+        gone = run()
+        self.assertEqual((gone.returncode, gone.stderr), (3, wrong.stderr))
+
+
 class Lifetime(Pool):
     def test_a_booking_expires_on_its_own(self):
         t0 = time.time()
@@ -284,6 +348,10 @@ class Lifetime(Pool):
         self.assertEqual(refused.stdout, "")
         self.assertIn("Does not fit", refused.stderr)
         self.assertNotEqual(run("book", "x86-munin", "--mib", "1", "--seconds", "60", "--owner", "Bad Owner").returncode, 0)
+        for booking, owner, seconds in (("bad", "a", "1"), (got["id"], "A", "1"),
+                                        (got["id"], "a", "0"), (got["id"], "a", "-1"),
+                                        (got["id"], "a", "1.5")):
+            self.assertEqual(run("renew", booking, "--owner", owner, "--seconds", seconds).returncode, 2)
         self.assertEqual(run("release", got["id"], "--owner", "ymir-cli").returncode, 0)
         self.assertEqual(json.loads(run("bookings").stdout)["bookings"], [])
 
@@ -474,9 +542,15 @@ class ForcedCommand(unittest.TestCase):
 
     BOOK = "book --host x86-munin --mib 4096 --seconds 3600 --owner tyr-pi-cluster-saga"
 
-    def test_the_three_commands_parse_to_fixed_argument_lists(self):
+    def test_the_four_commands_parse_to_fixed_argument_lists(self):
         self.assertEqual(self.gate.parse(self.BOOK),
                          ["book", "x86-munin", "--mib", "4096", "--seconds", "3600", "--owner", "tyr-pi-cluster-saga"])
+        command = "renew bk-0123456789abcdef --owner ymir-a --seconds 60"
+        self.assertEqual(self.gate.parse(command), command.split())
+        for bad in (command + " extra", command + ";id", command + "\n", command.replace("60", "060"),
+                    command.replace("ymir-a", "A"), command.replace("bk-", "../"), command.replace(" ", "  ")):
+            with self.subTest(command=bad), self.assertRaises(ValueError):
+                self.gate.parse(bad)
         self.assertEqual(self.gate.parse("release bk-0123456789abcdef --owner ymir-a"),
                          ["release", "bk-0123456789abcdef", "--owner", "ymir-a"])
         self.assertEqual(self.gate.parse("bookings"), ["bookings"])
