@@ -422,7 +422,7 @@ class Endpoint(Scratch):
         for unsupported in ("?.", "??", "async ", "await ", "fetch(", "replaceChildren", "padStart"):
             self.assertNotIn(unsupported, script)
         page = (HERE / "index.html").read_text()
-        self.assertIn('<script src="/workloads.js" defer></script>', page)
+        self.assertIn('<script src="workloads.js" defer></script>', page)
         self.assertIn('data-view="workloads" aria-pressed="false">Workloads</button>', page)
         self.assertEqual(server.ASSETS["/workloads.js"], ("workloads.js", "text/javascript"))
         runs = (HERE / "runs.js").read_text()  # the run view stops fetching while this tab is shown

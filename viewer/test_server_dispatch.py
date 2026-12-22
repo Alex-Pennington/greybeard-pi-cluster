@@ -445,7 +445,7 @@ class Endpoint(Scratch):
                         client.close()
 
                 data = json.loads(fetch("/api/dispatch", 200))
-                self.assertEqual(sorted(data), ["bookings", "generated_at", "sindri", "stale", "version"])
+                self.assertEqual(sorted(data), ["bookings", "generated_at", "hanging", "sindri", "stale", "version"])
                 self.assertEqual((data["version"], data["stale"]), (1, False))
                 self.assertEqual(sorted(data["sindri"]), sorted(["available", "reason", "generated", "age_s", "stale",
                                                                  "stale_after_s", "truncated", "dropped", "hosts",
@@ -455,7 +455,8 @@ class Endpoint(Scratch):
                                                                              "cluster_record", "probe_age_s",
                                                                              "failing", "providers", "caps"]))
                 self.assertEqual(sorted(data["sindri"]["jobs"][0]), sorted(["id", "name", "host", "provider", "mode",
-                                                                            "owner", "booking", "started", "age_s"]))
+                                                                            "owner", "booking", "started", "age_s", "where",
+                                                                            "repo", "keep", "waiting_since", "ended"]))
                 self.assertEqual(sorted(data["sindri"]["queue"]), sorted(["host", "runner", "heartbeat_age_s",
                                                                           "waiting", "tickets"]))
                 self.assertEqual(sorted(data["bookings"]), sorted(["available", "reason", "hosts", "bookings",

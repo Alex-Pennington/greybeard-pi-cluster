@@ -216,7 +216,7 @@
     const text = String(typed).trim();
     if (!/^[0-9]{1,3}$/.test(text)) return answered(slot, "Not saved: enter a whole number from 0 to 999", true);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/priority");
+    xhr.open("POST", "api/priority");
     xhr.timeout = 8000;
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.onload = () => {
@@ -627,7 +627,7 @@
       return;
     }
     // /api/intake is optional: if it does not answer, the strip shows the rest as before.
-    Promise.all([get("/api/status"), get("/api/runs"), get("/api/intake").catch(() => null)]).then(pair => {
+    Promise.all([get("api/status"), get("api/runs"), get("api/intake").catch(() => null)]).then(pair => {
       if (!valid(pair[0], pair[1])) throw new Error("shape");
       state.status_data = pair[0];
       state.runs = pair[1];

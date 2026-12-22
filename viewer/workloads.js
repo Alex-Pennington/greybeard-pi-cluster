@@ -241,7 +241,7 @@
       state.timer = setTimeout(poll, 5000);
       return;
     }
-    get("/api/workloads").then(data => {
+    get("api/workloads").then(data => {
       if (!valid(data)) throw new Error("shape");
       state.data = data;
       render();

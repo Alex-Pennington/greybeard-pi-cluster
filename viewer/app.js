@@ -412,6 +412,11 @@ function renderChart() {
   if (focused >= 0) bars.children[focused]?.focus({preventScroll: true});
 }
 
+// The signed-in page: nginx serves this same page under /dispatch/watch/ behind the sign-in, on the spawn
+// service's origin. Only the address decides, so nothing on the open page ever calls that service.
+const SIGNED_IN = /\/dispatch\/watch\/$/.test(String(location.pathname));
+let signedOut = false;
+
 // Dispatch tab: /api/dispatch, fetched only while the tab is shown. Never part of /api/status.
 const VIEWS = ["cluster", "dispatch", "workloads"];  // Workloads: workloads.js, /api/workloads
 let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "cluster";
@@ -458,24 +463,93 @@ const OUTCOMES = new Map([["pr", "PR open, waiting for you"], ["ready", "ready t
   ["closed", "closed, not merged"], ["no-changes", "no changes"], ["unfinished", "did not finish"]]);
 
 function outcome(job) {
-  const url = typeof job.url === "string" && PR_URL.test(job.url) ? job.url : null;
+  const link = prLink(job.url);
   const cell = element("span");
   if (job.problem === true) cell.append(element("span", "Problem", "badge failed"), " ");
-  cell.append(OUTCOMES.get(job.state) || (url ? "ended, see the PR" : "ended, outcome not recorded"));
-  if (url) {
-    const link = element("a", "PR #" + url.slice(url.lastIndexOf("/") + 1));
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    cell.append(" · ", link);
-  }
+  cell.append(OUTCOMES.get(job.state) || (link ? "ended, see the PR" : "ended, outcome not recorded"));
+  if (link) cell.append(" · ", link);
   return cell;
 }
 
-function renderFinished(sindri) {
-  const jobs = sindri?.available === true ? objects(sindri.finished) : [];
+// A link only to one GitHub pull request, else null.
+function prLink(url) {
+  if (typeof url !== "string" || !PR_URL.test(url)) return null;
+  const link = element("a", "PR #" + url.slice(url.lastIndexOf("/") + 1));
+  link.href = url;
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
+function longAge(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 172800) return ageText(seconds);
+  return Math.floor(seconds / 86400) + " days";
+}
+
+function sinceText(seconds) {
+  if (!Number.isFinite(seconds)) return "an unknown time";
+  const at = new Date(seconds * 1000), today = at.toDateString() === new Date().toDateString();
+  return at.toLocaleString("en-GB", Object.assign({hour: "2-digit", minute: "2-digit"},
+    today ? {} : {day: "numeric", month: "short"}));
+}
+
+// What a person must do about each hanging row. The kinds are server.py hanging().
+const HANGING = new Map([
+  ["stuck", () => "reported stuck, look at it"],
+  ["waiting", row => "waiting for your reply since " + sinceText(row.since)],
+  ["pr", row => "PR open " + longAge(row.age_s) + ", not merged"],
+  ["ready", row => "ready to merge for " + longAge(row.age_s) + ", not merged"],
+  ["booking", row => "memory booked" + (Number.isFinite(row.mib) ? " (" + memory(row.mib) + ")" : "") + ", no matching job"]
+]);
+const jobKey = job => JSON.stringify([job.name, job.host]);
+
+function renderHanging(rows, sindri) {
+  const list = sindri?.available === true ? objects(rows).filter(row => HANGING.has(row.kind)) : [];
+  byId("dispatch-hanging").hidden = !list.length;
+  fillTable("dispatch-hanging-rows", null, list.map(row => {
+    const what = element("span", HANGING.get(row.kind)(row)), link = prLink(row.url);
+    if (link) what.append(" · ", link);
+    return tableRow([plain(row.name), plain(row.repo), plain(row.host), longAge(row.age_s), what],
+      ["", "Repo", "Host", "For", ""], "hanging");
+  }), "");
+  return list;
+}
+
+// A finished job whose booking is still held stays in the pool's live rows: it shows once, as finished.
+function renderRunning(sindri, hung) {
+  const ok = sindri?.available === true;
+  const jobs = ok ? objects(sindri.jobs).filter(job => job.ended !== true && !hung.has(jobKey(job))) : [];
+  fillTable("dispatch-job-rows", "dispatch-jobs-empty", jobs.map(job => {
+    const what = element("span", {claude: "Claude", codex: "Codex"}[job.provider] || "Unknown provider");
+    if (job.mode === "review") what.append(", a review");
+    if (job.keep === true) what.append(", kept running for you to talk to");
+    what.append(element("span", "for " + plain(job.owner) + (job.booking ? " · " + plain(job.booking) : ""), "job-sub"));
+    return tableRow([plain(job.name), plain(job.repo), plain(job.host || job.where), longAge(job.age_s), what],
+      ["", "Repo", "Host", "For", ""], "running");
+  }), ok ? "Nothing is running." : "The job list is unavailable.");
+  return jobs.length;
+}
+
+function renderJobList(data) {
+  const sindri = data?.sindri, ok = sindri?.available === true;
+  const hanging = renderHanging(data?.hanging, sindri);
+  const running = renderRunning(sindri, new Set(hanging.map(jobKey)));
+  renderFinished(sindri, new Set(hanging.map(jobKey)));
+  show("dispatch-jobs-count", ok ? number(hanging.length) + " hanging · " + number(running) + " running · " +
+    number(sindri.finished_total) + " finished in the last week" : "");
+  const notes = [];
+  if (!ok) notes.push("Job list unavailable" + (typeof sindri?.reason === "string" ? ": " + sindri.reason : "") + ".");
+  else if (sindri.stale) notes.push("This list is " + ageText(sindri.age_s) + " old.");
+  if (ok && !Array.isArray(data.hanging)) notes.push("What hangs could not be worked out.");
+  byId("dispatch-jobs-note").hidden = !notes.length;
+  show("dispatch-jobs-note", notes.join(" "));
+}
+
+function renderFinished(sindri, hung = new Set()) {
+  const all = sindri?.available === true ? objects(sindri.finished) : [];
+  const jobs = all.filter(job => !hung.has(jobKey(job)));
   byId("dispatch-finished").hidden = !jobs.length;
-  show("dispatch-finished-count", sindri?.finished_total > jobs.length ?
+  show("dispatch-finished-count", sindri?.finished_total > all.length ?
     "Newest " + number(jobs.length) + " of " + number(sindri.finished_total) : "");
   fillTable("dispatch-finished-rows", null, jobs.map(job => tableRow(
     [plain(job.name), plain(job.repo), plain(job.host),
@@ -506,13 +580,6 @@ function renderSindri(sindri) {
       (Array.isArray(host.caps) ? host.caps.join(", ") : "") || "—", ageText(host.probe_age_s)],
       ["", "", "Failing", "Providers", "Caps", "Probe"]);
   }), ok ? "No pool hosts in the status file." : "Pool hosts unavailable.");
-  const jobs = ok ? objects(sindri.jobs) : [];
-  show("dispatch-jobs-count", ok ? number(jobs.length) + " running" : "");
-  fillTable("dispatch-job-rows", "dispatch-jobs-empty", jobs.map(job => tableRow(
-    [plain(job.name), plain(job.host), plain(job.provider), plain(job.mode), plain(job.owner),
-      ageText(job.age_s), plain(job.booking)],
-    ["", "Host", "Provider", "Mode", "Owner", "Age", "Booking"], "running")),
-  ok ? "No pool jobs running." : "Pool jobs unavailable.");
   const queue = ok && sindri.queue && typeof sindri.queue === "object" ? sindri.queue : null;
   show("dispatch-queue-host", queue?.host ? "On " + queue.host : "");
   const summary = [];
@@ -549,12 +616,15 @@ function renderBookings(book) {
 
 function renderDispatch(data) {
   try { renderSindri(data?.sindri); } catch { renderSindri(null); }
-  try { renderFinished(data?.sindri); } catch { renderFinished(null); }
+  try { renderJobList(data); } catch { renderJobList(null); }
   try { renderBookings(data?.bookings); } catch { renderBookings(null); }
 }
 
 async function getJson(path, signal) {
-  const response = await fetch(path, {cache: "no-store", credentials: "omit", signal, redirect: "error"});
+  // Signed in, the gate needs its cookie, and a redirect or a 401 is the gate asking for a new sign-in.
+  const response = await fetch(path, {cache: "no-store", signal, credentials: SIGNED_IN ? "same-origin" : "omit",
+    redirect: SIGNED_IN ? "manual" : "error"});
+  if (SIGNED_IN) signedOut = response.type === "opaqueredirect" || response.status === 401;
   if (!response.ok) throw new Error();
   return response.json();
 }
@@ -568,6 +638,15 @@ function setView(next) {
   history.replaceState(null, "", view === "cluster" ? location.pathname : "#" + view);
 }
 
+// In a new tab, so a task being written here is not lost.
+function signInLink() {
+  const link = element("a", "Sign in again");
+  link.href = "../";
+  link.target = "_blank";
+  link.rel = "noopener noreferrer";
+  return link;
+}
+
 function connection(ok) {
   online = ok;
   const live = online && !snapshot.stale;
@@ -575,7 +654,9 @@ function connection(ok) {
   if (byId("connection").textContent !== state) show("connection", state);
   byId("connection").className = live ? "live" : "lag";
   byId("notice").hidden = live;
-  if (!live) {
+  if (!live && signedOut) {
+    if (!byId("notice").querySelector("a")) byId("notice").replaceChildren("You are signed out. ", signInLink());
+  } else if (!live) {
     const reason = online ? "Telemetry is stale." : "Controller unavailable.";
     const message = reason + (snapshot ? " Showing the last snapshot." : "") + " Retrying automatically.";
     if (byId("notice").textContent !== message) show("notice", message);
@@ -590,9 +671,9 @@ async function refresh() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const pending = view === "dispatch" ? getJson("/api/dispatch", controller.signal).catch(() => null) : null;
-    const hosts = view === "cluster" ? getJson("/api/hosts", controller.signal).catch(() => null) : null;
-    const data = await getJson("/api/status", controller.signal);
+    const pending = view === "dispatch" ? getJson("api/dispatch", controller.signal).catch(() => null) : null;
+    const hosts = view === "cluster" ? getJson("api/hosts", controller.signal).catch(() => null) : null;
+    const data = await getJson("api/status", controller.signal);
     if (data.version !== 1 || !Number.isFinite(data.generated_at) || typeof data.stale !== "boolean" ||
         !data.fleet || !data.queue || !Array.isArray(data.recent) || !Array.isArray(data.waves)) {
       throw new Error();
@@ -645,5 +726,6 @@ for (const button of byId("views").children) {
   });
 }
 setView(view);
+if (SIGNED_IN) show("footnote", "Refreshes every 5 s");
 setInterval(updateClock, 1000);
 refresh();

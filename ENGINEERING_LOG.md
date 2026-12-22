@@ -8,6 +8,18 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Offline coverage includes release and expiry during lock acquisition, a held host with all memory booked and no probe, and remote exit codes. No live deployment or host operations.
 - Changing `x86_book.py` changes the x86 general request fingerprint through `x86_general.PIN_FILES`. Account for queued and running requests before rollout. The worker digest and role stay unchanged.
 
+## 2026-12-22 · Gangleri cooling trial prepared for Tyr
+
+The supplied CPU package medians reached 79–80 °C at one-minute loads
+of 2–4. Added a [local BIOS override and rollback procedure](MANAGEMENT.md#gangleri-cooling-trial-optiplex-5070).
+Dell documents full system fan speed. Linux 6.14 lists no supported SMM
+curve control for the 5070. The tool saves the prior override and leaves
+turbo, thermald, slot accounts and services alone.
+
+Six offline fixture tests passed, including repeat apply, stale readback
+and failed rollback. No host access or activation. Tyr still needs to check
+fan response, reboot timing, noise and matched-load temperatures.
+
 ## 2026-12-22 · Local page: waiting requests and x86 host usage (`fix/viewer-waiting`)
 
 - Observed: three x86 requests read "running" while all 18 slots belonged to one of them.
@@ -820,7 +832,6 @@ Alex ruled: "when we interrupt a workflow, label it interrupted instead of faile
 - Tests: `provision/test_interrupted.py` (14), `viewer/test_public_feed_v6.py` (28), `ContractV6Test` (7, against the site's receiver), and three tests in `viewer/test_server_resume.py`. Thirteen earlier tests asserted `failed` for a build change, restart limit, operator stop or a general fault; they now assert `interrupted`, and `test_no_arbitrary_requests` still asserts `failed`.
 - Pin effect: `spool.py` and `stow.py` are in `general_job.CODE`, so the one general-pin change already planned also carries this. The viewer and publisher are not pinned; restart `greybeard-viewer` to show it. Leave the publisher on version 5.
 
-
 ## 2026-12-21 UTC · x86 large tasks: per-task resources, memory budget, detached long tasks
 
 Alex ruled that the x86 nodes were added for their memory, so an x86 slot no longer caps a task at 448 MiB and 200 s. `MANAGEMENT.md` (*Memory budget and task cap*, *Large tasks on x86*) holds the design; this entry records what changed and its pin effect.
@@ -882,7 +893,6 @@ The branch carries `feat/registry-file`, `feat/stow-resume`, the PR 19 workload 
 - Viewer and feed: `queue.running` can be 2. The viewer shows the arm64 request as the job, else the x86 one, and adds `lane` to rows. The feed's own `running <= 1` check is relaxed to one per lane for versions 3 to 6; the site's receiver (0096151 and the earlier refs) sets no such limit and accepts `running` 2, tested in `ContractV6Test`. Nothing in the contract changes. Version 1 keeps its single-job rule (it hides general requests).
 - Tests: `provision/test_lanes.py` (23): lane assignment, per-lane FIFO, both lanes running, per-lane stop markers, soak waiting and preemption per lane, priority within a lane, status file, a fault or restart stop in one lane, a policy hold, separate locks, a blocked Pi wave not blocking the x86 lane (real threads), `watch`, the shared storage check. 15 mutants of `spool.py`, `manage.py` and `general_job.py` were all killed after one added test. `viewer/test_server_lanes.py` (4) and a contract test for two running.
 - Pin effect: `spool.py`, `manage.py` and `general_job.py` are in the general `CODE`, so the pin already changing for this branch changes once. `x86_general.py` changes (the refusal). Nothing else is pinned. Deploy as in the entry above, restart `greybeard-manage.service`: it now runs both lanes. If the unit's `ExecStart` has no `--lane`, it needs no edit.
-
 
 ## 2026-12-21 UTC · Review of the lanes fixed; `feat/x86-large` review fixes merged (`integrate/registry-stow`)
 
