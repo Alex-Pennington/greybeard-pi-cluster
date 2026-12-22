@@ -1,0 +1,138 @@
+schema_version: 2
+project: marscom-modem
+job_name: wid0-integrity-x86
+source:
+  repository: https://github.com/Alex-Pennington/mARScom-modem
+  git_commit: dca8e9586885960c457e2ebf9ec98e56e0521f5b
+  working_directory: tests/wid0_integrity
+bundle:
+  sha256: 19f1d746c41fefde737674bc56593ad99e2c27a4182d6e3af4c1f954baebf8bb
+build:
+  architecture: x86_64
+  command: In an empty build directory run python3 "$repo/tests/wid0_integrity/generate.py" "$repo" --panel && python3 "$repo/tests/wid0_integrity/bundle.py"
+  binaries: {}
+target:
+  architecture: x86_64
+  os: Ubuntu 24.04 LTS x86_64
+  dependencies:
+  - Python 3.10+ standard library
+tasks:
+- id: smoke
+  seed: 4540999
+  group: replay
+- id: seed-4540001
+  seed: 4540001
+  group: replay
+- id: seed-4540002
+  seed: 4540002
+  group: replay
+- id: seed-4540003
+  seed: 4540003
+  group: replay
+- id: seed-4540004
+  seed: 4540004
+  group: replay
+- id: seed-4540005
+  seed: 4540005
+  group: replay
+- id: seed-4540006
+  seed: 4540006
+  group: replay
+- id: seed-4540007
+  seed: 4540007
+  group: replay
+- id: seed-4540008
+  seed: 4540008
+  group: replay
+- id: seed-4540009
+  seed: 4540009
+  group: replay
+- id: seed-4540010
+  seed: 4540010
+  group: replay
+- id: seed-4540011
+  seed: 4540011
+  group: replay
+- id: seed-4540012
+  seed: 4540012
+  group: replay
+- id: seed-4540013
+  seed: 4540013
+  group: replay
+- id: seed-4540014
+  seed: 4540014
+  group: replay
+- id: seed-4540015
+  seed: 4540015
+  group: replay
+- id: seed-4540016
+  seed: 4540016
+  group: replay
+- id: seed-4540017
+  seed: 4540017
+  group: replay
+- id: seed-4540018
+  seed: 4540018
+  group: replay
+- id: seed-4540019
+  seed: 4540019
+  group: replay
+- id: seed-4540020
+  seed: 4540020
+  group: replay
+- id: seed-4540021
+  seed: 4540021
+  group: replay
+- id: seed-4540022
+  seed: 4540022
+  group: replay
+- id: seed-4540023
+  seed: 4540023
+  group: replay
+- id: seed-4540024
+  seed: 4540024
+  group: replay
+commands:
+  replay:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - worker.py
+    - '{task_id}'
+    - '{seed}'
+    - x86_64
+    - '{attempt_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: smoke
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify.py
+  - '{task_id}'
+  - '{seed}'
+  - x86_64
+  - '{attempt_dir}'
+  - '{exit}'
+  accept_exit:
+  - 0
+  timeout_seconds: 90
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 256
+  scratch_mib: 128
+  timeout_seconds: 180
+  output_mib: 1
+  min_available_mib: 320
+  expected_seconds: 2
+outputs:
+- result.json
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
