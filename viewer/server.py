@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socketserver
 import stat
 import sys
 import threading
@@ -35,6 +36,7 @@ JOBS = {
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/runs.js": ("runs.js", "text/javascript")}
+ASSETS["/launch.js"] = ("launch.js", "text/javascript")  # the Dispatch tab's form; it works on the signed-in route only
 ASSETS["/workloads.js"] = ("workloads.js", "text/javascript")  # the Workloads tab (workload_view.py)
 
 
@@ -1313,6 +1315,11 @@ SINDRI_STATES = ("pr", "ready", "merged", "closed", "no-changes", "unfinished") 
 # The only address the Dispatch tab links: one GitHub pull request. app.js checks the same pattern again.
 PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}/)[A-Za-z0-9._-]{1,100}"
                     r"/pull/[1-9][0-9]{0,9}")
+SINDRI_WHERE = ("pool", "saga")  # where a job runs; any other value reads as unknown
+HANG_PR_S = 24 * 3600  # a pull request, or a branch ready to merge, open this long hangs
+HANG_WAIT_S = 15 * 60  # a session that has waited this long for an answer hangs
+HANG_BOOKING_S = 15 * 60  # a younger booking may belong to a job the status file does not list yet
+HANG_ORDER = ("stuck", "waiting", "pr", "ready", "booking")
 SAFE_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # names only: no spaces, "@", ":" or "/"
 
 
@@ -1380,23 +1387,29 @@ def sindri_host(row, offset):
                 caps=[cap for cap in caps[:SINDRI_KEYS] if safe_text(cap)])
 
 
-def sindri_job(row, now):
-    started = iso_time(row.get("started"))
+def sindri_job(row, now, ended):
+    """One live row. where, repo, keep and waiting_since are null in a file that does not carry them. ended:
+    the job has an outcome, and its row is still there because its booking is."""
+    started, waiting = iso_time(row.get("started")), iso_time(row.get("waiting_since"))
+    where = row.get("where")
     return dict(id=safe_text(row.get("id")), name=safe_text(row.get("name")), host=safe_text(row.get("host")),
                 provider=safe_text(row.get("provider")), mode=safe_text(row.get("mode")),
                 owner=safe_text(row.get("owner")), booking=safe_text(row.get("booking")),
+                where=where if where in SINDRI_WHERE else None, repo=safe_text(row.get("repo")),
+                keep=flag(row.get("keep")), waiting_since=None if waiting is None else int(waiting),
+                ended=(row.get("name"), row.get("host")) in ended,
                 started=None if started is None else int(started),
                 age_s=None if started is None else max(0, int(now - started)))
 
 
 def sindri_finished(rows, now):
-    """(finished jobs, newest first and at most SINDRI_FINISHED; how many were valid; how many were skipped).
+    """(every valid finished job, newest first; how many were skipped).
 
     name, host, finished and problem are required. repo, state and url may be null, and a value that fails
     its check reads as null. owner and provider are not shown, so they never leave the file.
     """
     if not isinstance(rows, list):
-        return [], 0, 0
+        return [], 0
     kept = []
     for row in rows:
         if not isinstance(row, dict):
@@ -1410,7 +1423,7 @@ def sindri_finished(rows, now):
                          age_s=max(0, int(now - finished)), state=state if state in SINDRI_STATES else None,
                          url=url if isinstance(url, str) and PR_URL.fullmatch(url) else None, problem=problem))
     kept.sort(key=lambda job: job["finished"], reverse=True)
-    return kept[:SINDRI_FINISHED], len(kept), len(rows) - len(kept)
+    return kept, len(rows) - len(kept)
 
 
 def sindri_queue(queue, offset):
@@ -1471,7 +1484,7 @@ def sindri_status(now, path=None):
     """
     out = dict(available=False, reason=None, generated=None, age_s=None, stale=True,
                stale_after_s=SINDRI_STALE_S, truncated=None, dropped=0, hosts=[], jobs=[], queue=None,
-               finished=[], finished_total=0)
+               finished=[], finished_total=0, unsettled=[], jobs_known=False)
     try:
         doc = read_sindri(SINDRI_STATUS if path is None else path)
         generated = iso_time(doc.get("generated"))
@@ -1481,18 +1494,61 @@ def sindri_status(now, path=None):
         hosts, lost_hosts = bounded_rows(doc.get("hosts"))
         jobs, lost_jobs = bounded_rows(doc.get("jobs"))
         queue, lost_tickets = sindri_queue(doc.get("queue"), offset)
-        finished, total, lost_finished = sindri_finished(doc.get("finished"), now)
+        finished, lost_finished = sindri_finished(doc.get("finished"), now)
+        ended = {(job["name"], job["host"]) for job in finished}
+        notes = doc.get("notes") if isinstance(doc.get("notes"), list) else []
         out.update(available=True, generated=int(generated), age_s=offset,
                    stale=offset > SINDRI_STALE_S or generated > now + 30,
                    truncated=flag(doc.get("truncated")), dropped=lost_hosts + lost_jobs + lost_tickets + lost_finished,
-                   finished=finished, finished_total=total,
+                   finished=finished[:SINDRI_FINISHED], finished_total=len(finished),
+                   # Read by hanging() and not served: over all the finished jobs, not only those shown.
+                   unsettled=[job for job in finished if job["problem"] or (
+                       job["state"] in ("pr", "ready") and job["age_s"] >= HANG_PR_S)],
+                   jobs_known=isinstance(doc.get("jobs"), list) and not lost_jobs and doc.get("truncated") is False
+                   and not any(str(note).startswith("ledger") for note in notes),
                    hosts=[sindri_host(row, offset) for row in hosts],
-                   jobs=[sindri_job(row, now) for row in jobs], queue=queue)
+                   jobs=[sindri_job(row, now, ended) for row in jobs], queue=queue)
     except LookupError as error:
         out["reason"] = str(error)
     except Exception as error:  # noqa: BLE001  a bad file never fails the page
         out.update(available=False, reason="status file unreadable (%s)" % type(error).__name__,
-                   hosts=[], jobs=[], queue=None, finished=[], finished_total=0)
+                   hosts=[], jobs=[], queue=None, finished=[], finished_total=0, unsettled=[], jobs_known=False)
+    return out
+
+
+def hanging(sindri, bookings, now):
+    """What waits for a person, worst first and then oldest first, each job once:
+
+    stuck: the pool reports a problem with it. waiting: a session that has waited HANG_WAIT_S for an answer
+    (the file's waiting_since). pr, ready: a pull request, or a branch ready to merge, HANG_PR_S old.
+    booking: x86 memory booked HANG_BOOKING_S ago that no listed job names, by its id or its owner. Agents may
+    also book by hand, so it says only that no listed job matches. It is judged only against a fresh file
+    whose job list is whole: a missing ledger must not make every booking look abandoned.
+    """
+    rows = []
+    def add(kind, since, **more):
+        rows.append(dict(dict(kind=kind, name=None, host=None, repo=None, url=None, booking=None, mib=None),
+                         since=int(since), age_s=max(0, int(now - since)), **more))
+    if not sindri["available"]:
+        return rows
+    for job in sindri["unsettled"]:
+        add("stuck" if job["problem"] else job["state"], job["finished"],
+            **{key: job[key] for key in ("name", "host", "repo", "url")})
+    for job in sindri["jobs"]:
+        if job["waiting_since"] is not None and now - job["waiting_since"] >= HANG_WAIT_S:
+            add("waiting", job["waiting_since"], **{key: job[key] for key in ("name", "host", "repo")})
+    if sindri["jobs_known"] and not sindri["stale"] and bookings["available"]:
+        known = {job[key] for job in sindri["jobs"] for key in ("booking", "name")}
+        for rec in bookings["bookings"]:
+            if rec["id"] not in known and rec["owner"] not in known and now - rec["created"] >= HANG_BOOKING_S:
+                add("booking", rec["created"], name=rec["owner"], host=rec["host"], booking=rec["id"], mib=rec["mib"])
+    rows.sort(key=lambda row: (HANG_ORDER.index(row["kind"]), row["since"]))
+    seen, out = set(), []
+    for row in rows:
+        key = (row["booking"] or row["name"], row["host"])
+        if key not in seen:
+            seen.add(key)
+            out.append(row)
     return out
 
 
@@ -1532,8 +1588,14 @@ def dispatch_bookings(now):
 def dispatch():
     """The Dispatch tab's body. Local files only: no subprocess, no network, no write."""
     now = time.time()
-    return dict(version=1, generated_at=int(now), stale=False, sindri=sindri_status(now),
-                bookings=dispatch_bookings(now))
+    sindri, bookings = sindri_status(now), dispatch_bookings(now)
+    try:
+        waiting = hanging(sindri, bookings, now)
+    except Exception:  # noqa: BLE001  the page says it is unavailable; the rest of the tab stays
+        waiting = None
+    for key in ("unsettled", "jobs_known"):
+        sindri.pop(key, None)
+    return dict(version=1, generated_at=int(now), stale=False, sindri=sindri, bookings=bookings, hanging=waiting)
 
 
 # Intake watch (/api/intake). The pending submissions and failed requests that provision/intake.py records,
@@ -1749,6 +1811,9 @@ WRITE_BYTES = 512  # the largest priority change accepted
 
 
 class Viewer(ThreadingHTTPServer):
+    CACHES = ("cache", "dispatch", "runs", "workloads", "intake", "hosts_usage", "feed7")
+    scheme = "http://"  # a page's Origin is this and its Host
+
     def __init__(self, port=8787, bind="127.0.0.1", names=()):
         self.cache = Cache()
         self.dispatch = Cache(dispatch, "dispatch")  # its own endpoint; never part of /api/status
@@ -1764,6 +1829,55 @@ class Viewer(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):
         pass  # Avoid logging client addresses and request data.
+
+
+SIGNED_IN_ORIGIN = re.compile(r"https://([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?)")
+
+
+class SignedInViewer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """The same page for nginx, on a Unix socket, behind the sign-in (README.md, Signed-in route).
+
+    A request here needs the one Host of `origin`, and a change its exact Origin. None of the open page's
+    names are answered here, and the open page never answers to this one. A Unix socket, not a port: the
+    script served on this route can start jobs, and any local account could take a free port and serve its
+    own. The directory is what keeps others out, so it must be this account's and writable by no one else.
+    The answers are the open page's own (`local`), so nothing is read twice.
+    """
+    daemon_threads = True
+    scheme = "https://"
+    handle_error = Viewer.handle_error
+
+    def __init__(self, path, origin, local):
+        for name in Viewer.CACHES:
+            setattr(self, name, getattr(local, name))
+        self.hosts = {SIGNED_IN_ORIGIN.fullmatch(origin).group(1)}
+        folder = os.lstat(os.path.dirname(path))
+        if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid() or folder.st_mode & 0o022:
+            raise PermissionError("its directory must belong to this account, and only this account may write to it")
+        try:
+            old = os.lstat(path)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISSOCK(old.st_mode) or old.st_uid != os.geteuid():
+                raise FileExistsError("something else is at that path")
+            os.unlink(path)
+        # The mode is set at bind, so the socket is never open to others, not even briefly. The group comes
+        # from the directory when it is setgid. Process-wide, so only before any server thread runs.
+        umask = os.umask(0o117)
+        try:
+            super().__init__(path, Handler)
+        finally:
+            os.umask(umask)
+
+
+def open_signed_in(path, origin, local):
+    """The signed-in route's server, or None with the reason logged: the open page serves without it."""
+    try:
+        return SignedInViewer(path, origin, local)
+    except OSError as error:
+        print("cluster-viewer: signed-in socket not opened: %s" % error, file=sys.stderr, flush=True)
+        return None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1808,7 +1922,7 @@ class Handler(BaseHTTPRequestHandler):
         hosts, host = self.headers.get_all("Host", []), self.headers.get("Host")
         if len(hosts) != 1 or host not in self.server.hosts:
             return self.error(403, "This server does not answer to that host name")
-        if (self.headers.get_all("Origin", []) != ["http://" + host]
+        if (self.headers.get_all("Origin", []) != [self.server.scheme + host]
                 or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"):
             return self.error(403, "A change can only be made from this page")
         kind = self.headers.get_all("Content-Type", [])
@@ -1837,13 +1951,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         host = self.headers.get("Host")
-        port = self.server.server_port
         # Let a link in another app open the static page. Data still requires a local request.
         navigation = (self.path == "/" and self.headers.get("Sec-Fetch-Mode") == "navigate"
                       and self.headers.get("Sec-Fetch-Dest") == "document")
         if (host not in self.server.hosts
                 or len(self.headers.get_all("Host", [])) != 1
-                or self.headers.get_all("Origin", []) not in ([], ["http://" + host])
+                or self.headers.get_all("Origin", []) not in ([], [self.server.scheme + str(host)])
                 or (not navigation and self.headers.get("Sec-Fetch-Site", "none")
                     not in ("none", "same-origin"))):
             return self.send_error(403)
@@ -1885,7 +1998,18 @@ def main(argv=None):
     parser.add_argument("--port", default=8787, type=int)
     parser.add_argument("--name", action="append", default=[], metavar="HOST",
                         help="extra host name accepted in the Host header, e.g. the server's LAN name")
+    parser.add_argument("--proxy-socket", action="append", default=[], metavar="PATH",
+                        help="Unix socket for nginx's signed-in route; needs --proxy-origin")
+    parser.add_argument("--proxy-origin", action="append", default=[], metavar="ORIGIN",
+                        help="the one https origin that route is served on, e.g. https://saga.internal:8444")
     args = parser.parse_args(argv)
+    signed_in = args.proxy_socket + args.proxy_origin
+    if signed_in and (len(args.proxy_socket) != 1 or len(args.proxy_origin) != 1):
+        parser.error("--proxy-socket and --proxy-origin go together, once each")
+    if signed_in and not os.path.isabs(args.proxy_socket[0]):
+        parser.error("--proxy-socket takes an absolute path")
+    if signed_in and not SIGNED_IN_ORIGIN.fullmatch(args.proxy_origin[0]):
+        parser.error("--proxy-origin takes one https origin with no path, in lowercase")
     for address in args.bind:
         if address.version != 4 or address.is_unspecified or not address.is_private:
             parser.error("--bind takes private IPv4 addresses only, never 0.0.0.0")
@@ -1893,6 +2017,10 @@ def main(argv=None):
     # The loopback listener always runs: the snapshot producer reads it.
     with Viewer(args.port, names=args.name) as local:
         servers = [Viewer(args.port, address, args.name) for address in extra]
+        # After the ports: a second viewer stops there, before it could take the first one's socket.
+        proxy = open_signed_in(*signed_in, local) if signed_in else None
+        if proxy:
+            servers.append(proxy)
         try:
             for server in servers:
                 threading.Thread(target=server.serve_forever, daemon=True).start()

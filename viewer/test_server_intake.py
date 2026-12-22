@@ -100,7 +100,7 @@ class Strip(unittest.TestCase):
 
     def test_the_page_renders_the_rows(self):
         script = (Path(server.__file__).parent / "runs.js").read_text()
-        self.assertIn('get("/api/intake").catch(() => null)', script)
+        self.assertIn('get("api/intake").catch(() => null)', script)
         self.assertIn("state.intake.items", script)
         self.assertIn('indexOf("https://github.com/") === 0', script)
         for unsupported in ("?.", "??", "async ", "await ", "fetch(", "replaceChildren", "padStart"):

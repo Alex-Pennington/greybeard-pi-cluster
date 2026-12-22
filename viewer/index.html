@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0a111c">
   <title>Cluster watch · Greybeard</title>
-  <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
-  <script src="/runs.js" defer></script>
-  <script src="/workloads.js" defer></script>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+  <script src="launch.js" defer></script>
+  <script src="runs.js" defer></script>
+  <script src="workloads.js" defer></script>
 </head>
 <body>
   <header>
@@ -37,8 +38,6 @@
         <button type="button" data-view="dispatch" aria-pressed="false">Dispatch</button>
         <button type="button" data-view="workloads" aria-pressed="false">Workloads</button>
       </div>
-      <!-- Opens the dispatch spawner on its own origin (Firewood sign-in, dispatch-operators). A plain link: nothing here spawns. -->
-      <a class="spawn-link" href="https://saga.internal:8444/dispatch/" target="_blank" rel="noopener noreferrer">Spawn ↗</a>
     </div>
     <p id="notice" role="alert" hidden></p>
     <p id="pi-hold" role="alert" hidden></p>
@@ -247,6 +246,98 @@
       <p id="soak-problem" class="hint" hidden></p>
       <div id="soak-lanes"></div>
     </section>
+    <!-- Starting a job (launch.js). The form works only on the signed-in page, where the spawn service is on the
+         same origin; anywhere else this is a link to that page. -->
+    <section id="launch" data-view="dispatch" class="panel wide" aria-labelledby="launch-heading">
+      <div class="head">
+        <h2 id="launch-heading">Start a job</h2>
+        <span class="hint" id="launch-who"></span>
+      </div>
+      <p id="launch-link">You can start jobs on <a href="https://saga.internal:8444/dispatch/">the signed-in page</a>.</p>
+      <p id="launch-notice" class="hint" role="status" hidden></p>
+      <button id="launch-retry" class="plain-button" type="button" hidden>Try again</button>
+      <form id="launch-form" novalidate hidden>
+        <label class="field" for="launch-task">Task
+          <textarea id="launch-task" rows="6" required></textarea>
+        </label>
+        <div class="field">
+          <label for="launch-repo-filter">Repository</label>
+          <input type="search" id="launch-repo-filter" placeholder="Search repositories" autocomplete="off">
+          <select id="launch-repo" size="5" aria-label="Repository" required></select>
+          <p id="launch-repos-notice" class="hint lag" hidden></p>
+        </div>
+        <fieldset>
+          <legend>Who does it</legend>
+          <label class="pick"><input type="radio" name="provider" value="claude" checked> Claude</label>
+          <label class="pick" id="launch-codex-row"><input type="radio" name="provider" value="codex" id="launch-codex"> Codex</label>
+        </fieldset>
+        <label id="launch-keep-row" class="pick"><input type="checkbox" id="launch-keep"> Keep it running, I'll talk to it</label>
+        <details>
+          <summary>More options</summary>
+          <fieldset>
+            <legend>Where</legend>
+            <label class="pick"><input type="radio" name="where" value="pool" checked> Pool (Munin or Gangleri)</label>
+            <label class="pick"><input type="radio" name="where" value="local" id="launch-local"> Saga (Claude only)</label>
+          </fieldset>
+          <label class="field" id="launch-agent-row" for="launch-agent">Agent
+            <select id="launch-agent"></select>
+          </label>
+          <label class="field" for="launch-model">Model <span class="hint">empty: the default</span>
+            <input id="launch-model" list="launch-models" autocomplete="off" autocapitalize="none" spellcheck="false">
+          </label>
+          <datalist id="launch-models"><option value="sonnet"><option value="opus"><option value="opus[1m]"></datalist>
+          <label class="field" for="launch-base">Base branch <span class="hint" id="launch-base-hint"></span>
+            <input id="launch-base" autocomplete="off" autocapitalize="none" spellcheck="false">
+          </label>
+          <label class="field" for="launch-role">Role <span class="hint">the job is named <span id="launch-name"></span></span>
+            <input id="launch-role" autocomplete="off" autocapitalize="none" spellcheck="false">
+          </label>
+        </details>
+        <button type="submit" id="launch-go" class="go">Launch on the pool</button>
+      </form>
+      <p id="launch-result" role="status" hidden></p>
+      <details id="launch-recent" hidden>
+        <summary>Your recent launches</summary>
+        <table class="dispatch-table job-table">
+          <thead><tr><th>Name</th><th>Repo</th><th>Host</th><th>What</th></tr></thead>
+          <tbody id="launch-recent-rows"></tbody>
+        </table>
+        <p id="launch-recent-empty" class="muted" hidden></p>
+      </details>
+    </section>
+
+    <!-- Place kept for the chat panel (plan 2026-12-22, part D). Nothing fills it yet. -->
+    <section id="chat" data-view="dispatch" class="panel wide" aria-label="Chat" hidden></section>
+
+    <!-- Every job in one list: hanging, running, finished. -->
+    <section id="dispatch-jobs" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-jobs-heading">
+      <div class="head">
+        <h2 id="dispatch-jobs-heading">Jobs</h2>
+        <span class="hint" id="dispatch-jobs-count"></span>
+      </div>
+      <p id="dispatch-jobs-note" class="hint lag" hidden></p>
+      <div id="dispatch-hanging" hidden>
+        <h3 class="dispatch-sub">Hanging: needs you</h3>
+        <table class="dispatch-table job-table">
+          <thead><tr><th>Name</th><th>Repo</th><th>Host</th><th>For</th><th>What to do</th></tr></thead>
+          <tbody id="dispatch-hanging-rows"></tbody>
+        </table>
+      </div>
+      <h3 class="dispatch-sub">Running</h3>
+      <table class="dispatch-table job-table">
+        <thead><tr><th>Name</th><th>Repo</th><th>Host</th><th>For</th><th>What</th></tr></thead>
+        <tbody id="dispatch-job-rows"></tbody>
+      </table>
+      <p id="dispatch-jobs-empty" class="muted" hidden></p>
+      <div id="dispatch-finished" hidden>
+        <h3 class="dispatch-sub">Finished <span class="hint" id="dispatch-finished-count"></span></h3>
+        <table class="dispatch-table job-table">
+          <thead><tr><th>Name</th><th>Repo</th><th>Host</th><th>Finished</th><th>Outcome</th></tr></thead>
+          <tbody id="dispatch-finished-rows"></tbody>
+        </table>
+      </div>
+    </section>
+
     <section id="dispatch-hosts" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-hosts-heading">
       <div class="head">
         <h2 id="dispatch-hosts-heading">Pool hosts</h2>
@@ -259,29 +350,6 @@
       </table>
       <p id="dispatch-hosts-empty" class="muted" hidden></p>
       <p class="hint">Read from the Sindri pool status file that greybeard-dispatch writes. Flagged stale past <span id="dispatch-stale-after">120 s</span>. Ages read as of now.</p>
-    </section>
-
-    <section id="dispatch-jobs" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-jobs-heading">
-      <div class="head">
-        <h2 id="dispatch-jobs-heading">Running pool jobs</h2>
-        <span class="hint" id="dispatch-jobs-count"></span>
-      </div>
-      <table class="dispatch-table">
-        <thead><tr><th>Name</th><th>Host</th><th>Provider</th><th>Mode</th><th>Owner</th><th>Age</th><th>Booking</th></tr></thead>
-        <tbody id="dispatch-job-rows"></tbody>
-      </table>
-      <p id="dispatch-jobs-empty" class="muted" hidden></p>
-    </section>
-
-    <section id="dispatch-finished" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-finished-heading" hidden>
-      <div class="head">
-        <h2 id="dispatch-finished-heading">Finished</h2>
-        <span class="hint" id="dispatch-finished-count"></span>
-      </div>
-      <table class="dispatch-table">
-        <thead><tr><th>Name</th><th>Repo</th><th>Host</th><th>Finished</th><th>Outcome</th></tr></thead>
-        <tbody id="dispatch-finished-rows"></tbody>
-      </table>
     </section>
 
     <section id="dispatch-queue" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-queue-heading">
@@ -347,6 +415,6 @@
       <p class="hint" id="wl-rules">A row needs a poke when it has been failed-awaiting-fix, blocked or not-submitted for 24 h, or when its owner has gone quiet. Owners and blocker notes come from the operator ledger (<code>./fleet workload note</code>).</p>
     </section>
   </main>
-  <footer class="wrap"><span>Greybeard Pi Cluster</span><span>Read-only but for priority · Refreshes every 5 s</span></footer>
+  <footer class="wrap"><span>Greybeard Pi Cluster</span><span id="footnote">Read-only but for priority · Refreshes every 5 s</span></footer>
 </body>
 </html>
