@@ -1,5 +1,5 @@
 """Turning swap off: the on-board script on a fake root, and the controller route with its refusals."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
@@ -16,6 +16,8 @@ import manage
 import spool
 import swap_control as control
 import swap_off
+import threading
+import swap_recovery
 
 USED = 235 * 1024
 
@@ -295,6 +297,59 @@ class Route(unittest.TestCase):
         out = self.invoke(operation="swap-on")
         self.assertEqual(self.ran, ["a"])
         self.assertIn("next reboot", out)
+
+    def test_waits_for_a_dispatch_to_drain_then_hands_the_lock_back(self):
+        taken, release = threading.Event(), threading.Event()
+        seen = []
+
+        def dispatch():                 # What the Pi lane does: hold the lock until a command wants it.
+            with manage.exclusive("workload"):
+                taken.set()
+                deadline = time.monotonic() + 30
+                while not manage.lock_wanted() and time.monotonic() < deadline:
+                    time.sleep(.05)
+                seen.append((manage.lock_wanted(), list(self.ran)))
+            release.set()
+        lane = threading.Thread(target=dispatch)
+        lane.start()
+        self.assertTrue(taken.wait(5))
+        with redirect_stderr(io.StringIO()):
+            out = self.invoke()
+        lane.join(5)
+        self.assertEqual(seen, [(True, [])])        # asked first, ran nothing while the lock was held
+        self.assertIn("3 done", out)
+        self.assertFalse(manage.lock_wanted())
+        with manage.exclusive("configure"), manage.exclusive("workload"):
+            pass                                    # handed back
+
+    def test_a_refused_command_hands_the_lock_back_too(self):
+        (self.root/"lock-wanted").touch()
+        (self.root/"installed/swap_control.py").write_text("old")
+        with self.assertRaises(SystemExit):
+            self.invoke()
+        self.assertFalse(manage.lock_wanted())
+
+    def test_swap_recovery_leaves_a_board_swap_off_holds_or_has_done(self):
+        self.enter(patch.object(swap_recovery, "POOL", self.root))
+        self.enter(patch.object(swap_recovery, "REBOOT", None))
+        (self.root/"drain/a").write_text(cli.SWAPOFF)
+        with redirect_stdout(io.StringIO()):
+            self.invoke("b")                        # its snapshot still shows the old swap
+        self.ran.clear()
+        (self.root/"drain/c").write_text("Operator hold\n")
+        self.assertEqual(manage.state()["b"][0], "held")
+        with redirect_stdout(io.StringIO()):
+            swap_recovery.step()
+        self.assertEqual(self.ran, [])
+        self.assertEqual(self.run.call_count, 1)    # swap-off's own, no reboot
+        self.assertEqual(self.drain("a"), cli.SWAPOFF)
+        self.assertIsNone(self.drain("b"))
+        self.assertEqual(swap_recovery.read()["boards"], {})
+        # A later boot is judged on its own snapshot, and swap-on withdraws the note.
+        self.assertTrue(swap_recovery.turned_off("b", dict(boot="first")))
+        self.assertFalse(swap_recovery.turned_off("b", dict(boot="second")))
+        self.invoke("b", "swap-on")
+        self.assertFalse((self.root/"swap-kept-off/b").exists())
 
     def test_busy_controller_changes_nothing(self):
         # A controller that can wait for the lock waits; this checks what happens when it cannot.

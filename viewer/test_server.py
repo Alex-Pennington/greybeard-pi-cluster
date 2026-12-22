@@ -248,6 +248,31 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual((doc["dispatch"], doc["job"]["kind"], doc["job"]["soak"]["repeats"]), ("paused", "general", 7))
         self.assertEqual(doc["job"]["soak"]["stop"], {"rule": "passes", "passes": 5})
 
+    def test_a_hold_on_pi_dispatch_shows_on_this_page_and_not_in_the_public_feed(self):
+        self.assertNotIn("pi_hold", server.snapshot())
+        put(self.pool / "pi-hold", {})
+        data = server.snapshot()
+        self.assertEqual(data["pi_hold"]["since"], int((self.pool / "pi-hold").stat().st_mtime))
+        import public_feed
+        doc = public_feed.project_v3(data, data["generated_at"], lambda: True)
+        self.assertNotIn("pi_hold", json.dumps(doc))
+        for name, marker in (("index.html", 'id="pi-hold"'), ("app.js", "data.pi_hold")):
+            self.assertIn(marker, (Path(server.__file__).parent / name).read_text())
+
+    def test_waves_in_flight_count_each_board_once_by_its_latest_wave(self):
+        root = self.pool / "waves"
+        put(root / "wave-0000" / "plan", dict(assignments=dict(w1={}, w2={})))
+        put(root / "wave-0000" / "w1.zip", "")              # w1 is back and already in the next wave
+        put(root / "wave-0000" / "w2.zip", "")
+        put(root / "wave-0001" / "plan", dict(assignments=dict(w1={}, w3={})))
+        put(root / "wave-0002" / "plan", dict(assignments=dict(w4={})))
+        put(root / "wave-0002" / "checked", dict(accepted=["k"], failed={}, lost=[], peaks={}))
+        extra = dict(rejected=0, wave=None, assigned=0, received=0)
+        history = server.general_waves(root, dict(status="running"), extra)
+        self.assertEqual((extra["assigned"], extra["received"], extra["wave"]), (3, 1, 3))
+        self.assertEqual([row["wave"] for row in history], [3])
+        self.assertEqual(server.general_waves(root, dict(status="running"), dict(extra, rejected=0)), history)
+
     def test_general_issue_comes_from_the_map_unless_recorded(self):
         def general(n, workload, status, **extra):
             key = f"{n:019d}-000000000000"

@@ -36,7 +36,7 @@ WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
         "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py",
-        "general_stop.py", "general_stop.yml")
+        "general_stop.py", "general_stop.yml", "general_flow.py")
 # The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
 # and the health checks. A request records this digest so stow.py credits a receipt only to a request
 # whose worker code is the same. A controller-only change leaves it unchanged.
@@ -482,6 +482,41 @@ def cleanup(root, artifact, bundle, names, play):
     return len(set(names) - set(ok))
 
 
+def stop_orphans(root, play):
+    """Stop the tasks that an earlier controller process left running on boards in unchecked waves. Their
+    receipts can never be fetched (the play that would have is gone), and they hold those boards' worker
+    locks, so stopping them loses nothing."""
+    boards = set()
+    for plan in sorted(root.glob("wave-*/plan")):
+        folder = plan.parent
+        if (folder / "checked").exists():
+            continue
+        body = read(plan)
+        if body.get("run") != RUN_ID:
+            boards |= {w for w in body["assignments"] if not (folder / (w + ".zip")).exists()}
+    if boards:
+        stop_tasks(root, sorted(boards), play)
+
+
+def salvage(root):
+    """Judge the receipts an unchecked wave did fetch, before the request ends, so they are accepted and can
+    be credited. Only while the job file still is the one the request ran; a failure leaves them as they were."""
+    try:
+        ctx = read(root / "context")
+        spec, pin = approved(ctx["workload"])
+        if pin != ctx["manifest"] or arch(spec) != ARM64:
+            return
+        bundle = bundle_path(ctx["workload"], spec)
+        open_waves = [p.parent for p in sorted(root.glob("wave-*/plan")) if not (p.parent / "checked").exists()]
+        if open_waves:
+            preflight()
+            require(digest(bundle) == spec["bundle"]["sha256"], "Staged bundle changed")
+        for folder in open_waves:
+            reconcile_wave(root, folder, spec, bundle, interrupted=True)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
+        print("Salvage deferred", root.name, type(error).__name__, flush=True)
+
+
 def release(folder_name, orphans=False):
     """Remove one request's RAM cache from every board its waves used.
 
@@ -504,6 +539,8 @@ def release(folder_name, orphans=False):
         stop_leftovers(root, play, orphans)
     except (OSError, ValueError, KeyError, TypeError) as error:
         print("Stop deferred", folder_name, type(error).__name__, flush=True)
+    if orphans:
+        salvage(root)
     return cleanup(root, last["artifact"], last["bundle"], used, play)
 
 
@@ -695,6 +732,16 @@ def accept(root, file, task_key):
     return os.path.samefile(file, dest)
 
 
+def unreachable(folder):
+    """Boards Ansible's recap reports as lost mid-play: unreachable after at least one step had answered, so
+    the task may be running. One that answered nothing (ok=0) never started it."""
+    try:
+        text = (folder / "log").read_text(errors="replace")
+    except OSError:
+        return set()
+    return {m[1] for m in re.finditer(r"(?m)^(\S+)\s+:\s+ok=[1-9]\d*.*\bunreachable=[1-9]", text)}
+
+
 def refused(folder):
     """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there.
     An x86 wave lists the slots that refused before running anything in slot-refused."""
@@ -716,7 +763,19 @@ def refused(folder):
     return out
 
 
-def reconcile_wave(root, folder, spec, bundle, interrupted=False):
+def judge_receipt(root, file, spec_row, spec, bundle):
+    """(row, None) for a verified receipt, now hard-linked as the task's winner unless another came first;
+    (None, [exception class, message]) for one that is not."""
+    try:
+        row = verify(file, spec_row, spec, bundle)
+    except (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
+            subprocess.SubprocessError) as exc:
+        return None, [type(exc).__name__, str(exc)[:140]]
+    accept(root, file, spec_row["key"])
+    return row, None
+
+
+def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
     """Check every receipt of one wave once.
 
     A wave cut short for a first pass (interruptible: it has a `preempted` file) is interrupted too, and
@@ -727,6 +786,7 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False):
     receipt there is lost to the restart, not a worker failure, and costs no attempt.
     A board that refused at the first step (health, identity, boot) never staged or ran the task.
     That is no evidence about the task: it is recorded as refused and costs no attempt.
+    seen ({worker: judge_receipt result}): receipts judged as they landed, not verified again.
     """
     plan = read(folder / "plan")["assignments"]
     turned = refused(folder)
@@ -734,24 +794,29 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False):
     interrupted = interrupted or preempted
     result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "refused": [],
               "peaks": {}, "tolerated": 0}
+    silent = unreachable(folder) if arch(spec) == ARM64 else set()
     for name, spec_row in plan.items():
+        if name in silent and not (folder / (name + ".zip")).exists():
+            # The task may still be running: no attempt, and it is stopped before the board is used again.
+            result["lost"].append(name)
+            result.setdefault("unreachable", []).append(name)
+            continue
         if interrupted and not (folder / (name + ".zip")).exists():
             result["lost"].append(name)
             continue
         if name in turned and not (folder / (name + ".zip")).exists():
             result["refused"].append(name)
             continue
-        try:
-            row = verify(folder / (name + ".zip"), spec_row, spec, bundle)
-        except (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
-                subprocess.SubprocessError) as exc:
-            if preempted and isinstance(exc, zipfile.BadZipFile):
+        file = folder / (name + ".zip")
+        row, why = (seen or {}).get(name) or judge_receipt(root, file, spec_row, spec, bundle)
+        if why is not None:
+            if preempted and why[0] == zipfile.BadZipFile.__name__:
                 result["lost"].append(name)
-                continue
-            result["failed"][name] = [type(exc).__name__, str(exc)[:140]]
+            else:
+                result["failed"][name] = why
             continue
         result["verified"].append(spec_row["key"])
-        if accept(root, folder / (name + ".zip"), spec_row["key"]):
+        if accept(root, file, spec_row["key"]):
             result["accepted"].append(spec_row["key"])
         result["tolerated"] += sum(bool(s.get("power_tolerated")) for s in row["samples"])
         for k, v in (("rss_kib", row["rss_kib"]), ("temperature_c", peak_temp(row["samples"]))):
@@ -853,7 +918,7 @@ def ramp_size(done, available):
 
 
 def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset(),
-              admit=None, settled=0):
+              admit=None, settled=0, size=None):
     """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all. A pack with a ramp
     (the x86 route) sets the wave size itself.
 
@@ -862,7 +927,8 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     passed on this build, and a carried receipt is credited only under the same manifest, bundle and worker
     code and after the verifier accepts it again, so both say the build runs. A failed ramp task therefore
     does not hold the request at one board; a broken build is still stopped by the whole-wave and systemic
-    rules. On an x86 pack only receipts this request ran count.
+    rules. `size`, when given, replaces the ramp (continuous dispatch asks for the room left in it).
+    On an x86 pack only receipts this request ran count.
     pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
     order (the host with the most free budget first), pack.rank orders the pending tasks and
     pack.admit(worker, task_id, chosen) says whether a worker may take a task given the tasks
@@ -878,8 +944,9 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     if pack:
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
     ramp = getattr(pack, "ramp", None)
-    done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
-    size = ramp(done, len(available)) if ramp else ramp_size(done, len(available))
+    if size is None:
+        done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
+        size = ramp(done, len(available)) if ramp else ramp_size(done, len(available))
     free, tasks = (list(available) if pack else sorted(available)), {}
     for task in pending:
         if len(tasks) >= size:
@@ -945,24 +1012,60 @@ def reserved(root, nbytes):
     and less every other lane's hold. Taken and released under one lock, so two lanes near the
     threshold cannot both be admitted into room only one of them has. Released on every exit."""
     token = object()
+
+    def shrink(left):
+        """Give back the part of the hold that is now on disk."""
+        with _reserve:
+            if token in _held:
+                _held[token] = min(_held[token], left)
     with _reserve:
         free = shutil.disk_usage(root).free - sum(_held.values())
         require(free - nbytes >= STORAGE_RESERVE, "Controller storage low")
         _held[token] = nbytes
     try:
-        yield
+        yield shrink
     finally:
         with _reserve:
             _held.pop(token, None)
 
 
-def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, preempt=None):
+def tally(waves):
+    """(attempts, previous, used, refusals, timed_out) from every checked wave. A wave still unchecked is
+    in flight and counts nothing."""
+    attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
+    refusals, timed_out = collections.Counter(), set()
+    for folder in waves:
+        if not (folder / "checked").exists():
+            continue
+        plan, checked = read(folder / "plan"), read(folder / "checked")
+        lost, turned = set(checked.get("lost", ())), set(checked.get("refused", ()))
+        for worker, row in plan["assignments"].items():
+            used.add(worker)
+            if worker in turned:
+                # Refused before staging: not an attempt, but do not hand the same board the task again.
+                refusals[row["task"]] += 1
+                previous[row["task"]].add(worker)
+                continue
+            if worker in lost:
+                continue  # Lost to a controller restart: neither an attempt nor a refusal.
+            attempts[row["task"]] += 1
+            previous[row["task"]].add(worker)
+            # An x86 attempt that ended at its own timeout, under a limit too long to repeat.
+            if (checked["failed"].get(worker, [""])[0] == TimedOut.__name__
+                    and row["limits"]["timeout_seconds"] > NO_RETRY_SECONDS):
+                timed_out.add(row["task"])
+    return attempts, previous, used, refusals, timed_out
+
+
+def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, preempt=None, flow=None):
     """Execute one managed wave and yield. None means resume at the next wave.
 
     An arm64 manifest runs on the Pi boards in state, audited by audit. An x86_64 manifest runs
     only on the x86 slots through x86_general.Route; state, audit and tolerance are not used.
     preempt, given for a soak on the Pi boards, names the first pass waiting for the lane, if any
     (spool.first_pass_waiting): the wave in flight is then cut short (interruptible).
+    flow (the manager's live view, spool.PiFlow), on the Pi boards only, dispatches continuously: boards take
+    a new task as they finish (general_flow.py) instead of one wave per call.
     """
     from manage import play
     require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."), "Invalid request path")
@@ -983,34 +1086,18 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
     require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"], "Workload changed")
     (root / "paused").unlink(missing_ok=True)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
-    attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
-    refusals, timed_out = collections.Counter(), set()
     target = arch(spec)
     if target == X86:
         route = route or x86_class().Route(name, spec)
+    elif flow is not None:
+        stop_orphans(root, play)
     for folder in waves:
         plan = read(folder / "plan")
         if not (folder / "checked").exists():
             if target == X86:   # Detached slots a dead run left: collect what they published.
                 route.recover(folder, plan["assignments"])
             reconcile_wave(root, folder, spec, bundle, interrupted=plan.get("run") != RUN_ID)
-        lost = set(read(folder / "checked").get("lost", ()))
-        turned = set(read(folder / "checked").get("refused", ()))
-        for worker, row in plan["assignments"].items():
-            used.add(worker)
-            if worker in turned:
-                # Refused before staging: not an attempt, but do not hand the same board the task again.
-                refusals[row["task"]] += 1
-                previous[row["task"]].add(worker)
-                continue
-            if worker in lost:
-                continue  # Lost to a controller restart: neither an attempt nor a refusal.
-            attempts[row["task"]] += 1
-            previous[row["task"]].add(worker)
-            # An x86 attempt that ended at its own timeout, under a limit too long to repeat.
-            if (read(folder / "checked")["failed"].get(worker, [""])[0] == TimedOut.__name__
-                    and row["limits"]["timeout_seconds"] > NO_RETRY_SECONDS):
-                timed_out.add(row["task"])
+    attempts, previous, used, refusals, timed_out = tally(waves)
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
     carried = set(read(root / "carried")["tasks"]) if (root / "carried").is_file() else set()
     stuck = sorted(t for t in timed_out if key(t) not in accepted)
@@ -1047,6 +1134,9 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
         finally:
             route.close()
     stop_leftovers(root, play)
+    if flow is not None:
+        import general_flow  # Imports this module, so not at the top.
+        return general_flow.Flow(name, pin, spec, root, bundle, waves, flow, audit, play, preempt).run()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
     loop = {t["id"] for t in spec["tasks"] if network(spec, t) == "loopback"}
     admit = loopback_admission(facts, play, loop, pending) if loop & set(pending) else None
@@ -1105,7 +1195,7 @@ def probe_loopback(names, facts, play):
         atomic(store / (name + ".json"), json.dumps(rec))
 
 
-def loopback_admission(facts, play, loop, pending):
+def loopback_admission(facts, play, loop, pending, probe=None):
     """The Pi loopback class's hold, for a request with a loopback task pending: probe the ready boards
     whose verdict is due (only one, the canary, while no ready board has a verdict under this worker
     code), then admit a loopback task only to a board that passed. A board that did not
@@ -1115,7 +1205,9 @@ def loopback_admission(facts, play, loop, pending):
     due = sorted(n for n, v in verdict.items() if v == "due")
     if not {"pass", "fail"} & set(verdict.values()):
         due = due[:1]   # The canary: one board first, until one board has a verdict under this code.
-    if due:
+    if due and probe:
+        probe(due)      # Elsewhere (general_flow): admit on the verdicts there are.
+    elif due:
         probe_loopback(due, facts, play)
         verdict.update({n: loopback_verdict(n, facts[n]) for n in due})
     able = {n for n, v in verdict.items() if v == "pass"}
@@ -1230,8 +1322,8 @@ def interruptible(run, root, folder, names, preempt, play):
 
 
 def stop_leftovers(root, play, orphans=False):
-    """Stop again what an interrupted wave may have left on a board that did not confirm. orphans: also a
-    last wave that was never checked, whose tasks a manager restart cut loose. Returns how many boards
+    """Stop again what an interrupted wave may have left on a board that did not confirm. orphans: also every
+    wave that was never checked, whose tasks a manager restart cut loose. Returns how many boards
     still have not confirmed."""
     plans = sorted(root.glob("wave-*/plan"))
     left = 0
@@ -1240,9 +1332,13 @@ def stop_leftovers(root, play, orphans=False):
         try:
             held = read(folder / "preempted")
         except FileNotFoundError:
-            if not orphans or plan != plans[-1] or (folder / "checked").exists():
+            if not orphans:
                 continue
-            held = dict(utc=time.time(), by=None, unconfirmed=sorted(read(plan)["assignments"]))
+            names = (read(folder / "checked").get("unreachable") if (folder / "checked").exists()
+                     else read(plan)["assignments"])
+            if not names:
+                continue
+            held = dict(utc=time.time(), by=None, unconfirmed=sorted(names))
         if held["unconfirmed"]:
             still = sorted(set(held["unconfirmed"]) - set(stop_tasks(root, held["unconfirmed"], play)))
             left += len(still)

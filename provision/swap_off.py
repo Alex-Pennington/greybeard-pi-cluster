@@ -100,6 +100,17 @@ def report(seen):
                 print("  " + name)
 
 
+def record(name, row, operation):
+    """Note the boot on which this board's swap was turned off, for swap_recovery: a snapshot of that boot
+    that still shows swap in use is older than the change. swap-on removes the note."""
+    note = POOL / "swap-kept-off" / name
+    if operation == "swap-off":
+        note.parent.mkdir(mode=0o700, exist_ok=True)
+        atomic(note, str(row.get("boot")))
+    else:
+        note.unlink(missing_ok=True)
+
+
 def selected(target):
     db = manage.roster()
     names = sorted(db) if target == "all" else [n for n, r in db.items() if target in (n, r["address"])]
@@ -130,6 +141,7 @@ def run(args):
                 left[name] = "unreachable"
             elif kind == "off" if operation == "swap-off" else not ours:
                 done.append(name)
+                record(name, members[name][1], operation)
                 if drain.exists() and drain.read_text() == cli.SWAPOFF:
                     drain.unlink()
             else:
@@ -152,6 +164,7 @@ def run(args):
                 ours = drain.exists() and drain.read_text() == cli.SWAPOFF
                 if result is None:
                     changed.append(name)
+                    record(name, members[name][1], operation)
                 else:
                     reason, unchanged = result
                     left[name] = reason

@@ -70,8 +70,8 @@ main {
   min-width: 0; padding: var(--pad); border-radius: 15px; border: 1px solid var(--line);
   background: var(--surface);
 }
-#notice, #queue { grid-column: 1 / -1; }
-#notice {
+#notice, #pi-hold, #queue { grid-column: 1 / -1; }
+#notice, #pi-hold {
   background: #34291e; color: var(--amber); padding: 13px 18px;
   border: 1px solid #704825; border-radius: 10px;
 }

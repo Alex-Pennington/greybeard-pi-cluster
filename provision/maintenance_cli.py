@@ -1,5 +1,7 @@
 """Select one existing worker for a serialized Ansible maintenance action."""
 import argparse
+import contextlib
+import functools
 import os
 import re
 import subprocess
@@ -7,7 +9,7 @@ import sys
 import time
 
 from inventory import POOL, atomic
-from manage import exclusive, new_dir, roster, state
+from manage import exclusive, new_dir, roster, state, when_free
 
 OWN = "Ansible maintenance\n"
 # A drain this route created for a swap-only hold. Release removes it like its own drain.
@@ -136,17 +138,21 @@ def main():
                 for p in args.packages)):
         parser.error("Supply explicit package names only for install or upgrade")
     try:
-        locked(args)
+        when_free(lambda: locked(args))
     except BlockingIOError:
         raise SystemExit("Controller busy: a workload or configuration run holds the lock. "
-                         "Retry between waves.") from None
+                         "Retry later.") from None
 
 
-def locked(args):
+def locked(args, held=False, detach=False):
+    """One operation under the configure and workload locks. held: the caller already holds the workload
+    lock. detach (clear-swap, for the manager's swap recovery): make every check and write the drain under
+    the locks, then return the reboot as a call to make with neither held. The drain keeps the board out of
+    every plan and configuration run while it reboots."""
     if args.operation.startswith("swap-"):
         import swap_off     # One board or "all"; takes the same two locks.
         return swap_off.run(args)
-    with exclusive("configure"), exclusive("workload"):
+    with exclusive("configure"), contextlib.nullcontext() if held else exclusive("workload"):
         db = roster()
         candidates = [n for n, r in db.items() if args.target in (n, r["address"])]
         if len(candidates) != 1:
@@ -227,20 +233,34 @@ def locked(args):
             atomic(folder/"clear-swap", json.dumps(dict(
                 drain_created=True, boot=row["boot"], swap_kib=swap,
                 available_kib=row["available"], utc=time.time())))
-        args_list = ["sudo", "-n", "systemd-run", "--collect", "--quiet", "--wait", "--pipe",
-                     "--uid=greybeard-admin", "--gid=greybeard-admin", "-p", "NoNewPrivileges=yes",
-                     "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
-                     "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
-                     name, operation, *args.packages]
-        with (folder/"log").open("wb") as log:
-            proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
-        atomic(POOL/"latest-maintenance", str(folder))
-        lines = (folder/"log").read_text(errors="replace").splitlines()
-        recap = next((v for v in reversed(lines) if v.startswith(name+" ") and "changed=" in v), "")
-        if proc.returncode or not recap or not re.search(r"unreachable=0\s+failed=0", recap):
-            raise SystemExit("Maintenance failed. Private log saved. Drain retained.")
-        print("Ansible", operation, "passed.", " ".join(recap.split()[2:]),
-              "Worker stays drained until release.")
+        run = functools.partial(maintain, name, operation, args.packages, folder)
+        if not detach:
+            return run()
+    return run
+
+
+REBOOT_TIMEOUT = 1800    # A reboot that has not returned by then is left drained for the operator.
+
+
+def maintain(name, operation, packages, folder):
+    args_list = ["sudo", "-n", "systemd-run", "--collect", "--quiet", "--wait", "--pipe",
+                 "--uid=greybeard-admin", "--gid=greybeard-admin", "-p", "NoNewPrivileges=yes",
+                 "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
+                 "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
+                 name, operation, *packages]
+    with (folder/"log").open("wb") as log:
+        try:
+            proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                                  timeout=REBOOT_TIMEOUT if operation == "reboot" else None)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("Maintenance timed out. Private log saved. Drain retained.") from None
+    atomic(POOL/"latest-maintenance", str(folder))
+    lines = (folder/"log").read_text(errors="replace").splitlines()
+    recap = next((v for v in reversed(lines) if v.startswith(name+" ") and "changed=" in v), "")
+    if proc.returncode or not recap or not re.search(r"unreachable=0\s+failed=0", recap):
+        raise SystemExit("Maintenance failed. Private log saved. Drain retained.")
+    print("Ansible", operation, "passed.", " ".join(recap.split()[2:]),
+          "Worker stays drained until release.")
 
 
 if __name__ == "__main__":

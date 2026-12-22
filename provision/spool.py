@@ -635,7 +635,8 @@ def release_general(job):
     if job.get("runner") != "general" or not job.get("attempts"):
         return
     try:
-        left = general_job.release(job["id"] + "-" + str(job["attempts"]))
+        # Every terminal path: any wave still unchecked was cut loose by a restart, so stop its tasks.
+        left = general_job.release(job["id"] + "-" + str(job["attempts"]), orphans=True)
     except Exception as error:  # Recorded; the failure verdict stands either way.
         left = type(error).__name__
     job["unconfirmed_cleanup"] = left
@@ -668,12 +669,16 @@ def hands_over(item):
     return item.get("runner") == "general" and not item.get("soak") and item.get("lane") == X86
 
 
-def apply_stops(lane=None):
+def apply_stops(lane=None, but=None, untouched=False):
     """End every request the operator stopped. Runs at the start of each pass, under the lane's lock.
     Returns the IDs of x86 requests that are stopped but still draining: no new task starts for them,
-    and they end at the pass that finds nothing of theirs running."""
+    and they end at the pass that finds nothing of theirs running. but: a request that is dispatching now
+    (PiSession): it ends once its waves in flight are in. untouched: end only the requests that never
+    reached a board; the others need a cleanup play, which must not run beside a dispatch."""
     held = set()
     for item in unfinished(lane):
+        if item["id"] == but or (untouched and item.get("attempts")):
+            continue
         marker = path(item["id"]) / "stop"
         if not marker.is_file():
             continue
@@ -693,12 +698,91 @@ def apply_stops(lane=None):
     return held
 
 
-def consume(policy, state, audit, run, lane=None):
+SESSION_CHECK = 60   # Seconds between two checks of the running build while a Pi request dispatches.
+
+
+class PiSession:
+    """The manager's live view of one Pi request while general_flow.Flow dispatches it: what a pass would
+    have re-read between two waves, read while the waves overlap. `live` is manage.PiFlow."""
+
+    def __init__(self, live, policy, job, clock=time.monotonic):
+        self.live, self.policy, self.job, self.clock = live, policy, job, clock
+        self.next_build = clock()
+
+    def state(self):
+        state = self.live.state()
+        tolerance.note(state, "dispatch")   # The only scheduler path that uses tolerated boards.
+        return state
+
+    def facts(self, name):
+        return self.live.facts(name)
+
+    def tolerated(self):
+        return tolerance.marked()
+
+    def yield_reason(self):
+        """Why no new task may start now, or None. What runs finishes; the next pass acts on it."""
+        identifier = self.job["id"]
+        if (path(identifier) / "stop").is_file():
+            return "operator stop"
+        if self.job.get("soak"):
+            if any(not i.get("soak") for i in unfinished(ARM64)):
+                return "a primary is waiting"
+        else:
+            head = next_job(ARM64)
+            if head and head["id"] != identifier:
+                return "another primary is now first"
+        if self.live.held():
+            return "the operator holds Pi dispatch"
+        if self.live.lock_wanted():
+            return "a command wants the controller lock"
+        if self.clock() >= self.next_build:
+            return self.stale()
+        return None
+
+    def fault_drain(self):
+        """Count a drain for a fault that persists on the request record; how many in a row."""
+        self.job["fault_drains"] = self.job.get("fault_drains", 0) + 1
+        save(self.job)
+        return self.job["fault_drains"]
+
+    def progressed(self):
+        """A receipt was accepted: the fault drains are not in a row."""
+        if self.job.pop("fault_drains", None) is not None:
+            save(self.job)
+
+    def stale(self):
+        """Why this build may start nothing more, or None. Read before every wave."""
+        self.next_build = self.clock() + SESSION_CHECK
+        try:
+            changed = general_job.fingerprint(self.policy, self.job["workload"]) != self.job["build"]
+        except general_job.RegistryError:
+            return "the registry file is invalid"
+        except (OSError, ValueError, KeyError):
+            changed = True
+        if changed or not self.live.released(self.policy):
+            return "reviewed build changed"
+        return None
+
+    def chores(self, busy, claim, unclaim):
+        """What may run beside the dispatch: stops of requests that never reached a board, the Pi
+        reconciliation and swap recovery. A stop or a pause that cleans boards waits for the pass between
+        dispatches, when no board is running a task. A fault waits for the next round."""
+        for work in (lambda: apply_stops(ARM64, but=self.job["id"], untouched=True),
+                     lambda: self.live.chores(busy, claim, unclaim)):
+            try:
+                work()
+            except Exception as error:      # noqa: BLE001  never stops the dispatch
+                print("Chore deferred", type(error).__name__, str(error)[:200], flush=True)
+
+
+def consume(policy, state, audit, run, lane=None, live=None):
     """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
     With a lane, only that lane's requests are considered.
 
     On the x86 lane the primaries run side by side (side_by_side). On the Pi lane one primary runs at a
-    time, the first by priority; it pauses its soaks, and a first pass cuts a soak's wave short."""
+    time, the first by priority; it pauses its soaks, and a first pass cuts a soak's wave short. live
+    (manage.PiFlow) makes a Pi general request dispatch continuously."""
     held = apply_stops(lane)
     recover_requeues(policy, lane)
     job = next_job(lane) or start_soak(policy, lane)
@@ -714,7 +798,8 @@ def consume(policy, state, audit, run, lane=None):
              and first_pass(job))
     wants = [] if beside or first else None
     # A head that is stopped and draining launches nothing of its own, so the room it leaves is backfilled.
-    stepped = job["id"] in held or advance(policy, state, audit, run, job, wants=wants, pause=not beside)
+    stepped = job["id"] in held or advance(policy, state, audit, run, job, wants=wants, pause=not beside,
+                                           live=live)
     if first and stepped and wants:
         preempt_x86(job["id"], wants)
     if beside and stepped:
@@ -851,7 +936,7 @@ def backfill(policy, held, wants):
         print("".join(traceback.format_exception(exc)), end="", flush=True)
 
 
-def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True):
+def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True, live=None):
     """One pass of one request. True when the request took a step and goes on (its step returned None);
     False when it is still crediting stowed receipts; None when it did not step (published, ended, handed
     over, or too few boards). wants and beside go to an x86 step (x86_lane.submit): wants is filled with
@@ -921,7 +1006,8 @@ def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True)
         tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
         run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked(),
                                 **(dict(preempt=functools.partial(first_pass_waiting, ARM64))
-                                   if job.get("soak") else {}))
+                                   if job.get("soak") else {}),
+                                **(dict(flow=PiSession(live, policy, job)) if live else {}))
     elif general:
         # x86: one step of continuous dispatch (x86_lane), not a wave to the end. The backfill arguments
         # are passed only when set, so the step is called exactly as before without them.

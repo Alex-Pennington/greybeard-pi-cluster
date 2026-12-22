@@ -2,6 +2,34 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Second review of continuous dispatch (`fix/pi-throughput`)
+
+- Change: keepalives of about 5 minutes for SSH and SFTP; a board lost mid-play costs no attempt and is stopped before reuse; no loopback verdict while a probe runs; 3 fault drains in a row end a request; the Pi hold shows in status and on the local page; a thread that cannot start or a plan that cannot be written leaves nothing held; a failing audit is retried on halves.
+- Tested: offline. Not tested on a board or with a real network outage.
+
+## 2026-12-22 · Continuous dispatch beside `swap-off` (`fix/pi-throughput`)
+
+- Change: merged `main`. Swap recovery leaves a board alone when `swap-off` turned its swap off on that boot, since a snapshot taken before the change still shows swap. A command waiting for the lock hands it back when it is refused, not 30 s later. `./fleet maintain all swap-off` waits for the running tasks to drain.
+- Tested: offline. Not tested on a board.
+
+## 2026-12-22 · Continuous dispatch on the Pi lane (`fix/pi-throughput`)
+
+- Observed (measured, one request, four waves on 70 to 74 boards): boards busy 62%, 69%, 51% and 27%, 42% in aggregate. A wave waits for its slowest task, then for verification, the lane's wait and the next audit.
+- Change: `provision/general_flow.py`: overlapping waves on disjoint free boards, receipts judged as they land, the same wave ledger. Ramp by tasks in flight. Drain and lock-request rules replace the wave boundary. Unchecked waves are reconciled at restart and before a request ends; orphaned tasks are stopped. The live page counts several waves in flight. See [MANAGEMENT.md](MANAGEMENT.md#pi-continuous).
+- Simulated (`provision/sim_pi_lane.py`, measured task times, 74 boards, modelled controller costs): the four measured waves' 284 tasks, barrier 43% busy in 3,394 s (the measured batches took 3,375 s), continuous 49% in 2,928 s, its tail set by the 19 long tasks at the end of the list. 13,146 tasks drawn from 310 measured times, barrier 21% in 90 h, continuous 81% in 23 h (with the 16-wave limit). These are simulated, not measured.
+- Controller load: at most 16 plays at once. One idle local playbook measured about 30 MB proportional memory, so about 0.5 GB more than one play with the same forks (an estimate).
+- After review: at most 16 waves in flight; one failed read, play timeout, preflight error or storage shortage no longer ends the request; no board-cleaning stop or pause runs beside a dispatch; a claim cannot race a new wave; a killed swap recovery leaves a pending record; SSH keepalives, a probe and a reboot timeout; `./fleet drain-pi` and `resume-pi`.
+- Simulated with the 16-wave limit, 13,146 tasks, 74 boards: tasks of 800 to 1,200 s, barrier 79% busy (63 h), continuous 92% (54 h); of 1,200 to 2,000 s, barrier 77% (102 h), continuous 93% (85 h). The long tail of the older mix is absent from these draws.
+- Restart: loses only the tasks still running. Before, the in-flight wave's fetched receipts were also discarded at a deploy.
+- Pin effects: `general_job.py`, `general_flow.py` (new in `general_job.CODE`) and `spool.py` are request pin inputs: every queued or running general request is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the policy files do not move.
+- Tested: offline. Not tested on a board: real concurrent plays, a swap recovery, an operator command waiting for the lock, the live page during overlap.
+
+## 2026-12-22 · Automatic swap recovery (`fix/pi-throughput`)
+
+- Observed: 5 of about 318 attempts left a board holding swap, and each stays held until a reboot, so a long request drains the fleet. `clear-swap` then `release` at once is refused: the proof for the new boot arrives later.
+- Change: `provision/swap_recovery.py`, run from the arm64 lane: one idle swap-only board at a time, reboot and release as separate steps, no lock held while it reboots, 2 reboots per board per day, a breaker, a log with reasons. `maintenance_cli.locked` gains `held` and `detach`; the operator command behaves as before. The zero-swap rule is unchanged.
+- Tested: offline, on the one-board fixture of the clear-swap tests. Not tested on a board, and not tested whether the manager service can run `sudo -n systemd-run` as the operator's shell does.
+
 ## 2026-12-22 · Pi workers never swap (`fix/pi-no-swap`)
 
 - Evidence: request 1797936711936057030, wave 1. 14 of 66 finished attempts of `m110a-study-arm64` stopped with `Health` because swap was in use (1 to 235 MiB). The lowest available memory was 256 to 324 MiB, the same as in attempts that passed. Each stop cost an attempt and held its board until a reboot.
@@ -17,15 +45,17 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Change: `/api/dispatch` reads the `finished` array of the pool status file and the tab lists it under the running jobs, newest first, at most 20. A null or unknown state reads as ended. Only a GitHub pull request address is linked, checked in the server and the page. `owner` and `provider` are not output. The list stays off `/api/status` and every public feed.
 - Tested: offline, with synthetic status files; the page code under node with a stub DOM.
 - Not tested: a real `finished` array (the live file has none), any browser, the layout at desktop or phone width.
+
 ## 2026-12-22 · Carried receipts count toward the Pi ramp (`fix/pi-ramp`)
 
 - Request: Alex, 2026-12-22: run the cluster efficiently, at maximum capacity.
 - Observed: a requeued arm64 request with 307 carried receipts ramped from one board again, and its single ramp task ran for over 20 minutes after failing on two boards, with about 70 ready boards idle.
 - Change: on the Pi boards the ramp counts every accepted receipt, carried ones included, and every task with a failed attempt and no accepted receipt (`general_job.plan_wave`). The smoke task still runs first and alone. x86 is unchanged.
 - Why the ramp can trust a carried receipt: it is credited only under the same manifest, bundle and worker code, after the verifier accepts it again, and only counts once the smoke task has passed on the current build. The whole-wave and systemic stops still end a broken build.
-- Limit: a wave still waits for its slowest task.
+- Limit: a wave still waits for its slowest task (removed by continuous dispatch, above).
 - Pin effects: `general_job.py` is a request pin input, so every queued or running general request is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the policy files do not move.
 - Tested: offline. `unittest discover -s provision`, 1,443 OK (1 skipped); `-s viewer`, 545 OK (7 skipped). Not tested on a board.
+
 ## 2026-12-22 · x86 lane: short tasks leave most slots idle (`fix/x86-turnaround`)
 
 - Observed: 12 s tasks on 11 slots completed about 6 a minute. In a sample, rounds of 11 took 53 to 100 s, launches were about 2 s apart on a host, and receipts of one batch were judged 1.7 s apart, the first about 33 s after the batch was planned.

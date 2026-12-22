@@ -47,4 +47,8 @@ def feed(path=None, now=None):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    print(json.dumps(dict(status(), feed=feed()), sort_keys=True))  # beside status(), whose keys test_x86 pins
+    out = dict(status(), feed=feed())       # beside status(), whose keys test_x86 pins
+    age = manage.pi_hold_age()
+    if age is not None:
+        out["pi_hold"] = dict(age_s=int(age), end="./fleet resume-pi")
+    print(json.dumps(out, sort_keys=True))
