@@ -1104,29 +1104,17 @@ def judge_hosts(root, waves, smoke):
     request, and logged once. Returns ({host: row} from that file, Counter of failed smoke attempts per
     host). Without another host's receipt nothing is added, so a broken build stops the request as before."""
     failures, good, smoked = collections.defaultdict(list), set(), collections.Counter()
-    first = True
-    defer_drop = False
     for folder in waves:
         plan = batch_plan(folder)
         results = batch_results(folder, plan)
-        if first and any(row["task"] != smoke for row in plan["assignments"].values()):
-            first = False
-            # Smoke alone must not disqualify the other hosts during a failing first full batch.
-            defer_drop = (len(results) >= general_job.FAIL_WINDOW
-                          and sum(r is None or host_failure(w, r) for w, r in results.items())
-                          >= general_job.FAIL_WINDOW and not any(folder.glob("*.preempted")))
         for worker, row in sorted(plan["assignments"].items()):
             host, result = slot_host(worker), results[worker]
             if result is not None and result["verified"]:
-                if row["task"] != smoke:
-                    defer_drop = False
                 good.add(host)
             elif host_failure(worker, result):
                 failures[host].append(result["failed"].get(worker, ["unknown", ""]))
                 smoked[host] += row["task"] == smoke
     known = unsuited_hosts(root)
-    if defer_drop:
-        return known, smoked
     new = {h: f for h, f in failures.items()
            if h not in known and h not in good and good - {h} and len(f) >= UNSUITED_FAILURES}
     for host, found in sorted(new.items()):
@@ -1518,24 +1506,23 @@ def restow(request):
 
 
 def whole_failed(waves, unsuited=()):
-    """Check the last FAIL_WINDOW eligible attempts in reverse judged order. Carried receipts
-    have no local attempt. Skip interrupted batches entirely, even while still open."""
-    failures = 0
+    """True when the last FAIL_WINDOW tasks tried for the first time all failed, with nothing verified since:
+    the build is broken. A retry that fails says nothing new about the build, so it neither counts nor resets:
+    a few tasks that can never pass do not end a request whose other work is done. Timeouts, failures on
+    unsuited hosts and batches with an interrupted unit are passed over too. Carried receipts have no attempt."""
+    failures, tried = 0, set()
     read = without_unsuited(unsuited)
-    for folder in reversed(waves):
+    for folder in waves:
         kept = closed_batch(folder)
-        preempted = kept[3] if kept else any(folder.glob("*.preempted"))
-        if preempted:
+        if kept[3] if kept else any(folder.glob("*.preempted")):
             continue
-        for _, failure in reversed(judged([folder], read)):
+        for task, failure in judged([folder], read):
             if failure is None:
-                return False
-            if failure[0] == general_job.TimedOut.__name__:
-                continue
-            failures += 1
-            if failures == general_job.FAIL_WINDOW:
-                return True
-    return False
+                failures = 0
+            elif failure[0] != general_job.TimedOut.__name__ and task not in tried:
+                tried.add(task)
+                failures += 1
+    return failures >= general_job.FAIL_WINDOW
 
 
 def progress(root, spec, accepted, carried, flying, count):

@@ -1727,6 +1727,19 @@ class Review(Lane):
         self.assertFalse(x86_lane.whole_failed([old, good, recent]))
         self.assertTrue(x86_lane.whole_failed([old, good, recent, self.failure_batch("last", 1)]))
 
+    def test_failed_retries_neither_count_nor_break_the_streak(self):
+        def batch(name, task, reason="ValueError"):
+            folder = self.failure_batch(name, 1, reason)
+            plan = json.loads((folder / "plan").read_text())
+            plan["assignments"]["worker.0"]["task"] = task
+            (folder / "plan").write_text(json.dumps(plan))
+            return folder
+        doomed = [batch(f"r{n}-{t}", f"t{t}") for n in range(3) for t in range(6)]      # 18 failures of 6 tasks
+        good = self.failure_batch("good", 1, "verified")
+        self.assertFalse(x86_lane.whole_failed([good] + doomed))
+        self.assertFalse(x86_lane.whole_failed([good] + doomed + [batch("n6", "t6")]))
+        self.assertTrue(x86_lane.whole_failed([good] + doomed + [batch("m6", "t6b"), batch("m7", "t7b")]))
+
     def check_skipped(self, skipped, unsuited=()):
         waves = [self.failure_batch("before", job.FAIL_WINDOW - 2), skipped, self.failure_batch("after", 1)]
         self.assertFalse(x86_lane.whole_failed(waves, unsuited))

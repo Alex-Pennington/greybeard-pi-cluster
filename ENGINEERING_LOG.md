@@ -1077,5 +1077,5 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 ## 2026-12-22 · x86 dispatch counts consecutive failures across batches
 
 - Reproduced the stop after 55 verified tasks and two verifier rejections. The simulated request now continues and verifies all 60 tasks.
-- The lane checks the last 8 eligible local attempts in judged order, including open batches. Carried receipts cannot reset the streak. Host exclusions wait while the first batch after smoke could still supply 8 failures with no further verification. The mixed-host test stops on all 8 failures.
-- Offline tests cover the threshold, a verification reset, timeouts, dropped hosts and interrupted batches. No live dispatch or replay.
+- The lane stops when the last 8 tasks tried for the first time all failed with nothing verified since. Failed retries do not count, so a few tasks that can never pass (six over their memory limit in the job that stopped) do not end a request at its tail.
+- Offline tests cover the threshold, a verification reset, retries, the tail of a request, a bad host that fails fast, timeouts, dropped hosts and interrupted batches. No live dispatch or replay.

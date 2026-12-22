@@ -121,17 +121,42 @@ class FailureWindow(Two):
         self.assertTrue(self.sim.running())
         self.assertEqual(self.drive()["accepted"], self.tasks)
 
-    def test_first_full_batch_fails_across_hosts_after_smoke(self):
+    def test_a_broken_build_stops_early_on_two_hosts(self):
+        self.step()
+        self.sim.finish(self.sim.running()[0])
+        with self.assertRaisesRegex(ValueError, "Whole wave failed"):
+            for _ in range(20):
+                self.step()
+                for unit in self.sim.running():
+                    self.bad(unit)
+        self.assertLess(len(self.sim.started), 1 + 3 * job.FAIL_WINDOW)
+
+    def test_a_bad_host_that_fails_fast_is_dropped_while_the_others_still_run(self):
         for host in (MUNIN, THRIDI):
             x86_hosts.update(host, max_tasks=4)
         self.step()
         self.sim.finish(self.sim.running()[0])
         self.step()
         self.assertEqual(len(self.sim.running()), job.FAIL_WINDOW)
-        for unit in self.sim.running():
-            self.bad(unit)
-        with self.assertRaisesRegex(ValueError, "Whole wave failed"):
-            self.step()
+        good = set(self.on(MUNIN))
+        for _ in range(4):                          # Munin's units are long; thridi's die at once.
+            for unit in self.on(THRIDI):
+                self.bad(unit)
+            self.assertIsNone(self.step())
+        self.assertEqual(self.on(THRIDI), [])
+        self.assertLessEqual(good, set(self.sim.running()))
+
+    def test_tasks_that_can_never_pass_do_not_end_the_request_at_its_tail(self):
+        self.free[THRIDI] = 0
+        doomed = set(self.ids[-6:])
+        summary = None
+        for _ in range(200):
+            summary = self.step()
+            if summary:
+                break
+            for unit in self.sim.running():
+                self.bad(unit) if self.sim.task_of(unit) in doomed else self.sim.finish(unit)
+        self.assertEqual((summary["accepted"], set(summary["failed_tasks"])), (self.tasks - 6, doomed))
 
 
 class Unsuited(Two):
