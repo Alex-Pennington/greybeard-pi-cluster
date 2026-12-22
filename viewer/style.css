@@ -156,6 +156,9 @@ dd { font-weight: 500; }
 .switch button { font-size: 13px; padding: 6px 12px; color: var(--muted); font-weight: 500; }
 .switch button:hover { color: var(--ink); }
 .switch button[aria-pressed=true] { background: #25394b; color: var(--ink); }
+.view-row { display: flex; align-items: center; gap: 12px; }
+.spawn-link { font-size: 13px; padding: 6px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; border: 1px solid #25394b; }
+.spawn-link:hover { color: var(--ink); background: #25394b; }
 #axis-label { margin-top: 7px; }
 .empty { display: grid; min-height: 165px; place-items: center; color: var(--muted); font-size: 14px; }
 .plot { display: flex; gap: 12px; height: 126px; margin: 20px 0 35px; }
