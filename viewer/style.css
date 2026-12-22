@@ -320,7 +320,7 @@ main[data-view=workloads] > [data-view=cluster], main:not([data-view=workloads])
   .job-table td:nth-child(5) { color: var(--ink); }
   .job-table tr.hanging td { box-shadow: none; }
   .job-table tr.hanging { box-shadow: inset 4px 0 0 var(--amber); padding-left: 12px; }
-  .job-table tr.hanging td:first-child { padding-left: 0; }
+  .job-table tr.hanging td:first-child { padding-left: 0; box-shadow: none; }
   .go { width: 100%; min-height: 46px; }
 }
 
