@@ -422,6 +422,24 @@ class Waiting(unittest.TestCase):
 
 
 class Faults(Case):
+    def test_credit_error_drains_and_raises(self):
+        for kind in (job.VerifierUnreachable, flow.stow.CarriedConflict):
+            with self.subTest(kind=kind):
+                error = kind("halt")
+                self.default = .08
+                def credit(engine):
+                    if engine.open:
+                        raise error
+                    return False
+
+                with patch.object(flow.stow, "awaiting", return_value={"pending"}), \
+                        patch.object(flow.Flow, "credit", credit), patch.object(flow, "FAULT_PATIENCE", 0), \
+                        self.assertRaises(kind) as raised:
+                    self.submit()
+                self.assertIs(raised.exception, error)
+                self.assertFalse(self.running)
+                self.assertTrue((self.waves()[-1] / "checked").exists())
+
     def test_one_failed_read_of_the_state_or_the_stop_check_ends_nothing(self):
         for name in ("state", "yield_reason"):
             with self.subTest(name):
@@ -697,6 +715,45 @@ class Unreachable(Case):
         p = patch.object(flow, "REFUSAL_COOLDOWN", .05)
         p.start()
         self.addCleanup(p.stop)
+
+    def test_discounted_smoke_loss_retries_only_after_stop_and_tally_agrees(self):
+        self.boards = self.boards[:1]
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and not self.stopped:
+                cut_off(folder, names)
+                return []
+            self.hooks.reason = "pause" if what == "general" else None
+            return self.play(what, names, folder, extra, halt)
+
+        with patch.object(job, "OUTAGE_BOARDS", 1), patch.object(manage, "play", play):
+            self.submit()
+            self.assertEqual(len(self.runs), 1)
+            self.assertTrue(self.log)
+            self.assertFalse(job.tally(self.waves()[:1])[1][self.smoke])
+
+    def test_no_unused_smoke_board_interrupts(self):
+        self.boards = self.boards[:1]
+        took, crash = self.crashing(self.smoke)
+        with crash, self.assertRaises(job.BoardRefusals):
+            self.submit()
+        self.assertEqual(took, self.boards)
+
+    def test_single_wave_bounds_absent_smoke_boards(self):
+        self.boards = self.boards[:2]
+        tried = []
+        def absent(what, names, folder, extra):
+            tried.extend(names)
+            cut_off(folder, names, ok=0)
+            return []
+
+        with patch.object(manage, "play", absent):
+            for _ in range(6):
+                job.submit(self.hooks.state(), self.audit, FOLDER, NAME)
+            with self.assertRaises(job.BoardRefusals):
+                job.submit(self.hooks.state(), self.audit, FOLDER, NAME)
+        self.assertEqual(tried, sorted(self.boards * 3))
+        attempts, _, _, refusals, _ = job.tally(self.waves())
+        self.assertFalse(attempts or refusals)
 
     def test_an_outage_charges_no_attempt_and_stops_the_tasks_before_reuse(self):
         real, down = self.play, []

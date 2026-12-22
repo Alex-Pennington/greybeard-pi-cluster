@@ -40,7 +40,7 @@ MAX_OPEN = 16           # Waves in flight at once: each is one ansible-playbook 
 FAULT_PATIENCE = 300    # A fault that persists this long drains; a wave fault that does ends the request.
 WAVE_FAULTS = 3         # Preflight errors or play timeouts in a row, with no clean wave between them.
 PROBE_TIMEOUT = 600     # A loopback probe still running after this is ended; its boards are probed again later.
-SILENT_LIMIT = 3        # Tasks lost in a row to an unreachable board: this request gives it no more.
+SILENT_LIMIT = job.SILENT_LIMIT        # Tasks lost in a row to an unreachable board: this request gives it no more.
 FAULT_DRAINS = 3        # Drains in a row for a fault that persists, with nothing accepted between: interrupted.
 
 
@@ -85,7 +85,9 @@ class Flow:
         self.probe_thread, self.probe_halt = None, threading.Event()
         self.cooling = False
         self.waves_started = 0
-        attempts, previous, used, refusals, _ = job.tally(self.waves)
+        self.silent, self.dirty = collections.Counter(), set()
+        attempts, previous, used, refusals, _ = job.tally(
+            self.waves, include_losses=False, board_state=(self.silent, self.dirty))
         self.attempts, self.previous, self.used, self.refusals = attempts, previous, used, refusals
         self.accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
         self.carried = (set(job.read(root / "carried")["tasks"]) if (root / "carried").is_file() else set())
@@ -94,21 +96,10 @@ class Flow:
         self.qualified = sum(self.keys[self.smoke] in job.read(f / "checked")["verified"]
                              for f in self.waves if (f / "checked").exists())
         # Boards Ansible could not reach: their task may still run, so it is stopped before they are used.
-        self.silent, self.stop_thread = collections.Counter(), None
-        self.dirty, self.losses = set(), []
+        self.stop_thread, self.losses = None, []
         for folder in self.waves:
             if (folder / "checked").exists():
                 checked, plan = job.read(folder / "checked"), job.read(folder / "plan")
-                gone, absent = set(checked.get("unreachable", ())), set(checked.get("absent", ()))
-                for board in plan["assignments"]:
-                    if board in gone:
-                        self.silent[board] += 1
-                        self.dirty.add(board)
-                    elif board in absent:
-                        self.silent[board] += 1
-                    elif board not in checked.get("lost", ()):
-                        self.silent[board] = 0
-                        self.dirty.discard(board)
                 record = job.loss_record(plan, checked)
                 if record:
                     self.losses.append(record)
@@ -165,6 +156,9 @@ class Flow:
         try:
             return call()
         except Exception as error:     # noqa: BLE001  one failed read must not end the request
+            if what == "crediting" and isinstance(error, (job.VerifierUnreachable, stow.CarriedConflict)):
+                self.error = error
+                return default
             self.fault(what, error)
             return default
 
@@ -250,7 +244,6 @@ class Flow:
                 self.lose(board)
                 self.dirty.add(board)
                 self.used.add(board)
-                self.previous[wave.plan[board]["task"]].add(board)
             for board in result.get("absent", ()):     # Never started: nothing to stop, no attempt.
                 self.lose(board)
                 self.cooldown[board] = self.clock() + REFUSAL_COOLDOWN
@@ -374,9 +367,17 @@ class Flow:
                 elif not self.open and not busy:
                     self.error = error
                 return False
-        tasks = job.plan_wave(self.spec, self.accepted, self.attempts, self.previous, sorted(facts),
+        # A later checked wave can turn an earlier loss into an outage. Keep attempts and refusals intact.
+        previous = self.previous.copy()
+        for task, boards in job.lost_boards(self.losses).items():
+            previous[task] = previous[task] | boards
+        tasks = job.plan_wave(self.spec, self.accepted, self.attempts, previous, sorted(facts),
                               self.smoke_done(), None, skip, admit=admit, size=room)
         if not tasks:
+            required = pending if self.smoke_done() else [self.smoke]
+            if not self.open and job.no_unused_board(
+                    {n: state[n][1] for n in ready - lost}, previous, required, loop):
+                self.error = job.BoardRefusals("No unused ready board for remaining work")
             return False
         stale = self.hooks.stale()      # The build is checked before every wave, not only by the minute.
         if stale:

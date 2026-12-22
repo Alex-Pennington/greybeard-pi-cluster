@@ -11,6 +11,7 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 
 ## 2026-12-22 · Outage and lost-board handling in Pi dispatch (`fix/pi-outage`)
 
+- Restart review, 2026-12-22. Discounted losses allow reuse after confirmed cleanup. Live planning and restart accounting apply the same outage window. Exhausting a task’s eligible boards interrupts the request. Single-wave dispatch also drops boards after three consecutive losses. Offline tests cover retry, exhaustion and an unreachable smoke wave.
 - Change: a board the play never reached costs no attempt and stops no wave; 3 losses in a row still drop it, now logged. A task lost mid-play with 3 different boards is closed as failed (`BoardLost`), outside an outage (5 or more boards unreachable within 10 minutes); the smoke task ends the request interrupted instead. A loopback request is not ended while a board that might pass is waiting. A stop play that times out keeps the answers already logged.
 - Changed behaviour: a board that answered nothing was charged a failed attempt; the test that pinned this now pins the loss.
 - Observed (local Ansible, fake local hosts, one hung): a redirected playbook log holds no host line until the run ends unless `PYTHONUNBUFFERED` is set; with it, the answers are in the log when the play is killed. The stop play sets it.
@@ -1041,6 +1042,7 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 
 ## 2026-12-22 · A requeue no longer idles a lane (`fix/x86-requeue-credit`)
 
+- Restart review, 2026-12-22. The controller saves candidates before the first link or partial carry. A fatal Pi credit error drains open waves and then propagates. Offline tests interrupt each link and ledger write across two slices and exercise both fatal exceptions.
 - Observed (journal): after a restart with a code change, the requeued x86 request verified 4,752 stowed receipts before starting anything, about 20 minutes, and no request behind it stepped.
 - Measured: period between two verifier calls, median 167 ms: sudo to unit start 41 ms, the verifier unit 117 ms, unit end to the next call 32 ms. The controller's own work per receipt, offline with the sandbox stubbed, 2.7 ms. Reading the candidates from 4,752 receipts, 2.7 s, repeated every 240 s call before this change.
 - Change: crediting runs in 10 second slices beside dispatch on the x86 lane and in the Pi flow. Only tasks with no stowed receipt start before their receipt is judged, and the requests behind step. The candidates are read once per process.
