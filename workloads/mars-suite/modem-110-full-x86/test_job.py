@@ -19,97 +19,124 @@ class Job(unittest.TestCase):
         cls.spec = yaml.safe_load(cls.raw)
         cls.rows = (HERE / "rows.txt").read_text().split()
         cls.lim = L.read_limits()
-        cls.pad = {r for r, l in cls.lim.items() if l["rx_path"] == "file" and int(l["timeout_seconds"]) == L.APPC_FADING_MIN_S}
+        cls.table = {r: dict(family=f, duration=d, rate=rate) for r, f, d, rate in L.read_table()}
+        cls.plan, cls.unbroken = {}, {}
+        for l in cls.lim.values():
+            if "unbroken" in l["flags"].split(","):
+                cls.unbroken[l["row"], l["rx_path"]] = l
+            else:
+                cls.plan.setdefault((l["row"], l["rx_path"]), []).append(l)
 
     def test_limits_file_is_what_limits_py_writes(self):
         self.assertEqual((HERE / "limits.tsv").read_text(), L.render())
 
-    def test_182_tasks_two_per_row_seed_1(self):
+    def test_every_row_and_path_is_covered_for_its_whole_required_time(self):
+        self.assertEqual(sorted(self.plan), sorted((r, p) for r in self.rows for p in ("file", "stream")))
+        for (row, path), parts in self.plan.items():
+            t, n = self.table[row], int(parts[0]["segments"])
+            secs = {int(p["segment_s"]) for p in parts}
+            self.assertEqual(len(secs), 1, row)
+            secs = secs.pop()
+            if n == 0:                                   # whole: rows of 600 s or less
+                self.assertLessEqual(t["duration"], 600)
+                self.assertEqual([(p["segment"], p["seed"], p["segment_s"]) for p in parts], [("0", "1", str(t["duration"]))])
+                continue
+            self.assertGreater(t["duration"], 600)
+            self.assertEqual([int(p["segment"]) for p in parts], list(range(1, n + 1)), row)
+            self.assertGreaterEqual(n * secs, t["duration"], row)
+            self.assertLess((n - 1) * secs, t["duration"], row)
+            self.assertEqual((t["rate"] * secs) % 8, 0, row)                             # whole bytes per segment
+            self.assertGreaterEqual(n * (t["rate"] * secs // 8 * 8), t["rate"] * t["duration"], row)
+
+    def test_segment_counts(self):
+        count = {(t["family"], t["duration"]): int(self.plan[row, "file"][0]["segments"]) for row, t in self.table.items()}
+        self.assertEqual(count, {("serial", 3600): 9, ("appc", 3600): 3, ("appd", 3600): 3, ("appc", 18000): 15,
+                                 ("appd", 18000): 15, ("appc", 300): 0, ("appd", 300): 0, ("appd", 600): 0})
+
+    def test_doppler_sweep_segments_hold_whole_sweep_periods(self):
+        sweeps = [(row, parts) for (row, _), parts in self.plan.items() if row.endswith("-doppler-sweep")]
+        self.assertEqual(len(sweeps), 6)
+        for row, parts in sweeps:
+            for p in parts:
+                periods = int(p["segment_s"]) * 3.5 / 300                 # D.6.5: a period of 300/3.5 s
+                self.assertEqual(periods, round(periods), row)
+
+    def test_segment_seeds_are_100_plus_k_unique_and_never_the_full_length_seed(self):
+        for (row, path), parts in self.plan.items():
+            seeds = [int(p["seed"]) for p in parts]
+            self.assertEqual(len(set(seeds)), len(seeds), row)
+            if int(parts[0]["segments"]):
+                self.assertEqual(seeds, [100 + int(p["segment"]) for p in parts], row)
+                self.assertNotIn(1, seeds)                                # seed 1: the earlier full-length runs
+            # both paths run the same data and channel seeds
+            self.assertEqual(seeds, [int(p["seed"]) for p in self.plan[row, "file"]])
+
+    def test_job_is_the_plan_once_each(self):
         s = self.spec
-        want = [(r, "file") for r in self.rows] + [(r, "stream") for r in self.rows]
-        got = [(t["params"]["row"], t["params"]["rx_path"]) for t in s["tasks"]]
-        self.assertEqual(sorted(got), sorted(want))                  # every row on both paths, once
-        # Dispatch order: a canary (the first longest-duration row of each family on each path),
-        # then the rest longest first by est_wall_s (gen_job.order).
-        lim = {(l["row"], l["rx_path"]): l for l in self.lim.values()}
-        longest = max(int(l["duration_s"]) for l in self.lim.values())
-        keys = {(l["family"], l["rx_path"]) for l in self.lim.values() if int(l["duration_s"]) == longest}
-        head = got[:len(keys)]
-        self.assertEqual({(lim[k]["family"], lim[k]["rx_path"]) for k in head}, keys)
-        self.assertTrue(all(int(lim[k]["duration_s"]) == longest for k in head))
-        walls = [float(lim[k]["est_wall_s"]) for k in got[len(keys):]]
-        self.assertEqual(walls, sorted(walls, reverse=True))
-        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 182, 182))
+        self.assertEqual(sorted(t["id"] for t in s["tasks"]), sorted("conformance/" + k for k in self.lim))
+        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 1436, 1436))
         for t in s["tasks"]:
-            name = t["params"]["row"] + ("__stream" if t["params"]["rx_path"] == "stream" else "")
-            self.assertEqual((t["seed"], t["group"], t["id"]), (1, "conformance", f"conformance/{name}/d1c1"))
-            self.assertEqual(t["id"][len("conformance/"):-len("/d1c1")], name)
-        self.assertEqual(sorted(self.lim), sorted(t["id"].split("/")[1] for t in s["tasks"]))
+            l = self.lim[t["id"][len("conformance/"):]]
+            name = l["row"] + ("__stream" if l["rx_path"] == "stream" else "")
+            seed = int(l["seed"])
+            self.assertEqual((t["id"], t["seed"], t["group"]), (f"conformance/{name}/d{seed}c{seed}", seed, "conformance"))
+            self.assertEqual(t["params"], dict(row=l["row"], rx_path=l["rx_path"]))
+
+    def test_tasks_are_in_plan_order(self):
+        """The order only breaks ties: the x86 lane sorts pending tasks by timeout."""
+        self.assertEqual([t["id"] for t in self.spec["tasks"]], ["conformance/" + k for k in self.lim])
+
+    def test_the_unbroken_run_is_the_whole_row_at_seed_1_beside_its_segments(self):
+        self.assertEqual(list(self.unbroken), [("110D-D-wid0L-awgn", "file"), ("110B-C-3200VL-poor", "file")])
+        for key, l in self.unbroken.items():
+            self.assertEqual((l["task"], l["segment"], l["segments"], l["seed"]), (key[0] + "/d1c1", "0", "0", "1"))
+            self.assertEqual((int(l["segment_s"]), int(l["duration_s"])), (self.table[key[0]]["duration"],) * 2)
+            self.assertGreater(int(self.plan[key][0]["segments"]), 0)       # the segments are there as well
+            e = L.UNBROKEN[key]
+            self.assertEqual(int(l["peak_ram_mib"]), L.peak_ram_mib(e["vmpeak_mib"], e["rss_mib"]))
+            self.assertGreater(e["vmpeak_mib"], 0)
+            self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.TIME_MARGIN * e["wall_s"], L.CAP_S))
+            self.assertGreater(int(l["timeout_seconds"]), e["wall_s"])
+        # the one task the 2x time margin does not hold for: the 18,000 s run is at the cap
+        self.assertEqual([k for k, e in L.UNBROKEN.items() if L.TIME_MARGIN * e["wall_s"] > L.CAP_S], [("110B-C-3200VL-poor", "file")])
 
     def test_task_resources_are_limits_tsv_and_the_envelope_covers_them(self):
         s = self.spec
         for t in s["tasks"]:
-            l = self.lim[t["id"].split("/")[1]]
-            self.assertEqual((l["row"], l["rx_path"]), (t["params"]["row"], t["params"]["rx_path"]))
+            l = self.lim[t["id"][len("conformance/"):]]
             self.assertEqual(t["resources"], dict(peak_ram_mib=int(l["peak_ram_mib"]), timeout_seconds=int(l["timeout_seconds"]),
                                                   scratch_mib=int(l["scratch_mib"])))
         for k in ("peak_ram_mib", "timeout_seconds", "scratch_mib"):
             self.assertEqual(s["resources"][k], max(t["resources"][k] for t in s["tasks"]))
 
-    def test_margins_and_caps(self):
-        for r, l in self.lim.items():
-            mem, wall = int(l["est_peak_mib"]), int(l["est_wall_s"])
-            self.assertLessEqual(int(l["peak_ram_mib"]), L.CAP_MEM_MIB)
-            self.assertLessEqual(int(l["timeout_seconds"]), L.CAP_S)
-            self.assertLessEqual(int(l["scratch_mib"]), 8192)                  # general_job.X86_LIMITS
-            if "tight-mem" not in l["flags"]:
-                self.assertGreaterEqual(int(l["peak_ram_mib"]), mem * L.MEM_MARGIN)
-            if "tight-time" not in l["flags"] and l["task"] not in self.pad:
-                self.assertGreaterEqual(int(l["timeout_seconds"]), wall * L.TIME_MARGIN)
-        self.assertEqual([r for r, l in self.lim.items() if "over" in l["flags"]], [])
+    def test_limits_follow_the_measurements(self):
+        ev = L.read_evidence()
+        planned = [l for parts in self.plan.values() for l in parts]
+        self.assertEqual(set(ev), {(l["class"], l["rx_path"]) for l in planned})   # no unused, none missing
+        for l in planned:
+            e = ev[l["class"], l["rx_path"]]
+            self.assertEqual(e["seconds"], int(l["segment_s"]), l["task"])           # measured at the length that runs
+            space, rss, wall, peak = e["vmpeak_mib"], e["rss_mib"], e["wall_s"], int(l["peak_ram_mib"])
+            self.assertGreaterEqual(peak + 256, L.MEM_MARGIN * space, l["task"])      # RLIMIT_AS
+            self.assertGreaterEqual(peak, L.MEM_MARGIN * rss, l["task"])             # resident
+            self.assertLess(peak - 64, max(L.MEM_MARGIN * rss, L.MEM_MARGIN * space - 256), l["task"])
+            self.assertEqual(peak % 64, 0)
+            self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.TIME_MARGIN * wall, L.CAP_S), l["task"])
+            self.assertLessEqual(int(l["timeout_seconds"]), 3600, l["task"])
+            self.assertLessEqual(2 * wall, 3600, l["task"])               # a host twice as slow still ends within the hour
+            self.assertLessEqual(int(l["scratch_mib"]), 8192)             # general_job.X86_LIMITS
 
-    def test_appc_poor_18000_s_file_timeout_is_36000(self):
-        poor = [r for r, l in self.lim.items() if l["family"] == "appc" and l["duration_s"] == "18000" and l["rx_path"] == "file"]
-        self.assertEqual(len(poor), 10)
-        for r in poor:
-            self.assertEqual(int(self.lim[r]["timeout_seconds"]), 36000)
-        for r, l in self.lim.items():
-            if l["family"] == "appd":
-                self.assertLessEqual(int(l["timeout_seconds"]), 14400 if l["rx_path"] == "stream" else 7260)
+    def test_memory_formula(self):
+        self.assertEqual(L.peak_ram_mib(vmpeak=1525, rss=865), 1600)      # address space rules: 1.2 x 1525 - 256
+        self.assertEqual(L.peak_ram_mib(vmpeak=500, rss=865), 1088)       # resident rules: 1.2 x 865
 
-    def test_file_task_limits_are_the_intake_limits(self):
-        """The file path keeps the limits accepted at intake (PR #22 at 25a1a1f); the table of README "Limits" anchors them."""
-        want = {"110A-2400L-1fixed": (12288, 36000, 640), "110A-2400L-2f-2ms-5hz": (12288, 36000, 640),
-                "110B-C-9600VL-awgn": (2944, 1500, 256), "110B-C-9600VL-doppler-sweep": (2944, 6180, 256),
-                "110B-C-9600VL-doppler-shift-p75": (384, 600, 64), "110D-D-wid10L-doppler-shift-p75": (384, 180, 64),
-                "110D-D-static-3k-wid2L": (640, 300, 64), "110D-D-wid10L-awgn": (2944, 1500, 256),
-                "110D-C-9600VL-poor": (14208, 36000, 1088), "110D-D-wid10L-poor": (14208, 7260, 1088)}
-        for row, (mem, secs, scratch) in want.items():
-            l = self.lim[row]
-            self.assertEqual((int(l["peak_ram_mib"]), int(l["timeout_seconds"]), int(l["scratch_mib"])), (mem, secs, scratch), row)
-
-    def test_stream_fit_lies_at_or_above_every_measured_point(self):
-        """evidence_stream.tsv: row, rx_path, seconds, signal_s, wall_s, peak_mib, scratch_mib, result."""
-        pts = [l.split("\t") for l in (HERE / "evidence_stream.tsv").read_text().splitlines() if l and not l.startswith("#")]
-        self.assertGreaterEqual(len({p[0] for p in pts if p[1] == "stream"}), 8)
-        table = {r: f for r, f, _ in L.read_table()}
-        for row, path, secs, sig, wall, peak, scratch, result in pts:
-            if path != "stream":
-                continue
-            fam = table[row]
-            key = L.stream_wall_key(row, fam)
-            sig, a, b, c, d = float(sig), *L.STREAM_MEM[fam], *L.STREAM_WALL[key]
-            self.assertGreaterEqual(a + b * sig, float(peak), f"{row} {secs} s memory")
-            self.assertGreaterEqual(c + d * sig, float(wall), f"{row} {secs} s wall")
-            self.assertGreaterEqual(L.STREAM_DISK_KB_PER_S * sig / 1024, float(scratch), f"{row} {secs} s scratch")
-
-    def test_stream_limits_follow_the_fit(self):
-        for r in self.rows:
-            f, s = self.lim[r], self.lim[r + "__stream"]
-            self.assertEqual((s["family"], s["duration_s"]), (f["family"], f["duration_s"]))
-            sig = int(s["duration_s"]) + L.LEAD_TAIL_S
-            self.assertEqual(int(s["est_peak_mib"]), round(L.STREAM_MEM[s["family"]][0] + L.STREAM_MEM[s["family"]][1] * sig))
-            self.assertGreaterEqual(int(s["scratch_mib"]), L.STREAM_DISK_KB_PER_S * sig / 1024 * 1.5)
+    def test_memory_target(self):
+        """Every task asks 1,500 MiB or less but the ones whose measurement needs more."""
+        ev = L.read_evidence()
+        for l in self.lim.values():
+            if int(l["peak_ram_mib"]) > L.TARGET_MEM_MIB:
+                e = L.UNBROKEN.get((l["row"], l["rx_path"])) if "unbroken" in l["flags"] else ev[l["class"], l["rx_path"]]
+                self.assertGreater(L.peak_ram_mib(e["vmpeak_mib"], e["rss_mib"]), L.TARGET_MEM_MIB - 64, l["task"])
 
     def test_one_commit_one_command_x86(self):
         s = self.spec
@@ -122,37 +149,17 @@ class Job(unittest.TestCase):
         self.assertEqual((s["build"]["architecture"], s["target"]["architecture"]), ("x86_64", "x86_64"))
         self.assertEqual(len(s["build"]["binaries"]), 8)
         self.assertIn("build/bM/bin/m110_lan", s["build"]["binaries"])
+        self.assertEqual(s["smoke"]["task"], "conformance/110D-D-wid10L-doppler-shift-p75/d1c1")
         self.assertIn(s["smoke"]["task"], [t["id"] for t in s["tasks"]])
 
-    def test_serial_limits_cover_the_measured_address_space(self):
-        """evidence_vmpeak.tsv scaled in proportion to 3,611 s fits RLIMIT_AS (peak_ram_mib + 256) in every edition; so does the wall."""
-        points = [l.split("\t") for l in (HERE / "evidence_vmpeak.tsv").read_text().splitlines() if not l.startswith("#")]
-        checked = 0
-        for row, path, _, signal, _, vmpeak, _, wall, _, _ in points:
-            if "-C-" in row or "-D-" in row or float(signal) < 440:
-                continue                           # short runs overstate the slope: part of the peak is fixed
-            for edition in "ABD":
-                l = self.lim[f"110{edition}-{row.split('-', 1)[1]}" + ("__stream" if path == "stream" else "")]
-                scale = 3611 / float(signal)
-                space = int(l["peak_ram_mib"]) + 256
-                self.assertLessEqual(float(vmpeak) * scale, space, l["task"])
-                self.assertLessEqual(float(wall) * scale, int(l["timeout_seconds"]), l["task"])
-                checked += 1
-        self.assertGreaterEqual(checked, 36)
-
-    def test_loopback_network_is_exactly_the_33_serial_stream_tasks(self):
-        table = {r: f for r, f, _ in L.read_table()}
-        want = {f"conformance/{r}__stream/d1c1" for r, f in table.items() if f == "serial"}
+    def test_loopback_network_is_exactly_the_serial_stream_tasks(self):
+        want = {"conformance/" + k for k, l in self.lim.items() if l["family"] == "serial" and l["rx_path"] == "stream"}
         got = {t["id"] for t in self.spec["tasks"] if "network" in t}
-        self.assertEqual(len(want), 33)
+        self.assertEqual(len(want), 33 * 9)
         self.assertEqual(got, want)
         for t in self.spec["tasks"]:
             if "network" in t:
                 self.assertEqual(t["network"], "loopback")
-                self.assertEqual(t["params"]["rx_path"], "stream")
-        # the receiver is m110_lan exactly for these tasks
-        self.assertEqual({l["task"] for l in self.lim.values() if l["rx_path"] == "stream" and l["family"] == "serial"},
-                         {i.split("/")[1] for i in want})
 
     def test_runner_contract_when_the_loader_knows_x86(self):
         import general_job as G
