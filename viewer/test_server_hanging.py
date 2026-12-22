@@ -61,7 +61,7 @@ class Hanging(Scratch):
 
     def test_a_job_that_did_not_land_its_work_hangs_for_a_day(self):
         now = time.time()
-        row, = self.rows(finished=[done(now, state="unfinished", age=60, problem=False, url=None)])
+        row, = self.rows(finished=[done(now, name=JOB, state="unfinished", age=60, problem=False, url=None)])
         self.assertEqual((row["kind"], row["name"], row["url"]), ("unfinished", JOB, None))
         self.assertEqual(self.rows(finished=[done(now, state="unfinished", age=DAY + 60)]), [])
 

@@ -1740,6 +1740,12 @@ class Review(Lane):
         self.assertFalse(x86_lane.whole_failed([good] + doomed + [batch("n6", "t6")]))
         self.assertTrue(x86_lane.whole_failed([good] + doomed + [batch("m6", "t6b"), batch("m7", "t7b")]))
 
+    def test_verified_results_allow_a_longer_streak_up_to_a_cap(self):
+        ten, more = self.failure_batch("ten", 10), self.failure_batch("more", 22)
+        self.assertTrue(x86_lane.whole_failed([ten], (), 32))
+        self.assertFalse(x86_lane.whole_failed([ten], (), 62))
+        self.assertTrue(x86_lane.whole_failed([ten, more], (), 5000))
+
     def check_skipped(self, skipped, unsuited=()):
         waves = [self.failure_batch("before", job.FAIL_WINDOW - 2), skipped, self.failure_batch("after", 1)]
         self.assertFalse(x86_lane.whole_failed(waves, unsuited))

@@ -148,6 +148,7 @@ class FailureWindow(Two):
 
     def test_tasks_that_can_never_pass_do_not_end_the_request_at_its_tail(self):
         self.free[THRIDI] = 0
+        x86_hosts.update(MUNIN, max_tasks=4)        # a task never gets the same slot twice
         doomed = set(self.ids[-6:])
         summary = None
         for _ in range(200):
@@ -157,6 +158,23 @@ class FailureWindow(Two):
             for unit in self.sim.running():
                 self.bad(unit) if self.sim.task_of(unit) in doomed else self.sim.finish(unit)
         self.assertEqual((summary["accepted"], set(summary["failed_tasks"])), (self.tasks - 6, doomed))
+
+
+    def test_a_requeue_with_carried_results_outlives_its_known_bad_tasks(self):
+        self.free[THRIDI] = 0
+        x86_hosts.update(MUNIN, max_tasks=4)        # a task never gets the same slot twice
+        doomed = set(self.ids[1:11])                # ten bad tasks, planned first
+        summary = None
+        real, limit = x86_lane.whole_failed, job.systemic
+        with patch.object(x86_lane, "whole_failed", lambda w, u=(), proven=0: real(w, u, proven + 62)), \
+                patch.object(job, "systemic", lambda out, failed: limit([("c%d" % i, None) for i in range(62)] + out, failed)):
+            for _ in range(200):
+                summary = self.step()
+                if summary:
+                    break
+                for unit in self.sim.running():
+                    self.bad(unit) if self.sim.task_of(unit) in doomed else self.sim.finish(unit)
+        self.assertEqual(set(summary["failed_tasks"]), doomed)
 
 
 class Unsuited(Two):
