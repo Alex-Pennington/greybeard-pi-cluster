@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · x86-thridi joins the x86 pool (`feat/x86-thridi`)
+
+- Request: Alex, 2026-12-22, a new x86 host. Four CPUs, 7,329 MiB of memory, Ubuntu 26.04, kernel 7.0. The host was set up with `setup-x86-account --loopback` by the session he assigned.
+- Finding: the first probe passed every confinement check and held the host on `hooks`. Its user manager lacks four desktop variables that Munin's has and adds none.
+- Change: one exact `MANAGER_ENV_DIFFERENCES` entry in `x86.py`, omissions only, with a test.
+- Limits set: at most 2 tasks, derived budget 3,233 MiB, booking headroom 0. The default 3,072 MiB headroom would leave the lane 161 MiB, so agent bookings compete with tasks there.
+- Pin effects: `x86.py` is an x86 `WORKER_FILES` and role file. The x86 worker digest and the role fingerprint move, so earlier x86 receipts stop crediting a resumed request and `./fleet x86 activate` and `apply` must run again. The arm64 digest does not move.
+
 ## 2026-12-22 · Workloads tab and owner ledger (`feat/viewer-workloads`)
 
 - Change: a third viewer tab reads `/api/workloads` (`viewer/workload_view.py`, `viewer/workloads.js`): one row per workload with a computed disposition, owner, pin, bundle, latest request, soak and a "needs a poke" mark. `./fleet workload note|list|forget` (`provision/workload_ledger.py`) keeps owners and blocker notes in `local/controller/workloads.json`. `runs.js` no longer fetches while this tab is shown.
