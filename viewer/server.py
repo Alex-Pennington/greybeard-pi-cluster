@@ -1225,6 +1225,11 @@ SINDRI_MAX_BYTES = 64 * 1024  # a larger file is refused, not truncated
 SINDRI_STALE_S = 120  # a status file older than this is flagged stale
 SINDRI_ROWS = 200  # hosts, jobs and tickets shown, each
 SINDRI_KEYS = 16  # checks, providers and caps per host
+SINDRI_FINISHED = 20  # finished jobs shown, newest first
+SINDRI_STATES = ("pr", "ready", "merged", "closed", "no-changes", "unfinished")  # any other state reads as unknown
+# The only address the Dispatch tab links: one GitHub pull request. app.js checks the same pattern again.
+PR_URL = re.compile(r"https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.{1,2}/)[A-Za-z0-9._-]{1,100}"
+                    r"/pull/[1-9][0-9]{0,9}")
 SAFE_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # names only: no spaces, "@", ":" or "/"
 
 
@@ -1301,6 +1306,30 @@ def sindri_job(row, now):
                 age_s=None if started is None else max(0, int(now - started)))
 
 
+def sindri_finished(rows, now):
+    """(finished jobs, newest first and at most SINDRI_FINISHED; how many were valid; how many were skipped).
+
+    name, host, finished and problem are required. repo, state and url may be null, and a value that fails
+    its check reads as null. owner and provider are not shown, so they never leave the file.
+    """
+    if not isinstance(rows, list):
+        return [], 0, 0
+    kept = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name, host, finished = safe_text(row.get("name")), safe_text(row.get("host")), iso_time(row.get("finished"))
+        problem = flag(row.get("problem"))
+        if None in (name, host, finished, problem):
+            continue
+        state, url = row.get("state"), row.get("url")
+        kept.append(dict(name=name, host=host, repo=safe_text(row.get("repo")), finished=int(finished),
+                         age_s=max(0, int(now - finished)), state=state if state in SINDRI_STATES else None,
+                         url=url if isinstance(url, str) and PR_URL.fullmatch(url) else None, problem=problem))
+    kept.sort(key=lambda job: job["finished"], reverse=True)
+    return kept[:SINDRI_FINISHED], len(kept), len(rows) - len(kept)
+
+
 def sindri_queue(queue, offset):
     if not isinstance(queue, dict):
         return None, 0
@@ -1358,7 +1387,8 @@ def sindri_status(now, path=None):
     the file's own age, so they read as of now.
     """
     out = dict(available=False, reason=None, generated=None, age_s=None, stale=True,
-               stale_after_s=SINDRI_STALE_S, truncated=None, dropped=0, hosts=[], jobs=[], queue=None)
+               stale_after_s=SINDRI_STALE_S, truncated=None, dropped=0, hosts=[], jobs=[], queue=None,
+               finished=[], finished_total=0)
     try:
         doc = read_sindri(SINDRI_STATUS if path is None else path)
         generated = iso_time(doc.get("generated"))
@@ -1368,16 +1398,18 @@ def sindri_status(now, path=None):
         hosts, lost_hosts = bounded_rows(doc.get("hosts"))
         jobs, lost_jobs = bounded_rows(doc.get("jobs"))
         queue, lost_tickets = sindri_queue(doc.get("queue"), offset)
+        finished, total, lost_finished = sindri_finished(doc.get("finished"), now)
         out.update(available=True, generated=int(generated), age_s=offset,
                    stale=offset > SINDRI_STALE_S or generated > now + 30,
-                   truncated=flag(doc.get("truncated")), dropped=lost_hosts + lost_jobs + lost_tickets,
+                   truncated=flag(doc.get("truncated")), dropped=lost_hosts + lost_jobs + lost_tickets + lost_finished,
+                   finished=finished, finished_total=total,
                    hosts=[sindri_host(row, offset) for row in hosts],
                    jobs=[sindri_job(row, now) for row in jobs], queue=queue)
     except LookupError as error:
         out["reason"] = str(error)
     except Exception as error:  # noqa: BLE001  a bad file never fails the page
         out.update(available=False, reason="status file unreadable (%s)" % type(error).__name__,
-                   hosts=[], jobs=[], queue=None)
+                   hosts=[], jobs=[], queue=None, finished=[], finished_total=0)
     return out
 
 

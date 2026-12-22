@@ -285,6 +285,8 @@ main[data-view=workloads] > [data-view=cluster], main:not([data-view=workloads])
 #dispatch-queue-summary { margin: 10px 0 14px; }
 #dispatch-reason, #dispatch-bookings-reason { margin-top: 8px; color: var(--amber); }
 .dispatch-table td .badge { display: inline-flex; }
+#dispatch-finished td { overflow-wrap: anywhere; }
+#dispatch-finished a { color: inherit; text-decoration: underline; }
 @media (max-width: 805px) {
   .dispatch-table td::before { content: attr(data-label) " "; }
 }

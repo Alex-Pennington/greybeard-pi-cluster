@@ -18,15 +18,32 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Change: `provision/swap_recovery.py`, run from the arm64 lane: one idle swap-only board at a time, reboot and release as separate steps, no lock held while it reboots, 2 reboots per board per day, a breaker, a log with reasons. `maintenance_cli.locked` gains `held` and `detach`; the operator command behaves as before. The zero-swap rule is unchanged.
 - Tested: offline, on the one-board fixture of the clear-swap tests. Not tested on a board, and not tested whether the manager service can run `sudo -n systemd-run` as the operator's shell does.
 
+## 2026-12-22 · Finished pool jobs on the Dispatch tab (`feat/dispatch-finished`)
+
+- Request: Alex, 2026-12-22: cleanup of a finished pool job is fine; report its disposition in the cluster watch.
+- Change: `/api/dispatch` reads the `finished` array of the pool status file and the tab lists it under the running jobs, newest first, at most 20. A null or unknown state reads as ended. Only a GitHub pull request address is linked, checked in the server and the page. `owner` and `provider` are not output. The list stays off `/api/status` and every public feed.
+- Tested: offline, with synthetic status files; the page code under node with a stub DOM.
+- Not tested: a real `finished` array (the live file has none), any browser, the layout at desktop or phone width.
+
 ## 2026-12-22 · Carried receipts count toward the Pi ramp (`fix/pi-ramp`)
 
 - Request: Alex, 2026-12-22: run the cluster efficiently, at maximum capacity.
 - Observed: a requeued arm64 request with 307 carried receipts ramped from one board again, and its single ramp task ran for over 20 minutes after failing on two boards, with about 70 ready boards idle.
 - Change: on the Pi boards the ramp counts every accepted receipt, carried ones included, and every task with a failed attempt and no accepted receipt (`general_job.plan_wave`). The smoke task still runs first and alone. x86 is unchanged.
 - Why the ramp can trust a carried receipt: it is credited only under the same manifest, bundle and worker code, after the verifier accepts it again, and only counts once the smoke task has passed on the current build. The whole-wave and systemic stops still end a broken build.
-- Limit: a wave still waits for its slowest task.
+- Limit: a wave still waits for its slowest task (removed by continuous dispatch, above).
 - Pin effects: `general_job.py` is a request pin input, so every queued or running general request is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the policy files do not move.
 - Tested: offline. `unittest discover -s provision`, 1,443 OK (1 skipped); `-s viewer`, 545 OK (7 skipped). Not tested on a board.
+
+## 2026-12-22 · x86 lane: short tasks leave most slots idle (`fix/x86-turnaround`)
+
+- Observed: 12 s tasks on 11 slots completed about 6 a minute. In a sample, rounds of 11 took 53 to 100 s, launches were about 2 s apart on a host, and receipts of one batch were judged 1.7 s apart, the first about 33 s after the batch was planned.
+- Causes, from the code and the request folders: a fixed 30 s poll interval behind a fixed 15 s lane delay; one SSH session for every poll, fetch and discard, one after another on a host, with the discards inside the verdict loop; one gated session for every launch. Each step also read every batch folder four times.
+- Change: poll by age and expected run time, lane delay to the first due unit, one poll-and-fetch and one discard session per host and step, closed batches read once, each chain folder's receipts listed once, one bundle hash entry per bundle (`x86_lane.py`); one line in `manage.lane_pass`.
+- Simulated (virtual clock, costs calibrated to the sample; not a measurement of the hosts), before and after, tasks a minute: 12 s tasks 10.0 and 21.0; 250 s 2.12 and 2.50; 900 s 0.68 and 0.72; 12 s with 18,000 tasks nearly done 10.0 and 21.1. One idle step at 18,000 tasks and 1,572 batches on the controller host, under load: 2.8 s before, 2.0 s after.
+- Pin effects: `x86_lane.py` and `manage.py` are request pin inputs, so every queued or running general request, on both lanes, is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the `POLICY` files are unchanged.
+- Not tested: a live host or controller. The batched session ran against the real gate source on the controller host only.
+- Not done: launches still cost one session each, which needs a change to `x86_gate.py` (a worker file). `general_job.approved` copies the whole parsed manifest, about 0.3 s a call at 18,000 tasks. `x86_general` keeps one bundle manifest, so two x86 primaries with different bundles rebuild it by turns; the file is in the role fingerprint.
 
 ## 2026-12-22 · Priority on the live page, x86 primaries side by side (`feat/priority-and-parallel`)
 

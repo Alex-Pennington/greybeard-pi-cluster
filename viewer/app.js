@@ -369,6 +369,37 @@ function providerText(list) {
     (p.present !== true ? " (absent)" : p.logged_in !== true ? " (signed out)" : "")).join(", ") || "—";
 }
 
+// Finished pool jobs. The link pattern repeats PR_URL in server.py.
+const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}\/)[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}$/;
+const OUTCOMES = new Map([["pr", "PR open, waiting for you"], ["ready", "ready to merge"], ["merged", "merged"],
+  ["closed", "closed, not merged"], ["no-changes", "no changes"], ["unfinished", "did not finish"]]);
+
+function outcome(job) {
+  const url = typeof job.url === "string" && PR_URL.test(job.url) ? job.url : null;
+  const cell = element("span");
+  if (job.problem === true) cell.append(element("span", "Problem", "badge failed"), " ");
+  cell.append(OUTCOMES.get(job.state) || (url ? "ended, see the PR" : "ended, outcome not recorded"));
+  if (url) {
+    const link = element("a", "PR #" + url.slice(url.lastIndexOf("/") + 1));
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    cell.append(" · ", link);
+  }
+  return cell;
+}
+
+function renderFinished(sindri) {
+  const jobs = sindri?.available === true ? objects(sindri.finished) : [];
+  byId("dispatch-finished").hidden = !jobs.length;
+  show("dispatch-finished-count", sindri?.finished_total > jobs.length ?
+    "Newest " + number(jobs.length) + " of " + number(sindri.finished_total) : "");
+  fillTable("dispatch-finished-rows", null, jobs.map(job => tableRow(
+    [plain(job.name), plain(job.repo), plain(job.host),
+      Number.isFinite(job.age_s) ? sampleAge(job.age_s) + " ago" : "—", outcome(job)],
+    ["", "Repo", "Host", "Finished", ""])), "");
+}
+
 function renderSindri(sindri) {
   const ok = sindri?.available === true;
   const stale = !ok || sindri.stale === true;
@@ -435,6 +466,7 @@ function renderBookings(book) {
 
 function renderDispatch(data) {
   try { renderSindri(data?.sindri); } catch { renderSindri(null); }
+  try { renderFinished(data?.sindri); } catch { renderFinished(null); }
   try { renderBookings(data?.bookings); } catch { renderBookings(null); }
 }
 

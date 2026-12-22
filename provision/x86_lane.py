@@ -61,6 +61,125 @@ MEMO = {}
 # again. After RETRY_LIMIT in a row the unit is given up as lost, without an attempt charged.
 FAILS = {}
 RETRY_LIMIT = 10
+# Poll timing and lane pacing: only when a unit is next looked at, never what is concluded from it (the contact,
+# inactivity and overrun clocks are all in seconds). POLL_MIN is the shortest gap between polls of one unit,
+# PACE_MIN between lane passes. EXPECT: workload -> the wall seconds of its latest verified receipts.
+POLL_MIN = 3.0
+PACE_MIN = 2.0
+PACE_STALE = 60.0       # A due time this far past belongs to a unit nobody is polling: it paces nothing.
+EXPECT = {}
+EXPECT_KEEP = 16
+# CLOSED: batch folder -> (identity, plan, results, whole, preempted) of a batch with a `checked` file, which
+# is never written again. A large request has thousands, and every step reads them all.
+CLOSED = {}
+CLOSED_MAX = 100000
+# One SSH session that polls, fetches or discards several units of one host: the gate's own long modes, run
+# from its own source (argv[1]) once per unit, in place of one session per unit and mode. argv: gate source,
+# "poll" or "discard", a byte budget for receipts, units. It prints for each unit one JSON line {unit, rc,
+# size, active, n} and then n receipt bytes (n is 0 when there is none, or none left in the budget: the
+# controller then fetches it by itself). A unit the gate refuses is left out and polled by itself.
+SWEEP = """import io, json, sys
+ns = {"__name__": "x86_gate"}
+exec(compile(sys.argv[1], "x86_gate", "exec"), ns)
+real = sys.stdout
+
+def gate(*argv):
+    box = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", write_through=True)
+    sys.stdout = box
+    try:
+        ns["long_main"](list(argv))
+        return box.buffer.getvalue()
+    finally:
+        sys.stdout = real
+
+mode, left = sys.argv[2], int(sys.argv[3])
+for unit in sys.argv[4:]:
+    try:
+        head, data = dict(rc=None, size=None, active=False), b""
+        if mode == "discard":
+            gate("discard", unit)
+        else:
+            head = json.loads(gate("poll", unit, unit))
+            if head["rc"] is not None and head["size"] and head["size"] <= left:
+                data = gate("fetch", unit)
+                left -= len(data)
+    except (Exception, SystemExit):
+        continue
+    real.buffer.write(json.dumps(dict(head, unit=unit, n=len(data))).encode() + b"\\n" + data)
+    real.buffer.flush()
+"""
+SWEEP_BYTES = 32 << 20      # Receipt bytes one session carries; above it a receipt has its own session.
+SWEEP_UNITS = 64
+BLIND = object()            # The session that should have answered for a unit failed.
+
+
+def poll_gap(age, seconds, expected=None):
+    """Seconds until a unit `age` seconds old is looked at again. Early for short tasks, backing off with age up
+    to x86.POLL_SECONDS (LONG_POLL_SECONDS for a task over an hour); with an expected run time, one look just
+    before it rather than many on the way there."""
+    cap = x86.LONG_POLL_SECONDS if seconds > general_job.NO_RETRY_SECONDS else x86.POLL_SECONDS
+    early = 0.9 * expected - age if expected else 0
+    return min(cap, max(POLL_MIN, early if early > 0 else age / 5))
+
+
+def expected_seconds(workload):
+    """The median wall time of the workload's latest verified receipts, or None. A receipt's figure comes from
+    the slot, so it only ever moves a poll within poll_gap's bounds."""
+    seen = sorted(EXPECT.get(workload, ()))
+    return seen[len(seen) // 2] if seen else None
+
+
+def observe(workload, wall):
+    if type(wall) in (int, float) and 0 <= wall < 1e7:
+        EXPECT.setdefault(workload, collections.deque(maxlen=EXPECT_KEEP)).append(wall)
+
+
+def pace(default, clock=time.monotonic):
+    """Seconds the lane should wait before its next pass: until the first unit in flight is due a poll, between
+    PACE_MIN and `default`. A unit this process has not polled yet, one marked to be looked at at once (a stop
+    still under way) and one long overdue pace nothing."""
+    now = clock()
+    due = [m["due"] for m in (MEMO.get(u) for u in inflight()) if m and m["due"] > max(0.0, now - PACE_STALE)]
+    return max(min(PACE_MIN, default), min(default, min(due) - now)) if due else default
+
+
+def sweep(route, rec, mode, units):
+    """{unit: (state, receipt bytes)} from one session (SWEEP). A unit that is missing was not answered for and
+    is left to its own session. {unit: BLIND} for all when the session itself failed (ssh, or a timeout)."""
+    argv = ["/usr/bin/python3", "-I", "-B", "-c", SWEEP, x86.gate_source(), mode, str(SWEEP_BYTES), *units]
+    try:
+        rc, out = route.run(rec, argv, timeout=120 if mode == "poll" else 40)
+    except (OSError, subprocess.SubprocessError):
+        return dict.fromkeys(units, BLIND)
+    if rc == 255:
+        return dict.fromkeys(units, BLIND)
+    found, at = {}, 0
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        while at < len(out):
+            end = out.index(b"\n", at)
+            head = json.loads(out[at:end])
+            unit, size = head["unit"], head["n"]
+            general_job.require(unit in units and type(size) is int and 0 <= size <= len(out) - end - 1
+                                and type(head["rc"]) in (int, type(None)), "Sweep reply")
+            at = end + 1 + size
+            found[unit] = (dict(rc=head["rc"], size=head["size"], active=head["active"]), out[end + 1:at])
+    return found
+
+
+def by_host(pairs):
+    """{host: [units]} of (host, unit) pairs, in chunks no longer than SWEEP_UNITS."""
+    hosts = collections.defaultdict(list)
+    for host, unit in pairs:
+        hosts[host].append(unit)
+    return [(h, u[i:i + SWEEP_UNITS]) for h, u in sorted(hosts.items()) for i in range(0, len(u), SWEEP_UNITS)]
+
+
+def together(fn, items):
+    """fn over items side by side: one thread for each, at most STEP_THREADS. Hosts answer together."""
+    if not items:
+        return []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(STEP_THREADS, len(items))) as pool:
+        return list(pool.map(fn, items))
 
 
 class Outlived(OSError):
@@ -396,6 +515,9 @@ class LaneRoute(x86_general.Route):
         if rc != 0 or out.strip() != json.dumps(dict(detached=unit)).encode():
             self.unnote(folder, worker, unit)
             return self.settle(folder, worker, rec, unit, rc, out, limit, row)
+        # fresh: not polled yet. A drain looks at such a unit at once (drain); a step waits for its due time.
+        self.memo[unit] = dict(blind=None, gone=None, seen=False, fresh=True, due=self.clock() + poll_gap(
+            0, limits["timeout_seconds"], expected_seconds(self.name)))
         return "started"
 
     def discard(self, rec, unit):
@@ -404,23 +526,34 @@ class LaneRoute(x86_general.Route):
         with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
             x86.long_call(rec, "discard", unit, timeout=40, run=self.run)
 
-    def poll(self, rec, unit, started, limits):
+    def due(self, unit):
+        return self.clock() >= self.memo.get(unit, {}).get("due", 0.0)
+
+    def poll(self, rec, unit, started, limits, answer=None):
         """One look at a detached unit. None while it runs; (status, receipt bytes) when it ended. It only
-        reads: the files stay on the host until `discard`.
+        reads: the files stay on the host until `discard`. answer: what a sweep already heard about this unit
+        (sweep), taken in place of a session of its own, due or not.
         Route.collect's rules, one poll at a time: Lost after contact failed for x86.contact_budget()
         seconds or the unit was inactive without a result for x86.GONE_SECONDS; OSError when it ran
         x86.DETACH_GRACE s past RuntimeMaxSec or its receipt did not arrive whole."""
         seconds = limits["timeout_seconds"]
         memo = self.memo.setdefault(unit, dict(blind=None, gone=None, due=0.0, seen=False))
         now = self.clock()
-        if now < memo["due"]:
+        if answer is None and now < memo["due"]:
             return None
-        memo["due"] = now + (x86.LONG_POLL_SECONDS if seconds > general_job.NO_RETRY_SECONDS else x86.POLL_SECONDS)
+        memo.pop("fresh", None)
+        memo["due"] = now + poll_gap(max(0, time.time() - started), seconds, expected_seconds(self.name))
         began = now - max(0, time.time() - started)
         ends = x86.runtime_margin(seconds)
+        whole = b""
         try:
-            code, reply = x86.long_call(rec, "poll", unit, unit, timeout=40, run=self.run)
-            state = json.loads(reply) if code == 0 else None
+            if answer is None:
+                code, reply = x86.long_call(rec, "poll", unit, unit, timeout=40, run=self.run)
+                state = json.loads(reply) if code == 0 else None
+            elif answer is BLIND:
+                state = None
+            else:
+                state, whole = answer
             if state is not None:
                 state = dict(rc=state["rc"], size=state["size"], active=state["active"])
                 general_job.require(type(state["rc"]) in (int, type(None)), "Poll status")
@@ -443,8 +576,8 @@ class LaneRoute(x86_general.Route):
             if now > began + seconds + ends + x86.DETACH_GRACE:
                 raise Outlived("A detached slot outlived its limits")
             return None
-        data = b""
-        if state["size"]:
+        data = whole
+        if state["size"] and len(data) != state["size"]:
             code, data = x86.long_call(rec, "fetch", unit, timeout=120, run=self.run)
             if code != 0 or len(data) != state["size"]:
                 raise OSError("Could not fetch a detached receipt whole")     # Retried: the host still holds the files.
@@ -480,6 +613,7 @@ def judge(root, folder, spec, bundle, worker, row, refused, lost=False):
         result["failed"][worker] = [type(exc).__name__, str(exc)[:140]]
         return result
     result["verified"].append(row["key"])
+    observe("%s/%s" % (spec.get("project"), spec.get("job_name")), got.get("wall"))
     if general_job.accept(root, folder / (worker + ".zip"), row["key"]):
         result["accepted"].append(row["key"])
     result["tolerated"] += sum(bool(s.get("power_tolerated")) for s in got["samples"])
@@ -510,15 +644,70 @@ def close_batch(folder, plan, outcomes):
     general_job.atomic(folder / "checked", json.dumps(merge(parts)))
 
 
+def wave_folders(root):
+    """The batch folders of a request that have a plan, in name order."""
+    try:
+        names = sorted(e.name for e in os.scandir(root) if e.name.startswith("wave-"))
+    except FileNotFoundError:
+        return []
+    return [root / n for n in names if os.path.exists(os.path.join(root, n, "plan"))]
+
+
+def closed_batch(folder):
+    """(plan, results, whole, preempted) of a closed batch, read once; None for an open one. The plan keeps only
+    what the ledger reads. Kept against the identity of `checked` and the folder's own change time, so a file
+    added or replaced reads again."""
+    try:
+        done = os.stat(folder / "checked")
+    except FileNotFoundError:
+        return None
+    identity = (done.st_ino, done.st_size, done.st_mtime_ns, os.stat(folder).st_mtime_ns)
+    name = str(folder)
+    kept = CLOSED.get(name)
+    if kept is None or kept[0] != identity:
+        full = general_job.read(folder / "plan") if (folder / "plan").exists() else dict(assignments={})
+        plan = dict(assignments={w: dict(task=r["task"], key=r["key"], **(
+            dict(limits=dict(timeout_seconds=r["limits"]["timeout_seconds"])) if "limits" in r else {}))
+            for w, r in full["assignments"].items()})
+        verdict = general_job.read(folder / "checked")
+        results = {w: dict(empty(), failed={w: verdict["failed"][w]} if w in verdict["failed"] else {},
+                           lost=[w] if w in verdict["lost"] else [], refused=[w] if w in verdict["refused"] else [],
+                           verified=[row["key"]] if row["key"] in verdict["verified"] else [])
+                   for w, row in plan["assignments"].items()}
+        whole = (bool(verdict["accepted"]), [w for w, why in verdict["failed"].items()
+                                             if why[0] != general_job.TimedOut.__name__])
+        if len(CLOSED) >= CLOSED_MAX:
+            CLOSED.clear()
+        kept = CLOSED[name] = (identity, plan, results, whole, any(folder.glob("*.preempted")))
+    return kept[1:]
+
+
+def batch_plan(folder):
+    """A batch's plan: the kept one when it is closed."""
+    kept = closed_batch(folder)
+    return kept[0] if kept else general_job.read(folder / "plan")
+
+
+def judged(waves, results):
+    """general_job.judged over batch_plan."""
+    out = []
+    for folder in waves:
+        plan = batch_plan(folder)
+        found = results(folder, plan)
+        for worker in sorted(plan["assignments"]):
+            res = found[worker]
+            if res is None or worker in res["refused"] or worker in res["lost"]:
+                continue
+            out.append((plan["assignments"][worker]["task"],
+                        res["failed"].get(worker) if not res["verified"] else None))
+    return out
+
+
 def batch_results(folder, plan):
     """{worker: result dict or None (running)} for one batch, closed or open."""
-    if (folder / "checked").exists():
-        done = general_job.read(folder / "checked")
-        return {w: dict(empty(), failed={w: done["failed"][w]} if w in done["failed"] else {},
-                        lost=[w] if w in done["lost"] else [], refused=[w] if w in done["refused"] else [],
-                        verified=[plan["assignments"][w]["key"]] if plan["assignments"][w]["key"] in done["verified"]
-                        else [])
-                for w in plan["assignments"]}
+    kept = closed_batch(folder)
+    if kept:
+        return dict(kept[1])
     out = {}
     for w in plan["assignments"]:
         path = folder / (w + ".result")
@@ -585,6 +774,31 @@ def settled(route, entry):
     FAILS.pop(entry["unit"], None)
 
 
+def settle_all(route, entries):
+    """settled() for several units, with one discard session for each host. Each verdict is on disk already."""
+    records = {r["name"]: r for r in x86_hosts.records()}
+
+    def drop(item):
+        host, units = item
+        if host not in records:
+            return
+        heard = sweep(route, records[host], "discard", units)
+        for unit in units:
+            if unit not in heard:       # The host answered but not for this one: its own session.
+                route.discard(records[host], unit)
+    try:
+        together(drop, by_host((e["host"], e["unit"]) for e in entries))
+    except Exception as exc:    # noqa: BLE001  the relay prunes its files itself
+        deferred("discard", exc)
+    for entry in entries:
+        try:
+            forget(entry["unit"])
+            route.memo.pop(entry["unit"], None)
+            FAILS.pop(entry["unit"], None)
+        except OSError as exc:
+            deferred(entry["unit"], exc)    # The next step's sweep of kept verdicts settles it.
+
+
 def service(route, root, spec, bundle):
     """Poll every unit in flight for this request, settle and judge the ones that ended, close the
     batches that are whole. Returns the number of units still running.
@@ -596,13 +810,14 @@ def service(route, root, spec, bundle):
     verdict is kept. A verifier outage is not counted: the receipt is on disk and is judged when it is back."""
     running = 0
     try:
-        for entry in inflight().values():       # A unit whose verdict is kept is settled: a crash left its entry.
-            if entry["request"] == root.name and (Path(entry["folder"]) / (entry["worker"] + ".result")).is_file():
-                settled(route, entry)
+        kept = [e for e in inflight().values()     # A unit whose verdict is kept is settled: a crash left these.
+                if e["request"] == root.name and (Path(e["folder"]) / (e["worker"] + ".result")).is_file()]
+        if kept:
+            settle_all(route, kept)
     except Exception as exc:    # noqa: BLE001
         deferred("sweep", exc)
     open_batches, pending = [], []
-    for folder in sorted(q.parent for q in root.glob("wave-*/plan")):
+    for folder in wave_folders(root):
         if (folder / "checked").exists():
             continue
         try:
@@ -613,6 +828,23 @@ def service(route, root, spec, bundle):
         except Exception as exc:    # noqa: BLE001  deferred: the next step tries this folder again
             folder_failed(route, root, spec, bundle, folder, exc)
 
+    # One session for each host that has a unit due, asking about every unit this request has there.
+    askable = [(note["host"], note["unit"]) for folder, worker, row, note in pending
+               if not interrupted(folder, worker)]
+    ready = {host for host, unit in askable if route.due(unit)}
+    records = {r["name"]: r for r in x86_hosts.records()}
+    heard = {}
+
+    def ask(item):
+        host, units = item
+        try:
+            return sweep(route, records[host], "poll", units)
+        except Exception as exc:    # noqa: BLE001  each unit then has a session of its own
+            deferred("sweep " + host, exc)
+            return {}
+    for found in together(ask, by_host((h, u) for h, u in askable if h in ready and h in records)):
+        heard.update(found)
+
     def one(item):
         folder, worker, row, note = item
         rec = host_of(note["host"])
@@ -621,7 +853,9 @@ def service(route, root, spec, bundle):
         try:
             if interrupted(folder, worker):
                 return stopped(route, rec, note, row)
-            return route.poll(rec, note["unit"], float(note["started"]), row["limits"])
+            answer = heard.get(note["unit"])
+            return route.poll(rec, note["unit"], float(note["started"]), row["limits"],
+                              **({} if answer is None else dict(answer=answer)))
         except NeverStarted:
             return "never"
         except x86_general.Lost:
@@ -631,10 +865,9 @@ def service(route, root, spec, bundle):
             return "lost"
         except Exception as exc:    # noqa: BLE001  anything else is unexpected: kept, counted, tried again
             return exc
-    with concurrent.futures.ThreadPoolExecutor(max_workers=STEP_THREADS) as pool:
-        polled = list(pool.map(one, pending))
+    polled = together(one, pending)
     limit = (spec["resources"]["output_mib"] + 1) * general_job.MIB
-    freed = set()
+    freed, done = set(), []
     for (folder, worker, row, note), got in zip(pending, polled):
         unit = note["unit"]
         entry = dict(unit=unit, host=note["host"])
@@ -652,7 +885,7 @@ def service(route, root, spec, bundle):
                 if outcome == "scratch" and host_of(note["host"]) is not None:
                     scratch_reason(host_of(note["host"]), folder, worker, unit)
                 finish(root, folder, spec, bundle, worker, row, outcome, outcome == "refused")
-            settled(route, entry)       # After the verdict, and only then: the host held the one copy.
+            done.append(entry)          # Settled after the verdict, and only then: the host held the one copy.
             if interrupted(folder, worker):
                 freed.add(note["host"])
         except Exception as exc:    # noqa: BLE001
@@ -667,6 +900,8 @@ def service(route, root, spec, bundle):
                     deferred("give up " + unit, again)
             else:
                 running += 1
+    if done:
+        settle_all(route, done)
     for folder, plan in open_batches:
         try:
             close_if_whole(folder, plan)
@@ -816,7 +1051,7 @@ def judge_hosts(root, waves, smoke):
     host). Without another host's receipt nothing is added, so a broken build stops the request as before."""
     failures, good, smoked = collections.defaultdict(list), set(), collections.Counter()
     for folder in waves:
-        plan = general_job.read(folder / "plan")
+        plan = batch_plan(folder)
         results = batch_results(folder, plan)
         for worker, row in sorted(plan["assignments"].items()):
             host, result = slot_host(worker), results[worker]
@@ -859,7 +1094,7 @@ def ledger(waves, unsuited=()):
     verified = collections.Counter()
     read = without_unsuited(unsuited)
     for folder in waves:
-        plan = general_job.read(folder / "plan")
+        plan = batch_plan(folder)
         results = read(folder, plan)
         for worker, row in plan["assignments"].items():
             used.add(worker)
@@ -884,14 +1119,15 @@ def ledger(waves, unsuited=()):
     return attempts, previous, used, refusals, timed_out, running, verified
 
 
-BUNDLES = {}        # path, stat identity -> sha256 matched: the ZIP is hashed again only when it changed
+BUNDLES = {}        # path, stat identity -> sha256 matched: each ZIP is hashed again only when it changed
 
 
 def staged_bundle_ok(bundle, spec):
     key = x86_general.stat_key(bundle) + (spec["bundle"]["sha256"],)
     if key not in BUNDLES:
         general_job.require(general_job.digest(bundle) == spec["bundle"]["sha256"], "Staged bundle changed")
-        BUNDLES.clear()
+        if len(BUNDLES) >= 64:
+            BUNDLES.clear()
         BUNDLES[key] = True
 
 
@@ -1009,9 +1245,10 @@ def inherit(root, spec):
                 if not here.get("worker") or any(origin.get(k) != here.get(k) for k in (
                         "workload", "manifest", "bundle", "worker")):
                     continue
+                theirs = set(os.listdir(folder / "accepted")) if (folder / "accepted").is_dir() else set()
                 for task in keys:
                     file = folder / "accepted" / (task + ".zip")
-                    if task == smoke or task in have or not file.is_file():
+                    if task == smoke or task in have or task + ".zip" not in theirs or not file.is_file():
                         continue
                     if general_job.accept(root, file, task):
                         if carried is None:
@@ -1072,7 +1309,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     others(root.name)               # The predecessors' units land in their own folders.
     awaiting = inherit(root, spec)
     running = service(route, root, spec, bundle)
-    waves = sorted(q.parent for q in root.glob("wave-*/plan"))
+    waves = wave_folders(root)
     smoke = spec["smoke"]["task"]
     unsuited, smoked = judge_hosts(root, waves, smoke)
     route.unsuited = set(unsuited)
@@ -1085,7 +1322,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     failed = general_job.exhausted(spec, attempts, accepted)    # closed as failed: the rest runs on
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in failed]
     runnable = [t for t in pending if t not in stuck]
-    outcomes = general_job.judged(waves, without_unsuited(route.unsuited))
+    outcomes = judged(waves, without_unsuited(route.unsuited))
 
     def want(placed=()):
         """What the requests behind must leave room for: the tasks this one could run and did not place."""
@@ -1206,11 +1443,10 @@ def whole_failed(waves, unsuited=()):
     unit is not whole and says nothing here; its failures still count in general_job.systemic. The
     failures on an unsuited host are not counted."""
     for folder in waves:
-        if (folder / "checked").exists() and not any(folder.glob("*.preempted")):
-            done = general_job.read(folder / "checked")
-            bad = [w for w, why in done["failed"].items()
-                   if why[0] != general_job.TimedOut.__name__ and slot_host(w) not in unsuited]
-            if not done["accepted"] and len(bad) > 1:
+        kept = closed_batch(folder)
+        if kept and not kept[3]:
+            accepted, failed = kept[2]
+            if not accepted and sum(slot_host(w) not in unsuited for w in failed) > 1:
                 return True
     return False
 
@@ -1452,6 +1688,9 @@ def drain(folder_name, name, route=None):
         return abandon(folder_name, name)
     route = route or LaneRoute(name, spec, folder_name)
     try:
+        for unit, entry in inflight().items():
+            if entry["request"] == folder_name and route.memo.get(unit, {}).get("fresh"):
+                route.memo[unit]["due"] = 0.0      # A drain launches nothing: no reason to wait to look.
         route.sync_reservations()
         left = service(route, root, spec, bundle)
         route.sync_reservations()
