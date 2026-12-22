@@ -47,6 +47,8 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet enqueue --issue 5` | Queue the [KG7HF 110A fixed-file replay](REPLAY.md) through Ansible. Two successive qualification pairs precede one assignment per enrolled board. |
 | `./fleet enqueue --issue 6` | Run one [submitted full historical matrix](MATRIX.md) with the existing Ansible inventory. Progress reports accepted base cases out of 792. |
 | `./fleet enqueue --workload PROJECT/JOB` | Queue one primary pass of a workload registered with the [general runner](#general-runner). |
+| `./fleet intake list` | Print the [intake watch](#intake-watch)'s pending items and new failed requests as JSON. No network operations. |
+| `./fleet intake done N` | Mark the pending items of issue or pull request N, or the failed request with ID N, handled. Exits 1 when nothing matched. |
 | `./fleet jobs` | Show up to ten recent requests and aggregate outcomes. Soak passes carry `soak`, the nominating `issue`, the `primary` request they follow, `soak_pass`, the `stop` rule and `paused`. |
 | `./fleet result --job REQUEST_ID` | Check a specific request. Completed requests include the verified result. |
 | `./fleet stop --job REQUEST_ID` | [Stop](#stop-stow-and-resume) a queued or running general-runner request at its next wave boundary. Its verified receipts are stowed for a later request to resume from. |
@@ -382,6 +384,32 @@ systemctl --user enable --now greybeard-x86-refresh.timer
 Check with `systemctl --user list-timers greybeard-x86-refresh.timer`, `journalctl --user -u greybeard-x86-refresh -n 20` and `./fleet x86 status`. Disable with `systemctl --user disable --now greybeard-x86-refresh.timer`. Nothing installs these units automatically.
 
 **Hosts.** Saga is the controller and runs the estate's services. Its record was written `--disabled`; on 2026-12-20 Alex ruled Saga ready for cluster work, so its record leaves `disabled` through the [host setup](#x86-host-setup) sequence. Munin is written `--enabled --slots 4`, leaving half its cores for its own services.
+
+## Intake watch
+
+`greybeard-intake.timer` runs `provision/intake.py poll` every 5 minutes on the controller (templates in `provision/systemd/`). It replaces the shell loop that polled GitHub from a Claude session. **Detection only:** it never checks out, runs, merges, registers or enqueues anything.
+
+- **GitHub, read-only**, through the account's existing `gh` login (`gh api --method GET`; the token is never printed or stored): open pull requests on this repository that touch `workloads/`, new or with a new head commit; new issues; new comments on those pull requests and on open issues, except comments containing "Generated with [Claude Code]", which are the cluster's own. Changed files are read once per head commit.
+- **Failures** from the ledger (`spool.ids()`/`get()`, not `./fleet jobs`, which truncates): each request that reached `failed` is recorded once under `failures`.
+- **State** in `~/.local/state/greybeard/intake.json` (owner-only, written to a temporary file then renamed; a lock keeps a poll and `done` apart). Pending items carry `number`, `kind` (`pr`, `issue`, `comment`), `title`, `url`, `first_seen`, `head_sha` for pull requests, and status `new`, and stay until `./fleet intake done N`. A pull request updated while pending keeps its `first_seen` and takes the new head; one updated after it was handled is pending again.
+- **First run** is a baseline: open issues, comment history and existing failed requests are recorded as seen; open workload pull requests are pending. No baseline is written unless both GitHub and the ledger answered.
+- **Outage or rate limit:** logged as `intake: GitHub unavailable, state kept: ...`, `last_error` is recorded, the ledger check still runs, and the run exits 0. A damaged state file is left untouched and the run exits 1.
+- **Where it shows:** one journal line per new item (`journalctl --user -u greybeard-intake`), and the viewer's "Needs a look" strip through `/api/intake`, its own endpoint; `/api/status` and the public feed are unchanged. The strip also says when the watch has not run, or has not reached GitHub, for 30 minutes.
+- **No agent wake-up.** `claude` 2.1.355 has no supported non-interactive command that sends a message to another session, so `~/.config/greybeard/intake-notify` is not read. The strip and journal carry the signal.
+- **Pins:** `intake.py` is in no `general_job.CODE`, `general_job.WORKER`, `manage.POLICY`, x86 `PIN_FILES` or `WORKER_FILES` list (a test checks), so no fingerprint moves.
+
+Install on the controller from the trusted checkout:
+
+```
+sed "s|@ROOT@|$PWD|g" provision/systemd/greybeard-intake.service.in > ~/.config/systemd/user/greybeard-intake.service
+cp provision/systemd/greybeard-intake.timer ~/.config/systemd/user/greybeard-intake.timer
+systemd-analyze --user verify ~/.config/systemd/user/greybeard-intake.service ~/.config/systemd/user/greybeard-intake.timer
+systemctl --user daemon-reload
+systemctl --user enable --now greybeard-intake.timer
+systemctl --user restart greybeard-viewer.service
+```
+
+Check with `systemctl --user list-timers greybeard-intake.timer`, `journalctl --user -u greybeard-intake -n 20` and `./fleet intake list`. Disable with `systemctl --user disable --now greybeard-intake.timer`.
 
 ## Public feed
 
