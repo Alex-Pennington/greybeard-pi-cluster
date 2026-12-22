@@ -490,8 +490,6 @@ def when_free(act, sleep=time.sleep, clock=time.monotonic, wait=None):
     while True:
         try:
             result = act()
-            (POOL / LOCK_WANTED).unlink(missing_ok=True)
-            return result
         except BlockingIOError:
             if deadline is None:
                 deadline = clock() + (LOCK_WAIT if wait is None else wait)
@@ -501,6 +499,12 @@ def when_free(act, sleep=time.sleep, clock=time.monotonic, wait=None):
                 raise
             (POOL / LOCK_WANTED).touch()
             sleep(2)
+            continue
+        except BaseException:   # The command is over, refused or not: hand the lock back at once.
+            (POOL / LOCK_WANTED).unlink(missing_ok=True)
+            raise
+        (POOL / LOCK_WANTED).unlink(missing_ok=True)
+        return result
 
 
 class PiFlow:

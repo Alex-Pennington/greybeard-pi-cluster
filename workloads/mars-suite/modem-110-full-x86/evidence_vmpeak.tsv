@@ -1,27 +1,45 @@
-# Address-space and RSS peaks of the largest-VmPeak process, modem pin 60 (5c4f472), short runs on Saga, seed 1, sampled every 50 ms; other work shared the host, so walls are high.
-# row	path	seconds	signal_s	process	vmpeak_mib	vmhwm_mib	wall_s	result	errors
-110A-2400L-2f-2ms-5hz	file	120	130.605	m110a_rx	371	312	309	PASS	13/288000
-110A-2400L-2f-2ms-5hz	file	240	250.605	m110a_rx	652	531	595	PASS	13/576000
-110A-2400L-2f-2ms-5hz	file	480	490.605	m110a_rx	1181	936	1200	PASS	13/1152000
-110A-2400L-2f-2ms-1hz	file	240	250.605	m110a_rx	600	481	282	PASS	0/576000
-110A-2400L-1fixed	file	240	250.605	m110a_rx	562	442	304	PASS	0/576000
-110A-2400L-2f-2ms-5hz	file	960	970.605	m110a_rx	2259	1765	3978	PASS	267/2304000
-110A-300L-2f-5ms-5hz	file	441	447.405	m110a_rx	1196	927	1873	PASS	0/132296
-110A-2400L-2f-2ms-5hz	file	441	447.405	m110a_rx	1215	945	2247	PASS	13/1058400
-110A-1200L-2f-2ms-1hz	file	441	447.405	m110a_rx	1111	843	1062	PASS	0/529200
-110A-4800Z-2f-2ms-0p5hz	file	441	442.645	m110a_rx	1025	755	1611	PASS	746/2116800
-110A-4800Z-2f-2ms-0p5hz	stream	441	442.645	m110_lan	941	495	54	FAIL	315352/2116800
-110A-300L-2f-5ms-5hz	stream	441	447.405	m110_lan	1057	514	100	FAIL	52875/132296
-110A-75L-2f-5ms-5hz	stream	441	452.205	m110_lan	1585	928	78	PASS	0/33072
-110D-D-wid0L-poor	file	552	557.82	m110d_chan	377	377	86	PASS	0/41400
-110D-D-wid0L-poor	stream	552	557.82	m110d_chan	377	377	116	PASS	0/41400
-110B-C-9600VL-poor	file	552	553.556	m110d_chan	375	375	402	PASS	0/5299200
-110B-C-9600VL-poor	stream	552	553.556	m110d_chan	375	375	318	PASS	0/5299200
-110B-C-3200VL-poor	stream	552	553.556	m110d_chan	375	375	179	PASS	0/1766400
-110A-150L-2f-5ms-5hz	stream	441	452.205	m110_lan	1004	516	100	FAIL	12776/66144
-110A-600L-2f-2ms-1hz	stream	441	447.405	m110_lan	659	174	248	PASS	0/264600
-110A-75L-2f-5ms-5hz	stream	215	226.605	m110_lan	970	512	53	PASS	0/16120
-110A-1200L-2f-2ms-1hz	stream	441	447.405	m110_lan	531	176	212	PASS	0/529200
-110A-2400L-2f-2ms-5hz	stream	441	447.405	m110_lan	530	176	322	FAIL	4468/1058400
-110A-4800Z-1fixed	stream	441	442.645	m110_lan	994	471	48	PASS	42/2116800
-110A-75L-2f-5ms-5hz	file	441	452.205	m110a_rx	766	720	283	PASS	0/33072
+# One run per class and receive path at the length its tasks run, written with measure_vmpeak.py: Saga (i5-8600, 6
+# cores, Python 3.12.3), `taskset -c 2,3 nice`, one run at a time, other work sharing the host (`load`).
+# vmpeak_mib: largest address space of any one process (vmpeak_process; vmhwm_mib is that process's resident peak);
+# rss_mib: the runner's summed resident peak. A segment run's `result` is its own, not its row's.
+# Seeds: 101 for a segment, 1 for a row that runs whole.
+# The serial FILE lines were measured at modem pin 5c4f472 and are kept: the file decoder's path is the same at
+# b9ffb65 (README "Measurements"). Every other line was measured at b9ffb65.
+# class	row	rx_path	seconds	seed	signal_s	vmpeak_mib	vmpeak_process	vmhwm_mib	rss_mib	wall_s	load	result	errors	bits
+serial-4800Z	110D-4800Z-2f-2ms-0p5hz	file	400	101	401.645	1053	m110a_rx	760	760	728	8.9	pass	707	1920000
+serial-4800Z	110D-4800Z-1fixed	file	400	101	401.645	1004	m110a_rx	712	712	229	5.6	pass	39	1920000
+serial-2400L	110D-2400L-2f-2ms-5hz	file	400	101	409.005	1102	m110a_rx	813	853	868	8.8	pass	3	960000
+serial-1200L	110D-1200L-2f-2ms-1hz	file	400	101	409.005	1053	m110a_rx	765	790	372	11.1	pass	0	480000
+serial-600L	110D-600L-2f-2ms-1hz	file	400	101	409.005	1077	m110a_rx	788	813	609	10.9	pass	0	240000
+serial-300L	110D-300L-2f-5ms-5hz	file	400	101	409.005	1076	m110a_rx	787	817	658	10.8	pass	0	120000
+serial-150L	110D-150L-2f-5ms-5hz	file	400	101	409.005	1075	m110a_rx	787	786	562	9.6	pass	0	60000
+serial-75L	110D-75L-2f-5ms-5hz	file	400	101	409.005	712	m110a_rx	658	700	168	6.8	pass	0	30000
+serial-4800Z	110D-4800Z-2f-2ms-0p5hz	stream	400	101	401.645	983	m110_lan	512	535	375	10.2	pass	292	1920000
+serial-4800Z	110D-4800Z-1fixed	stream	400	101	401.645	983	m110_lan	512	512	301	9.9	pass	14	1920000
+serial-2400L	110D-2400L-2f-2ms-5hz	stream	400	101	409.005	532	m110_lan	162	305	293	11.0	pass	3	960000
+serial-2400L	110D-2400L-1fixed	stream	400	101	409.005	596	m110_lan	165	290	182	9.0	pass	0	960000
+serial-2400L	110D-2400L-2f-2ms-1hz	stream	400	101	409.005	532	m110_lan	163	298	169	7.8	pass	0	960000
+serial-2400L	110D-2400L-2f-5ms-1hz	stream	400	101	409.005	532	m110_lan	164	298	156	5.9	pass	0	960000
+serial-1200L	110D-1200L-2f-2ms-1hz	stream	400	101	409.005	531	m110_lan	161	298	150	6.7	pass	0	480000
+serial-600L	110D-600L-2f-2ms-1hz	stream	400	101	409.005	531	m110_lan	161	298	163	7.9	pass	0	240000
+serial-300L	110D-300L-2f-5ms-5hz	stream	400	101	409.005	532	m110_lan	160	305	223	8.7	pass	0	120000
+serial-150L	110D-150L-2f-5ms-5hz	stream	400	101	409.005	531	m110_lan	160	305	180	7.9	pass	0	60000
+serial-75L	110D-75L-2f-5ms-5hz	stream	400	101	409.005	1525	m110_lan	810	863	55	7.0	pass	0	30000
+appc-poor	110B-C-9600VL-poor	file	1200	101	1201.556	791	m110d_chan	790	832	348	6.5	pass	0	11520000
+appc-awgn	110B-C-9600VL-awgn	file	1200	101	1201.556	652	appc_rx	606	638	47	5.8	pass	0	11520000
+appc-sweep	110B-C-9600VL-doppler-sweep	file	1200	101	1201.556	787	m110d_chan	787	828	108	6.2	pass	0	11520000
+appc-shift	110B-C-9600VL-doppler-shift-p75	file	300	1	302.996	215	python3	50	244	257	6.1	pass	0	2880000
+appd-awgn	110D-D-wid12L-awgn	file	1200	101	1213.19	575	m110d_rx	446	485	142	8.0	pass	0	19200000
+appd-poor	110D-D-wid10L-poor	file	1200	101	1210.633	795	m110d_chan	794	834	130	9.9	pass	48	11520000
+appd-sweep	110D-D-wid10L-doppler-sweep	file	1200	101	1210.633	791	m110d_chan	791	830	126	10.4	pass	0	11520000
+appd-static	110D-D-static-3k-wid12L	file	600	1	609.03	398	m110d_chan	398	440	67	9.6	pass	0	9600000
+appd-shift	110D-D-wid10L-doppler-shift-p75	file	300	1	312.073	246	m110d_rx	116	247	30	8.8	pass	20	2880000
+appc-poor	110B-C-9600VL-poor	stream	1200	101	1201.556	791	m110d_chan	790	832	405	5.8	pass	0	11520000
+appc-awgn	110B-C-9600VL-awgn	stream	1200	101	1201.556	640	appc_rx	563	603	134	2.4	pass	0	11520000
+appc-sweep	110B-C-9600VL-doppler-sweep	stream	1200	101	1201.556	787	m110d_chan	787	820	168	2.5	pass	0	11520000
+appc-shift	110B-C-9600VL-doppler-shift-p75	stream	300	1	302.996	215	python3	67	242	260	3.0	pass	0	2880000
+appd-awgn	110D-D-wid12L-awgn	stream	1200	101	1213.19	343	m110d_tx	323	363	89	2.4	pass	0	19200000
+appd-poor	110D-D-wid10L-poor	stream	1200	101	1210.633	795	m110d_chan	794	834	70	2.2	pass	97	11520000
+appd-sweep	110D-D-wid10L-doppler-sweep	stream	1200	101	1210.633	791	m110d_chan	791	831	76	3.0	pass	0	11520000
+appd-static	110D-D-static-3k-wid12L	stream	600	1	609.03	398	m110d_chan	398	398	57	3.7	pass	0	9600000
+appd-shift	110D-D-wid10L-doppler-shift-p75	stream	300	1	312.073	215	python3	65	247	31	3.1	pass	4	2880000

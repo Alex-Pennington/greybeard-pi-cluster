@@ -70,6 +70,14 @@ def reboot(name, run):
         log("clear-swap failed", board=name, reason=why_not(error))
 
 
+def turned_off(name, row):
+    """swap-off has turned this board's swap off on this boot: the swap its snapshot shows is stale."""
+    try:
+        return (POOL / "swap-kept-off" / name).read_text() == str(row.get("boot"))
+    except OSError:
+        return False
+
+
 def candidate(members, data, now):
     """The held board to recover next, with its swap: only swap holds it, it is in no unchecked wave and
     it is under its daily limit. The fewest recent recoveries first."""
@@ -78,7 +86,7 @@ def candidate(members, data, now):
     db, found = roster(), []
     for name, (status, row) in members.items():
         recent = [t for t in data["boards"].get(name, []) if now - t < DAY]
-        if status != "held" or name not in db or len(recent) >= DAILY_LIMIT:
+        if status != "held" or name not in db or len(recent) >= DAILY_LIMIT or turned_off(name, row):
             continue
         try:
             swap = maintenance_cli.swap_only(name, db[name], status, row)

@@ -2,6 +2,11 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Continuous dispatch beside `swap-off` (`fix/pi-throughput`)
+
+- Change: merged `main`. Swap recovery leaves a board alone when `swap-off` turned its swap off on that boot, since a snapshot taken before the change still shows swap. A command waiting for the lock hands it back when it is refused, not 30 s later. `./fleet maintain all swap-off` waits for the running tasks to drain.
+- Tested: offline. Not tested on a board.
+
 ## 2026-12-22 · Continuous dispatch on the Pi lane (`fix/pi-throughput`)
 
 - Observed (measured, one request, four waves on 70 to 74 boards): boards busy 62%, 69%, 51% and 27%, 42% in aggregate. A wave waits for its slowest task, then for verification, the lane's wait and the next audit.
@@ -19,6 +24,15 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Observed: 5 of about 318 attempts left a board holding swap, and each stays held until a reboot, so a long request drains the fleet. `clear-swap` then `release` at once is refused: the proof for the new boot arrives later.
 - Change: `provision/swap_recovery.py`, run from the arm64 lane: one idle swap-only board at a time, reboot and release as separate steps, no lock held while it reboots, 2 reboots per board per day, a breaker, a log with reasons. `maintenance_cli.locked` gains `held` and `detach`; the operator command behaves as before. The zero-swap rule is unchanged.
 - Tested: offline, on the one-board fixture of the clear-swap tests. Not tested on a board, and not tested whether the manager service can run `sudo -n systemd-run` as the operator's shell does.
+
+## 2026-12-22 · Pi workers never swap (`fix/pi-no-swap`)
+
+- Evidence: request 1797936711936057030, wave 1. 14 of 66 finished attempts of `m110a-study-arm64` stopped with `Health` because swap was in use (1 to 235 MiB). The lowest available memory was 256 to 324 MiB, the same as in attempts that passed. Each stop cost an attempt and held its board until a reboot.
+- Change: `./fleet maintain BOARD|all swap-off|swap-on|swap-status` ([No swap](MANAGEMENT.md#no-swap)). The unprivileged role cannot do this: the worker account has no sudo. The root part runs in the protected maintenance play. The zero-swap rule and health checks are unchanged.
+- No digest moves: controller policy, arm64 and x86 worker digests, general request code and x86 pin files are identical before and after. No `./fleet activate`. Finished receipts stay creditable.
+- Verified offline: the provision and viewer suites, Ansible syntax checks, and an unprivileged run of the status play and of the root task's templating on the controller, where it refused as not root.
+- Not verified: no board was contacted. The swap setup of the workers, the masked-unit behaviour across a reboot, the time per board and memory headroom without swap are open. Trial one board, reboot it and read `swap-status` before the fleet run.
+- Limit: without swap, pages that were swapped out stay in RAM. A task near the margin can now stop on the 128 MiB floor. Watch the lowest available memory in the next waves.
 
 ## 2026-12-22 · Finished pool jobs on the Dispatch tab (`feat/dispatch-finished`)
 

@@ -1,70 +1,68 @@
 #!/usr/bin/env python3
-"""Write limits.tsv: one task's memory, runtime and scratch, from evidence. Standard library only.
+"""The segment plan and each task's limits, written to limits.tsv. Standard library only.
 
 Usage: python3 -I limits.py [OUT]     (default: limits.tsv beside this file)
-A task is a row on one receive path: `<row>` (the file decoders) or `<row>__stream` (the live stream receivers).
-Inputs: row_table.tsv (family, signal length), evidence.tsv (the Gangleri shakedown rows, file path) and
-evidence_stream.tsv (short stream and file runs on Saga). No other input: the numbers below are the
-conformance/README.md "Memory and time model" fit and the TURBO.md seed-1 timing, both on the modem pin, for the
-file path, and the fit through evidence_stream.tsv for the stream path, quoted in README "Limits".
+Inputs: row_table.tsv (family, required signal length) and evidence_vmpeak.tsv (measured runs of every class and
+receive path, at the length the class's tasks run). No other input.
 
-The file path (91 tasks) is estimated as it always was. The stream path (91 tasks) differs in what the receivers
-hold and how long they run: serial rows decode in `m110_lan` (not `m110a_rx`), which holds about 1.1 MiB per signal
-second and runs far faster than `m110a_rx`; Appendix C and D run `appc_rx --stream-48k` and `m110d_rx --stream` on a
-48 kHz stream that the runner writes as one more file (96 KB per signal second on disk). STREAM_MEM and
-STREAM_WALL are lines a + b x signal_s drawn above every measured stream point (test_job.py checks each point of
-evidence_stream.tsv sits at or under its line); the margins below then apply as for the file path.
+Segment plan (README "Segments"): a row of 600 s or less is one task, at seed 1. A longer row is split into equal
+segments that together carry the required time: serial rows SERIAL_SEGMENT_S, Appendix C and D rows SEGMENT_S.
+Segment k of n (k = 1..n) takes data seed and channel seed SEGMENT_SEED_BASE + k, on both receive paths.
+UNBROKEN adds, for the rows it names, one more task: the whole row in one transmission at seed 1. It is no part of
+the row's summed verdict; combine.py reports it on its own.
 
-Estimate, per row (signal_s = duration + 11 s of lead and tail silence, as in the measured records):
-  memory  est_peak_mib = max(fit, measured peak of the row or, for a row not measured, of every measured
-          serial row; the serial tools are the same for 110A, 110B and 110D)
-          fit: serial 300 + 1.75 s, Appendix C 100 + 0.65 s, Appendix D 90 + 0.65 s (MiB; the runner's MB is MiB)
-  runtime est_wall_s: serial = longest measured wall of the same mode and channel in any edition (the
-          shakedown ran three rows at a time (never more than four, for 0.5 h) on one 6-core host, memory-limited, so it includes contention);
-          Appendix D = 10 + 0.20 s (fit; measured 0.09 to 0.13 s per signal s);
-          Appendix C AWGN rows = 10 + 0.20 s (fit 0.15; rx time grew 2.7x for 2x signal between the 300 s and
-          600 s points, so 0.20); every other Appendix C row (Poor, Doppler shift and sweep) = 10 + 0.85 s
-          (TURBO.md, seed 1 at the pin: 0.79 and 0.85 receiver s per signal s on the shift rows)
-Declared limit = estimate x margin, so a bad estimate costs a rerun of hours, not a quiet pass:
-  peak_ram_mib    = est x 1.20, rounded up to 64 MiB, at most CAP_MEM_MIB (16 GiB)
-  timeout_seconds = est x 2.00, rounded up to 60 s, at least 120 s, at most CAP_S (12 h); an Appendix C row that is not
-          AWGN and runs 18000 s (the Poor rows) gets at least APPC_FADING_MIN_S (36000 s, 10 h)
-  Serial rows are floored at SERIAL_RAM_MIB, SERIAL_FILE_MIN_S and SERIAL_STREAM_MIN_S, and Appendix D 18000 s stream
-          rows at APPD_POOR_STREAM_MIN_S (evidence_vmpeak.tsv)
-  scratch_mib     = on-disk peak x 1.5, rounded up to 64 MiB (README "Disk per row": serial 115.2 KB per signal s,
-          Appendix C and D 40 KB per signal s)
-`over` lists a row whose ESTIMATE passes a cap (memory or runtime); `tight` lists a row whose margin was
-cut by a cap. profile is `small` when the declared limits fit the 448 MiB / 200 s slot, else `large`.
+Limits, from the largest of the class's measurements (`vmpeak_mib` is the largest address space of any one process,
+`rss_mib` the largest resident total of the run's processes together, `wall` the longest run):
+  peak_ram_mib    = max(MEM_MARGIN x rss, MEM_MARGIN x vmpeak - AS_HEADROOM_MIB), rounded up to 64 MiB. A slot caps
+                    each process's address space at peak_ram_mib + 256 MiB (RLIMIT_AS, provision/x86_task.py:252-254)
+                    and the unit's memory.max at peak_ram_mib + 64 MiB (provision/x86_slot.py:341), and refuses a
+                    receipt whose largest process stayed resident above peak_ram_mib (provision/x86_task.py:358).
+  timeout_seconds = TIME_MARGIN x wall + TIME_PAD_S, rounded up to 60 s, at least MIN_TIMEOUT_S, at most CAP_S
+  scratch_mib     = DISK_MARGIN x KB per signal second x (segment + LEAD_TAIL_S), rounded up to 64 MiB
+`flags` holds `over-30min` for a class whose measured wall passes FLAG_WALL_S.
 """
 import math, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CAP_MEM_MIB = 16 * 1024               # under the x86 contract's 24,576 MiB (general_job.X86_LIMITS) and Gangleri's 20,480 MiB budget (MANAGEMENT.md)
-CAP_S = 12 * 3600                      # a large slot's longest task
-APPC_FADING_MIN_S = 36000              # Appendix C 18000 s Poor rows: 8.25 h at the pre-tracker 1.65 rx-s per signal-s, plus headroom
-# The slot caps ADDRESS SPACE (RLIMIT_AS = peak_ram_mib + 256), so the serial rows, whose receiver reserves more than it
-# touches, are declared from VmPeak at modem pin 60 (evidence_vmpeak.tsv; evidence.tsv is RSS and wall of an older modem).
-# File: 1,215 MiB at 447 s of signal (2400L 5 Hz, the largest) scales to 9,806 MiB at 3,611 s; x 1.25 = 12,258.
-# Stream: 75L reads 970 MiB at 227 s and 1,585 at 452 s, a line to 10,220 at 3,611 s, 12,660 scaled in proportion. The others are at most
-# 8,530 (300L, 1,057 MiB at 447 s scaled in proportion, which overstates it: part of it is fixed).
-SERIAL_RAM_MIB = {"file": 12288, "stream": 8704, "stream-75L": 12800}
-SERIAL_STREAM_MIN_S = 7200             # 0.70 rx-s per signal-s (2400L 5 Hz, on a loaded host) x 3,611 s x 2 is 5,056 s
-SERIAL_FILE_MIN_S = 36000              # 4.96 rx-s per signal-s (2400L 5 Hz, on a loaded host) x 3,611 s x 2, rounded to 10 h
-APPD_POOR_STREAM_MIN_S = 14400         # 0.18 rx-s per signal-s on a loaded host is 3,300 s, against 3,660 before
-MEM_MARGIN, TIME_MARGIN, DISK_MARGIN = 1.20, 2.00, 1.5
+SERIAL_SEGMENT_S = 400                 # 9 per 3600 s row; whole bytes at every rate from 75 bps up (a multiple of 8 s)
+SEGMENT_S = 1200                       # Appendix C and D: 3 per 3600 s row, 15 per 18000 s row; 14 sweep periods
+CLASS_SEGMENT_S = {}                   # {class: seconds}: a class measured over SPLIT_WALL_S takes a shorter segment
+WHOLE_MAX_S = 600                      # rows this long or shorter are not split
+SEGMENT_SEED_BASE = 100
+WHOLE_SEED = 1
+CAP_S = 3600                           # no task over one hour
+MIN_TIMEOUT_S = 300
+SPLIT_WALL_S = 1500                    # a host twice as slow as the measuring host still finishes inside CAP_S
+FLAG_WALL_S = 1800
+MEM_MARGIN, TIME_MARGIN, TIME_PAD_S, DISK_MARGIN = 1.20, 2.0, 120, 1.5
+AS_HEADROOM_MIB = 256                  # what a slot's address space cap adds to peak_ram_mib (x86_task.py:252)
 SMALL_MEM_MIB, SMALL_S = 448, 200
+TARGET_MEM_MIB = 1500
 LEAD_TAIL_S = 11
-MEM_FIT = {"serial": (300, 1.75), "appc": (100, 0.65), "appd": (90, 0.65)}
 DISK_KB_PER_S = {"serial": 115.2, "appc": 40.0, "appd": 40.0}
-# Stream path, from evidence_stream.tsv (Saga, short runs at 60 to 960 s of signal, one job at a time):
 STREAM_DISK_KB_PER_S = 115.2           # the 48 kHz s16 stream, 96 KB/s, plus the 19.2 KB/s channel output it is made from
-STREAM_MEM = {"serial": (500, 1.15), "appc": (100, 0.75), "appd": (100, 0.75)}               # MiB: a, b per signal s
-STREAM_WALL = {"serial": (10, 0.45), "appc": (10, 0.15), "appc-fading": (10, 0.45), "appc-shift": (10, 0.95),
-               "appd": (20, 0.10)}                                                       # s: a, b per signal s
-HEADER = ("task", "row", "rx_path", "family", "duration_s", "est_peak_mib", "est_wall_s", "peak_ram_mib",
-          "timeout_seconds", "scratch_mib", "profile", "basis", "flags")
+HEADER = ("task", "row", "rx_path", "family", "class", "duration_s", "segment_s", "segment", "segments", "seed",
+          "est_peak_mib", "est_wall_s", "peak_ram_mib", "timeout_seconds", "scratch_mib", "profile", "flags")
+EVIDENCE = ("class", "row", "rx_path", "seconds", "seed", "signal_s", "vmpeak_mib", "vmpeak_process", "vmhwm_mib",
+            "rss_mib", "wall_s", "load", "result", "errors", "bits")
 STREAM_SUFFIX = "__stream"
+
+# The unbroken full-length tasks: {(row, path): figures}. A segmented row cannot show a fault that builds up over a
+# long transmission or appears late in one (mARScom-modem#56, #54). Each entry has its own figures, never the class's
+# segment figures; to add a row, add its figures here with their basis. No full-length run is made on Saga.
+# rss_mib: the largest resident total of the row's full-length cluster receipt at pin 5c4f472.
+# vmpeak_mib: the largest process's peak scaled by signal length from the 600 s and 1200 s Saga runs at pin b9ffb65
+#   (measure_vmpeak.py unbroken:600 unbroken:1200):
+#   wid0L  m110d_rx resident 225 MiB at 611.6 s, 445 at 1210.6 s (address space 312 and 445) -> 1325 at 3606.8 s
+#   poor   m110d_chan address space 398 MiB at 605.4 s, 791 at 1201.6 s -> 11869 at 18006.4 s
+# wall_s: wid0L, its receipt. poor, a projection: 3300 s in the receiver (880 s for 4800 s of signal on a loaded
+#   Saga; 92.5 to 93.5 CPU seconds for 600 s) and 100 s of transmit and channel. The receipt's 967 s is no basis: that
+#   run lost most of the burst. 2 x 3400 s is past CAP_S, so its timeout is the cap and the 2x margin does not hold.
+UNBROKEN = {
+    ("110D-D-wid0L-awgn", "file"): dict(vmpeak_mib=1325.0, rss_mib=1378.0, wall_s=546.0),
+    ("110B-C-3200VL-poor", "file"): dict(vmpeak_mib=11869.0, rss_mib=12144.0, wall_s=3400.0),
+}
 
 
 def up(x, step):
@@ -75,92 +73,87 @@ def read_table():
     out = []
     for line in (HERE / "row_table.tsv").read_text().splitlines():
         rid, rate, kind, mb, snr, fam, dur = line.split("\t")
-        out.append((rid, fam, int(dur)))
+        out.append((rid, fam, int(dur), int(rate)))
     return out
 
 
-def read_evidence():
-    ev = {}
-    for line in (HERE / "evidence.tsv").read_text().splitlines():
-        if line and not line.startswith("#"):
-            rid, wall, peak, result = line.split("\t")
-            ev[rid] = (float(wall), float(peak), result)
-    return ev
-
-
-def mode_key(rid):
-    return rid.split("-", 1)[1]            # drop the edition: 2400L-2f-2ms-1hz
-
-
-def stream_wall_key(rid, fam):
-    """The STREAM_WALL line of a row: Appendix C runs at three speeds on the stream path (AWGN, Doppler shift, the rest)."""
-    if fam != "appc":
-        return fam
-    return "appc" if rid.endswith("-awgn") else "appc-shift" if "doppler-shift" in rid else "appc-fading"
-
-
-def estimate(rid, fam, dur, ev, path="file"):
-    ev = {k: v for k, v in ev.items() if k in SERIAL_ROWS}        # the serial rows are the measured ones
-    sig = dur + LEAD_TAIL_S
-    if path == "stream":
-        key = stream_wall_key(rid, fam)
-        a, b = STREAM_MEM[fam]
-        c, d = STREAM_WALL[key]
-        return a + b * sig, c + d * sig, f"mem stream fit {a}+{b}s; wall stream fit {key} {c}+{d}s"
-    a, b = MEM_FIT[fam]
-    mem, mem_basis = a + b * sig, "fit"
+def row_class(rid, fam):
+    """The measurement class of a row: serial by modem mode, Appendix C and D by channel."""
     if fam == "serial":
-        peak = max(p for _, p, _ in ev.values())
-        if peak > mem:
-            mem, mem_basis = peak, "measured max of the serial rows"
-        same = [w for k, (w, _, _) in ev.items() if mode_key(k) == mode_key(rid)]
-        wall, wall_basis = max(same), ("own row measured" if rid in ev else "sibling edition measured")
-        wall_basis += f" ({len(same)} rows)"
-    elif fam == "appd":
-        wall, wall_basis = 10 + 0.20 * sig, "fit 10+0.20s"
-    elif rid.endswith("-awgn"):
-        wall, wall_basis = 10 + 0.20 * sig, "appc awgn 10+0.20s"
-    else:
-        wall, wall_basis = 10 + 0.85 * sig, "appc tracker 10+0.85s (TURBO.md)"
-    return mem, wall, f"mem {mem_basis}; wall {wall_basis}"
+        return "serial-" + rid.split("-")[1]
+    for tail, name in (("-awgn", "awgn"), ("-poor", "poor"), ("-doppler-sweep", "sweep")):
+        if rid.endswith(tail):
+            return f"{fam}-{name}"
+    if "-doppler-shift-" in rid:
+        return f"{fam}-shift"
+    assert "-static-" in rid, rid
+    return f"{fam}-static"
 
 
-SERIAL_ROWS = {r for r, f, _ in read_table() if f == "serial"}
+def segment_plan(rid, fam, dur):
+    """(segment_s, segments). segments is 0 for a row that stays whole (segment_s is then its duration)."""
+    if dur <= WHOLE_MAX_S:
+        return dur, 0
+    cls = row_class(rid, fam)
+    seg = CLASS_SEGMENT_S.get(cls, SERIAL_SEGMENT_S if fam == "serial" else SEGMENT_S)
+    return seg, math.ceil(dur / seg)
+
+
+def read_evidence():
+    """{(class, rx_path): dict} from evidence_vmpeak.tsv: the largest vmpeak_mib, rss_mib and wall_s of the class's
+    measured rows, and the one length they all ran."""
+    out, seen = {}, set()
+    for line in (HERE / "evidence_vmpeak.tsv").read_text().splitlines():
+        if line and not line.startswith("#"):
+            e = dict(zip(EVIDENCE, line.split("\t"), strict=True))
+            assert (e["row"], e["rx_path"]) not in seen, f"two measurements of {e['row']} {e['rx_path']}"
+            seen.add((e["row"], e["rx_path"]))
+            c = out.setdefault((e["class"], e["rx_path"]), dict(seconds=int(e["seconds"]), vmpeak_mib=0.0, rss_mib=0.0, wall_s=0.0))
+            assert c["seconds"] == int(e["seconds"]), f"{e['class']} {e['rx_path']} was measured at two lengths"
+            for k in ("vmpeak_mib", "rss_mib", "wall_s"):
+                c[k] = max(c[k], float(e[k]))
+    return out
+
+
+def peak_ram_mib(vmpeak, rss):
+    return up(max(MEM_MARGIN * rss, MEM_MARGIN * vmpeak - AS_HEADROOM_MIB), 64)
+
+
+def task(rid, path, fam, cls, dur, seg_s, k, n, e, flags):
+    """One task's limits from `e`, its measured vmpeak_mib, rss_mib and wall_s. k and n are 0 for a task that runs
+    its row whole."""
+    peak_ram = peak_ram_mib(e["vmpeak_mib"], e["rss_mib"])
+    wall = e["wall_s"]
+    timeout = min(max(up(wall * TIME_MARGIN + TIME_PAD_S, 60), MIN_TIMEOUT_S), CAP_S)
+    kb = STREAM_DISK_KB_PER_S if path == "stream" else DISK_KB_PER_S[fam]
+    scratch = up(kb * (seg_s + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
+    seed = SEGMENT_SEED_BASE + k if k else WHOLE_SEED
+    base = rid + (STREAM_SUFFIX if path == "stream" else "")
+    flags = [flags] * bool(flags) + ["over-30min"] * (wall > FLAG_WALL_S)
+    return dict(task=f"{base}/d{seed}c{seed}", row=rid, rx_path=path, family=fam, **{"class": cls},
+                duration_s=dur, segment_s=seg_s, segment=k, segments=n, seed=seed,
+                est_peak_mib=round(max(e["vmpeak_mib"], e["rss_mib"])), est_wall_s=round(wall), peak_ram_mib=peak_ram,
+                timeout_seconds=timeout, scratch_mib=scratch,
+                profile="small" if peak_ram <= SMALL_MEM_MIB and timeout <= SMALL_S else "large",
+                flags=",".join(flags) or "-")
 
 
 def rows():
-    """One dict per task: the 91 file tasks (rows.txt order), then the 91 stream tasks."""
+    """One dict per task: the file tasks (rows.txt order, segments ascending), the stream tasks, then UNBROKEN's."""
     ev, out = read_evidence(), []
     for path in ("file", "stream"):
-        for rid, fam, dur in read_table():
-            mem, wall, basis = estimate(rid, fam, dur, ev, path)
-            want_mem, want_s = mem * MEM_MARGIN, wall * TIME_MARGIN
-            peak_ram = min(up(want_mem, 64), CAP_MEM_MIB)
-            timeout = min(max(up(want_s, 60), 120), CAP_S)
-            if fam == "appc" and not rid.endswith("-awgn") and dur >= 18000 and path == "file":
-                timeout = max(timeout, APPC_FADING_MIN_S)
-            if fam == "serial":
-                kind = "stream-75L" if path == "stream" and mode_key(rid).startswith("75L-") else path
-                peak_ram = max(peak_ram, SERIAL_RAM_MIB[kind])
-                timeout = max(timeout, SERIAL_FILE_MIN_S if path == "file" else SERIAL_STREAM_MIN_S)
-            if fam == "appd" and dur >= 18000 and path == "stream":
-                timeout = max(timeout, APPD_POOR_STREAM_MIN_S)
-            kb = STREAM_DISK_KB_PER_S if path == "stream" else DISK_KB_PER_S[fam]
-            scratch = up(kb * (dur + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
-            flags = []
-            if mem > CAP_MEM_MIB:
-                flags.append("over-mem")
-            if wall > CAP_S:
-                flags.append("over-time")
-            if want_mem > CAP_MEM_MIB and mem <= CAP_MEM_MIB:
-                flags.append("tight-mem")
-            if want_s > CAP_S and wall <= CAP_S:
-                flags.append("tight-time")
-            profile = "small" if peak_ram <= SMALL_MEM_MIB and timeout <= SMALL_S else "large"
-            out.append(dict(task=rid + (STREAM_SUFFIX if path == "stream" else ""), row=rid, rx_path=path, family=fam,
-                            duration_s=dur, est_peak_mib=round(mem), est_wall_s=round(wall), peak_ram_mib=peak_ram,
-                            timeout_seconds=timeout, scratch_mib=scratch, profile=profile, basis=basis,
-                            flags=",".join(flags) or "-"))
+        for rid, fam, dur, _ in read_table():
+            seg_s, n = segment_plan(rid, fam, dur)
+            cls = row_class(rid, fam)
+            e = ev[cls, path]
+            assert e["seconds"] == seg_s, f"{cls} {path} was measured at {e['seconds']} s, its tasks run {seg_s} s"
+            for k in (range(1, n + 1) if n else (0,)):
+                out.append(task(rid, path, fam, cls, dur, seg_s, k, n, e, ""))
+    table = {rid: (fam, dur) for rid, fam, dur, _ in read_table()}
+    for (rid, path), e in UNBROKEN.items():
+        fam, dur = table[rid]
+        assert dur > WHOLE_MAX_S, f"{rid} already runs whole"
+        out.append(task(rid, path, fam, row_class(rid, fam), dur, dur, 0, 0, e, "unbroken"))
     return out
 
 
@@ -169,7 +162,7 @@ def render():
 
 
 def read_limits(path=None):
-    """{task: dict} from limits.tsv (the file the bundle carries)."""
+    """{task: dict} from limits.tsv (the file the bundle carries); a task is `<row>[__stream]/d<S>c<S>`."""
     lines = Path(path or HERE / "limits.tsv").read_text().splitlines()
     assert lines[0].split("\t") == list(HEADER)
     return {l.split("\t")[0]: dict(zip(HEADER, l.split("\t"))) for l in lines[1:]}
