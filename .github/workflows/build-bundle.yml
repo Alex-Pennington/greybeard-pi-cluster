@@ -1,0 +1,240 @@
+# Reusable workflow: build a public workload bundle twice, require byte-identical ZIPs, attest it.
+#
+# Called by a submitting project with `workflow_call`; see workloads/CI.md for the inputs and an
+# example caller. The cluster accepts the result only through provision/ci_bundle.py, which checks
+# the attestation's signer (this file, at a commit on main), source repository and commit against
+# the registered job.yaml before staging. Restricted bundles never come through here.
+#
+# Every third-party action is pinned by full commit SHA (tag in the trailing comment).
+name: build-bundle
+
+on:
+  workflow_call:
+    inputs:
+      job-name:
+        description: The manifest's job_name. The attested artifact is named bundle-<job-name>.
+        type: string
+        required: true
+      architecture:
+        description: The manifest's build.architecture, x86_64 or arm64. arm64 builds natively on ubuntu-24.04-arm.
+        type: string
+        required: true
+      source-commit:
+        description: The manifest's source.git_commit (40 hex). Must equal the commit this run was started on.
+        type: string
+        required: true
+      bundle:
+        description: Path of the bundle ZIP, relative to the output directory $OUT.
+        type: string
+        required: true
+      build-command:
+        description: >
+          Command run with bash from working-directory. $OUT is an empty output directory and
+          $SRC the checkout. With a dockerfile it runs inside the built image, with the checkout
+          read-only at /src and $OUT at /out.
+        type: string
+        default: ""
+      working-directory:
+        description: Directory of the checkout the build command runs from (relative).
+        type: string
+        default: "."
+      dockerfile:
+        description: >
+          Dockerfile path (relative to the checkout). Without a build-command its final stage
+          is exported to $OUT with docker buildx --output type=local.
+        type: string
+        default: ""
+      docker-context:
+        description: Docker build context (relative to the checkout).
+        type: string
+        default: "."
+      docker-target:
+        description: Optional Docker build stage.
+        type: string
+        default: ""
+      retention-days:
+        description: Days the attested artifact is kept. At least 30.
+        type: number
+        default: 30
+    outputs:
+      sha256:
+        description: SHA-256 of the attested bundle ZIP.
+        value: ${{ jobs.attest.outputs.sha256 }}
+      artifact:
+        description: Name of the uploaded artifact.
+        value: ${{ jobs.attest.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build pass ${{ matrix.pass }}
+    # Standard GitHub-hosted runners only; the cluster verifies with --deny-self-hosted-runners.
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two separate fresh runner VMs. Pass 2 checks out at a different, deeper path and
+        # under another time zone, so a build path baked into a binary (__FILE__) or a local
+        # timestamp makes the ZIPs differ and the run fail.
+        include:
+          - pass: 1
+            path: src
+            tz: UTC
+          - pass: 2
+            path: relocated/second-pass/src
+            tz: Pacific/Kiritimati
+    env:
+      JOB_NAME: ${{ inputs.job-name }}
+      ARCH: ${{ inputs.architecture }}
+      SOURCE_COMMIT: ${{ inputs.source-commit }}
+      BUNDLE: ${{ inputs.bundle }}
+      BUILD_COMMAND: ${{ inputs.build-command }}
+      WORKDIR: ${{ inputs.working-directory }}
+      DOCKERFILE: ${{ inputs.dockerfile }}
+      DOCKER_CONTEXT: ${{ inputs.docker-context }}
+      DOCKER_TARGET: ${{ inputs.docker-target }}
+      RETENTION: ${{ inputs.retention-days }}
+      PASS: ${{ matrix.pass }}
+      SRC: ${{ github.workspace }}/${{ matrix.path }}
+      OUT: ${{ github.workspace }}/out-${{ matrix.pass }}
+      TZ: ${{ matrix.tz }}
+    steps:
+      - name: Check inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          [[ "$JOB_NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "job-name must be lowercase-with-hyphens"
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "source-commit must be a full 40-hex commit"
+          # The provenance records the run's own commit as the source digest, so the build must be of it.
+          [[ "$SOURCE_COMMIT" == "$GITHUB_SHA" ]] || fail "source-commit $SOURCE_COMMIT is not this run's commit $GITHUB_SHA; start the caller on the pinned commit (a tag at it)"
+          case "$ARCH" in
+            x86_64) want=x86_64 ;;
+            arm64) want=aarch64 ;;
+            *) fail "architecture must be x86_64 or arm64" ;;
+          esac
+          [[ "$(uname -m)" == "$want" ]] || fail "runner is $(uname -m), not native $want"
+          for p in "$BUNDLE" "$WORKDIR" "$DOCKER_CONTEXT" ${DOCKERFILE:+"$DOCKERFILE"}; do
+            [[ "$p" != /* && "/$p/" != */../* ]] || fail "path $p must be relative, without .."
+          done
+          [[ "$BUNDLE" == *.zip ]] || fail "bundle must be a .zip path"
+          [[ -n "$BUILD_COMMAND" || -n "$DOCKERFILE" ]] || fail "give build-command, dockerfile or both"
+          [[ "$RETENTION" =~ ^[0-9]+$ ]] && (( RETENTION >= 30 && RETENTION <= 90 )) || fail "retention-days must be 30 to 90"
+
+      - name: Check out the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-commit }}
+          path: ${{ matrix.path }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT"
+          [[ "$(git -C "$SRC" rev-parse HEAD)" == "$SOURCE_COMMIT" ]] || { echo "::error::checkout is not $SOURCE_COMMIT"; exit 1; }
+          SOURCE_DATE_EPOCH="$(git -C "$SRC" log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          if [[ -n "$DOCKERFILE" ]]; then
+            args=(--no-cache --pull --file "$SRC/$DOCKERFILE" --build-arg SOURCE_DATE_EPOCH)
+            [[ -z "$DOCKER_TARGET" ]] || args+=(--target "$DOCKER_TARGET")
+            if [[ -z "$BUILD_COMMAND" ]]; then
+              docker buildx build "${args[@]}" --output "type=local,dest=$OUT" "$SRC/$DOCKER_CONTEXT"
+            else
+              image="bundle-build-$PASS"
+              docker buildx build "${args[@]}" --load --tag "$image" "$SRC/$DOCKER_CONTEXT"
+              docker run --rm -e SOURCE_DATE_EPOCH -e TZ -e BUILD_COMMAND \
+                -e SRC=/src -e OUT=/out -v "$SRC:/src:ro" -v "$OUT:/out" -w "/src/$WORKDIR" \
+                --user "$(id -u):$(id -g)" "$image" bash -euo pipefail -c "$BUILD_COMMAND"
+            fi
+          else
+            (cd "$SRC/$WORKDIR" && bash -euo pipefail -c "$BUILD_COMMAND")
+          fi
+
+      - name: Hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          zip="$OUT/$BUNDLE"
+          [[ -f "$zip" && ! -L "$zip" ]] || { echo "::error::$BUNDLE is not a regular file in the output"; exit 1; }
+          sum="$(sha256sum "$zip" | cut -d' ' -f1)"
+          echo "pass $PASS: $sum"
+          mkdir -p "$RUNNER_TEMP/pass"
+          cp "$zip" "$RUNNER_TEMP/pass/$(basename "$BUNDLE")"
+          echo "$sum" > "$RUNNER_TEMP/pass/pass.sha256"
+
+      - name: Upload pass
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pass-${{ matrix.pass }}-${{ inputs.job-name }}
+          path: ${{ runner.temp }}/pass/
+          if-no-files-found: error
+          retention-days: 1
+
+  attest:
+    name: compare and attest
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      sha256: ${{ steps.compare.outputs.sha256 }}
+      artifact: bundle-${{ inputs.job-name }}
+    env:
+      BUNDLE: ${{ inputs.bundle }}
+    steps:
+      - name: Download pass 1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pass-1-${{ inputs.job-name }}
+          path: pass-1
+      - name: Download pass 2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pass-2-${{ inputs.job-name }}
+          path: pass-2
+
+      - name: Require byte-identical ZIPs
+        id: compare
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="$(basename "$BUNDLE")"
+          SUM1="$(cat pass-1/pass.sha256)"
+          SUM2="$(cat pass-2/pass.sha256)"
+          [[ "$SUM1" =~ ^[0-9a-f]{64}$ && "$SUM2" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::a pass reported no hash"; exit 1; }
+          a="$(sha256sum "pass-1/$name" | cut -d' ' -f1)"
+          b="$(sha256sum "pass-2/$name" | cut -d' ' -f1)"
+          [[ "$a" == "$SUM1" && "$b" == "$SUM2" ]] || { echo "::error::a downloaded pass differs from the hash its build reported"; exit 1; }
+          if ! cmp -s "pass-1/$name" "pass-2/$name"; then
+            echo "::error::not reproducible: pass 1 $SUM1, pass 2 $SUM2"
+            exit 1
+          fi
+          mkdir -p bundle
+          cp "pass-1/$name" "bundle/$name"
+          echo "sha256=$a" >> "$GITHUB_OUTPUT"
+          echo "### Bundle $name" >> "$GITHUB_STEP_SUMMARY"
+          echo "Both passes byte-identical. SHA-256 \`$a\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: bundle/*.zip
+
+      - name: Upload attested bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-${{ inputs.job-name }}
+          path: bundle/
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
