@@ -1,0 +1,15 @@
+# Template. Not installed. Replace @ROOT@ with the checkout. Nothing runs until a person installs the
+# unit and enables the timer. Detection only: it reads GitHub through the account's existing gh login
+# and the request ledger, and writes only ~/.local/state/greybeard/intake.json. It never runs, checks
+# out, merges, registers or enqueues anything. A GitHub outage or rate limit exits 0.
+[Unit]
+Description=Greybeard intake watch: check submissions and failed requests once
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+UMask=0077
+NoNewPrivileges=true
+# Each gh call is capped at 60 s; a poll makes four calls plus one per new pull request head.
+TimeoutStartSec=280
+ExecStart=/usr/bin/python3 -B @ROOT@/provision/intake.py poll

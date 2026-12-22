@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Intake watch as a systemd timer (`feat/intake-watch`)
+
+- Request: Alex, 2026-12-22: "make the submission watcher a systemd timer on saga". Before: a shell loop in a Claude session polled GitHub.
+- Change: `provision/intake.py` (`./fleet intake poll|list|done`), templates `provision/systemd/greybeard-intake.service.in` (oneshot) and `greybeard-intake.timer` (OnBootSec=2min, OnUnitActiveSec=5min, Persistent=true). State `~/.local/state/greybeard/intake.json`, atomic write under a lock. The viewer serves `/api/intake` and `runs.js` adds its rows to "Needs a look"; `/api/status` is byte-identical (tested with the v6 projection).
+- Choices to review: the first run is a baseline (open workload PRs pending, everything else seen); a comment is new by creation time within the poll window plus 120 s, so an edited old comment is not; `done N` clears every pending item for N, comments included; staleness shows in the strip after 30 min. `Persistent=` is inert on a monotonic timer (systemd applies it to `OnCalendar=` only); kept as asked.
+- Not done: no agent wake-up. `claude --help` (2.1.355) lists no non-interactive cross-session send, so `~/.config/greybeard/intake-notify` is not read. Nothing installed or enabled; no `gh` call made by the watcher against the live repository.
+- Tests: `provision/test_intake.py` (27: mocked gh polling, dedupe, per-head file reads, comment filtering, failure detection, outage and half-answered polls, baseline rules, state round trip and atomic write, CLI, pins, units) and `viewer/test_server_intake.py` (8: strip rows, staleness, damaged or oversized file, cap, route, `/api/status` unchanged). 12 mutants over the watcher, all killed after two tests were added. Suites: provision 1,238 OK (1 skipped), viewer 413 OK (7 skipped).
+- Pin effects: none. `intake.py` is outside `general_job.CODE`, `WORKER`, `manage.POLICY`, x86 `PIN_FILES` and `WORKER_FILES`; `server.py`, `runs.js` and `fleet` are not pin inputs.
+
 ## 2026-12-22 · x86 soak backfill beside a running primary (`feat/x86-soak-backfill`)
 
 - Request: Alex, 2026-12-21: on the x86_64 lane a soak must use the capacity a running primary cannot use. Before: `spool.soak_due` returned None while any non-soak request of the lane was unfinished, and the lane launched only for the FIFO head, so with primary #29 (modem-110-full-x86, tasks up to 16 GiB) running, Munin memory and slots none of its remaining tasks could fit sat idle while soak #19 (kg7hf-110a-x86, 512 MiB tasks) waited.

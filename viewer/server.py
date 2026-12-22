@@ -20,6 +20,7 @@ RECENT_ROWS = 20  # The public feed carries up to 20 recent jobs (site contract 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "provision"))
 import general_job
+import intake
 import manage
 import spool
 
@@ -1299,6 +1300,85 @@ def dispatch():
                 bookings=dispatch_bookings(now))
 
 
+# Intake watch (/api/intake). The pending submissions and failed requests that provision/intake.py records,
+# for the "Needs a look" strip. Its own endpoint, never inside /api/status, so the public feed cannot carry
+# it. One local file is read; the watcher, not the viewer, talks to GitHub.
+INTAKE_STATE = intake.STATE
+INTAKE_MAX_BYTES = 1 << 20  # a larger file is refused, not truncated
+INTAKE_STALE_S = 1800       # six missed polls
+INTAKE_ROWS = 50
+
+
+def stamp(text):
+    """"2026-12-22 09:03Z" from the watcher's ISO time, or the raw text when it does not parse."""
+    seconds = intake.epoch(text)
+    return time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(seconds)) if seconds is not None else "an unknown time"
+
+
+def intake_line(entry):
+    """One strip row for a pending item: what it is, who, when, and the command that clears it."""
+    number, title = entry.get("number"), intake.clean(entry.get("title"))
+    notes = ["by " + intake.clean(entry["author"], 40)] if entry.get("author") else []
+    kind = entry.get("kind")
+    if kind == "pr":
+        if entry.get("head_sha"):
+            notes.append("head " + intake.clean(entry["head_sha"], 40)[:12])
+        what = "%s pull request #%s touching workloads/: %s" % ("Updated" if entry.get("updated") else "New",
+                                                               number, title)
+    elif kind == "issue":
+        what = "New issue #%s: %s" % (number, title)
+    else:
+        what = "New comment on #%s, %s" % (number, title)
+    notes.append("first seen " + stamp(entry.get("first_seen")))
+    return dict(level="queued", text="%s (%s)." % (what, ", ".join(notes)), url=intake.link(entry.get("url")),
+                command="./fleet intake done %s" % number)
+
+
+def intake_view(now=None):
+    """The /api/intake body. One local file only: no subprocess, no network, no write."""
+    now = time.time() if now is None else now
+    body = dict(version=1, generated_at=int(now), stale=False, available=False, reason=None, last_poll=None,
+                last_ok=None, pending=0, failures=0, items=[])
+    items = body["items"]
+    try:
+        if INTAKE_STATE.stat().st_size > INTAKE_MAX_BYTES:
+            raise ValueError("state file over %d bytes" % INTAKE_MAX_BYTES)
+        state = intake.load(INTAKE_STATE)
+    except Exception as error:  # noqa: BLE001  the page never fails on this file
+        body["reason"] = "no state file yet" if isinstance(error, FileNotFoundError) else type(error).__name__
+        items.append(dict(level="interrupted", url=None, command=None,
+                          text="Intake watch has no readable state (%s). Check greybeard-intake.timer." % body["reason"]))
+        return body
+    body.update(available=True, last_poll=state.get("last_poll"), last_ok=state.get("last_ok"))
+    failed = [f for f in state["failures"] if isinstance(f, dict) and f.get("status") == "new"]
+    pending = [p for p in state["pending"] if isinstance(p, dict)]
+    body.update(pending=len(pending), failures=len(failed))
+    for entry in failed[:INTAKE_ROWS]:
+        ident = entry.get("id") if intake.REQUEST.fullmatch(str(entry.get("id"))) else "unknown"
+        items.append(dict(level="failed", url=None, command="./fleet intake done " + ident,
+                          text="Request %s (%s) failed: %s (first seen %s)." % (
+                              ident, intake.clean(entry.get("workload"), 80), intake.clean(entry.get("failure")),
+                              stamp(entry.get("first_seen")))))
+    for entry in pending[:INTAKE_ROWS]:
+        items.append(intake_line(entry))
+    hidden = max(0, len(failed) - INTAKE_ROWS) + max(0, len(pending) - INTAKE_ROWS)
+    if hidden:
+        items.append(dict(level="queued", url=None, command="./fleet intake list",
+                          text="%d more intake items not shown." % hidden))
+    last_poll, last_ok = intake.epoch(state.get("last_poll")), intake.epoch(state.get("last_ok"))
+    if last_poll is None or now - last_poll > INTAKE_STALE_S:
+        items.append(dict(level="interrupted", url=None, command=None,
+                          text="Intake watch last ran %s. Check greybeard-intake.timer." % (
+                              "never" if last_poll is None else "at " + stamp(state.get("last_poll")))))
+    elif last_ok is None or now - last_ok > INTAKE_STALE_S:
+        error = state.get("last_error") or {}
+        items.append(dict(level="interrupted", url=None, command=None,
+                          text="Intake watch has not reached GitHub since %s: %s." % (
+                              stamp(state.get("last_ok")) if last_ok else "it started",
+                              intake.clean(error.get("reason") or "no reason recorded", 200))))
+    return body
+
+
 def snapshot():
     queue = dict.fromkeys(("queued", "running", "completed", "failed", "interrupted"), 0)
     general = dict(queue)
@@ -1391,6 +1471,7 @@ class Viewer(ThreadingHTTPServer):
         self.dispatch = Cache(dispatch, "dispatch")  # its own endpoint; never part of /api/status
         self.runs = Cache(runs_snapshot, "runs")  # its own endpoint; never part of /api/status
         self.workloads = Cache(workloads_snapshot, "workloads")  # its own endpoint; never part of /api/status
+        self.intake = Cache(intake_view, "intake")  # its own endpoint; never part of /api/status
         super().__init__((bind, port), Handler)
         port = self.server_port
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"{bind}:{port}"}
@@ -1445,6 +1526,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(*self.server.runs.status())
         if self.path == "/api/workloads":
             return self.reply(*self.server.workloads.status())
+        if self.path == "/api/intake":
+            return self.reply(*self.server.intake.status())
         if self.path not in ASSETS:
             return self.send_error(404)
         name, mime = ASSETS[self.path]
