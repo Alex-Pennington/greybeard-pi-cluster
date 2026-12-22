@@ -59,6 +59,12 @@ class Hanging(Scratch):
         for state in ("merged", "closed", "no-changes", "unfinished", None):
             self.assertEqual(self.rows(finished=[done(now, state=state, age=5 * DAY)]), [])
 
+    def test_a_job_that_did_not_land_its_work_hangs_for_a_day(self):
+        now = time.time()
+        row, = self.rows(finished=[done(now, state="unfinished", age=60, problem=False, url=None)])
+        self.assertEqual((row["kind"], row["name"], row["url"]), ("unfinished", JOB, None))
+        self.assertEqual(self.rows(finished=[done(now, state="unfinished", age=DAY + 60)]), [])
+
     def test_an_old_pr_hangs_past_the_twenty_finished_rows_shown(self):
         now = time.time()
         newer = [done(now, age=60 + i, name="new-%d" % i, state="merged") for i in range(20)]

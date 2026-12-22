@@ -350,6 +350,23 @@ def tasks_in_flight(item, root):
     return len(boards)
 
 
+def saved_waiting(item):
+    """How many saved results of a running request are not judged again yet after a restart. They were
+    verified before; the page counts them, so its percentage does not fall to zero at a restart."""
+    try:
+        attempt = item["attempts"]
+        if type(attempt) is not int or not 0 < attempt <= 3:
+            return 0
+        root = spool.POOL / "jobs" / f'{item["id"]}-{attempt}'
+        path = root / "credit"
+        if root.is_symlink() or not path.is_file():
+            return 0
+        record = read(path)
+        return len(set(record["candidates"]) - set(record["decided"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def activity(item):
     """None unless the request reads "running". Else {state, tasks, completed, total}:
     "running" with the tasks out now (null within GAP_S of the last one), "waiting" with none, or
@@ -504,6 +521,9 @@ def describe(item, detail=False):
     doing = activity(item)
     if doing:
         job["activity"] = doing  # Local page only; the public feed selects its own fields.
+        waiting = saved_waiting(item)
+        if waiting:
+            job["rechecking"] = waiting  # Local page only, as above.
     if detail:
         waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
         job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
@@ -1319,7 +1339,8 @@ SINDRI_WHERE = ("pool", "saga")  # where a job runs; any other value reads as un
 HANG_PR_S = 24 * 3600  # a pull request, or a branch ready to merge, open this long hangs
 HANG_WAIT_S = 15 * 60  # a session that has waited this long for an answer hangs
 HANG_BOOKING_S = 15 * 60  # a younger booking may belong to a job the status file does not list yet
-HANG_ORDER = ("stuck", "waiting", "pr", "ready", "booking")
+HANG_UNFINISHED_S = 24 * 3600  # a job whose work did not land hangs this long: nothing marks it as dealt with
+HANG_ORDER = ("stuck", "unfinished", "waiting", "pr", "ready", "booking")
 SAFE_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # names only: no spaces, "@", ":" or "/"
 
 
@@ -1503,7 +1524,8 @@ def sindri_status(now, path=None):
                    finished=finished[:SINDRI_FINISHED], finished_total=len(finished),
                    # Read by hanging() and not served: over all the finished jobs, not only those shown.
                    unsettled=[job for job in finished if job["problem"] or (
-                       job["state"] in ("pr", "ready") and job["age_s"] >= HANG_PR_S)],
+                       job["state"] in ("pr", "ready") and job["age_s"] >= HANG_PR_S) or (
+                       job["state"] == "unfinished" and job["age_s"] < HANG_UNFINISHED_S)],
                    jobs_known=isinstance(doc.get("jobs"), list) and not lost_jobs and doc.get("truncated") is False
                    and not any(str(note).startswith("ledger") for note in notes),
                    hosts=[sindri_host(row, offset) for row in hosts],
@@ -1519,7 +1541,8 @@ def sindri_status(now, path=None):
 def hanging(sindri, bookings, now):
     """What waits for a person, worst first and then oldest first, each job once:
 
-    stuck: the pool reports a problem with it. waiting: a session that has waited HANG_WAIT_S for an answer
+    stuck: the pool reports a problem with it. unfinished: it ended without landing its work, less than
+    HANG_UNFINISHED_S ago; a job that never started ends this way too. waiting: a session that has waited HANG_WAIT_S for an answer
     (the file's waiting_since). pr, ready: a pull request, or a branch ready to merge, HANG_PR_S old.
     booking: x86 memory booked HANG_BOOKING_S ago that no listed job names, by its id or its owner. Agents may
     also book by hand, so it says only that no listed job matches. It is judged only against a fresh file
@@ -1725,7 +1748,8 @@ def snapshot():
     if current:
         recent.append({key: job[key] for key in ("lane", "issue", "title", "status", "started", "finished",
                                                   "completed", "total", "unit", "soak")})
-        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks", "activity")
+        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks", "activity",
+                                                  "rechecking")
                           if key in job})
         crowded = unlisted(ranked, current)
         for item in reversed(jobs):
