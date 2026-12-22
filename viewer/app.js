@@ -19,6 +19,21 @@ const shortDate = new Intl.DateTimeFormat("en-GB", {
 
 let snapshot, receivedAt, pollTimer, online = false;
 let metric = "accepted", selectedWave = null;
+// What a running request is doing now (server.py activity()). runs.js and workloads.js use this too.
+// Returns {text, css}; css is the status class it is drawn with.
+function activityText(activity, lane) {
+  const n = value => value.toLocaleString("en-US");
+  if (activity && activity.state === "waiting") {
+    return {text: "Waiting for a free " + (lane === "x86_64" ? "slot" : "board"), css: "waiting"};
+  }
+  if (activity && activity.state === "rechecking") {
+    const known = Number.isFinite(activity.completed) && Number.isFinite(activity.total);
+    return {text: "Re-checking saved results" +
+      (known ? ", " + n(activity.completed) + " of " + n(activity.total) + " so far" : ""), css: "rechecking"};
+  }
+  const tasks = activity && activity.tasks;
+  return {text: "Running" + (tasks > 0 ? ", " + n(tasks) + (tasks === 1 ? " task" : " tasks") : ""), css: "running"};
+}
 const narrow = matchMedia("(max-width: 575px)");
 
 function element(tag, text, css) {
@@ -63,8 +78,9 @@ function renderWork(job) {
   }
 
   const status = state(job);
-  byId("job-state").className = "badge " + status;
-  show("job-state", label(status));
+  const doing = status === "running" ? activityText(job.activity, job.lane) : null;
+  byId("job-state").className = "badge " + (doing ? doing.css : status);
+  show("job-state", doing ? doing.text : label(status));
   show("time-label", status === "running" ? "Elapsed" : "Duration");
   updateClock();
 
@@ -208,7 +224,8 @@ function renderJobs() {
     if (Number.isInteger(job.issue)) title.append(element("span", "#" + job.issue, "mono"));
     title.append(job.soak === true ? job.title + " (soak)" : job.title);
     const badge = element("td");
-    badge.append(element("span", label(state(job)), "badge " + state(job)));
+    const doing = state(job) === "running" ? activityText(job.activity, job.lane) : null;
+    badge.append(element("span", doing ? doing.text : label(state(job)), "badge " + (doing ? doing.css : state(job))));
     const progress = number(job.completed) + " / " + number(job.total) + " " + units(job);
     const started = Number.isFinite(job.started) ? shortDate.format(job.started * 1000) : "—";
     row.append(title, badge, element("td", progress), element("td", started),

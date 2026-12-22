@@ -315,6 +315,78 @@ def yielded_soak(item):
     return bool(item.get("soak")) and item.get("paused") is True and item["status"] == "running"
 
 
+# What a running request is doing now. The ledger calls a request "running" from its first step to its
+# verdict, whether or not any task of it is out: x86 primaries run side by side and a later one gets only the
+# slots the first cannot use, and a Pi primary put behind another by priority keeps its status. Display only:
+# nothing is written, and no status changes.
+GAP_S = 60  # no task for less than this reads as between two tasks, not as waiting
+_flying = {}  # job folder name -> monotonic time a task of it was last seen in flight
+
+
+def tasks_in_flight(item, root):
+    """How many tasks of this attempt are out now, or None when its files cannot say.
+
+    x86: the lane's inflight/ ledger, one file per unit launched and not settled. Pi: the boards of every
+    unchecked wave that have no receipt yet."""
+    if shown_lane(item) == spool.X86:
+        units = 0
+        for path in (spool.POOL / "x86" / "inflight").glob("*.json"):
+            try:
+                units += read(path)["request"] == root.name
+            except (OSError, ValueError, KeyError, TypeError):
+                continue  # settled while we looked
+        return units
+    if item.get("runner") != "general" and item.get("workload") != spool.matrix_job.WORKLOAD:
+        return None
+    boards = set()
+    for folder in root.glob("wave-????"):
+        if not re.fullmatch("wave-[0-9]{4}", folder.name) or (folder / "checked").exists():
+            continue
+        if (folder / "plan").is_file():
+            boards.update(board for board in read(folder / "plan")["assignments"]
+                          if not (folder / (board + ".zip")).is_file())
+    return len(boards)
+
+
+def activity(item):
+    """None unless the request reads "running". Else {state, tasks, completed, total}:
+    "running" with the tasks out now (null within GAP_S of the last one), "waiting" with none, or
+    "rechecking" while a restart's saved results are verified again (completed of total). None too when its
+    files cannot be read: the page then says plain "Running"."""
+    try:
+        if shown_status(item) != "running":
+            return None
+        attempt = item["attempts"]
+        if type(attempt) is not int or not 0 < attempt <= 3:
+            return None
+        root = spool.POOL / "jobs" / f'{item["id"]}-{attempt}'
+        if root.is_symlink():
+            return None
+        out = dict(state="running", tasks=None, completed=None, total=None)
+        progress = read(root / "progress") if (root / "progress").is_file() else {}
+        if progress.get("crediting") is True:
+            total = number(progress.get("total"), 100000, 1)
+            done = number(progress.get("completed"), total or 0)
+            return dict(out, state="rechecking", completed=None if total is None else done,
+                        total=None if done is None else total)
+        count = tasks_in_flight(item, root)
+        if count is None:
+            return None
+        if count:
+            _flying[root.name] = time.monotonic()
+            return dict(out, tasks=count)
+        # Between two tasks: seen by an earlier build, or (after a viewer restart) a receipt just landed.
+        seen = _flying.get(root.name)
+        if seen is not None and time.monotonic() - seen < GAP_S:
+            return out
+        accepted = root / "accepted"
+        if accepted.is_dir() and time.time() - accepted.stat().st_mtime < GAP_S:
+            return out
+        return dict(out, state="waiting", tasks=0)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def shown_lane(item):
     """The lane to show for a request. Display only: nothing is written, and a request whose lane cannot
     be read shows as arm64, the lane that ends it."""
@@ -427,6 +499,9 @@ def describe(item, detail=False):
     job["status"] = shown_status(item)
     if yielded_soak(item):
         extra.update(assigned=0, received=0)  # A yielded soak holds no board.
+    doing = activity(item)
+    if doing:
+        job["activity"] = doing  # Local page only; the public feed selects its own fields.
     if detail:
         waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
         job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
@@ -689,6 +764,9 @@ def soak_row(index, entry, passes, state, lane, position, detail=False):
                last_started=None if last is None else number(last.get("started") or last["created"], 4102444800),
                last_outcome=outcome_text, state=state)
     if detail:  # /api/runs only: /api/status rows keep exactly the fields above
+        doing = None if live is None else activity(live)
+        if doing:
+            row["activity"] = doing
         row.update(issue=listed_issue(entry.get("issue")), **pass_strip(passes))
     return row
 
@@ -1205,6 +1283,11 @@ def runs_snapshot():
     for row, _ in pairs:
         tally = counts[row["kind"]]
         tally[row["status"]] = tally.get(row["status"], 0) + 1
+    by_id = {item["id"]: item for item in jobs}
+    for row, link in pairs:     # before lane_views, which copies the rows
+        doing = activity(by_id[link["id"]]) if row["status"] == "running" and link["id"] in by_id else None
+        if doing:
+            row["activity"] = doing
     table = priorities.table(spool.POOL)
     for row, link in pairs:     # what the priority control shows: an open general primary's value in force
         if row["kind"] == "primary" and link["general"] and row["status"] in ("running", "queued"):
@@ -1580,7 +1663,8 @@ def snapshot():
     if current:
         recent.append({key: job[key] for key in ("lane", "issue", "title", "status", "started", "finished",
                                                   "completed", "total", "unit", "soak")})
-        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks") if key in job})
+        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks", "activity")
+                          if key in job})
         crowded = unlisted(ranked, current)
         for item in reversed(jobs):
             if item is not current and item["id"] not in crowded:

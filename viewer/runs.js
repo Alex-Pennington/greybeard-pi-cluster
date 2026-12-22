@@ -55,11 +55,15 @@
     return p === 0 && done > 0 ? "<0.1%" : p + "%";
   }
   const known = s => LABEL[s] ? s : "unreadable";
-  function pill(status) {
+  function doing(status, activity, lane) {
+    return status === "running" && activity && typeof activityText === "function" ? activityText(activity, lane) : null;
+  }
+  function pill(status, activity, lane) {
     const s = known(status);
-    const node = el("span", null, "st " + s);
-    node.appendChild(el("i", GLYPH[s]));
-    node.appendChild(document.createTextNode(LABEL[s]));
+    const now = doing(s, activity, lane);
+    const node = el("span", null, "st " + (now ? now.css : s));
+    node.appendChild(el("i", now && now.css !== "running" ? GLYPH.queued : GLYPH[s]));
+    node.appendChild(document.createTextNode(now ? now.text : LABEL[s]));
     return node;
   }
   function bar(done, total, status, thin) {
@@ -254,7 +258,7 @@
   function jobBlock(row, kind, lane, rv, under, pace) {
     const box = el("div", null, "rv-job" + (under ? " under" : ""));
     const top = el("div", null, "rv-top");
-    top.appendChild(pill(row.status));
+    top.appendChild(pill(row.status, row.activity, row.lane));
     top.appendChild(el("span", kind === "soak" ? "Soak pass " + (row.soak_pass || "") : "Primary", "kind " + kind));
     const tag = issueTag(row.issue);
     if (tag) top.appendChild(tag);
@@ -286,7 +290,7 @@
     if (kind === "primary" && finite(row.priority)) {
       fact(facts, "Priority", priorityControl("primary", row.workload, row.priority, "lane"));
     }
-    if (row.waiting) fact(facts, "Boards", "Waiting: the Pi lane runs one primary at a time, in priority order.");
+    if (row.waiting && !(row.activity && row.activity.tasks > 0)) fact(facts, "Boards", "Waiting: the Pi lane runs one primary at a time, in priority order.");
     if (pace) {
       const p = pace;
       fact(facts, "Pace", p.per_hour === null ? "too early to say" :
@@ -359,6 +363,8 @@
         const tr = el("tr", null, row.position === "running" ? "is-running" : row.position == null ? "is-off" : "");
         const turn = row.position === "running" ? ["Running", "run"] : row.position === "next" ? ["Next", "next"] :
           row.position == null ? ["Waiting", "off"] : [row.position, ""];
+        const live = row.position === "running" ? doing("running", row.activity, lane.lane) : null;
+        if (live && live.css !== "running") { turn[0] = live.text; turn[1] = "next"; } else if (live) turn[0] = live.text;
         tr.appendChild(wrap("td", el("span", turn[0], "pos " + turn[1])));
         const work = el("td");
         const name = el("div", null, "wl");
@@ -415,7 +421,7 @@
       const tr = el("tr", null, l.pin_reset ? "reset" : "");
       tr.appendChild(el("td", String(l.n), "mono"));
       tr.appendChild(el("td", l.how));
-      tr.appendChild(wrap("td", pill(l.status)));
+      tr.appendChild(wrap("td", pill(l.status, l.n === r.links_total ? r.activity : null, r.lane)));
       const live = l.status === "running" || l.status === "queued";
       tr.appendChild(el("td", hhmm(l.started) + " \u2192 " + (live ? "now" : hhmm(l.ended)), "mono"));
       tr.appendChild(el("td", l.error ? "record unreadable: " + l.error : (l.failure || (live ? "\u2014" : ""))));
@@ -460,7 +466,7 @@
     }
     tr.appendChild(work);
     tr.appendChild(wrap("td", el("span", r.lane === "x86_64" ? "x86" : "Pi", "lane-tag " + r.lane)));
-    tr.appendChild(wrap("td", pill(r.status)));
+    tr.appendChild(wrap("td", pill(r.status, r.activity, r.lane)));
     const prog = el("td", null, "rv-progress");
     if (r.kind === "control" && r.controls) {
       prog.appendChild(bar(r.controls.completed, r.controls.count, r.status, true));
