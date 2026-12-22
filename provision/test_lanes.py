@@ -68,7 +68,7 @@ class Lanes(X86Staged):
         r.start()
         self.addCleanup(r.stop)
 
-    def play(self, what, names, folder, extra):
+    def play(self, what, names, folder, extra, halt=None):
         if self.gate is not None:
             self.in_pi_wave.set()
             self.gate.wait(20)

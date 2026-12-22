@@ -534,3 +534,8 @@ def drain(folder_name, name):
     import x86_lane
     return x86_lane.drain(folder_name, name)
 
+
+def preempt(*args):
+    """Stop the soak units whose room a waiting first pass needs (x86_lane.preempt)."""
+    import x86_lane
+    return x86_lane.preempt(*args)

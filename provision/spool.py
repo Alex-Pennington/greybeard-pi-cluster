@@ -394,6 +394,41 @@ def lineage(identifier, jobs):
     return seen
 
 
+def completed_primaries(name, manifest, jobs):
+    """The one definition of a completed pass: the primary requests of this workload that completed under
+    this manifest pin with no failed task. A request that completed with failed tasks
+    (general_job.exhausted) is not one: resubmit it, and the pass that finishes the rest is. A soak needs
+    one to start (soak_decision), and a primary without one interrupts a running soak (first_pass)."""
+    return [j for j in jobs if j.get("runner") == "general" and j["workload"] == name and not j.get("soak")
+            and j["status"] == "completed" and not j.get("failed_tasks")
+            and json.loads((path(j["id"]) / "result").read_bytes()).get("manifest") == manifest]
+
+
+def first_pass(item, jobs=None):
+    """True for a general primary whose workload has no completed pass at its current registry pin (Alex,
+    2026-12-22: "workloads without 1 compleeted pass interrupt it"). False when that cannot be told, or
+    when the request was queued under another pin (it will be refused, not run)."""
+    if item.get("runner") != "general" or item.get("soak"):
+        return False
+    try:
+        pin = general_job.REGISTRY[item["workload"]]
+    except (general_job.RegistryError, KeyError):
+        return False
+    if item.get("manifest") not in (None, pin):
+        return False
+    return not completed_primaries(item["workload"], pin, [get(k) for k in ids()] if jobs is None else jobs)
+
+
+def first_pass_waiting(lane):
+    """The ID of a first pass waiting in this lane, or None: what cuts a soak's wave short on the Pi lane
+    (general_job.interruptible). One the operator has stopped is not waiting."""
+    if not any(not i.get("soak") for i in unfinished(lane)):
+        return None
+    jobs = [get(k) for k in ids()]
+    return next((i["id"] for i in unfinished(lane)
+                 if first_pass(i, jobs) and not (path(i["id"]) / "stop").is_file()), None)
+
+
 def soak_decision(policy, entry, jobs):
     """Return (request fields, None) when a new pass may start, else (None, reason)."""
     try:
@@ -415,10 +450,7 @@ def soak_decision(policy, entry, jobs):
     except (OSError, ValueError, KeyError):
         return None, "workload is not approved or its bundle is not staged"
     mine = [j for j in jobs if j.get("runner") == "general" and j["workload"] == name]
-    # A request that completed with failed tasks (general_job.exhausted) is not a completed primary: resubmit
-    # it, and the pass that finishes the rest starts the soak.
-    primary = [j for j in mine if not j.get("soak") and j["status"] == "completed" and not j.get("failed_tasks")
-               and json.loads((path(j["id"]) / "result").read_bytes()).get("manifest") == entry["manifest"]]
+    primary = completed_primaries(name, entry["manifest"], jobs)
     if entry.get("primary") is not None:
         # The entry names a request; a controller requeue of it (requeued_to / requeued_from) is the same
         # request resumed, so the completion of any link of the chain satisfies the entry.
@@ -534,7 +566,8 @@ def start_soak(policy, lane=None, beside=False):
 
 
 def pause_soaks(current):
-    """A primary holds back the soaks of its own lane only: the other lane's boards are not its."""
+    """A primary holds back the soaks of its own lane only: the other lane's boards are not its. A first
+    pass also stops the tasks that a manager restart cut loose from the soak's last wave."""
     try:
         mine = lane_of(current)
     except LaneUnknown:
@@ -545,7 +578,8 @@ def pause_soaks(current):
                 item.update(paused=True, paused_at=time.time(), paused_for=current["id"])
                 save(item)
             try:
-                general_job.pause(item["id"] + "-" + str(item["attempts"]), item["workload"])
+                general_job.pause(item["id"] + "-" + str(item["attempts"]), item["workload"],
+                                  **(dict(stop=True) if first_pass(current) else {}))
             except (OSError, ValueError, KeyError, RuntimeError):
                 pass  # The cache cleanup is retried at the next primary; the wave ledger is untouched.
 
@@ -652,19 +686,38 @@ def consume(policy, state, audit, run, lane=None):
     """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
     With a lane, only that lane's requests are considered.
 
-    On the x86 lane the head primary steps first and sees all the free capacity; then one soak backfills
-    what it left (backfill). The Pi lane is unchanged: a primary pauses its soaks."""
+    On the x86 lane the head primary steps first and sees all the free capacity; a first pass then stops
+    the soak units whose room its unplaced tasks need (preempt_x86); then one soak backfills what is left
+    (backfill). On the Pi lane a primary pauses its soaks, and a first pass cuts a soak's wave short."""
     held = apply_stops(lane)
     recover_requeues(policy, lane)
     job = next_job(lane) or start_soak(policy, lane)
     if not job:
         return
     beside = backfills(job, lane)
-    wants = [] if beside else None
+    first = (lane in (None, X86) and job["id"] not in held and job.get("lane") == X86
+             and first_pass(job))
+    wants = [] if beside or first else None
     # A head that is stopped and draining launches nothing of its own, so the room it leaves is backfilled.
-    stepped = job["id"] in held or advance(policy, state, audit, run, job, wants=wants)
+    stepped = job["id"] in held or advance(policy, state, audit, run, job, wants=wants, pause=not beside)
+    if first and stepped and wants:
+        preempt_x86(job["id"], wants)
     if beside and stepped:
         backfill(policy, held, wants)
+
+
+def preempt_x86(identifier, wants):
+    """Stop the soak units that hold room this first pass's unplaced tasks can really use
+    (x86_lane.preempt). A fault here is logged and costs neither request its pass: the units stay in the
+    ledger and the next pass looks again."""
+    job = get(identifier)
+    soaks = {j["id"] + "-" + str(j["attempts"]) for j in map(get, ids()) if j.get("soak")}
+    try:
+        general_job.x86_class().preempt(identifier + "-" + str(job["attempts"]), job["workload"], wants, soaks)
+    except Exception as exc:    # noqa: BLE001
+        import traceback
+        print("Preemption deferred", identifier, type(exc).__name__, flush=True)
+        print("".join(traceback.format_exception(exc)), end="", flush=True)
 
 
 def backfills(job, lane):
@@ -701,14 +754,14 @@ def backfill(policy, held, wants):
         print("".join(traceback.format_exception(exc)), end="", flush=True)
 
 
-def advance(policy, state, audit, run, job, wants=None, beside=None):
+def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True):
     """One pass of one request: what consume did for the head before x86 backfill. True when the request
     took a step and goes on (its step returned None); False when it did not step this pass (it was
     published, ended, handed over, or is still crediting stowed receipts). wants and beside go to an x86
     step (x86_lane.submit): wants from the head primary, beside for the soak that backfills after it.
-    A head with wants does not pause the lane's soaks: they run beside it."""
+    pause: False for a head whose lane's soaks run beside it."""
     if not job.get("soak"):
-        if wants is None:
+        if pause:
             pause_soaks(job)
     elif job.get("paused"):
         job.update(paused=False)  # Resumes at its next wave; general_job.submit drops the marker.
@@ -769,7 +822,9 @@ def advance(policy, state, audit, run, job, wants=None, beside=None):
         run = matrix_job.submit
     if general and pis:
         tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
-        run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
+        run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked(),
+                                **(dict(preempt=functools.partial(first_pass_waiting, ARM64))
+                                   if job.get("soak") else {}))
     elif general:
         # x86: one step of continuous dispatch (x86_lane), not a wave to the end. The backfill arguments
         # are passed only when set, so the step is called exactly as before without them.

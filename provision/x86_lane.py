@@ -560,6 +560,8 @@ def service(route, root, spec, bundle):
         if rec is None:
             return "lost"       # The host is no longer a record: nothing can be polled.
         try:
+            if interrupted(folder, worker):
+                return stopped(route, rec, note, row)
             return route.poll(rec, note["unit"], float(note["started"]), row["limits"])
         except NeverStarted:
             return "never"
@@ -573,6 +575,7 @@ def service(route, root, spec, bundle):
     with concurrent.futures.ThreadPoolExecutor(max_workers=STEP_THREADS) as pool:
         polled = list(pool.map(one, pending))
     limit = (spec["resources"]["output_mib"] + 1) * general_job.MIB
+    freed = set()
     for (folder, worker, row, note), got in zip(pending, polled):
         unit = note["unit"]
         entry = dict(unit=unit, host=note["host"])
@@ -591,6 +594,8 @@ def service(route, root, spec, bundle):
                     scratch_reason(host_of(note["host"]), folder, worker, unit)
                 finish(root, folder, spec, bundle, worker, row, outcome, outcome == "refused")
             settled(route, entry)       # After the verdict, and only then: the host held the one copy.
+            if interrupted(folder, worker):
+                freed.add(note["host"])
         except Exception as exc:    # noqa: BLE001
             if failing(unit, exc):
                 rec = host_of(note["host"])
@@ -609,7 +614,37 @@ def service(route, root, spec, bundle):
             FAILS.pop(str(folder), None)
         except Exception as exc:    # noqa: BLE001
             folder_failed(route, root, spec, bundle, folder, exc)
+    reprobe(route, freed)
     return running
+
+
+def stopped(route, rec, note, row):
+    """Poll a unit that is to be interrupted; stop it if it still runs, and look once more. The poll comes
+    first, so a unit that ended by itself is fetched and judged. One that does not answer or does not
+    stop is tried again at every step, whichever manager runs it, until it ends or poll() gives it up."""
+    def look():
+        route.memo.setdefault(note["unit"], dict(blind=None, gone=None, due=0.0, seen=False))["due"] = 0.0
+        return route.poll(rec, note["unit"], float(note["started"]), row["limits"])
+    got = look()
+    if got is None:
+        x86.stop(route.run, rec, note["unit"])
+        got = look()
+        route.memo[note["unit"]]["due"] = 0.0
+    return got
+
+
+def reprobe(route, hosts):
+    """A host that just gave room back is probed, so the waiting task is planned on the memory it has
+    free now and not on a snapshot from before the stop. When the x86 lock is busy (`apply`, `refresh`)
+    or the probe fails, the scheduled refresh does it."""
+    for host in sorted(hosts):
+        rec = host_of(host)
+        try:
+            with x86.exclusive():
+                if rec is not None and rec["enabled"]:
+                    route.probe(rec)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+            print("Probe after a stop deferred", host, type(exc).__name__, flush=True)
 
 
 def folder_failed(route, root, spec, bundle, folder, exc):
@@ -667,8 +702,22 @@ def classify(route, root, spec, bundle, folder, plan):
     return found
 
 
+def interrupted(folder, worker):
+    """True for a unit that preempt() chose to stop. The mark is on disk before the stop is sent."""
+    return (folder / (worker + ".preempted")).is_file()
+
+
 def finish(root, folder, spec, bundle, worker, row, outcome, refused, lost=False):
-    """Judge one ended slot, keep its verdict and its outcome."""
+    """Judge one ended slot, keep its verdict and its outcome. An interrupted unit's receipt counts when
+    it verifies (it finished before the stop); anything else it came to is lost, never a failure or a
+    refusal, so its task keeps its attempts and runs again."""
+    if interrupted(folder, worker):
+        result = judge(root, folder, spec, bundle, worker, row, False, not (folder / (worker + ".zip")).exists())
+        if not result["verified"]:
+            result, outcome = dict(empty(), lost=[worker]), "preempted"
+        x86.atomic(folder / (worker + ".outcome"), json.dumps(outcome))
+        general_job.atomic(folder / (worker + ".result"), json.dumps(result))
+        return
     if refused:
         known = set(general_job.refused(folder)) | {worker}
         x86.atomic(folder / "slot-refused", json.dumps(sorted(known)))
@@ -882,7 +931,10 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
         """What a backfilling soak must leave room for: the tasks this request could run and did not place."""
         if wants is not None:
             by_id = {t["id"]: t for t in spec["tasks"]}
-            wants[:] = [dict(general_job.task_limits(spec, by_id[t]), network=general_job.network(spec, by_id[t]))
+            # now and tried are for preempt(): whether the task could start at this step, and the slots it
+            # may not use again. Only the smoke task can start until the smoke has qualified the build.
+            wants[:] = [dict(general_job.task_limits(spec, by_id[t]), network=general_job.network(spec, by_id[t]),
+                             now=smoke_done or t == smoke, tried=sorted(previous[t]))
                         for t in runnable if t not in flying and key(t) not in awaiting and t not in placed]
     progress(root, spec, accepted, carried, len(flying), len(waves))
     if stuck and (not runnable or smoke in stuck):
@@ -981,9 +1033,10 @@ def whole_failed(waves):
     """A batch that closed with no accepted receipt and more than one failure: general_job.wave's rule,
     for a batch that is a wave. A timeout is not counted: it is a property of the task (the no-retry rule
     already sets a task over an hour aside), so two short-lived timeouts in a small batch say nothing
-    about the build; invalid receipts, wrong boots and the like still do."""
+    about the build; invalid receipts, wrong boots and the like still do. A batch with an interrupted
+    unit is not whole and says nothing here; its failures still count in general_job.systemic."""
     for folder in waves:
-        if (folder / "checked").exists():
+        if (folder / "checked").exists() and not any(folder.glob("*.preempted")):
             done = general_job.read(folder / "checked")
             bad = [w for w, why in done["failed"].items() if why[0] != general_job.TimedOut.__name__]
             if not done["accepted"] and len(bad) > 1:
@@ -1022,6 +1075,179 @@ def launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, car
              len(waves) + 1)
     close_if_whole(folder, general_job.read(folder / "plan"))
     return True
+
+
+# ---------------------------------------------------------------- a first pass interrupts a soak
+
+# Run on the host with unit names as arguments: {unit: KiB that ending it gives back}, its anonymous and
+# tmpfs memory. Its page cache is left out: MemAvailable counts that as free already.
+USAGE = """import json, subprocess, sys
+out = {}
+for unit in sys.argv[1:]:
+    try:
+        group = subprocess.run(["/usr/bin/systemctl", "--user", "show", "--property=ControlGroup", "--value", unit],
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+        with open("/sys/fs/cgroup" + group + "/memory.stat") as fp:
+            stat = dict(line.split() for line in fp)
+        if group.strip("/"):
+            out[unit] = (int(stat["anon"]) + int(stat["shmem"])) >> 10
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        pass
+print(json.dumps(out))
+"""
+
+
+def usage(route, rec, units):
+    """{unit: MiB} that ending each unit would really free on its host. A unit that cannot be read is
+    missing, and then counts as freeing nothing."""
+    try:
+        rc, out = route.run(rec, ["/usr/bin/python3", "-I", "-B", "-", *sorted(units)], USAGE.encode(), timeout=40)
+        found = json.loads(out) if rc == 0 else {}
+        return {u: found[u] >> 10 for u in units if type(found.get(u)) is int and found[u] >= 0}
+    except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
+        return {}
+
+
+def room(host, gone, want):
+    """True when `want` fits on `host` once the units in `gone` have ended: the declared budget, the live
+    free memory with only what those units really use added back, the scratch, a slot the task has not
+    used, the loopback class and the request's own free-memory floor. host is standing()'s row."""
+    used = sum(u["used"] for u in gone)
+    free = min(host["budget"] + sum(u["peak"] for u in gone), host["live"] + used) - host["held"]
+    slots = host["slots"] | {u["worker"] for u in gone}
+    return (want["peak_ram_mib"] <= free
+            and want["scratch_mib"] + want["output_mib"] <= host["disk"] + sum(u["disk"] for u in gone)
+            and bool(slots - set(want["tried"]))
+            and (want["network"] != "loopback" or host["loopback"])
+            and host["available"] + used >= want["min_available_mib"])
+
+
+def cheapest(host, want):
+    """The units to end so that `want` fits on `host`, least work lost first and none that is not needed.
+    [] when it fits as things are, None when it cannot fit."""
+    if room(host, [], want):
+        return []
+    picked, left = [], sorted(host["units"], key=lambda u: (u["work"], u["unit"]))
+    while left:
+        picked.append(left.pop(0))
+        if room(host, picked, want):
+            for unit in sorted(picked, key=lambda u: -u["work"]):
+                fewer = [u for u in picked if u is not unit]
+                if room(host, fewer, want):
+                    picked = fewer
+            return picked
+    return None
+
+
+def choose(wants, hosts):
+    """[(host, unit)] to end so that waiting tasks can start. Each task is placed in turn, in the order the
+    request runs them, on the host where that loses the least work, and takes its room there, so no
+    room is counted twice and no unit is ended for a task that still would not fit."""
+    ending, hopeless = [], set()
+    for want in sorted(wants, key=lambda w: -w["timeout_seconds"]):
+        shape = json.dumps(want, sort_keys=True)
+        if not want["now"] or shape in hopeless:
+            continue
+        plans = [(sum(u["work"] for u in picked), len(picked), name, picked)
+                 for name, picked in ((n, cheapest(h, want)) for n, h in sorted(hosts.items())) if picked is not None]
+        if not plans:
+            hopeless.add(shape)     # Room only shrinks from here: the same task would not fit later either.
+            continue
+        _, _, name, picked = min(plans, key=lambda p: p[:3])
+        host = hosts[name]
+        for unit in picked:
+            ending.append((name, unit["unit"]))
+            host["units"].remove(unit)
+            leave(host, unit)
+        host["slots"].remove(sorted(host["slots"] - set(want["tried"]))[0])
+        host["held"] += want["peak_ram_mib"]
+        host["disk"] -= want["scratch_mib"] + want["output_mib"]
+    return ending
+
+
+def leave(host, unit):
+    """Count `unit` as ended on standing()'s row."""
+    host["budget"] += unit["peak"]
+    host["live"] += unit["used"]
+    host["available"] += unit["used"]
+    host["disk"] += unit["disk"]
+    host["slots"].add(unit["worker"])
+
+
+def standing(route, rec, row, soaks, used=None):
+    """What choose() needs to know of one host: its declared budget less every running peak, its live free
+    memory, scratch and free slots, and the soak units on it. A unit already marked to end counts as
+    ended, so a stop still under way is not answered with another. used: usage(), or None to take each
+    unit's declared peak (the first, optimistic look)."""
+    name = rec["name"]
+    _, tasks, _, disk = route.free(rec, row)
+    info = dict(budget=x86.effective(rec, row)[0], disk=disk, loopback=x86.loopback_ready(rec, row), units=[],
+                live=(int(row["available"]) >> 10) - x86_hosts.HOST_FLOOR_MIB, available=int(row["available"]) >> 10,
+                held=x86_book.headroom(name) + x86_book.booked(name), slots={"%s.%d" % (name, i) for i in range(tasks)})
+    here = [e for e in inflight().values() if e["host"] == name]
+    info["slots"] -= {e["worker"] for e in here}
+    info["budget"] -= sum(e["peak"] for e in here)
+    for entry in here:
+        if entry["request"] not in soaks:
+            continue
+        unit = dict(unit=entry["unit"], worker=entry["worker"], peak=entry["peak"], disk=entry["disk"],
+                    work=max(0, time.time() - entry["started"]),
+                    used=entry["peak"] if used is None else min(entry["peak"], used.get(entry["unit"], 0)))
+        if interrupted(Path(entry["folder"]), entry["worker"]):
+            leave(info, unit)
+        else:
+            info["units"].append(unit)
+    return info
+
+
+def preempt(folder_name, name, wants, soaks):
+    """A waiting first pass takes the room of running soak units (Alex, 2026-12-22), and only the room it
+    can use: his "x86 soak should use capacity the primary can't" leaves every other unit running.
+
+    wants are the tasks the first pass's own step just now could not place, soaks the soak requests'
+    folders. The stored snapshots decide first whether any unit is worth ending. If so the hosts are
+    probed live under the x86 lock with audit()'s checks, the units' real memory is read, and the choice
+    is made again on that. Each chosen unit is marked (WORKER.preempted) before anything is stopped;
+    service() does the stopping, here and at every later step until the unit has ended, so a restart or
+    a silent host loses nothing. The freed room goes to the first pass at its next step: it plans before
+    the soak, and holds_back keeps the soak off the host meanwhile. Returns the units marked."""
+    spec, _ = general_job.approved(name)
+    floor = spec["resources"]["min_available_mib"]
+    wants = [dict(w, min_available_mib=floor) for w in wants if w["now"]]
+    entries = {u: e for u, e in inflight().items() if e["request"] in soaks}
+    if not wants or not entries:
+        return []
+    route = LaneRoute(name, spec, folder_name)
+    try:
+        route.load_running()
+        members = {n: m for n, m in x86.state().items() if m[0] == "ready" and route.staged_on(n)
+                   and not x86.fault_path(n).exists()}
+        guess = choose(wants, {n: standing(route, m[1], m[2], soaks) for n, m in members.items()})
+        if not guess or not x86_general.wait_lock(route.stack, 0):
+            return []           # Nothing to gain, or the lock is busy: the next step looks again.
+        release, hosts = x86.read(x86.base() / "release"), {}
+        for host in sorted({h for h, _ in guess}):
+            rec, before = members[host][1:3]
+            try:
+                row = route.probe(rec)
+                receipt = x86.read(x86.base() / "managed" / (host + ".json"))
+                if (x86.passing(x86.checks(rec, row, receipt, release, time.time()))
+                        and row["boot"] == before["boot"] and vouched(host, row)):
+                    units = [u for u, e in entries.items() if e["host"] == host]
+                    hosts[host] = standing(route, rec, row, soaks, usage(route, rec, units))
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                continue        # A host that cannot be read gives nothing up.
+        ending = [unit for _, unit in choose(wants, hosts)]
+    finally:
+        route.close()
+    for unit in ending:
+        entry = entries[unit]
+        x86.atomic(Path(entry["folder"]) / (entry["worker"] + ".preempted"), json.dumps(
+            dict(unit=unit, by=folder_name, utc=time.time())))
+        print("Soak unit interrupted", unit, "on", entry["host"], "for", folder_name, flush=True)
+    for request, workload in sorted({(entries[u]["request"], entries[u].get("workload")) for u in ending}):
+        drain(request, workload)
+    return ending
 
 
 # ---------------------------------------------------------------- stop, build change, restart

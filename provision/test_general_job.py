@@ -392,7 +392,7 @@ class Sandbox(unittest.TestCase):
 class Waves(Staged):
     """End to end with a fake play: smoke first, ramp, yield, first receipt wins, publish."""
 
-    def fake_play(self, what, names, folder, extra):
+    def fake_play(self, what, names, folder, extra, halt=None):
         self.plays.append(sorted(names))
         plan = json.loads((folder / "plan").read_bytes())
         if plan["action"] == "cleanup":
@@ -617,7 +617,7 @@ class Lifecycle(Staged):
             self.addCleanup(p.stop)
         self.key = spool.enqueue("policy", workload=NAME)["id"]
 
-    def play(self, what, names, folder, extra):
+    def play(self, what, names, folder, extra, halt=None):
         plan = json.loads((folder / "plan").read_bytes())
         if plan["action"] == "cleanup":
             self.cleaned.append(sorted(names))
