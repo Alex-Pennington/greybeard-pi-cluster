@@ -1,4 +1,5 @@
 """Offline tests for the general runner contract, pins, sandbox and receipts."""
+import collections
 import copy
 import hashlib
 import io
@@ -441,6 +442,38 @@ class Waves(Staged):
         self.assertEqual(len(self.plays[2]), 4)
         self.assertEqual(report["result"]["accepted"], 8)
         self.assertEqual(list(stage.iterdir()), [stage / ("b" + spec["bundle"]["sha256"][:31])])
+
+
+class Ramp(unittest.TestCase):
+    """The Pi ramp: every accepted receipt and every failed task counts, after the smoke task passes."""
+
+    IDS = ["smoke"] + ["t%02d" % i for i in range(40)]
+    BOARDS = ["b%02d" % i for i in range(30)]
+
+    def plan(self, accepted=(), attempts=(), smoke_done=True, carried=(), settled=0):
+        spec = dict(smoke=dict(task="smoke"), tasks=[dict(id=i) for i in self.IDS])
+        return job.plan_wave(spec, {job.key(t) for t in accepted}, collections.Counter(attempts),
+                             collections.defaultdict(set), self.BOARDS, smoke_done,
+                             carried={job.key(t) for t in carried}, settled=settled)
+
+    def test_the_smoke_task_runs_alone_whatever_was_carried(self):
+        carried = self.IDS[1:31]
+        self.assertEqual(list(self.plan(carried, smoke_done=False, carried=carried).values()), ["smoke"])
+
+    def test_carried_receipts_count_once_the_smoke_task_has_passed(self):
+        carried = self.IDS[1:23]
+        self.assertEqual(len(self.plan(["smoke"] + carried, carried=carried)), 18)   # every pending task
+
+    def test_a_request_with_nothing_carried_still_ramps(self):
+        self.assertEqual(len(self.plan(["smoke"])), 1)
+        self.assertEqual(len(self.plan(self.IDS[:2])), 4)
+        self.assertEqual(len(self.plan(self.IDS[:6])), 16)
+        self.assertEqual(len(self.plan(self.IDS[:22])), 19)
+
+    def test_a_failed_ramp_task_does_not_hold_the_request_at_one_board(self):
+        got = self.plan(["smoke"], attempts={"t00": 1}, settled=1)
+        self.assertEqual(len(got), 4)
+        self.assertIn("t00", got.values())      # still retried, beside three others
 
 
 class Killed(BaseException):

@@ -140,8 +140,8 @@ class StopAndResume(Resume):
         fresh = self.tasks_of(second)
         self.assertEqual(fresh[0], self.smoke)                       # smoke first, fresh
         self.assertEqual(sorted(fresh), sorted([self.smoke] + [t for t in self.ids() if t not in done]))
-        # The ramp counts only this request's own receipts: smoke, then 1 and 1 (carried ones would make it 1, 2).
-        self.assertEqual([len(t) for f, t in self.dispatched if f.startswith(second)], [1, 1, 1])
+        # The five carried receipts count toward the ramp once the smoke task has passed: smoke, then both tasks.
+        self.assertEqual([len(t) for f, t in self.dispatched if f.startswith(second)], [1, 2])
         summary = spool.report(second)["result"]
         self.assertEqual((summary["carried"], summary["carried_from"], summary["fresh"]), (5, [first], 3))
         self.assertEqual(summary["accepted"], 8)
