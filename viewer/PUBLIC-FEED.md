@@ -170,7 +170,7 @@ The producer checks the block with the contract's rules (`check_throughput`). A 
 
 ## Version 7
 
-Version 7 carries what the viewer's Cluster and Workloads tabs show, on Alex's ruling of 2026-12-22 (greybeard-marscomap#4). It is a shape of its own: `fleet`, `x86` and `throughput` as in version 6, then `counts`, `lanes`, `soaks`, `runs` and `workloads`. `job`, `waves`, `recent` and `queue` are gone. The contract is the site's `docs/cluster-feed.md` at f4a2837. [The example](public-v7.json.example) is that file's own JSON example, verbatim. The cap is 65,536 bytes; versions 1 to 6 keep 16,384. **Version 7 is not switched on.** The site's version 7 receiver (greybeard-marscomap 88b9e57) is written and not deployed; `test_feed_contract.py` runs our bodies through it offline.
+Version 7 carries what the viewer's Cluster and Workloads tabs show, on Alex's ruling of 2026-12-22 (greybeard-marscomap#4). It is a shape of its own: `fleet`, `x86` and `throughput` as in version 6, then `counts`, `lanes`, `soaks`, `runs` and `workloads`. `job`, `waves`, `recent` and `queue` are gone. The contract is the site's `docs/cluster-feed.md` at a77e743. [The example](public-v7.json.example) is that file's own JSON example, verbatim. The cap is 65,536 bytes; versions 1 to 6 keep 16,384. **Version 7 is not switched on.** The site's version 7 receiver (greybeard-marscomap 88b9e57) is written and not deployed; `test_feed_contract.py` runs our bodies through it offline. That receiver predates this contract text: it refuses a `throughput.hour` outside the version 6 window.
 
 The producer reads `/api/feed7` on the loopback viewer, built by [feed7_view.py](feed7_view.py), with a 1 MiB read limit. Versions 1 to 6 keep reading `/api/status` with 64 KiB. Every public object is rebuilt from an explicit key list and checked. `counts`, `soaks`, `runs`, `workloads`, `lanes.pi` and `lanes.x86` are each `null` on their own when the viewer cannot read them or they break a rule. A row that breaks a rule is left out and still counted in `total`; a list with rows of which none is usable is `null`. The journal gets the block and the failing check's name, never data. `fleet` and `dispatch` are required.
 
@@ -209,6 +209,10 @@ The export and the send are two commands. The publisher sends nothing, exits 2 a
 ### What the figures mean here
 
 - Each lane lists its running primaries in `primaries`: up to 6 rows, the oldest `started` first, with `total` the number running. An empty list means none is running. If a primary that would be listed cannot be read, the whole lane is `null`, never a shorter list. One beyond the first 6 is only counted.
+- Every title follows the contract's "Titles, version 7": the workload name, else the known job's title, else the name made to fit, else `General job`. No title drops a row, nulls a lane or holds back the snapshot.
+- `x86` is `null` only when the group cannot be read. With no host designated it is an object of zeros. Versions 4 to 6 still send `null` then.
+- `throughput.hour` is sent as read, from 70 minutes before `utc` to 10 minutes after it. Versions 5 and 6 keep their window.
+- A workload whose primary was interrupted and not queued again is `blocked`, with `latest.status` `interrupted`.
 - `per_hour` divides the results the current attempt checked in the last 2 hours by the time it has run, up to 2 hours. The viewer's lane pace uses the same rule.
 - The ledger keeps only the start of a soak's latest pause, so paused time is an estimate. For a Pi pass that was ever paused it is the run time of every Pi primary since the attempt started. For an x86 pass it is the run time of the primary that last paused it.
 - A run that completed with failed tasks is `completed` with `checked` below `total`. The contract has no field for failed tasks, so a soak's `history` and `completed` count such a pass as completed.
