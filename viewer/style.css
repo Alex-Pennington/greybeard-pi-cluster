@@ -407,11 +407,13 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
 .wl-chip b { font-weight: 600; margin-right: 5px; color: #f0f6fc; }
 .wl-chip.poke { border-color: #7b5a2e; color: #ffc072; background: #2e2416; }
 .wl-table td { vertical-align: top; }
+.wl-table tr > :last-child { text-align: left; }
+.wl-table th:first-child { width: 24%; }
 .wl-table tr.poke td { background: #1f1a12; }
 .wl-table tr.poke td:first-child { box-shadow: inset 4px 0 0 #ffc072; }
 .wl-meta { color: #a1b2c6; font-size: 12.5px; margin-top: 3px; overflow-wrap: anywhere; }
 .wl-meta b { color: #cbd8e6; font-weight: 500; }
-.wl-meta .note { color: #ffc072; }
+.wl-meta.note { color: #ffc072; }
 .wl-meta a, .wl-table a { color: #89bafe; text-decoration: none; }
 .wl-why { color: #cbd8e6; font-size: 13px; margin-top: 4px; max-width: 360px; overflow-wrap: anywhere; }
 .wl-pokewhy { color: #ffc072; font-size: 12.5px; margin-top: 3px; }

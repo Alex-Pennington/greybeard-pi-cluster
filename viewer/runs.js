@@ -530,7 +530,8 @@
   }
   function poll() {
     clearTimeout(state.timer);
-    if (main.dataset.view === "dispatch") {
+    // Everything this draws is on the Cluster tab. No data-view (no app.js) is the Cluster tab too.
+    if (main.dataset.view === "dispatch" || main.dataset.view === "workloads") {
       state.timer = setTimeout(poll, 5000);
       return;
     }

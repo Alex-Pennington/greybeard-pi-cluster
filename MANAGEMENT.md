@@ -49,6 +49,9 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet enqueue --workload PROJECT/JOB` | Queue one primary pass of a workload registered with the [general runner](#general-runner). |
 | `./fleet intake list` | Print the [intake watch](#intake-watch)'s pending items and new failed requests as JSON. No network operations. |
 | `./fleet intake done N` | Mark the pending items of issue or pull request N, or the failed request with ID N, handled. Exits 1 when nothing matched. |
+| `./fleet workload note NAME ...` | Set the owner, host, blocker, notes, issue, pull request or retirement of one workload in the [owner ledger](#workload-owner-ledger). No network operations. |
+| `./fleet workload list [--json]` | Print the owner ledger. |
+| `./fleet workload forget NAME` | Remove one workload's ledger entry. Exits 2 when there is none. |
 | `./fleet jobs` | Show up to ten recent requests and aggregate outcomes. Soak passes carry `soak`, the nominating `issue`, the `primary` request they follow, `soak_pass`, the `stop` rule and `paused`. |
 | `./fleet result --job REQUEST_ID` | Check a specific request. Completed requests include the verified result. |
 | `./fleet stop --job REQUEST_ID` | [Stop](#stop-stow-and-resume) a queued or running general-runner request at its next wave boundary. Its verified receipts are stowed for a later request to resume from. |
@@ -384,6 +387,25 @@ systemctl --user enable --now greybeard-x86-refresh.timer
 Check with `systemctl --user list-timers greybeard-x86-refresh.timer`, `journalctl --user -u greybeard-x86-refresh -n 20` and `./fleet x86 status`. Disable with `systemctl --user disable --now greybeard-x86-refresh.timer`. Nothing installs these units automatically.
 
 **Hosts.** Saga is the controller and runs the estate's services. Its record was written `--disabled`; on 2026-12-20 Alex ruled Saga ready for cluster work, so its record leaves `disabled` through the [host setup](#x86-host-setup) sequence. Munin is written `--enabled --slots 4`, leaving half its cores for its own services.
+
+## Workload owner ledger
+
+`local/controller/workloads.json` records who owns each workload, on which host, and what blocks it. The operator maintains it with `provision/workload_ledger.py`, and the viewer's [Workloads tab](viewer/README.md#read-the-display) shows it on each row.
+
+```
+./fleet workload note NAME [--owner-agent X] [--owner-host Y] [--kind claude|codex|human]
+                           [--blocker TEXT [--blocker-date YYYY-MM-DD]] [--clear-blocker]
+                           [--notes TEXT] [--clear-notes] [--issue N] [--pr N]
+                           [--retired REASON] [--unretire]
+./fleet workload list [--json]
+./fleet workload forget NAME
+```
+
+- `NAME` is `PROJECT/JOB` or a special request kind. A note needs at least one option. `--blocker` without a date is dated today (UTC).
+- On the tab, `--retired` shows the row as retired. A blocker shows it as blocked unless it is retired, running or queued.
+- Owner and host names take up to 80 characters; blocker, notes and retirement text take one line of up to 300. A refused value or a damaged ledger exits 2 and writes nothing. The file is at most 256 KiB and 1,000 entries.
+- Each write takes a lock, rereads the file and replaces it atomically, mode 0600. It is private and ignored by Git with the rest of `local/`.
+- **Pins:** the ledger is not a pin input. A note moves no fingerprint and restarts nothing (a test checks).
 
 ## Intake watch
 

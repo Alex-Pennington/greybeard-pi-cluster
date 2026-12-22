@@ -425,6 +425,8 @@ class Endpoint(Scratch):
         self.assertIn('<script src="/workloads.js" defer></script>', page)
         self.assertIn('data-view="workloads" aria-pressed="false">Workloads</button>', page)
         self.assertEqual(server.ASSETS["/workloads.js"], ("workloads.js", "text/javascript"))
+        runs = (HERE / "runs.js").read_text()  # the run view stops fetching while this tab is shown
+        self.assertIn('main.dataset.view === "dispatch" || main.dataset.view === "workloads"', runs)
 
 
 class StatusUntouched(Scratch):
