@@ -35,14 +35,17 @@
   <main class="wrap">
     <div class="view-row">
       <div class="views switch" id="views" role="group" aria-label="View">
-        <button type="button" data-view="cluster" aria-pressed="true">Cluster</button>
+        <button type="button" data-view="cluster" aria-pressed="true">Cluster watch</button>
+        <button type="button" data-view="host" aria-pressed="false">Host health</button>
         <button type="button" data-view="dispatch" aria-pressed="false">Dispatch</button>
         <button type="button" data-view="workloads" aria-pressed="false">Workloads</button>
       </div>
     </div>
     <p id="notice" role="alert" hidden></p>
     <p id="pi-hold" role="alert" hidden></p>
-    <!-- Run view (runs.js, /api/runs). Shown only once /api/runs answers; otherwise the panels below render as before. -->
+    <!-- Run view (runs.js, /api/runs). Shown only once /api/runs answers; otherwise the panels below render as before.
+         Cluster watch (data-view="cluster") holds the run view and the old job panels; Host health (data-view="host")
+         holds throughput, hardware, the board grid, x86 workers, wave history and worker health. -->
     <section data-view="cluster" id="pulse" class="new-only rv-tiles" aria-label="Summary"></section>
     <section data-view="cluster" id="attention" class="new-only rv-attention" aria-labelledby="attention-heading" hidden>
       <h2 id="attention-heading">Needs a look</h2>
@@ -93,7 +96,7 @@
       <p id="runs-empty" class="muted" hidden></p>
       <p id="runs-ledger" class="hint"></p>
     </section>
-    <div data-view="cluster" class="new-only rv-pair">
+    <div data-view="host" class="new-only rv-pair">
       <section class="panel" aria-labelledby="tp-heading">
         <div class="head">
           <h2 id="tp-heading">Throughput</h2>
@@ -148,7 +151,7 @@
       <p id="work-empty" class="muted">Connecting to the controller…</p>
     </section>
 
-    <section data-view="cluster" class="panel" aria-labelledby="fleet-heading">
+    <section data-view="host" class="panel" aria-labelledby="fleet-heading">
       <div class="head">
         <h2 id="fleet-heading">Fleet availability</h2>
         <span class="hint" id="enrolled"></span>
@@ -162,7 +165,7 @@
       <p class="hint fleet-caption">One tile per board, grouped by status.</p>
     </section>
 
-    <section data-view="cluster" id="x86" class="panel" aria-labelledby="x86-heading" hidden>
+    <section data-view="host" id="x86" class="panel" aria-labelledby="x86-heading" hidden>
       <div class="head">
         <h2 id="x86-heading">x86 workers</h2>
         <span class="hint" id="x86-summary"></span>
@@ -172,7 +175,7 @@
       <p class="hint">Separate from the 80-board Pi grid. Power, GPIO, LED and SD card do not apply to x86 hosts. A disabled host is designated but not in service.</p>
     </section>
 
-    <section data-view="cluster" class="panel" aria-labelledby="wave-heading">
+    <section data-view="host" class="panel" aria-labelledby="wave-heading">
       <div class="head">
         <h2 id="wave-heading">Wave history</h2>
         <div class="switch" id="metrics" role="group" aria-label="Chart metric">
@@ -192,7 +195,7 @@
       <div id="chart-empty" class="empty">Waiting for wave data…</div>
     </section>
 
-    <section data-view="cluster" class="panel old-only" aria-labelledby="health-heading">
+    <section data-view="host" class="panel old-only" aria-labelledby="health-heading">
       <h2 id="health-heading">Worker health</h2>
       <dl class="health">
         <div>

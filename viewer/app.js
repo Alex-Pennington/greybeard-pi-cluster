@@ -425,9 +425,17 @@ function renderChart() {
 const SIGNED_IN = /\/dispatch\/watch\/$/.test(String(location.pathname));
 let signedOut = false;
 
-// Dispatch tab: /api/dispatch, fetched only while the tab is shown. Never part of /api/status.
-const VIEWS = ["cluster", "dispatch", "workloads"];  // Workloads: workloads.js, /api/workloads
-let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "cluster";
+// Dispatch tab: /api/dispatch, fetched only while the tab is shown. Never part of /api/status. Likewise /api/hosts and Host health.
+// Cluster watch keeps the old tab's name, "cluster" (the bare address and #cluster); Host health is #host.
+const VIEWS = ["cluster", "host", "dispatch", "workloads"];  // Workloads: workloads.js, /api/workloads
+// A tab by name, or the tab that holds the section an anchor names (#x86 opens Host health); else Cluster watch.
+function viewOf(hash) {
+  const name = String(hash || "").slice(1);
+  if (VIEWS.includes(name)) return name;
+  const part = name ? byId(name)?.closest?.("[data-view]") : null;
+  return VIEWS.includes(part?.dataset.view) ? part.dataset.view : "cluster";
+}
+let view = viewOf(location.hash);
 const plain = value => typeof value === "string" && value ? value : "—";
 const ageText = seconds => Number.isFinite(seconds) ? sampleAge(seconds) : "—";
 const objects = list => Array.isArray(list) ? list.filter(item => item && typeof item === "object") : [];
@@ -681,7 +689,7 @@ async function refresh() {
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
     const pending = view === "dispatch" ? getJson("api/dispatch", controller.signal).catch(() => null) : null;
-    const hosts = view === "cluster" ? getJson("api/hosts", controller.signal).catch(() => null) : null;
+    const hosts = view === "host" ? getJson("api/hosts", controller.signal).catch(() => null) : null;
     const data = await getJson("api/status", controller.signal);
     if (data.version !== 1 || !Number.isFinite(data.generated_at) || typeof data.stale !== "boolean" ||
         !data.fleet || !data.queue || !Array.isArray(data.recent) || !Array.isArray(data.waves)) {
@@ -727,13 +735,22 @@ for (const button of byId("metrics").children) {
   });
 }
 narrow.addEventListener("change", renderChart);
-for (const button of byId("views").children) {
-  button.addEventListener("click", () => {
-    if (button.dataset.view === view) return;
-    setView(button.dataset.view);
-    if (view === "dispatch") refresh();
-  });
+function openView(next) {
+  if (next === view) return;
+  setView(next);
+  if (view === "dispatch" || view === "host") refresh();
 }
+for (const button of byId("views").children) {
+  button.addEventListener("click", () => openView(button.dataset.view));
+}
+// A link on the page (a "Needs a look" item) changes the address; open its tab and show the section it names.
+window.addEventListener?.("hashchange", () => {
+  const name = location.hash.slice(1), next = viewOf(location.hash);
+  // A click on its button, so every script that follows the tabs (chat, runs, workloads) hears of it.
+  const button = Array.from(byId("views").children).find(b => b.dataset.view === next);
+  if (next !== view && button?.click) button.click(); else openView(next);
+  if (name && name !== next) byId(name)?.scrollIntoView?.();
+});
 setView(view);
 if (SIGNED_IN) show("footnote", "Refreshes every 5 s");
 setInterval(updateClock, 1000);

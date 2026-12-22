@@ -281,9 +281,10 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
   .soak-lane td:first-child::before, .soak-lane td:nth-child(2)::before, .soak-lane td:last-child::before { content: none; }
 }
 
-.views { grid-column: 1 / -1; width: max-content; }
-main[data-view=dispatch] > [data-view=cluster], main:not([data-view=dispatch]) > [data-view=dispatch] { display: none; }
-main[data-view=workloads] > [data-view=cluster], main:not([data-view=workloads]) > [data-view=workloads] { display: none; }
+.views { grid-column: 1 / -1; width: max-content; max-width: 100%; flex-wrap: wrap; }
+/* Without app.js (wkhtmltoimage) main has no data-view and shows Cluster watch and Host health together. */
+main:not([data-view=dispatch]) > [data-view=dispatch], main:not([data-view=workloads]) > [data-view=workloads],
+main[data-view]:not([data-view=cluster]) > [data-view=cluster], main[data-view]:not([data-view=host]) > [data-view=host] { display: none; }
 .panel.wide { grid-column: 1 / -1; }
 .dispatch-sub { font-size: 15px; font-weight: 600; margin: 18px 0 4px; }
 #dispatch-queue-summary { margin: 10px 0 14px; }

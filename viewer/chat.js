@@ -24,12 +24,13 @@
   }
 
   // ---- the service. {status, body}; 0: no answer. 401: signed out, whether nginx says so or sends the sign-in page.
-  let cutter = null;
+  let cutter = null, peeker = null;
   async function call(path, body, seconds) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), seconds * 1000);
     const request = {credentials: "same-origin", cache: "no-store", redirect: "manual", signal: controller.signal};
     if (body) Object.assign(request, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    else if (path === "state") peeker = controller;
     else cutter = controller;
     try {
       const response = await fetch(API + path, request);
@@ -398,7 +399,7 @@
     else show("chat-state", words(answer.body.error) || "The chat service does not answer. Trying again.");
   }
 
-  // ---- the long poll, only while the panel can be seen
+  // ---- the long poll, only while the panel can be seen (the question check below covers the rest of the time)
   const visible = () => view === "dispatch" && !document.hidden;
   let after = 0, epoch = "", patience = 0, looping = false, rouse = null;
 
@@ -428,6 +429,7 @@
       }
       if (got.status === 200 && got.body.state && Number.isInteger(got.body.last)) {
         failures = 0;
+        lastKnown = Date.now();
         after = got.body.last;
         epoch = words(got.body.epoch);
         try { render(got.body); } catch { trouble({status: 0, body: {error: "The page could not show the last answer."}}); }
@@ -442,8 +444,44 @@
     looping = false;
   }
 
+  // ---- the question check, while the panel cannot be seen: on another tab, or with the browser tab in the
+  // background. GET state once a minute, longer after a 401 or an error (2, 4, 8, then 10 minutes), never sooner.
+  // Only the question is taken from it, for the mark on the Dispatch button and the title; the long poll draws the rest.
+  const MINUTE = 60000;
+  let lastKnown = -Infinity, misses = 0, peekTimer = 0, peeking = false;
+
+  function schedulePeek() {
+    clearTimeout(peekTimer);
+    if (visible()) return;
+    const gap = MINUTE * Math.min(10, 2 ** misses);
+    const due = lastKnown + gap - Date.now();
+    if (due <= 0) peek(); else peekTimer = setTimeout(peek, due);
+  }
+
+  async function peek() {
+    if (visible() || peeking) return;
+    peeking = true;
+    const got = await call("state", null, 20);
+    peeking = false;
+    peeker = null;
+    if (got.cut) return;              // the panel opened meanwhile; the long poll takes over
+    lastKnown = Date.now();
+    if (got.status === 200 && got.body.state) {
+      misses = 0;
+      try { drawQuestion(got.body.question); } catch { /* an odd answer leaves the mark as it was */ }
+    } else {
+      misses++;
+    }
+    schedulePeek();
+  }
+
   function wake() {
     if (visible()) {
+      clearTimeout(peekTimer);
+      if (peeker) {
+        peeker.cut = true;
+        peeker.abort();
+      }
       if (stick) log.scrollTop = log.scrollHeight;
       if (rouse) rouse();
       loop();
@@ -453,6 +491,7 @@
         cutter.abort();
       }
       if (rouse) rouse();
+      if (!peeking) schedulePeek();
     }
   }
 
