@@ -259,11 +259,11 @@ def manifest(name, arch, digest, binaries, rows, private, fixed):
         ),
         resources=dict(
             cpus=1,
-            peak_ram_mib=1024 if x86 else 576,
+            peak_ram_mib=1024 if x86 else 512,
             scratch_mib=320,
             timeout_seconds=3600,
             output_mib=8,
-            min_available_mib=704,
+            min_available_mib=704 if x86 else 640,
             expected_seconds=estimate,
         ),
         outputs=[
