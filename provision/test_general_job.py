@@ -848,15 +848,32 @@ class Lifecycle(Staged):
         result = job.reconcile_wave(folder.parent, folder, job.load(self.raw), self.bundle)
         self.assertEqual((result["refused"], list(result["failed"])), ([], ["a"]))
 
-    def test_unreachable_board_is_a_failure_not_a_refusal(self):
+    def test_board_never_reached_is_lost_not_a_failure_or_a_refusal(self):
         folder = self.root / "jobs" / "t" / "wave-0000"
         (folder.parent / "accepted").mkdir(parents=True)
         folder.mkdir()
         plan = {"a": job.assignment("a", self.spec["tasks"][0], job.load(self.raw), dict(boot="boot-a"))}
         (folder / "plan").write_text(json.dumps(job.options(folder.parent, "x", plan, self.bundle)))
-        (folder / "log").write_text("a : ok=0 changed=0 unreachable=1 failed=1 skipped=0 rescued=0 ignored=0\n")
+        (folder / "log").write_text("a : ok=0 changed=0 unreachable=1 failed=0 skipped=0 rescued=0 ignored=0\n")
         result = job.reconcile_wave(folder.parent, folder, job.load(self.raw), self.bundle)
-        self.assertEqual((result["refused"], list(result["failed"])), ([], ["a"]))
+        self.assertEqual((result["refused"], result["failed"], result["lost"], result["absent"]),
+                         ([], {}, ["a"], ["a"]))
+        self.assertNotIn("unreachable", result)        # nothing started there, so nothing to stop
+        attempts, previous, _, refusals, _ = job.tally([folder])
+        self.assertEqual((dict(attempts), dict(previous), dict(refusals)), ({}, {}, {}))
+
+    def test_a_task_is_closed_by_three_boards_lost_alone_and_never_by_an_outage(self):
+        def lost(when, *boards):
+            return when, set(boards), [("t", b) for b in boards]
+        alone = [lost(0, "a"), lost(1000, "b"), lost(2000, "c")]
+        self.assertEqual(job.lost_tasks(alone), {"t"})
+        self.assertEqual(job.lost_tasks(alone[:2]), set())
+        self.assertEqual(job.lost_tasks([lost(w, "a") for w in (0, 1000, 2000)]), set())    # one bad board
+        # The same three losses, each beside an outage reported by other waves at the time.
+        gone = set("vwxyz")
+        outages = [(when + 60, gone, []) for when in (0, 1000, 2000)]
+        self.assertEqual(job.lost_tasks(alone + outages), set())
+        self.assertEqual(job.lost_tasks(alone + [(w + job.OUTAGE_SECONDS + 1, gone, []) for w in (2000,)]), {"t"})
 
     def test_unreachable_verifier_consumes_no_attempt_and_marks_nothing_invalid(self):
         self.smoke_done()                       # smoke accepted while the verifier works

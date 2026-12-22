@@ -1,5 +1,7 @@
 """Offline tests for continuous dispatch on the Pi lane (general_flow.py). Boards are threads of a fake play:
 each writes its receipt when its task's time is up, so waves really overlap."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -683,10 +685,10 @@ class Chores(Session):
         self.assertEqual(len(calls), 1)
 
 
-def cut_off(folder, names):
-    """What Ansible's recap says of hosts whose session dropped."""
+def cut_off(folder, names, ok=3):
+    """What Ansible's recap says of hosts whose session dropped (ok=0: before any step answered)."""
     (folder / "log").write_text("".join(
-        "%s : ok=3 changed=1 unreachable=1 failed=0 skipped=0\n" % n for n in names))
+        "%s : ok=%d changed=1 unreachable=1 failed=0 skipped=0\n" % (n, ok) for n in names))
 
 
 class Unreachable(Case):
@@ -745,6 +747,112 @@ class Unreachable(Case):
             self.submit()
 
 
+    def crashing(self, task):
+        """A play in which every board given task loses its session mid-play. Returns those boards."""
+        real, took = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what != "general":
+                return real(what, names, folder, extra, halt)
+            plan = json.loads((folder / "plan").read_bytes())
+            hit = [n for n in names if plan["action"] != "cleanup" and plan["assignments"][n]["task"] == task]
+            took.extend(hit)
+            self.dead |= set(hit)
+            try:
+                out = real(what, names, folder, extra, halt)
+            finally:
+                self.dead -= set(hit)
+            if hit:
+                cut_off(folder, hit)
+            return out
+        return took, patch.object(manage, "play", play)
+
+    def engine(self):
+        job.submit({}, self.audit, FOLDER, NAME, preempt=None, flow=self.hooks)
+        spec, pin = job.approved(NAME)
+        return flow.Flow(NAME, pin, spec, self.folder, job.bundle_path(NAME, spec), self.waves(), self.hooks,
+                         self.audit, self.play)
+
+    def test_boards_never_reached_cost_no_attempt_and_stop_no_wave(self):
+        real, down = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and len(names) >= 4 and not down:
+                down.append(sorted(names))
+                cut_off(folder, names, ok=0)
+                return []
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play):
+            out = self.submit()
+        self.assertEqual((out["accepted"], out["failed_attempts"]), (self.tasks, 0))
+        checked = [self.read(w / "checked") for w in self.waves()]
+        self.assertEqual(sorted(n for c in checked for n in c.get("absent", ())), down[0])
+        self.assertEqual([n for c in checked for n in c.get("unreachable", ())], [])
+
+    def test_a_board_never_reached_is_dropped_after_three_tries_and_logged(self):
+        real, tries = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and "b05" in names and self.read(folder / "plan")["action"] != "cleanup":
+                tries.append(1)
+                out = real(what, names, folder, extra, halt)
+                cut_off(folder, ["b05"], ok=0)
+                return out
+            return real(what, names, folder, extra, halt)
+        self.default, self.dead = .05, {"b05"}          # no receipt ever comes from b05
+        said = io.StringIO()
+        with patch.object(manage, "play", play), contextlib.redirect_stdout(said), \
+                patch.object(flow, "REFUSAL_COOLDOWN", 0):
+            self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertEqual(len(tries), flow.SILENT_LIMIT)
+        self.assertEqual(said.getvalue().count("Board dropped %s b05" % FOLDER), 1)
+
+    def test_a_task_that_takes_down_its_board_is_closed_as_failed_after_three(self):
+        task = self.ids[3]
+        took, crash = self.crashing(task)
+        with crash:
+            out = self.submit()
+        self.assertEqual((len(took), len(set(took))), (job.TASK_LOSSES, job.TASK_LOSSES))
+        self.assertEqual(list(out["failed_tasks"]), [task])
+        self.assertEqual(out["failed_tasks"][task][0], "BoardLost")
+        self.assertEqual(out["accepted"], self.tasks - 1)
+        self.assertEqual(self.engine().failed_tasks(), [task])      # the ledger alone says so
+
+    def test_losses_in_a_wider_outage_count_against_no_task(self):
+        real, down = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and len(names) >= job.OUTAGE_BOARDS and not down:
+                down.append(sorted(names))
+                cut_off(folder, names)
+                return []
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play), patch.object(job, "TASK_LOSSES", 1):
+            out = self.submit()
+        self.assertTrue(down)
+        self.assertEqual(out["accepted"], self.tasks)
+        self.assertFalse(out.get("failed_tasks"))
+
+    def test_a_smoke_task_that_takes_down_boards_interrupts_the_request(self):
+        took, crash = self.crashing(self.smoke)
+        with crash, self.assertRaisesRegex(job.BoardRefusals, "smoke task was lost"):
+            self.submit()
+        self.assertEqual(len(set(took)), job.TASK_LOSSES)
+
+
+class StopPlay(Case):
+    def test_a_hung_board_does_not_discard_the_other_answers(self):
+        def play(what, names, folder, extra):
+            (folder / "log").write_text(
+                "TASK [Stop] ***\nchanged: [b00]\nok: [b01]\nfatal: [b02]: FAILED! => {}\n"
+                "fatal: [b03]: UNREACHABLE! => {}\n")
+            raise subprocess.TimeoutExpired("ansible-playbook", 120)
+        self.folder.mkdir(parents=True)
+        self.assertEqual(job.stop_tasks(self.folder, ["b00", "b01", "b02", "b03", "b04"], play),
+                         {"b00": 1, "b01": 0})
+        self.assertEqual(os.environ["PYTHONUNBUFFERED"], "1")      # or the log is empty when the play is killed
+
+
 class Later(Case):
     def test_no_loopback_verdict_is_final_while_a_probe_runs(self):
         answered, seen = threading.Event(), []
@@ -762,6 +870,26 @@ class Later(Case):
                 patch.object(job, "network", return_value="loopback"), self.assertRaises(job.NoLoopbackBoard):
             self.submit()
         self.assertEqual((seen[0], seen[-1]), (False, True))    # final only once the probe had answered
+
+    def test_no_loopback_verdict_is_final_while_a_board_waits_its_turn(self):
+        (self.folder / "accepted").mkdir(parents=True)
+        spec, pin = job.approved(NAME)
+        for waiting in ("cooldown", "dirty"):
+            engine = flow.Flow(NAME, pin, spec, self.folder, self.bundle, [], self.hooks, self.audit, self.play)
+            if waiting == "cooldown":
+                engine.cooldown["b00"] = float("inf")
+            else:
+                engine.dirty, engine.stop_silent = {"b00"}, lambda names: None
+            verdicts = dict.fromkeys(self.boards, "fail")
+            verdicts["b00"] = "due"
+            with patch.object(job, "network", return_value="loopback"), \
+                    patch.object(job, "loopback_admission", side_effect=job.NoLoopbackBoard("none")), \
+                    patch.object(job, "loopback_verdict", lambda name, facts: verdicts[name]):
+                self.assertFalse(engine.plan(set(), self.ids))
+                self.assertEqual((engine.error, engine.cooling), (None, True), waiting)
+                verdicts["b00"] = "fail"
+                engine.plan(set(), self.ids)
+                self.assertIsInstance(engine.error, job.NoLoopbackBoard, waiting)
 
     def test_a_wave_thread_that_cannot_start_frees_its_wave(self):
         real = threading.Thread.start
