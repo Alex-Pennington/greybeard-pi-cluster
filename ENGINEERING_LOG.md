@@ -2,6 +2,12 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Version 7 against the site's receiver, and the switch guarded (`feat/feed-v7`)
+
+- Tested offline against greybeard-marscomap 88b9e57: `test_feed_contract.py` runs our bodies through its `ingest`, `render` and public-rules check. A rehearsal on loopback sent version 6, a live version 7, the widest version 7 and version 6 again through its route handler; all were stored and no page was held.
+- Change: the publisher refuses to send when the export and the send name different versions. See [the switch steps](viewer/PUBLIC-FEED.md#switching).
+- Not tested: the deployed site, the installed unit with the variable, a real switch.
+
 ## 2026-12-22 · Public feed version 7: each lane lists its running primaries (`feat/feed-v7`)
 
 - Contract: greybeard-marscomap `docs/cluster-feed.md` at f4a2837. `lanes.*.primary` is now `primaries` (`rows`, at most 6, oldest start first, and `total`), ready for several x86 primaries at once. Version 7 stays off.
