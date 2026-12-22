@@ -1,5 +1,7 @@
 # MIL-STD-188-110 modem: conformance pass on x86, both receive paths, in tasks of at most one hour
 
+**This job is replaced by [`../modem-110-full-x86-2/`](../modem-110-full-x86-2/README.md)**, which runs the tasks this one has not verified, with a higher memory limit for the serial file tasks. `job.yaml`, `limits.tsv` and the figures below describe this first job. The scripts here serve both and take the other job's directory with `--job DIR`.
+
 ## Question and scope
 
 Roadmap M3 of the mARScom modem conformance plan ([mARScom-modem#2](https://github.com/Alex-Pennington/mARScom-modem/issues/2)): every runnable performance-table line of MIL-STD-188-110A, 110B (with Appendix C) and 110D, over its full required time, on **both receive paths**. A line goes: seeded known data, our transmitter, the `m110d_chan` Watterson simulator, our receiver, a bit-error count against the table's pass line.
@@ -41,9 +43,9 @@ A segment runs the unmodified runner with `--seconds`, so its record is class `s
 
 ## The verdict: `combine.py`
 
-    python3 -I combine.py DIR [DIR ...]      # accepted receipts (*.zip) or records (*.json)
+    python3 -I combine.py [--job JOB_DIR] DIR [DIR ...]      # accepted receipts (*.zip) or records (*.json)
 
-One verdict per row and path. All segments are required, with no duplicate, on the one pinned commit; each record must meet `verify_full.py`'s rules for its task. Bits and bit errors are summed (missing and extra bits already count as errors); pass = total errors <= floor(max_ber x total bits), in the runner's exact decimal. A missing segment makes the row `incomplete`, a refused or duplicate record makes it `invalid`, and neither passes. Every segment's errors, acquisition and EOM are listed, and a segment that did not acquire or lost its EOM is flagged even when the row passes. A whole row's verdict is its record's result. A sync row (no BER line) is always a whole row. The unbroken run has its own line, marked `UNBROKEN`, after the rows, and its own counts (`unbroken_pass`, `unbroken_fail`, ...): a `fail` is printed as `FAIL`, and a missing one is `INCOMPLETE` and makes `combine.py` exit 1.
+One verdict per row and path. All segments are required, on the one pinned commit (a second record of a segment counts once if its commit, bits, bit errors, EOM, acquisition and `received_sha256` equal the first's); each record must meet `verify_full.py`'s rules for its task. Bits and bit errors are summed (missing and extra bits already count as errors); pass = total errors <= floor(max_ber x total bits), in the runner's exact decimal. A missing segment makes the row `incomplete`, a refused or differing duplicate record makes it `invalid`, and neither passes. Every segment's errors, acquisition and EOM are listed, and a segment that did not acquire or lost its EOM is flagged even when the row passes. A whole row's verdict is its record's result. A sync row (no BER line) is always a whole row. The unbroken run has its own line, marked `UNBROKEN`, after the rows, and its own counts (`unbroken_pass`, `unbroken_fail`, ...): a `fail` is printed as `FAIL`, and a missing one is `INCOMPLETE` and makes `combine.py` exit 1.
 
 ## Run on the cluster (general runner, x86 slots)
 

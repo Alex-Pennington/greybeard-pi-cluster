@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """One verdict per row and receive path from the segment records of modem-110-full-x86. Standard library only.
 
-Usage: python3 -I combine.py DIR [DIR ...]
+Usage: python3 -I combine.py [--job JOB_DIR] DIR [DIR ...]
+JOB_DIR holds the plan (limits.tsv) and, for a replacement job, verified.tsv (default: this directory, the first job).
+To combine the first job's receipts with its replacement's, give the replacement's JOB_DIR and both jobs' DIRs.
 Each DIR holds accepted receipts (*.zip, as in the controller's jobs/*/accepted) or runner records (*.json).
 Nothing is written; the report goes to stdout. Exit 0: every row has a verdict on both paths and no input is
 refused (a `fail` verdict is a finished result). Exit 1: a row is incomplete or invalid, or an input is refused.
 
 A record must meet verify_full.py's record rules for its task in limits.tsv: the row, the path, the segment's
-length, its seed, the pinned commit. A record whose seed is no task of its row, a second record of one segment,
+length, its seed, the pinned commit, the memory limit. One exception: a record of a task in verified.tsv may carry the
+limit listed there (the first job's), if its received_sha256 is the listed one. A second record of one task is
+accepted, and counted once, only if its commit, bits, bit errors, EOM, acquisition and received_sha256 equal the
+first's (the smoke task runs in both jobs). A record whose seed is no task of its row, a differing second record,
 or a record that breaks a rule makes that row and path `invalid`. A missing segment makes it `incomplete`.
 Neither is ever a pass.
 
@@ -25,6 +30,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import limits as L
 import verify_full as V
 
 SEGMENTED = ("SEGMENTED MEASUREMENT: a row listed with segments N > 0 is N independent transmissions of the stated length, "
@@ -52,18 +58,36 @@ def records(folders):
                 yield str(f), e
 
 
-def plan():
-    """{(row, path, unbroken): {seed: limits line}} in limits.tsv's order."""
+def plan(job):
+    """{(row, path, unbroken): {seed: limits line}} in the order of the job's limits.tsv."""
     out = {}
-    for lim in V.load_limits().values():
+    for lim in L.read_limits(Path(job) / "limits.tsv").values():
         out.setdefault((lim["row"], lim["rx_path"], V.is_unbroken(lim)), {})[int(lim["seed"])] = lim
     return out
 
 
-def combine(folders):
+def limits_of(r, lim, verified):
+    """The limits line a record is checked against: the plan's, or with the older memory limit verified.tsv lists
+    for this task, when the record carries that limit and the listed received_sha256."""
+    old = verified.get("conformance/" + lim["task"])
+    if old is None or old["peak_ram_mib"] == lim["peak_ram_mib"]:
+        return lim
+    carried = ((r.get("run_time") or {}).get("memory") or {}).get("limit_mb")
+    if carried != float(old["peak_ram_mib"]) or r.get("received_sha256") != old["received_sha256"]:
+        return lim
+    return dict(lim, peak_ram_mib=old["peak_ram_mib"])
+
+
+def identity(r):
+    """What two records of one task must share to count as the same result."""
+    return dict(commit=r["modem"]["commit"], bits=r["bits_sent"], bit_errors=r["bit_errors"],
+                eom=r["receiver"]["eom"], acquired=r["receiver"]["acquired"], received_sha256=r["received_sha256"])
+
+
+def combine(folders, job=HERE):
     """-> (results, refused). results: one dict per row and path; refused: inputs that belong to no row."""
-    want, table = plan(), V.load_table()
-    got, bad, refused = {}, {}, []
+    want, table, verified = plan(job), V.load_table(), L.read_verified(job)
+    got, bad, refused, copies = {}, {}, [], {}
     for source, text in records(folders):
         key = None
         try:
@@ -78,9 +102,15 @@ def combine(folders):
             if V.is_int(seed) and seed in want.get((*key[:2], True), {}):
                 key = (*key[:2], True)
             V.need(V.is_int(seed) and seed in want[key], f"seed {seed!r} is not a task of this row")
-            V.check_record(r, key[0], key[1], seed, want[key][seed])
-            V.need(seed not in got.setdefault(key, {}), f"duplicate record of seed {seed}")
-            got[key][seed] = r
+            V.check_record(r, key[0], key[1], seed, limits_of(r, want[key][seed], verified))
+            first = got.setdefault(key, {}).get(seed)
+            if first is None:
+                got[key][seed] = r
+                continue
+            a, b = identity(first), identity(r)
+            differ = [k for k in a if a[k] != b[k]]
+            V.need(not differ, f"duplicate record of seed {seed} differs in {', '.join(differ)}")
+            copies[key, seed] = copies.get((key, seed), 1) + 1
         except (V.Reject, ValueError, KeyError, TypeError, AttributeError) as e:
             if key is None:
                 refused.append(f"{source}: {e}")
@@ -98,7 +128,7 @@ def combine(folders):
                 continue
             r = have[seed]
             part = dict(segment=int(segments[seed]["segment"]), seed=seed, bits=r["bits_sent"], errors=r["bit_errors"],
-                        acquired=r["receiver"]["acquired"], eom=r["receiver"]["eom"])
+                        acquired=r["receiver"]["acquired"], eom=r["receiver"]["eom"], records=copies.get((key, seed), 1))
             res["parts"].append(part)
             if not (part["acquired"] and part["eom"]):
                 res["flagged"].append(seed)
@@ -133,7 +163,8 @@ def report(results, refused):
         out.append(line)
         for p in r["parts"]:
             out.append(f"    seg={p['segment']} seed={p['seed']} errors={p['errors']}/{p['bits']} "
-                       f"acquired={'yes' if p['acquired'] else 'NO'} eom={'yes' if p['eom'] else 'NO'}")
+                       f"acquired={'yes' if p['acquired'] else 'NO'} eom={'yes' if p['eom'] else 'NO'}"
+                       + (f" identical_records={p['records']}" if p["records"] > 1 else ""))
         if r["missing"] and r["present"]:
             out.append(f"    missing seeds {','.join(map(str, r['missing']))}")
         out += [f"    refused {p}" for p in r["problems"]]
@@ -148,10 +179,11 @@ def report(results, refused):
 
 
 def main(argv):
+    job, argv = L.job_argument(argv)
     if not argv:
         print(__doc__, file=sys.stderr)
         return 64
-    results, refused = combine(argv)
+    results, refused = combine(argv, job)
     print(report(results, refused))
     return 1 if refused or any(r["verdict"] in ("incomplete", "invalid") for r in results) else 0
 

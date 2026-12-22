@@ -23,6 +23,60 @@ def segments(errors=(), **kw):
     return [record(ROW, k=k, errors=errors[k - 1] if k <= len(errors) else 0, **kw) for k in range(1, 10)]
 
 
+NEW = HERE.parent / "modem-110-full-x86-2"   # the replacement job: a higher limit for the serial file tasks
+OLD_MIB, NEW_MIB = 1088.0, 1408.0            # ROW's file path in the first job and in the replacement
+
+
+def with_limit(records, mib):
+    for r in records:
+        r["run_time"]["memory"]["limit_mb"] = mib
+    return records
+
+
+class Replacement(unittest.TestCase):
+    def run_on(self, records, listed=()):
+        """combine() over `records` with the replacement's plan and a verified.tsv listing (seed, sha) of ROW."""
+        d = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+        job, inputs = d / "job", d / "in"
+        job.mkdir()
+        inputs.mkdir()
+        (job / "limits.tsv").write_text((NEW / "limits.tsv").read_text())
+        (job / "verified.tsv").write_text("\t".join(C.L.VERIFIED) + "\n" + "".join(
+            f"conformance/{ROW}/d{s}c{s}\t{sha}\t{int(OLD_MIB)}\n" for s, sha in listed))
+        for i, r in enumerate(records):
+            (inputs / f"{i:02}.json").write_text(json.dumps(r))
+        results, refused = C.combine([inputs], job)
+        self.assertEqual(refused, [])
+        return next(r for r in results if (r["row"], r["path"]) == (ROW, "file"))
+
+    def test_new_limit_records_are_accepted(self):
+        self.assertEqual(self.run_on(with_limit(segments(), NEW_MIB))["verdict"], "pass")
+
+    def test_old_limit_is_refused_for_a_task_not_in_verified_tsv(self):
+        recs = with_limit(segments(), NEW_MIB)
+        with_limit(recs[:1], OLD_MIB)
+        r = self.run_on(recs, listed=[(102, "b" * 64)])
+        self.assertEqual((r["verdict"], r["present"]), ("invalid", 8))
+        self.assertIn("is not the declared 1408", r["problems"][0])
+
+    def test_old_limit_is_accepted_for_a_listed_task_with_its_sha(self):
+        recs = with_limit(segments(), NEW_MIB)
+        with_limit(recs[:1], OLD_MIB)
+        self.assertEqual(self.run_on(recs, listed=[(101, "b" * 64)])["verdict"], "pass")
+        r = self.run_on(recs, listed=[(101, "c" * 64)])                     # another result: not the listed receipt
+        self.assertEqual(r["verdict"], "invalid")
+        self.assertIn("is not the declared 1408", r["problems"][0])
+
+    def test_one_task_in_both_jobs_counts_once_and_a_missing_one_never_passes(self):
+        recs = with_limit(segments(), NEW_MIB) + with_limit([record(ROW, k=1)], OLD_MIB)
+        r = self.run_on(recs, listed=[(101, "b" * 64)])
+        self.assertEqual((r["verdict"], r["present"], r["parts"][0]["records"]), ("pass", 9, 2))
+        r = self.run_on(recs[1:], listed=[(101, "b" * 64)])                 # 101 from the first job only
+        self.assertEqual(r["verdict"], "pass")
+        r = self.run_on(recs[1:-1], listed=[(101, "b" * 64)])
+        self.assertEqual((r["verdict"], r["missing"]), ("incomplete", [101]))
+
+
 class Combine(unittest.TestCase):
     def run_on(self, records, zips=False):
         d = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
@@ -63,10 +117,20 @@ class Combine(unittest.TestCase):
         self.assertEqual(len(results), 182)
         self.assertEqual({r["verdict"] for r in results.values()}, {"incomplete"})
 
-    def test_duplicate_segment_is_invalid(self):
-        r = self.one(segments() + [record(ROW, k=4)])
-        self.assertEqual(r["verdict"], "invalid")
-        self.assertIn("duplicate record of seed 104", r["problems"][0])
+    def test_an_identical_duplicate_counts_once(self):
+        r = self.one(segments((0, 0, 0, 3)) + [record(ROW, k=4, errors=3)])
+        self.assertEqual((r["verdict"], r["errors"], r["bits"], r["present"]), ("pass", 3, TOTAL, 9))
+        self.assertEqual([p["records"] for p in r["parts"]], [1, 1, 1, 2, 1, 1, 1, 1, 1])
+
+    def test_a_differing_duplicate_is_invalid(self):
+        for field, change in (("bit_errors", lambda r: r.update(bit_errors=1)),
+                              ("received_sha256", lambda r: r.update(received_sha256="c" * 64)),
+                              ("eom", lambda r: r["receiver"].update(eom=False))):
+            other = record(ROW, k=4)
+            change(other)
+            r = self.one(segments() + [other])
+            self.assertEqual(r["verdict"], "invalid", field)
+            self.assertIn(f"duplicate record of seed 104 differs in {field}", r["problems"][0])
 
     def test_mixed_commit_is_invalid(self):
         recs = segments()
