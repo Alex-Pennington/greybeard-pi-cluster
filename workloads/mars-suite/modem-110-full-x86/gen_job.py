@@ -4,8 +4,8 @@
 Usage: python3 -I gen_job.py PINS.json [OUT]
 PINS.json is the output of make_bundle.py: bundle.sha256, static_only and the SHA-256 of each x86-64 binary.
 Needs PyYAML (python3-yaml). The modem commit is modem_commit.txt, the one place it is written.
-Two tasks per runnable row (182): `<row>` on the file decoders and `<row>__stream` on the live stream receivers,
-data seed 1 and channel seed 1 (the task's single seed).
+One task per line of limits.py's plan: each runnable row on each receive path (`<row>`: file decoders, `<row>__stream`:
+live stream receivers), whole or as its segments. A task's single seed is its data seed and its channel seed.
 Per-task limits are limits.py's: each task carries them as resources.peak_ram_mib, timeout_seconds and
 scratch_mib, and the file's top-level `resources` is their envelope.
 """
@@ -22,8 +22,8 @@ COMMIT = (HERE / "modem_commit.txt").read_text().strip()
 SMOKE_ROW = "110D-D-wid10L-doppler-shift-p75"
 HEADER = """# Review manifest, never a shell script (schema_version 2, provision/general_job.py in greybeard-pi-cluster).
 # Written by gen_job.py from rows.txt, limits.tsv, modem_commit.txt and the pins make_bundle.py prints; do not edit by hand.
-# One task = one table row at full length on one receive path (<row>: file decoders, <row>__stream: live stream receivers),
-# seed 1 (data and channel). Per-task limits are each task's resources (README "Limits").
+# One task = one table row, or one segment of a long row, on one receive path (<row>: file decoders, <row>__stream: live
+# stream receivers); the task seed is the data and channel seed (README "Segments"). Limits are each task's resources.
 """
 BUILD_COMMAND = ("native static build on Ubuntu 24.04 x86_64 from git_commit with g++ 13.3, Release (m110-modem CMakeLists.txt sets CMAKE_CXX_FLAGS_RELEASE to -O2, without -DNDEBUG) and "
                  "-static, per conformance/cluster.md and README 'Build the bundle'; the bundle also carries the "
@@ -35,25 +35,25 @@ DEPENDENCIES = ["python3.12 (the Ubuntu 24.04 system interpreter, run as /usr/bi
 
 def order(lim):
     """Dispatch order. The general runner starts tasks in job.yaml order (after the smoke task).
-    First a canary: the first Poor (longest-duration) row of each family on each path, so a failure
-    in an 18,000 s row shows early. Then every other task longest first (est_wall_s), since the
-    Poor rows set the pace (one per host at a time). Ties keep rows.txt order (stable sort)."""
-    longest = max(r["duration_s"] for r in lim)
-    canary, seen = [], set()
+    First a canary: segment 1 of the heaviest row (longest required duration, then longest wall) of each
+    family on each path, so a failure in a heavy row shows early. Then every other task longest first
+    (est_wall_s). Ties keep the plan's order (stable sort)."""
+    canary = {}
     for r in lim:
         key = (r["family"], r["rx_path"])
-        if r["duration_s"] == longest and key not in seen:
-            seen.add(key)
-            canary.append(r)
-    rest = sorted((r for r in lim if r not in canary), key=lambda r: -r["est_wall_s"])
-    return canary + rest
+        if r["segment"] == 1 and (key not in canary or
+                                  (r["duration_s"], r["est_wall_s"]) > (canary[key]["duration_s"], canary[key]["est_wall_s"])):
+            canary[key] = r
+    head = list(canary.values())
+    rest = sorted((r for r in lim if r not in head), key=lambda r: -r["est_wall_s"])
+    return head + rest
 
 
 def spec(pins):
     lim = order(L.rows())
     tasks = []
     for r in lim:
-        tasks.append(dict(id=f"conformance/{r['task']}/d1c1", group="conformance", seed=1,
+        tasks.append(dict(id=f"conformance/{r['task']}", group="conformance", seed=r["seed"],
                           params=dict(row=r["row"], rx_path=r["rx_path"]),
                           resources=dict(peak_ram_mib=r["peak_ram_mib"], timeout_seconds=r["timeout_seconds"],
                                          scratch_mib=r["scratch_mib"])))
@@ -79,7 +79,7 @@ def spec(pins):
                             "--attempt-dir", "{attempt_dir}", "--exit", "{exit}"],
                       accept_exit=[0], timeout_seconds=60, memory_mib=256),
         resources=envelope,
-        outputs=["records/<row>__conformance__d1c1.json, or records/<row>__conformance__d1c1__stream.json for a stream task  (exactly one JSON record per attempt, a few kB)",
+        outputs=["records/<row>__<class>__d<S>c<S>.json, with __stream before .json for a stream task; <class> is conformance for a whole row, short-run for a segment  (exactly one JSON record per attempt, a few kB)",
                  "exit  (the runner's exit status: 0 pass, 1 fail; written by full_task.py)",
                  "runner.log  (the runner's console output)"],
         constraints=dict(offline=True, physical_rf=False, privileged_access=False))

@@ -8,25 +8,40 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import verify_full as V
 
-BER_ROW = "110A-2400L-1fixed"
-SYNC_ROW = "110D-D-wid10L-doppler-shift-p75"
+BER_ROW = "110A-2400L-1fixed"                       # 3600 s: segments of 400 s, seeds 101..109
+SYNC_ROW = "110D-D-wid10L-doppler-shift-p75"        # 300 s: whole (the smoke task)
+WHOLE_BER_ROW = "110D-D-static-3k-wid10L"           # 600 s: whole
 
 
-def record(row, seed=1, errors=None, result=None, stream=False):
-    t, lim = V.load_table()[row], V.load_limits()[row + ("__stream" if stream else "")]
+def lim_of(row, k=1, stream=False):
+    seed = 100 + k if k else 1
+    return V.load_limits()[f"{row}{'__stream' if stream else ''}/d{seed}c{seed}"]
+
+
+def first(row):
+    """The first segment's number, or 0 for a whole row."""
+    return 1 if f"{row}/d101c101" in V.load_limits() else 0
+
+
+def record(row, k=None, errors=None, result=None, stream=False):
+    k = first(row) if k is None else k
+    t, lim = V.load_table()[row], lim_of(row, k, stream)
+    seed, seg = int(lim["seed"]), int(lim["segment"])
+    seconds = int(lim["segment_s"])
     tool, flag = V.RX_TOOL[(t["family"], "stream" if stream else "file")], V.STREAM_FLAG[t["family"]]
-    bits = (t["rate"] * t["duration"]) // 8 * 8
+    bits = (t["rate"] * seconds) // 8 * 8
     maxe = V.pass_line_errors(t["max_ber"], bits)
     errs = (0 if errors is None else errors)
     ok = errs <= maxe if maxe is not None else True
-    rec = {"schema": V.SCHEMA, "record_class": "conformance", "conformance": True, "row_id": row, "kind": t["kind"],
+    rec = {"schema": V.SCHEMA, "record_class": "short-run" if seg else "conformance", "conformance": not seg,
+            "row_id": row, "kind": t["kind"],
             "rate_bps": t["rate"], "modem": {"repository": V.REPO, "commit": (HERE / "modem_commit.txt").read_text().strip(),
                                             "tree_dirty": False,
                                             "rx_command": ["<repo>/build/bM/bin/" + tool] + ([flag] if stream else [])},
             "mode_run": {"family": t["family"], "rx_tool": tool},
             "seeds": {"data": seed, "channel": seed}, "bits_sent": bits, "bit_errors": errs,
-            "duration": {"signal_s": t["duration"] + 10.6, "full_bits": t["rate"] * t["duration"], "override": None,
-                         "full_length": True},
+            "duration": {"signal_s": seconds + 10.6, "full_bits": t["rate"] * t["duration"],
+                         "override": f"--seconds {float(seconds)}" if seg else None, "full_length": not seg},
             "data": {"bits": bits, "sha256": "a" * 64}, "received_sha256": "b" * 64,
             "alignment": {"delivered_bits": bits, "missing_bits": 0, "extra_bits": 0},
             "receiver": {"acquired": True, "eom": True},
@@ -40,11 +55,18 @@ def record(row, seed=1, errors=None, result=None, stream=False):
     return rec
 
 
+def task_id(row, k=None, stream=False):
+    lim = lim_of(row, first(row) if k is None else k, stream)
+    return "conformance/" + lim["task"], int(lim["seed"])
+
+
 class Verify(unittest.TestCase):
-    def attempt(self, rec, row, code=None, seed=1, extra=None, exit_text=None, stream=False):
+    def attempt(self, rec, row, code=None, k=None, extra=None, exit_text=None, stream=False):
         d = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
         (d / "records").mkdir()
-        (d / "records" / f"{row}__conformance__d{seed}c{seed}{'__stream' if stream else ''}.json").write_text(json.dumps(rec))
+        k = first(row) if k is None else k
+        seed = 100 + k if k else 1
+        (d / "records" / V.record_name(row, "stream" if stream else "file", seed, k)).write_text(json.dumps(rec))
         code = (0 if rec["result"] == "pass" else 1) if code is None else code
         if exit_text is not False:
             (d / "exit").write_text(f"{code if exit_text is None else exit_text}\n")
@@ -53,35 +75,52 @@ class Verify(unittest.TestCase):
         return d, code
 
     def check(self, row, rec, **kw):
-        seed = kw.get("seed", 1)
         d, code = self.attempt(rec, row, **kw)
-        stream = kw.get("stream", False)
-        return V.verify(f"conformance/{row}{'__stream' if stream else ''}/d{seed}c{seed}", seed, d, code)
+        tid, seed = task_id(row, kw.get("k"), kw.get("stream", False))
+        return V.verify(tid, seed, d, code)
 
     def reject(self, row, rec, text, **kw):
         with self.assertRaisesRegex(V.Reject, text):
             self.check(row, rec, **kw)
 
-    def test_accepts_a_ber_pass_a_ber_fail_and_a_sync_pass(self):
-        self.assertIn("result=pass", self.check(BER_ROW, record(BER_ROW)))
-        self.assertIn("result=pass", self.check(BER_ROW, record(BER_ROW, errors=86)))
-        self.assertIn("result=fail", self.check(BER_ROW, record(BER_ROW, errors=87)))
+    def test_accepts_a_segment_pass_a_segment_fail_and_a_sync_pass(self):
+        self.assertIn("segment=1/9", self.check(BER_ROW, record(BER_ROW)))
+        maxe = record(BER_ROW)["pass_line"]["max_errors"]
+        self.assertIn("result=pass", self.check(BER_ROW, record(BER_ROW, errors=maxe)))
+        self.assertIn("result=fail", self.check(BER_ROW, record(BER_ROW, errors=maxe + 1)))
+        self.assertIn("segment=9/9", self.check(BER_ROW, record(BER_ROW, k=9), k=9))
         smoke = record(SYNC_ROW, errors=20)
         smoke["received_sha256"] = V.SMOKE_ANSWER["received_sha256"]
-        self.assertIn("result=pass", self.check(SYNC_ROW, smoke))
+        self.assertIn("whole-row", self.check(SYNC_ROW, smoke))
+        self.assertIn("result=pass", self.check(WHOLE_BER_ROW, record(WHOLE_BER_ROW)))
 
-    def test_rejects_each_broken_rule(self):
+    def test_rejects_each_broken_segment_rule(self):
+        def longer(r):                       # a consistent record of a longer run than the segment
+            r.update(bits_sent=r["bits_sent"] * 2)
+            r["duration"].update(override="--seconds 800.0", signal_s=810.6)
         cases = {
+            "class conformance": (lambda r: r.update(record_class="conformance"), "not a segment record"),
+            "conformance true": (lambda r: r.update(conformance=True), "not a segment record"),
+            "whole row": (lambda r: (r.update(record_class="conformance", conformance=True),
+                                     r["duration"].update(override=None, full_length=True)), "not a segment record"),
+            "another length": (longer, "bits_sent"),
+            "override text": (lambda r: r["duration"].update(override="--seconds 401.0"), "duration.override"),
+            "bits override": (lambda r: r["duration"].update(override="--bits 960000"), "duration.override"),
+            "no override": (lambda r: r["duration"].update(override=None), "duration.override"),
+            "full length": (lambda r: r["duration"].update(full_length=True), "duration.override"),
+            "signal short": (lambda r: r["duration"].update(signal_s=399.0), "duration.signal_s"),
+            "signal long": (lambda r: r["duration"].update(signal_s=810.0), "duration.signal_s"),
+            "full bits": (lambda r: r["duration"].update(full_bits=r["bits_sent"]), "full_bits"),
+            "bits": (lambda r: r.update(bits_sent=r["bits_sent"] - 8), "bits_sent"),
+            "seed of another segment": (lambda r: r.update(seeds={"data": 102, "channel": 102}), "seeds"),
+            "channel seed": (lambda r: r["seeds"].update(channel=1), "seeds"),
+            "data seed": (lambda r: r["seeds"].update(data=1), "seeds"),
             "commit": (lambda r: r["modem"].update(commit="0" * 40), "modem.commit"),
             "dirty": (lambda r: r["modem"].update(tree_dirty=True), "tree_dirty"),
-            "not conformance": (lambda r: r.update(conformance=False), "not a conformance record"),
-            "class": (lambda r: r.update(record_class="short-run"), "not a conformance record"),
-            "override": (lambda r: r["duration"].update(override="--seconds 60", full_length=False), "full length"),
-            "bits": (lambda r: r.update(bits_sent=r["bits_sent"] - 8), "bits_sent"),
-            "wrong verdict": (lambda r: r.update(bit_errors=500, result="pass"), "disagrees|exit 0 does not match|derived"),
+            "path": (lambda r: r.update(rx_path="stream"), "rx_path"),
+            "wrong verdict": (lambda r: r.update(bit_errors=500, result="pass"), "derived"),
             "memory over": (lambda r: r["run_time"]["memory"].update(peak_mb=99999.0), "peak memory"),
             "limit differs": (lambda r: r["run_time"]["memory"].update(limit_mb=448.0), "limit_mb"),
-            "seed": (lambda r: r["seeds"].update(channel=2), "seeds"),
             "row": (lambda r: r.update(row_id="110A-75L-2f-5ms-5hz"), "row_id"),
             "rate": (lambda r: r.update(rate_bps=4800), "rate_bps"),
             "no sha": (lambda r: r.update(received_sha256="xyz"), "received_sha256"),
@@ -100,6 +139,26 @@ class Verify(unittest.TestCase):
                 with self.assertRaisesRegex(V.Reject, why):
                     self.check(BER_ROW, r)
 
+    def test_whole_row_keeps_the_conformance_record_rules(self):
+        cases = {
+            "class": (lambda r: r.update(record_class="short-run"), "not a conformance record"),
+            "not conformance": (lambda r: r.update(conformance=False), "not a conformance record"),
+            "override": (lambda r: r["duration"].update(override="--seconds 600.0", full_length=False), "full length"),
+            "bits": (lambda r: r.update(bits_sent=r["bits_sent"] - 8), "bits_sent"),
+        }
+        for name, (mutate, why) in cases.items():
+            r = record(WHOLE_BER_ROW)
+            mutate(r)
+            with self.subTest(name):
+                self.reject(WHOLE_BER_ROW, r, why)
+
+    def test_task_ids_outside_the_plan_are_refused(self):
+        d, code = self.attempt(record(BER_ROW), BER_ROW)
+        for tid, seed in ((f"conformance/{BER_ROW}/d1c1", 1), (f"conformance/{BER_ROW}/d110c110", 110),
+                          (f"conformance/{WHOLE_BER_ROW}/d101c101", 101)):
+            with self.assertRaisesRegex(V.Reject, "not in limits.tsv"):
+                V.verify(tid, seed, d, code)
+
     def test_attempt_layout(self):
         r = record(BER_ROW)
         self.reject(BER_ROW, r, "no exit file", exit_text=False)
@@ -110,13 +169,13 @@ class Verify(unittest.TestCase):
         self.reject(BER_ROW, r, "expected exactly the record", extra=["stray.json"])
         d, _ = self.attempt(r, BER_ROW)
         with self.assertRaisesRegex(V.Reject, "differs from the worker's exit"):
-            V.verify(f"conformance/{BER_ROW}/d1c1", 1, d, 1)
+            V.verify(f"conformance/{BER_ROW}/d101c101", 101, d, 1)
         with self.assertRaisesRegex(V.Reject, "does not carry seed"):
-            V.verify(f"conformance/{BER_ROW}/d1c1", 2, d, 0)
+            V.verify(f"conformance/{BER_ROW}/d101c101", 102, d, 0)
         with self.assertRaisesRegex(V.Reject, "not conformance/ROW"):
-            V.verify(f"short/{BER_ROW}/d1c1", 1, d, 0)
+            V.verify(f"short/{BER_ROW}/d101c101", 101, d, 0)
         with self.assertRaisesRegex(V.Reject, "not in rows.txt"):
-            V.verify("conformance/110B-C-12800VL-awgn/d1c1", 1, d, 0)
+            V.verify("conformance/110B-C-12800VL-awgn/d101c101", 101, d, 0)
 
     def test_smoke_answer(self):
         self.assertEqual(V.SMOKE_ANSWER, {"bit_errors": 20, "received_sha256":
@@ -128,7 +187,7 @@ class Verify(unittest.TestCase):
         self.check(row, r)
         r["bit_errors"] = 21
         self.reject(row, r, "smoke bit_errors")
-        r2 = record(row, errors=20, stream=False)
+        r2 = record(row, errors=20)
         r2["received_sha256"] = V.SMOKE_ANSWER["received_sha256"]
         r2["result"], r2["receiver"]["eom"] = "fail", False
         self.reject(row, r2, "disagrees|does not match|must pass")
@@ -150,17 +209,19 @@ class Verify(unittest.TestCase):
                     rec["received_sha256"] = V.SMOKE_ANSWER["received_sha256"]
                 out = self.check(row, rec, stream=stream)
                 self.assertIn("path=stream" if stream else "path=file", out)
-                self.assertIn(f"conformance/{row}{'__stream' if stream else ''}/d1c1", out)
+                self.assertIn(task_id(row, stream=stream)[0], out)
 
     def test_each_path_rejects_the_other_paths_record(self):
-        for row in (BER_ROW, "110B-C-9600VL-awgn", "110D-D-wid10L-awgn"):
-            self.reject(row, record(row, stream=True), "rx_path|rx_stream", stream=False)
+        for row in (BER_ROW, "110B-C-9600VL-awgn", WHOLE_BER_ROW):
+            self.reject(row, record(row, stream=True), "rx_path|rx_stream|limit_mb", stream=False)
             self.reject(row, record(row), "rx_path", stream=True)
             # a stream record saved under the file record's name, and the reverse, is not the record the task expects
             d, code = self.attempt(record(row, stream=True), row, stream=True)
-            (d / "records" / f"{row}__conformance__d1c1__stream.json").rename(d / "records" / f"{row}__conformance__d1c1.json")
+            path = next((d / "records").iterdir())
+            path.rename(path.with_name(path.name.replace("__stream", "")))
+            tid, seed = task_id(row, stream=True)
             with self.assertRaisesRegex(V.Reject, "expected exactly the record"):
-                V.verify(f"conformance/{row}__stream/d1c1", 1, d, code)
+                V.verify(tid, seed, d, code)
 
     def test_rejects_each_broken_stream_rule(self):
         cases = {
@@ -181,20 +242,14 @@ class Verify(unittest.TestCase):
                 with self.assertRaisesRegex(V.Reject, why):
                     self.check(BER_ROW, r, stream=True)
 
-    def test_stream_limit_is_the_stream_tasks_not_the_rows(self):
-        lim = V.load_limits()
-        self.assertNotEqual(lim[BER_ROW]["peak_ram_mib"], lim[BER_ROW + "__stream"]["peak_ram_mib"])
-        r = record(BER_ROW, stream=True)
-        self.assertEqual(r["run_time"]["memory"]["limit_mb"], float(lim[BER_ROW + "__stream"]["peak_ram_mib"]))
-        self.check(BER_ROW, r, stream=True)
-
-    def test_one_modem_commit_for_all_182_tasks(self):
+    def test_one_modem_commit_for_every_task(self):
         commit = (HERE / "modem_commit.txt").read_text().strip()
-        tasks = [r for r in V.load_limits()]
-        self.assertEqual(len(tasks), 182)
-        for task in tasks:
-            row, stream = (task[:-8], True) if task.endswith("__stream") else (task, False)
-            self.assertEqual(record(row, stream=stream)["modem"]["commit"], commit)
+        lim = V.load_limits()
+        self.assertEqual(len(lim), 1434)
+        for l in lim.values():
+            r = record(l["row"], k=int(l["segment"]), stream=l["rx_path"] == "stream")
+            self.assertEqual(r["modem"]["commit"], commit)
+            V.check_record(r, l["row"], l["rx_path"], int(l["seed"]), l)
         r = record(BER_ROW, stream=True)
         r["modem"]["commit"] = "a5ab69c09e0bbfb1970279f4b7ce5d6e198acbf3"           # the previous pin: a mixed set is refused
         self.reject(BER_ROW, r, "modem.commit", stream=True)

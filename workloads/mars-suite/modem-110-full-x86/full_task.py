@@ -5,14 +5,17 @@
 
 TASK_ID is `conformance/<row>/d<S>c<S>` (the file decoders) or `conformance/<row>__stream/d<S>c<S>` (the live
 stream receivers the stations run) and SEED is S: the data seed and the channel seed are both SEED.
-The task runs one full-length table row through conformance/run_line.py in this process (a confined slot
+The task is one line of limits.tsv: a whole table row, or one segment of a long row. It runs that through
+conformance/run_line.py in this process (a confined slot
 cannot start /usr/bin/python3 again; it can only start the pinned binaries under build/, by absolute path),
 with `--rx-path file` or `--rx-path stream` to match the task name.
-Written into ATTEMPT_DIR: records/<row>__conformance__d<S>c<S>.json, or
-records/<row>__conformance__d<S>c<S>__stream.json for a stream task (the runner's record), runner.log
+A segment passes `--seconds <segment_s>` to the unmodified runner, whose record is then class short-run; a whole
+row passes no length and its record is class conformance.
+Written into ATTEMPT_DIR: records/<row>__<class>__d<S>c<S>.json, or
+records/<row>__<class>__d<S>c<S>__stream.json for a stream task (the runner's record), runner.log
 (its console output) and exit (the runner's exit status: 0 pass, 1 fail; 2 run error and 3 gap fail the
 attempt). The modem commit is modem_commit.txt in the bundle and the memory guard is limits.tsv's
-peak_ram_mib for the task, both read from the bundle, so the task command line carries neither.
+peak_ram_mib for the task, the segment length limits.tsv's too, all read from the bundle, so the task command line carries neither.
 """
 import contextlib, os, re, sys
 sys.dont_write_bytecode = True                        # the bundle is mounted read-only: no __pycache__
@@ -45,12 +48,12 @@ def main(argv):
     if not m or not seed.isdigit() or m.group(2) != seed or m.group(3) != seed:
         print(f"task id {task_id!r} does not match seed {seed!r}", file=sys.stderr)
         return 64
-    task = m.group(1)
+    task, key = m.group(1), task_id[len("conformance/"):]
     stream = task.endswith(SUFFIX)
     row = task[:-len(SUFFIX)] if stream else task
     attempt, work = Path(attempt_dir).resolve(), Path(work_dir).resolve()
     commit = (ROOT / "modem_commit.txt").read_text().strip()
-    limit = load_limits(task)
+    limit = load_limits(key)
     if limit["row"] != row or limit["rx_path"] != ("stream" if stream else "file"):
         print(f"limits.tsv line {task!r} is not row {row!r} on the {'stream' if stream else 'file'} path", file=sys.stderr)
         return 64
@@ -63,6 +66,8 @@ def main(argv):
             "--work", str(work / "work"), "--scratch", str(work / "scratch"),
             "--max-rss-mb", limit["peak_ram_mib"], "--data-seed", seed, "--chan-seed", seed,
             "--modem-commit", commit, "--no-git-metadata", "--rx-path", "stream" if stream else "file"]
+    if limit["segment"] != "0":
+        args += ["--seconds", limit["segment_s"]]
     with open(attempt / "runner.log", "w") as log, contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
         try:
             code = run_line.main(args)
