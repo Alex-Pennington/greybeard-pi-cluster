@@ -1,5 +1,7 @@
 """Select one existing worker for a serialized Ansible maintenance action."""
 import argparse
+import contextlib
+import functools
 import os
 import re
 import subprocess
@@ -140,8 +142,12 @@ def main():
                          "Retry between waves.") from None
 
 
-def locked(args):
-    with exclusive("configure"), exclusive("workload"):
+def locked(args, held=False, detach=False):
+    """One operation under the configure and workload locks. held: the caller already holds the workload
+    lock. detach (clear-swap, for the manager's swap recovery): make every check and write the drain under
+    the locks, then return the reboot as a call to make with neither held. The drain keeps the board out of
+    every plan and configuration run while it reboots."""
+    with exclusive("configure"), contextlib.nullcontext() if held else exclusive("workload"):
         db = roster()
         candidates = [n for n, r in db.items() if args.target in (n, r["address"])]
         if len(candidates) != 1:
@@ -222,20 +228,27 @@ def locked(args):
             atomic(folder/"clear-swap", json.dumps(dict(
                 drain_created=True, boot=row["boot"], swap_kib=swap,
                 available_kib=row["available"], utc=time.time())))
-        args_list = ["sudo", "-n", "systemd-run", "--collect", "--quiet", "--wait", "--pipe",
-                     "--uid=greybeard-admin", "--gid=greybeard-admin", "-p", "NoNewPrivileges=yes",
-                     "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
-                     "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
-                     name, operation, *args.packages]
-        with (folder/"log").open("wb") as log:
-            proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
-        atomic(POOL/"latest-maintenance", str(folder))
-        lines = (folder/"log").read_text(errors="replace").splitlines()
-        recap = next((v for v in reversed(lines) if v.startswith(name+" ") and "changed=" in v), "")
-        if proc.returncode or not recap or not re.search(r"unreachable=0\s+failed=0", recap):
-            raise SystemExit("Maintenance failed. Private log saved. Drain retained.")
-        print("Ansible", operation, "passed.", " ".join(recap.split()[2:]),
-              "Worker stays drained until release.")
+        run = functools.partial(maintain, name, operation, args.packages, folder)
+        if not detach:
+            return run()
+    return run
+
+
+def maintain(name, operation, packages, folder):
+    args_list = ["sudo", "-n", "systemd-run", "--collect", "--quiet", "--wait", "--pipe",
+                 "--uid=greybeard-admin", "--gid=greybeard-admin", "-p", "NoNewPrivileges=yes",
+                 "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
+                 "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
+                 name, operation, *packages]
+    with (folder/"log").open("wb") as log:
+        proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+    atomic(POOL/"latest-maintenance", str(folder))
+    lines = (folder/"log").read_text(errors="replace").splitlines()
+    recap = next((v for v in reversed(lines) if v.startswith(name+" ") and "changed=" in v), "")
+    if proc.returncode or not recap or not re.search(r"unreachable=0\s+failed=0", recap):
+        raise SystemExit("Maintenance failed. Private log saved. Drain retained.")
+    print("Ansible", operation, "passed.", " ".join(recap.split()[2:]),
+          "Worker stays drained until release.")
 
 
 if __name__ == "__main__":

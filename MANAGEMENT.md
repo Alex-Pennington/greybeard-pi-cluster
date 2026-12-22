@@ -113,6 +113,17 @@ A change stops nothing, charges no attempt and ends no request. On x86 the tasks
 
 A soak's priority stays in [`soaks.json`](#soaks) and still orders only the first pass of each entry. The first change records the approved value as `nomination_priority` in the entry, so its passes, its turn and any halt stay with it. Edit the priority with `./fleet priority --soak` or the page: a hand edit of `priority` in an entry that has no `nomination_priority` makes it a new nomination, as before.
 
+## Automatic swap recovery
+
+A board that used any swap is held until it is rebooted. That rule is unchanged. Since 2026-12-22 the manager runs the reviewed recovery ([issue #9](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/9)) by itself (`provision/swap_recovery.py`): the same `clear-swap` and `release` an operator runs, through `maintenance_cli.locked` with every check of its own.
+
+- It takes one board at a time, and only a board held for swap and nothing else: no power hold, no other drain, not on an unreconciled wave, not holding a task of the running request.
+- Reboot and release are separate steps on separate manager passes. `clear-swap` makes its checks and writes its drain under the locks, then reboots in its own thread with no lock held. `release` is tried only when the board is back on a new boot with the administrative proof for that boot, which arrives on its own a few minutes later.
+- At most 2 reboots per board in 24 hours. A board that is not releasable 30 minutes after its reboot began, or whose release fails 5 times, stays drained for the operator. Three boards given up in 24 hours stop all recovery.
+- Every step and its reason (swap KiB, available KiB, what was missing) is appended to `local/controller/swap-recovery.jsonl`. The state is `swap-recovery.json`. Create `local/controller/swap-recovery-off` to turn it off.
+
+A drain it wrote reads like any clear-swap drain. To take a board over, remove the drain or run `./fleet maintain BOARD release`; the manager sees it gone and leaves the board. Release runs on the manager's lane and takes a minute or two.
+
 ## General runner
 
 `provision/general_job.py` is one reviewed named adapter for any workload whose `job.yaml` meets the schema_version 2 contract in [the template](workloads/_template/job.yaml). The job file declares; only reviewed runner code executes. A workload runs only when its `job.yaml` hashes to its entry in `provision/registry.json`, so adding a workload is a reviewed change to that file. Check a file and get its pin with `python3 -B provision/general_job.py check workloads/PROJECT/JOB/job.yaml`. Stage the bundle once with `python3 -B provision/general_job.py stage PROJECT/JOB BUNDLE.zip`. Staging refuses a bundle or binary that differs from the job file's pins.

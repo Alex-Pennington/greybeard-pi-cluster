@@ -478,6 +478,9 @@ def lane_pass(lane):
             if result.get("configured") or result.get("failed"):
                 print(json.dumps(result), flush=True)
             delay = 90 if result.get("failed") else 15
+            if (POOL / "admin.json").is_file() and policy_released():
+                import swap_recovery    # Between two waves: at most one board, one step; the reboot is its own thread.
+                swap_recovery.step()
         if (spool.next_job(lane) or spool.soak_due(policy(), lane)) and policy_released():
             with exclusive(LANE_LOCKS[lane]):
                 if lane == spool.ARM64:

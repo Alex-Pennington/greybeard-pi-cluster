@@ -2,6 +2,12 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Automatic swap recovery (`fix/pi-throughput`)
+
+- Observed: 5 of about 318 attempts left a board holding swap, and each stays held until a reboot, so a long request drains the fleet. `clear-swap` then `release` at once is refused: the proof for the new boot arrives later.
+- Change: `provision/swap_recovery.py`, run from the arm64 lane: one idle swap-only board at a time, reboot and release as separate steps, no lock held while it reboots, 2 reboots per board per day, a breaker, a log with reasons. `maintenance_cli.locked` gains `held` and `detach`; the operator command behaves as before. The zero-swap rule is unchanged.
+- Tested: offline, on the one-board fixture of the clear-swap tests. Not tested on a board, and not tested whether the manager service can run `sudo -n systemd-run` as the operator's shell does.
+
 ## 2026-12-22 · Carried receipts count toward the Pi ramp (`fix/pi-ramp`)
 
 - Request: Alex, 2026-12-22: run the cluster efficiently, at maximum capacity.
