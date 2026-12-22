@@ -8,7 +8,8 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from plan import KAT, PINS, encode, get_row, observations, payload, require, sha
+from plan import KAT, PINS, encode, payload, require, sha
+from parts import public_task
 from score import evaluate, executable
 
 
@@ -24,12 +25,11 @@ def validated(folder, task_id, seed, head, data, receipt, *, cached=None):
     if cached is None:
         raw = (folder / "lock.json").read_bytes()
         lock = json.loads(raw)
-        row = get_row(task_id, seed, folder)
+        ledger = None
         pin = sha(raw)
     else:
         pin, lock, ledger = cached
-        row = ledger[task_id]
-        require(row["id"] == task_id and str(row["seed"]) == str(seed), "cached task identity")
+    row, pairs = public_task(task_id, seed, folder, ledger)
     arch, lane = lock["arch"], lock["lane"]
     require(arch in ("x86_64", "arm64") and lane == "public" and "provider" not in lock, "lane")
     require(lock["pin"] == PINS["modem"]["commit"] and lock["numpy"] == PINS["numpy"][arch], "build")
@@ -43,7 +43,7 @@ def validated(folder, task_id, seed, head, data, receipt, *, cached=None):
             header[k] == value
             for k, value in {
                 "schema": 1,
-                "task": row["id"],
+                "task": task_id,
                 "seed": row["seed"],
                 "replay_id": row["replay_id"],
                 "case": sha(encode(row)),
@@ -77,7 +77,7 @@ def validated(folder, task_id, seed, head, data, receipt, *, cached=None):
         and 0 <= m["rail"] <= m["frames"],
         "master",
     )
-    fixed = lock.get("frozen", {}).get(task_id)
+    fixed = lock.get("frozen", {}).get(row["id"])
     if fixed:
         require(
             m == dict(fixed["metadata"], authority="frozen") and fixed["wav"] == m["wav"], "fixed input"
@@ -140,7 +140,6 @@ def validated(folder, task_id, seed, head, data, receipt, *, cached=None):
                 inputs["MF"] == "3681106bac1b597d17d0a7f38649d1583d9dfd74252b75d3ee68792daae350cf",
                 "known-answer IQ",
             )
-    pairs = observations(row, lane)
     lines = data.splitlines(keepends=True)
     require(pairs and len(lines) == len(pairs) and set(inputs) == {p for p, _ in pairs}, "coverage")
     require(
