@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Write job.yaml (schema_version 2, the general runner contract on x86 slots) from the tables and the pins.
 
-Usage: python3 -I gen_job.py PINS.json [OUT]
+Usage: python3 -I gen_job.py [--job JOB_DIR] PINS.json [OUT]     (default: JOB_DIR/job.yaml)
+The job's name is JOB_DIR's. A task listed in JOB_DIR/verified.tsv already has an accepted receipt and is left out,
+except the smoke task, which the runner always runs first.
 PINS.json is the output of make_bundle.py: bundle.sha256, static_only and the SHA-256 of each x86-64 binary.
 Needs PyYAML (python3-yaml). The modem commit is modem_commit.txt, the one place it is written.
 One task per line of limits.py's plan: each runnable row on each receive path (`<row>`: file decoders, `<row>__stream`:
@@ -33,8 +35,10 @@ DEPENDENCIES = ["python3.12 (the Ubuntu 24.04 system interpreter, run as /usr/bi
                 "every binary is static: no libstdc++ or other shared library is needed beyond the kernel"]
 
 
-def spec(pins):
-    lim = L.rows()      # plan order; the x86 lane sorts pending tasks by timeout and this order only breaks ties
+def spec(pins, job=HERE):
+    skip = set(L.read_verified(job)) - {f"conformance/{SMOKE_ROW}/d1c1"}
+    # plan order; the x86 lane sorts pending tasks by timeout and this order only breaks ties
+    lim = [r for r in L.rows(job) if f"conformance/{r['task']}" not in skip]
     tasks = []
     for r in lim:
         tasks.append(dict(id=f"conformance/{r['task']}", group="conformance", seed=r["seed"],
@@ -47,7 +51,7 @@ def spec(pins):
                     timeout_seconds=max(r["timeout_seconds"] for r in lim), output_mib=1, min_available_mib=640,
                     expected_seconds=int(statistics.median(r["est_wall_s"] for r in lim)))
     return dict(
-        schema_version=2, project="mars-suite", job_name="modem-110-full-x86",
+        schema_version=2, project="mars-suite", job_name=Path(job).resolve().name,
         source=dict(repository="https://github.com/Alex-Pennington/mARScom-modem", git_commit=COMMIT,
                     working_directory="."),
         bundle=dict(sha256=pins["bundle"]["sha256"]),
@@ -70,10 +74,14 @@ def spec(pins):
 
 
 def main(argv):
-    if len(argv) not in (2, 3):
+    job, args = L.job_argument(argv[1:])
+    if len(args) not in (1, 2):
         sys.exit(__doc__)
-    out = Path(argv[2]) if len(argv) == 3 else HERE / "job.yaml"
-    out.write_text(HEADER + yaml.safe_dump(spec(json.loads(Path(argv[1]).read_text())), sort_keys=False, width=100))
+    out = Path(args[1]) if len(args) == 2 else job / "job.yaml"
+    header = HEADER
+    if L.read_verified(job):
+        header += "# The tasks of verified.tsv have accepted receipts and are not listed, the smoke task excepted.\n"
+    out.write_text(header + yaml.safe_dump(spec(json.loads(Path(args[0]).read_text()), job), sort_keys=False, width=100))
     print(f"wrote {out}")
 
 

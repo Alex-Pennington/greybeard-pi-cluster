@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Build the worker bundle ZIP for job.yaml and print the pins it needs. Standard library only.
 
-Usage: python3 -I make_bundle.py MODEM_SRC BUILD_DIR NUMPY_WHEEL OUT.zip
+Usage: python3 -I make_bundle.py [--job JOB_DIR] MODEM_SRC BUILD_DIR NUMPY_WHEEL OUT.zip
+JOB_DIR     the job whose limits.tsv the bundle carries (default: this directory)
 MODEM_SRC   the pinned mARScom-modem tree (modem_commit.txt): a git checkout, or `git archive COMMIT | tar -x`
 BUILD_DIR   the x86_64 build tree: bM/bin/{modem_tx_wav,m110a_rx,m110d_tx,m110d_rx,m110_lan}, dsp/{appc_tx,appc_rx}
             and conformance/m110d_chan (README "Build the bundle"); each must be an x86-64 ELF
@@ -13,13 +14,16 @@ its simulator version, the station tools the stream path imports under tools/ (l
 stream_rx.py imports, and the modules they import: modem_payload.py and content_check.py), the eight binaries under build/,
 the wheel's files under pylib/ (without numpy/**/tests/),
 and this directory's full_task.py, verify_full.py, modem_commit.txt, rows.txt, row_table.tsv and limits.tsv at the
-root. Entries are sorted with a fixed timestamp and modes, so the same inputs give the same ZIP. It prints
+root; limits.tsv is JOB_DIR's, the others are this directory's. Entries are sorted with a fixed timestamp and modes, so the same inputs give the same ZIP. It prints
 bundle.sha256, the sizes, build.binaries and build.static_only: the values job.yaml pins.
 """
 import hashlib, json, re, subprocess, sys, zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import limits as L
+
 BINARIES = ("bM/bin/modem_tx_wav", "bM/bin/m110a_rx", "bM/bin/m110d_tx", "bM/bin/m110d_rx", "bM/bin/m110_lan",
             "dsp/appc_tx", "dsp/appc_rx", "conformance/m110d_chan")
 SOURCES = ("third_party/m110-modem/m110d_chan/main.cpp", "third_party/m110-modem/src/channel/appe_channel.h")
@@ -77,7 +81,7 @@ def source_files(src):
     return [n for n in names if n and "__pycache__" not in n and not n.startswith(SKIP)]
 
 
-def main(src, build, wheel, out):
+def main(src, build, wheel, out, job=HERE):
     src, build, out = Path(src).resolve(), Path(build).resolve(), Path(out)
     files = {}                      # name in the ZIP -> (bytes, mode)
     for name in source_files(src):
@@ -91,7 +95,7 @@ def main(src, build, wheel, out):
         files["build/" + b] = (data, 0o755)
         pins["build/" + b] = sha(data)
     for name in ROOT_FILES:
-        files[name] = ((HERE / name).read_bytes(), 0o644)
+        files[name] = (((job if name == "limits.tsv" else HERE) / name).read_bytes(), 0o644)
     for name, data, mode in wheel_files(wheel):
         assert name not in files, name
         files[name] = (data, mode)
@@ -110,6 +114,7 @@ def main(src, build, wheel, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
+    job, args = L.job_argument(sys.argv[1:])
+    if len(args) != 4:
         sys.exit(__doc__)
-    main(*sys.argv[1:])
+    main(*args, job=job)

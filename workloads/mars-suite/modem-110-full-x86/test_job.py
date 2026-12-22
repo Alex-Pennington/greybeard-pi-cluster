@@ -12,13 +12,22 @@ sys.path.insert(0, str(HERE.parents[2] / "provision"))
 import limits as L
 
 
+NEW = HERE.parent / "modem-110-full-x86-2"
+SMOKE = "conformance/110D-D-wid10L-doppler-shift-p75/d1c1"
+
+
 class Job(unittest.TestCase):
+    JOB, COUNT = HERE, 1436                  # the job directory and its number of tasks
+
     @classmethod
     def setUpClass(cls):
-        cls.raw = (HERE / "job.yaml").read_bytes()
+        cls.raw = (cls.JOB / "job.yaml").read_bytes()
         cls.spec = yaml.safe_load(cls.raw)
         cls.rows = (HERE / "rows.txt").read_text().split()
-        cls.lim = L.read_limits()
+        cls.lim = L.read_limits(cls.JOB / "limits.tsv")
+        cls.verified = L.read_verified(cls.JOB)
+        cls.ids = ["conformance/" + k for k in cls.lim]                   # the tasks job.yaml lists, in plan order
+        cls.ids = [i for i in cls.ids if i == SMOKE or i not in cls.verified]
         cls.table = {r: dict(family=f, duration=d, rate=rate) for r, f, d, rate in L.read_table()}
         cls.plan, cls.unbroken = {}, {}
         for l in cls.lim.values():
@@ -28,7 +37,7 @@ class Job(unittest.TestCase):
                 cls.plan.setdefault((l["row"], l["rx_path"]), []).append(l)
 
     def test_limits_file_is_what_limits_py_writes(self):
-        self.assertEqual((HERE / "limits.tsv").read_text(), L.render())
+        self.assertEqual((self.JOB / "limits.tsv").read_text(), L.render(self.JOB))
 
     def test_every_row_and_path_is_covered_for_its_whole_required_time(self):
         self.assertEqual(sorted(self.plan), sorted((r, p) for r in self.rows for p in ("file", "stream")))
@@ -73,8 +82,9 @@ class Job(unittest.TestCase):
 
     def test_job_is_the_plan_once_each(self):
         s = self.spec
-        self.assertEqual(sorted(t["id"] for t in s["tasks"]), sorted("conformance/" + k for k in self.lim))
-        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 1436, 1436))
+        self.assertEqual((s["project"], s["job_name"]), ("mars-suite", self.JOB.name))
+        self.assertEqual(sorted(t["id"] for t in s["tasks"]), sorted(self.ids))
+        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, self.COUNT, self.COUNT))
         for t in s["tasks"]:
             l = self.lim[t["id"][len("conformance/"):]]
             name = l["row"] + ("__stream" if l["rx_path"] == "stream" else "")
@@ -84,7 +94,7 @@ class Job(unittest.TestCase):
 
     def test_tasks_are_in_plan_order(self):
         """The order only breaks ties: the x86 lane sorts pending tasks by timeout."""
-        self.assertEqual([t["id"] for t in self.spec["tasks"]], ["conformance/" + k for k in self.lim])
+        self.assertEqual([t["id"] for t in self.spec["tasks"]], self.ids)
 
     def test_the_unbroken_run_is_the_whole_row_at_seed_1_beside_its_segments(self):
         self.assertEqual(list(self.unbroken), [("110D-D-wid0L-awgn", "file"), ("110B-C-3200VL-poor", "file")])
@@ -115,6 +125,8 @@ class Job(unittest.TestCase):
         self.assertEqual(set(ev), {(l["class"], l["rx_path"]) for l in planned})   # no unused, none missing
         for l in planned:
             e = ev[l["class"], l["rx_path"]]
+            if l["family"] == "serial" and l["rx_path"] == "file":
+                e = dict(e, rss_mib=max(e["rss_mib"], L.SERIAL_FILE_CLUSTER_RSS_MIB.get(self.JOB.name, 0)))
             self.assertEqual(e["seconds"], int(l["segment_s"]), l["task"])           # measured at the length that runs
             space, rss, wall, peak = e["vmpeak_mib"], e["rss_mib"], e["wall_s"], int(l["peak_ram_mib"])
             self.assertGreaterEqual(peak + 256, L.MEM_MARGIN * space, l["task"])      # RLIMIT_AS
@@ -150,12 +162,13 @@ class Job(unittest.TestCase):
         self.assertEqual(len(s["build"]["binaries"]), 8)
         self.assertIn("build/bM/bin/m110_lan", s["build"]["binaries"])
         self.assertEqual(s["smoke"]["task"], "conformance/110D-D-wid10L-doppler-shift-p75/d1c1")
-        self.assertIn(s["smoke"]["task"], [t["id"] for t in s["tasks"]])
+        self.assertEqual(s["tasks"][[t["id"] for t in s["tasks"]].index(SMOKE)]["id"], SMOKE)
 
     def test_loopback_network_is_exactly_the_serial_stream_tasks(self):
         want = {"conformance/" + k for k, l in self.lim.items() if l["family"] == "serial" and l["rx_path"] == "stream"}
-        got = {t["id"] for t in self.spec["tasks"] if "network" in t}
         self.assertEqual(len(want), 33 * 9)
+        want &= set(self.ids)
+        got = {t["id"] for t in self.spec["tasks"] if "network" in t}
         self.assertEqual(got, want)
         for t in self.spec["tasks"]:
             if "network" in t:
@@ -174,6 +187,43 @@ class Job(unittest.TestCase):
                 t.pop("network", None)
             G.load(yaml.safe_dump(spec, sort_keys=False, width=100).encode())
             self.skipTest("general_job.py does not accept the per-task network key yet (greybeard-pi-cluster#23)")
+
+
+class ReplacementJob(Job):
+    """modem-110-full-x86-2: every task of the plan the first job has not verified, serial file limits from the
+    cluster."""
+    JOB, COUNT = NEW, 1375
+
+    def test_verified_tasks_are_left_out_except_the_smoke(self):
+        ids = {t["id"] for t in self.spec["tasks"]}
+        self.assertEqual(len(self.verified), 62)
+        self.assertEqual(ids & set(self.verified), {SMOKE})
+        self.assertEqual(ids | set(self.verified), {"conformance/" + k for k in self.lim})
+        self.assertEqual(self.spec["smoke"]["task"], SMOKE)
+
+    def test_verified_tasks_carry_the_first_jobs_limits(self):
+        old = L.read_limits(HERE / "limits.tsv")
+        for task, v in self.verified.items():
+            self.assertEqual(v["peak_ram_mib"], old[task[len("conformance/"):]]["peak_ram_mib"], task)
+            self.assertRegex(v["received_sha256"], "^[0-9a-f]{64}$")
+
+    def test_only_the_serial_file_memory_limits_differ_from_the_first_job(self):
+        old = L.read_limits(HERE / "limits.tsv")
+        self.assertEqual(list(old), list(self.lim))
+        changed = []
+        for k, l in self.lim.items():
+            diff = {f for f in L.HEADER if l[f] != old[k][f]}
+            if l["family"] == "serial" and l["rx_path"] == "file":
+                self.assertEqual((l["peak_ram_mib"], diff - {"est_peak_mib"}), ("1408", {"peak_ram_mib"}), k)
+                changed.append(k)
+            else:
+                self.assertEqual(diff, set(), k)
+        self.assertEqual(len(changed), 297)
+
+    def test_same_commit_and_binaries_as_the_first_job(self):
+        old = yaml.safe_load((HERE / "job.yaml").read_bytes())
+        self.assertEqual(self.spec["source"], old["source"])
+        self.assertEqual(self.spec["build"], old["build"])
 
 
 if __name__ == "__main__":

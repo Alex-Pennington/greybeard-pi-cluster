@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The segment plan and each task's limits, written to limits.tsv. Standard library only.
 
-Usage: python3 -I limits.py [OUT]     (default: limits.tsv beside this file)
+Usage: python3 -I limits.py [--job JOB_DIR] [OUT]     (default: JOB_DIR/limits.tsv; JOB_DIR is this directory)
+A job directory holds one job's generated files (limits.tsv, job.yaml and, for a replacement, verified.tsv). This
+directory is the first job's; the scripts stay here and take another job's directory with --job.
 Inputs: row_table.tsv (family, required signal length) and evidence_vmpeak.tsv (measured runs of every class and
 receive path, at the length the class's tasks run). No other input.
 
@@ -19,12 +21,19 @@ Limits, from the largest of the class's measurements (`vmpeak_mib` is the larges
                     receipt whose largest process stayed resident above peak_ram_mib (provision/x86_task.py:358).
   timeout_seconds = TIME_MARGIN x wall + TIME_PAD_S, rounded up to 60 s, at least MIN_TIMEOUT_S, at most CAP_S
   scratch_mib     = DISK_MARGIN x KB per signal second x (segment + LEAD_TAIL_S), rounded up to 64 MiB
+A job named in SERIAL_FILE_CLUSTER_RSS_MIB takes, for every serial FILE class (75L included), the resident peak
+measured on the cluster where that is larger than the class's Saga measurement: m110a_rx takes more there (seed 101
+of 110A-2400L-2f-2ms-5hz: 853 MiB on Saga, 1,067 on a cluster host), and in the first job attempts of
+110A- and 110B-2400L-2f-2ms-5hz peaked at 1,114 to 1,141.8 MiB against a limit of 1,088. No other class changes.
 `flags` holds `over-30min` for a class whose measured wall passes FLAG_WALL_S.
 """
 import math, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# {job directory name: largest resident peak of a serial file task on the cluster, MiB}
+SERIAL_FILE_CLUSTER_RSS_MIB = {"modem-110-full-x86-2": 1141.8}
+VERIFIED = ("task", "received_sha256", "peak_ram_mib")   # verified.tsv: tasks a replacement job does not run again
 SERIAL_SEGMENT_S = 400                 # 9 per 3600 s row; whole bytes at every rate from 75 bps up (a multiple of 8 s)
 SEGMENT_S = 1200                       # Appendix C and D: 3 per 3600 s row, 15 per 18000 s row; 14 sweep periods
 CLASS_SEGMENT_S = {}                   # {class: seconds}: a class measured over SPLIT_WALL_S takes a shorter segment
@@ -138,15 +147,19 @@ def task(rid, path, fam, cls, dur, seg_s, k, n, e, flags):
                 flags=",".join(flags) or "-")
 
 
-def rows():
-    """One dict per task: the file tasks (rows.txt order, segments ascending), the stream tasks, then UNBROKEN's."""
+def rows(job=HERE):
+    """One dict per task of the job in directory `job`: the file tasks (rows.txt order, segments ascending), the stream
+    tasks, then UNBROKEN's."""
     ev, out = read_evidence(), []
+    cluster_rss = SERIAL_FILE_CLUSTER_RSS_MIB.get(Path(job).resolve().name, 0.0)
     for path in ("file", "stream"):
         for rid, fam, dur, _ in read_table():
             seg_s, n = segment_plan(rid, fam, dur)
             cls = row_class(rid, fam)
             e = ev[cls, path]
             assert e["seconds"] == seg_s, f"{cls} {path} was measured at {e['seconds']} s, its tasks run {seg_s} s"
+            if fam == "serial" and path == "file":
+                e = dict(e, rss_mib=max(e["rss_mib"], cluster_rss))
             for k in (range(1, n + 1) if n else (0,)):
                 out.append(task(rid, path, fam, cls, dur, seg_s, k, n, e, ""))
     table = {rid: (fam, dur) for rid, fam, dur, _ in read_table()}
@@ -157,8 +170,8 @@ def rows():
     return out
 
 
-def render():
-    return "\t".join(HEADER) + "\n" + "".join("\t".join(str(r[k]) for k in HEADER) + "\n" for r in rows())
+def render(job=HERE):
+    return "\t".join(HEADER) + "\n" + "".join("\t".join(str(r[k]) for k in HEADER) + "\n" for r in rows(job))
 
 
 def read_limits(path=None):
@@ -168,9 +181,29 @@ def read_limits(path=None):
     return {l.split("\t")[0]: dict(zip(HEADER, l.split("\t"))) for l in lines[1:]}
 
 
+def read_verified(job=HERE):
+    """{task ID: dict} from the job's verified.tsv; {} for a job without one."""
+    f = Path(job) / "verified.tsv"
+    if not f.is_file():
+        return {}
+    lines = f.read_text().splitlines()
+    assert lines[0].split("\t") == list(VERIFIED)
+    out = {l.split("\t")[0]: dict(zip(VERIFIED, l.split("\t"), strict=True)) for l in lines[1:]}
+    assert len(out) == len(lines) - 1, f"{f} lists a task twice"
+    return out
+
+
+def job_argument(argv):
+    """-> (job directory, the other arguments). `--job DIR` comes first; without it the job is this directory."""
+    if argv[:1] == ["--job"] and len(argv) > 1:
+        return Path(argv[1]).resolve(), argv[2:]
+    return HERE, argv
+
+
 if __name__ == "__main__":
-    if len(sys.argv) > 2:
+    job, args = job_argument(sys.argv[1:])
+    if len(args) > 1:
         sys.exit(__doc__)
-    out = Path(sys.argv[1]) if len(sys.argv) == 2 else HERE / "limits.tsv"
-    out.write_text(render())
+    out = Path(args[0]) if args else job / "limits.tsv"
+    out.write_text(render(job))
     print(f"wrote {out}")
