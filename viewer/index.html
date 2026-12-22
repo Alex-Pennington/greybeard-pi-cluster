@@ -7,6 +7,7 @@
   <title>Cluster watch · Greybeard</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
+  <script src="chat.js" defer></script>
   <script src="launch.js" defer></script>
   <script src="runs.js" defer></script>
   <script src="workloads.js" defer></script>
@@ -246,6 +247,27 @@
       <p id="soak-problem" class="hint" hidden></p>
       <div id="soak-lanes"></div>
     </section>
+    <!-- Talking to Tyr (chat.js). It works only on the signed-in page, where the chat service is on the same
+         origin; anywhere else this is a link to that page. -->
+    <section id="chat" data-view="dispatch" class="panel wide" aria-labelledby="chat-heading">
+      <h2 id="chat-heading">Talk to Tyr</h2>
+      <p id="chat-link">You can talk to Tyr on <a href="https://saga.internal:8444/dispatch/">the signed-in page</a>.</p>
+      <div id="chat-panel" hidden>
+        <div id="chat-body">
+          <div id="chat-log" role="log" tabindex="0" aria-label="Conversation"></div>
+          <button id="chat-newer" class="plain-button" type="button" hidden>Go to the newest</button>
+          <form id="chat-question" aria-label="Tyr asks" novalidate hidden></form>
+        </div>
+        <p id="chat-state">Connecting</p>
+        <form id="chat-form" novalidate>
+          <textarea id="chat-text" rows="3" aria-label="Message to Tyr" placeholder="Write to Tyr"></textarea>
+          <button type="submit" id="chat-send" class="go">Send</button>
+          <button type="button" id="chat-stop" class="plain-button" hidden>Stop</button>
+        </form>
+        <p id="chat-note" role="status" hidden></p>
+      </div>
+    </section>
+
     <!-- Starting a job (launch.js). The form works only on the signed-in page, where the spawn service is on the
          same origin; anywhere else this is a link to that page. -->
     <section id="launch" data-view="dispatch" class="panel wide" aria-labelledby="launch-heading">
@@ -305,9 +327,6 @@
         <p id="launch-recent-empty" class="muted" hidden></p>
       </details>
     </section>
-
-    <!-- Place kept for the chat panel (plan 2026-12-22, part D). Nothing fills it yet. -->
-    <section id="chat" data-view="dispatch" class="panel wide" aria-label="Chat" hidden></section>
 
     <!-- Every job in one list: hanging, running, finished. -->
     <section id="dispatch-jobs" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-jobs-heading">
