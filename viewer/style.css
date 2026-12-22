@@ -310,6 +310,8 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
 .rv-attention li.interrupted i { background: #8fa3b8; }
 .rv-attention li.queued i { background: #89bafe; }
 .rv-attention li.failed i { background: #ff888b; }
+.rv-attention li code { font-size: 12px; color: #c9d6e4; background: #0d1622; border-radius: 4px; padding: 1px 5px; }
+.rv-attention li a.rv-link { color: #89bafe; font-size: 13px; }
 .rv-lanes, .rv-pair { display: flex; align-items: stretch; }
 .rv-lanes > .panel { flex: 1 1 0; min-width: 0; }
 .rv-lanes > .panel + .panel, .rv-pair > .panel + .panel { margin-left: 18px; }
