@@ -82,6 +82,34 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 
 The original [development queue](README.md#single-node-queue) has a separate configuration and lifecycle. Do not send a fleet action to the standalone development station. The physical pilot card is preserved.
 
+<a id="no-swap"></a>
+## No swap
+
+A Pi worker is held while any swap is in use, and a task that sees swap fails. Turning swap off on each board makes that rule hold by itself. The rule and the health checks are unchanged.
+
+| Command | Effect |
+| --- | --- |
+| `./fleet maintain all swap-status` | Read every enrolled board over the unprivileged account. Counts and names boards with swap active, boards that would get it back at a reboot and boards not reached. No lock, no change. |
+| `./fleet maintain BOARD swap-off` | One board. Use it for the trial. |
+| `./fleet maintain all swap-off` | Every idle board, 16 at once. Run it again at any time: it skips boards already done and lists each board left out with its reason. |
+| `./fleet maintain BOARD\|all swap-on` | Remove what `swap-off` added. Swap returns at the next reboot (`maintain BOARD reboot`, then `release`). |
+
+**What `swap-off` changes on a board.** It runs [swap_control.py](provision/swap_control.py) as root through the protected maintenance play. It takes no path or command from the caller. It detects the swap setup and supports Raspberry Pi's [rpi-swap](https://github.com/raspberrypi/rpi-swap) and `dphys-swapfile`. Any other swap, including an fstab entry, is refused before anything changes. It refuses when `MemAvailable` is less than the swap in use plus 128 MiB. It then stops the zram writeback timer, writes the `Mechanism=none` drop-in `/etc/rpi/swap.conf.d/90-greybeard-no-swap.conf`, masks `dev-zram0.swap`, `var-swap.swap` and the writeback units, runs `swapoff`, disables and masks `dphys-swapfile` where present, and checks that no swap is active. No reboot is needed. The settings survive every reboot, including `clear-swap` and `maintain BOARD reboot`. rpi-swap deletes `/var/swap` at the next boot and recreates it after `swap-on`.
+
+The mask matters: `rpi-zram-writeback.service` requires the zram swap unit, so its timer would otherwise turn swap on again. Lowering `vm.swappiness` was rejected. It only biases reclaim, so the kernel can still swap tmpfs pages under pressure, and the rule requires zero.
+
+**Which boards are left out.** Offline, unreachable, power hold, another drain, no administrative proof with the PWR LED off for this boot, temperature of 75 °C or more, a standalone queue, a board in an unfinished wave, or a refusal by the board. Rerun after the cause clears. The command takes the configure and workload locks, so it answers `Controller busy` while a wave runs; retry between waves. A board is drained while its play runs. Success removes that drain. A refusal that changed nothing removes it too. Any other failure keeps it until a rerun succeeds or `release` passes. No existing hold is released. A board held only for swap returns through the ordinary health check once its next snapshot shows none.
+
+**Reflashed or missed boards.** A new card boots with swap on. `swap-status` counts it and `all swap-off` fixes it. Run `swap-status` after any reflash or enrollment. A board that uses swap before then is held by the health rule.
+
+**When memory runs out without swap.** The runner stops a task whose process tree exceeds `peak_ram_mib`, or when available memory reaches 128 MiB (`Health`). Each process also has an address-space limit of `peak_ram_mib` + 256 MiB, so a larger allocation fails inside the task. The Pi has no memory cgroup. If the kernel's OOM killer acts first, it picks by resident size, normally the task; the runner survives and records the exit status as outside the declared codes. Each of these costs one of the task's three attempts and needs no reboot. The check-in service restarts on failure. That `sshd` is exempt from the OOM killer is the OpenSSH default and is not verified on a board.
+
+**Install on the controller.** The root play runs from the protected copy under `/opt/greybeard-admin`, and `swap-off` refuses before draining any board when that copy differs from the checkout. From an updated checkout:
+
+    sudo install -o root -g root -m 0644 provision/maintenance.yml provision/run_maintenance.py provision/swap_control.py /opt/greybeard-admin/
+
+No service restart is needed: each maintenance run starts a new process. [setup-indicators](provision/setup-indicators) also installs these files, but it additionally reinstalls the virtual environment, replaces `scope.json` and restarts the indicator service.
+
 ## Control flow
 
 1. **Boot**. Use the [physical pilot release](CLONING.md). Stock host key generation and PiShrink expansion run on the worker. The image sets up wired DHCP, a machine identity, a board-derived hostname when DHCP supplies none, the operator public key and local ARM64 updates. The managed seed adds a user systemd service, enables lingering and refreshes Avahi after naming. An unavailable controller does not block local boot or SSH. The client retries with jitter.

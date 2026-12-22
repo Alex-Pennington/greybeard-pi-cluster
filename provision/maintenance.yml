@@ -38,6 +38,15 @@
       ansible.builtin.command: /usr/sbin/sshd -t
       changed_when: false
 
+    - name: Turn swap off and keep it off, or undo that
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-", "{{ operation }}"]
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/swap_control.py') }}
+      register: swap
+      changed_when: "'\"changed\": true' in swap.stdout"
+      when: operation in ['swap-off', 'swap-on']
+
     - name: Update signed APT indexes
       ansible.builtin.apt:
         update_cache: true
@@ -72,6 +81,7 @@
     - name: Check package database integrity
       ansible.builtin.command: /usr/bin/dpkg --audit
       register: audit
+      when: operation not in ['swap-off', 'swap-on']
       changed_when: false
       failed_when: audit.rc != 0 or audit.stdout != ''
 
@@ -87,8 +97,10 @@
       ansible.builtin.command:
         argv: [/usr/bin/apt-get, -s, --no-remove, upgrade]
       register: simulate
+      when: operation not in ['swap-off', 'swap-on']
       changed_when: false
 
     - name: Report pending updates
       ansible.builtin.debug:
         msg: "{{ simulate.stdout_lines | select('match', '^Inst ') | list }}"
+      when: operation not in ['swap-off', 'swap-on']

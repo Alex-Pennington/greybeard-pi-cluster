@@ -21,7 +21,7 @@ sudo -n /usr/bin/python3 -m venv /opt/greybeard-admin/venv
 sudo -n /opt/greybeard-admin/venv/bin/python -I -m pip --isolated install --only-binary=:all: --disable-pip-version-check --no-input -r /opt/greybeard-admin/requirements.txt >local/controller/commission/install.log 2>&1
 sudo -n -u greybeard-admin /opt/greybeard-admin/venv/bin/python -I -c 'import ansible.release;print(ansible.release.__version__)'
 
-for file in indicator_controller.py power_window.py power_led.py power.yml admin-ansible.cfg run_maintenance.py maintenance.yml; do
+for file in indicator_controller.py power_window.py power_led.py power.yml admin-ansible.cfg run_maintenance.py maintenance.yml swap_control.py; do
     sudo -n install -o root -g root -m 0644 "provision/$file" "/opt/greybeard-admin/$file"
 done
 sudo -n install -o root -g greybeard-admin -m 0640 local/controller/commission/scope.json /opt/greybeard-admin/scope.json

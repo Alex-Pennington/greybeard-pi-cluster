@@ -12,7 +12,9 @@ from manage import exclusive, new_dir, roster, state
 OWN = "Ansible maintenance\n"
 # A drain this route created for a swap-only hold. Release removes it like its own drain.
 SWAP = "Ansible maintenance: swap-only hold drained for reboot\n"
-CREATED = (OWN, SWAP)
+# A drain swap_off.py holds while it changes a board. Success removes it; a failure keeps it.
+SWAPOFF = "Ansible maintenance: changing swap\n"
+CREATED = (OWN, SWAP, SWAPOFF)
 
 
 def inspected_holds(target, rec, status, row):
@@ -100,11 +102,11 @@ def power_held_swap_drain(name):
 
     After clear-swap's reboot a boot-time under-voltage can write a power hold. Release
     refuses a power-held board and automatic power recovery skips a drained one, so
-    neither would move. Only the exact SWAP drain qualifies; the power hold is never touched.
+    neither would move. Only the exact SWAP or SWAPOFF drain qualifies; the power hold is never touched.
     """
     drain, power = POOL/"drain"/name, POOL/"power-hold"/name
     return (power.is_file() and drain.is_file() and not drain.is_symlink()
-            and drain.read_text() == SWAP)
+            and drain.read_text() in (SWAP, SWAPOFF))
 
 
 def hand_over_to_power_recovery(name):
@@ -113,7 +115,7 @@ def hand_over_to_power_recovery(name):
     folder = new_dir("maintenance")
     drain = POOL/"drain"/name
     atomic(folder/"swap-drain-handover", json.dumps(dict(
-        board=name, utc=time.time(), drain=SWAP, power_hold=(POOL/"power-hold"/name).read_text(),
+        board=name, utc=time.time(), drain=drain.read_text(), power_hold=(POOL/"power-hold"/name).read_text(),
         reason="power hold written after clear-swap; the power hold stays for automatic recovery")))
     drain.rename(folder/"drain")
     atomic(POOL/"latest-maintenance", str(folder))
@@ -126,7 +128,7 @@ def main():
     parser.add_argument("target")
     parser.add_argument("operation", choices=("probe", "refresh", "install", "upgrade",
                                               "restore-pv", "reboot", "release", "power-inspected",
-                                              "clear-swap"))
+                                              "clear-swap", "swap-status", "swap-off", "swap-on"))
     parser.add_argument("packages", nargs="*")
     args = parser.parse_args()
     if (bool(args.packages) != (args.operation in ("install", "upgrade")) or
@@ -141,6 +143,9 @@ def main():
 
 
 def locked(args):
+    if args.operation.startswith("swap-"):
+        import swap_off     # One board or "all"; takes the same two locks.
+        return swap_off.run(args)
     with exclusive("configure"), exclusive("workload"):
         db = roster()
         candidates = [n for n, r in db.items() if args.target in (n, r["address"])]

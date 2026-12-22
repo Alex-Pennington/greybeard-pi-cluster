@@ -1,0 +1,23 @@
+---
+- name: Report whether swap is active and kept off
+  hosts: workers
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Read active swap and the settings that keep it off
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-", status]
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/swap_control.py') }}
+      changed_when: false
+      register: swap
+      no_log: true
+
+    - name: Return the report to private controller storage
+      ansible.builtin.copy:
+        content: "{{ swap.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.json"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true
+      changed_when: false

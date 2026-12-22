@@ -34,7 +34,7 @@ The maintenance commands drain exactly one healthy board. Specify the intended p
 
 A reboot is a separate operation. Wait for the new boot and administrative receipt before release. Release rechecks health and runs the four ordinary admission controls on the named, still-drained board. Failed checks leave the drain in place. Power holds are independent of maintenance drains. The controller keeps prior warnings by board label and rechecks held boards automatically. Do not use a shared UPS action to test one board.
 
-A board held only because its last snapshot shows swap in use has one route back. Only a reboot clears swap, and an ordinary reboot refuses a held board.
+Workers [never swap](MANAGEMENT.md#no-swap). A board held only because its last snapshot shows swap in use returns without a reboot after `./fleet maintain BOARD swap-off`. The reboot route below stays for a board whose swap has not been turned off.
 
     ./fleet maintain BOARD clear-swap
     ./fleet maintain BOARD release
