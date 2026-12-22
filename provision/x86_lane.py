@@ -119,19 +119,48 @@ def vouched(host, row):
 class LaneRoute(x86_general.Route):
     """x86_general.Route for continuous dispatch: admission counts the tasks already running."""
 
-    def __init__(self, name, spec, request, **kw):
+    def __init__(self, name, spec, request, beside=None, **kw):
         super().__init__(name, spec, **kw)
         self.request = request
         self.running = {}
         self.memo = MEMO
+        # None: this request is the lane's head and plans first. A list: a soak backfilling beside the head
+        # primary, holding the limits of the primary's tasks that its own step this pass could not place
+        # (step's `wants`). See ready() and holds_back().
+        self.beside = beside
 
     def load_running(self):
         self.running = {}
         for entry in inflight().values():
-            row = self.running.setdefault(entry["host"], dict(peak=0, disk=0, workers=set()))
+            row = self.running.setdefault(entry["host"], dict(peak=0, disk=0, workers=set(), own_peak=0, own_disk=0))
             row["peak"] += entry["peak"]
             row["disk"] += entry["disk"]
             row["workers"].add(entry["worker"])
+            if entry["request"] == self.request:     # this request's own units: what holds_back gives back
+                row["own_peak"] += entry["peak"]
+                row["own_disk"] += entry["disk"]
+
+    def rank(self, task):
+        """A backfilling soak takes its shortest tasks first: what it holds is given back soonest when the
+        primary wants the room. The head plans longest first, as a wave does."""
+        if self.beside is not None:
+            return self.limits[task]["timeout_seconds"]
+        return super().rank(task)
+
+    def holds_back(self, host):
+        """True when the soak must not launch on `host`: one of the primary's unplaced tasks would fit
+        there if this soak's own units were gone (their declared peaks and scratch given back, and their
+        peaks added back to the live free memory too). New soak units would only keep the primary out, so
+        none start; the ones running end within their own limits. That is the bound: a soak delays a
+        primary task by at most one soak task length (its timeout_seconds plus the unit's grace). Slots
+        need no test: this is asked only of a host that offers a free slot, which the primary, planning
+        first, did not take, and a slot a soak unit frees goes to the primary first at the next step."""
+        info, run = self.info[host], self.running.get(host, {})
+        free = info["free"] + run.get("own_peak", 0)
+        disk = info["disk"] + run.get("own_disk", 0)
+        return any(
+            want["peak_ram_mib"] <= free and want["scratch_mib"] + want["output_mib"] <= disk
+            and (want.get("network") != "loopback" or info.get("loopback")) for want in self.beside)
 
     def free(self, rec, row):
         """As Route.free, less what the running tasks declared: the budget they hold and the scratch
@@ -148,7 +177,11 @@ class LaneRoute(x86_general.Route):
         """Slots of ready hosts that no unit in flight holds."""
         self.load_running()
         taken = {w for row in self.running.values() for w in row["workers"]}
-        return {w: f for w, f in super().ready().items() if w not in taken}
+        out = {w: f for w, f in super().ready().items() if w not in taken}
+        if self.beside is not None:     # Backfill: never a host the primary could use but for this soak.
+            held = {h for h in self.info if self.holds_back(h)}
+            out = {w: f for w, f in out.items() if SLOT.fullmatch(w)[1] not in held}
+        return out
 
     def close(self):
         """Release the x86 lock. The running tasks' reservation stays (sync_reservations)."""
@@ -684,8 +717,12 @@ def prepare(folder_name, name, judging=False):
     return spec, pin, bundle, root
 
 
-def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
-    """One step. None means the request goes on at the next step; a summary means it is complete."""
+def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, wants=None, beside=None):
+    """One step. None means the request goes on at the next step; a summary means it is complete.
+
+    wants, a list, is filled with the limits of the tasks this step could run but did not place (the head
+    primary's step, for a backfill after it). beside is that list, handed to a soak's step that backfills
+    in the same pass: it plans only into what the primary left and could not use (LaneRoute.beside)."""
     spec, pin, bundle, root = prepare(folder_name, name)
     low = None
     try:
@@ -701,9 +738,9 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     general_job.require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"],
                         "Workload changed")
     (root / "paused").unlink(missing_ok=True)
-    route = route or LaneRoute(name, spec, folder_name)
+    route = route or LaneRoute(name, spec, folder_name, beside=beside)
     try:
-        return step(route, spec, pin, bundle, root, name, low)
+        return step(route, spec, pin, bundle, root, name, low, wants)
     finally:
         route.close()
 
@@ -791,7 +828,9 @@ def inherit(root, spec):
     return {k for k in chain_units(root, spec) if k != smoke}
 
 
-def step(route, spec, pin, bundle, root, name, low=None):
+def step(route, spec, pin, bundle, root, name, low=None, wants=None):
+    if wants is not None:
+        wants.clear()               # Nothing is wanted unless this step reaches its planning below.
     adopt_all()                     # Before everything: units no ledger knows are taken over first.
     route.sync_reservations()       # First: a restarted manager's bookings must see the units already out.
     others(root.name)               # The predecessors' units land in their own folders.
@@ -807,6 +846,13 @@ def step(route, spec, pin, bundle, root, name, low=None):
     smoke_done = verified[key(smoke)] >= spec["smoke"]["boards"]
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
     runnable = [t for t in pending if t not in stuck]
+
+    def want(placed=()):
+        """What a backfilling soak must leave room for: the tasks this request could run and did not place."""
+        if wants is not None:
+            by_id = {t["id"]: t for t in spec["tasks"]}
+            wants[:] = [dict(general_job.task_limits(spec, by_id[t]), network=general_job.network(spec, by_id[t]))
+                        for t in runnable if t not in flying and key(t) not in awaiting and t not in placed]
     progress(root, spec, accepted, carried, len(flying), len(waves))
     if stuck and (not runnable or smoke in stuck):
         by_id = {t["id"]: t for t in spec["tasks"]}
@@ -831,6 +877,7 @@ def step(route, spec, pin, bundle, root, name, low=None):
         raise fault
     if not smoke_done and flying:
         route.sync_reservations()
+        want()          # The tasks the smoke holds back still have the first claim on the room.
         return None     # The smoke task qualifies the build alone, before anything else starts.
     if low is not None:
         route.sync_reservations()
@@ -857,6 +904,7 @@ def step(route, spec, pin, bundle, root, name, low=None):
         if not (flying or running):
             raise
         deferred("launch", exc)
+    want(set(tasks.values()))
     route.sync_reservations()
     if not placed and not flying and not running:
         raise ValueError("Controller storage low")

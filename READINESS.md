@@ -1,6 +1,12 @@
-# Readiness review · updated 2026-12-21 UTC
+# Readiness review · updated 2026-12-22 UTC
 
 **80 worker cards released.** The five trays supplied 32 stock cards and 47 earlier copies. One of the earlier 48 copies was missing. Its original board checked in with a different card. The operator supplied a separate replacement for worker 80. The original development pilot was preserved. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
+
+## x86 soak backfill · 2026-12-21 UTC
+
+On the x86 lane a soak now runs beside the running primary in the capacity the primary cannot use ([soak backfill](MANAGEMENT.md#x86-backfill), Alex 2026-12-21). The primary plans first every pass; the soak backfills what is left, shortest tasks first, and never starts on a host where one of the primary's unplaced tasks would fit but for the soak, so it delays a primary task by at most one soak task length. Stop, pin change, hand-over, restart, bookings and admission work per request as before. The Pi lane is unchanged. `"x86_backfill": false` in `soaks.json` turns it off.
+
+Evidence is offline: `test_x86_backfill.py` (simulated host behind the real `LaneRoute`, two workloads, the admission invariant checked after every pass), the updated `test_lanes.py` and the viewer's `test_server_lanes.py`, and a mutation pass of 15 mutants over `spool.py` and `x86_lane.py`, all killed. **Nothing has run on the fleet.** Deploying changes `spool.py` (`general_job.CODE`) and `x86_lane.py` (`x86_general.PIN_FILES`), so every running and queued general request's fingerprint moves: a running x86 primary is handed over at once and its receipts carry (no `WORKER_FILES` file changed, so the worker digest stays), a running soak pass drains and a fresh pass follows. Done requires one live pass in which a soak unit runs on Munin beside a primary task that the leftover could not hold, and the primary's next task starting within one soak task length.
 
 ## x86 continuous dispatch · 2026-12-21 UTC
 

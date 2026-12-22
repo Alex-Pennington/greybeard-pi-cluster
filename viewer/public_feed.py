@@ -36,7 +36,9 @@ DISPATCH = ("active", "paused", "idle")
 MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
 MAX_FUTURE = 600
 MAX_BOARDS = 1000
-LANES = 2   # one request runs per hardware class (arm64, x86), so up to two are running; the site sets no limit
+# Running requests: one per hardware class (arm64, x86), plus the x86 soak that backfills beside the x86
+# primary (provision/spool.py backfill, 2026-12-21), so up to three. The site sets no limit.
+RUNNING = 3
 STATES = ("ready", "held", "offline", "pending", "drained")
 HOLDS = ("power", "temperature", "swap", "memory", "other")
 QUEUE = ("running", "queued", "completed", "failed")
@@ -861,7 +863,7 @@ def coherent_v3(doc, data):
     q, j = doc["queue"], doc["job"]
     yielded = data.get("yielded", 0)
     integer(yielded, q["queued"])
-    require(q["running"] <= LANES)
+    require(q["running"] <= RUNNING)
     if j is None:
         require(not any(q.values()))
     else:
