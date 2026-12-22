@@ -17,6 +17,15 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Limit: a wave still waits for its slowest task.
 - Pin effects: `general_job.py` is a request pin input, so every queued or running general request is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the policy files do not move.
 - Tested: offline. `unittest discover -s provision`, 1,443 OK (1 skipped); `-s viewer`, 545 OK (7 skipped). Not tested on a board.
+## 2026-12-22 · x86 lane: short tasks leave most slots idle (`fix/x86-turnaround`)
+
+- Observed: 12 s tasks on 11 slots completed about 6 a minute. In a sample, rounds of 11 took 53 to 100 s, launches were about 2 s apart on a host, and receipts of one batch were judged 1.7 s apart, the first about 33 s after the batch was planned.
+- Causes, from the code and the request folders: a fixed 30 s poll interval behind a fixed 15 s lane delay; one SSH session for every poll, fetch and discard, one after another on a host, with the discards inside the verdict loop; one gated session for every launch. Each step also read every batch folder four times.
+- Change: poll by age and expected run time, lane delay to the first due unit, one poll-and-fetch and one discard session per host and step, closed batches read once, each chain folder's receipts listed once, one bundle hash entry per bundle (`x86_lane.py`); one line in `manage.lane_pass`.
+- Simulated (virtual clock, costs calibrated to the sample; not a measurement of the hosts), before and after, tasks a minute: 12 s tasks 10.0 and 21.0; 250 s 2.12 and 2.50; 900 s 0.68 and 0.72; 12 s with 18,000 tasks nearly done 10.0 and 21.1. One idle step at 18,000 tasks and 1,572 batches on the controller host, under load: 2.8 s before, 2.0 s after.
+- Pin effects: `x86_lane.py` and `manage.py` are request pin inputs, so every queued or running general request, on both lanes, is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the `POLICY` files are unchanged.
+- Not tested: a live host or controller. The batched session ran against the real gate source on the controller host only.
+- Not done: launches still cost one session each, which needs a change to `x86_gate.py` (a worker file). `general_job.approved` copies the whole parsed manifest, about 0.3 s a call at 18,000 tasks. `x86_general` keeps one bundle manifest, so two x86 primaries with different bundles rebuild it by turns; the file is in the role fingerprint.
 
 ## 2026-12-22 · Priority on the live page, x86 primaries side by side (`feat/priority-and-parallel`)
 

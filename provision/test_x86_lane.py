@@ -80,6 +80,8 @@ class Sim:
             return 0, b""
         if self.down:
             raise OSError("unreachable")
+        if argv[4] == x86_lane.SWEEP:
+            return self.sweep(rec, argv, timeout)
         mode, unit = argv[5], argv[6]
         self.log.append((mode, unit))
         entry = self.units.get(unit)
@@ -92,6 +94,30 @@ class Sim:
             return 0, entry["out"]
         self.units.pop(unit, None)       # discard
         return 0, b""
+
+    def sweep(self, rec, argv, timeout, via=None):
+        """One session for several units (x86_lane.SWEEP), answered as the single sessions it stands for, so a
+        subclass that fails or counts those sees the same calls."""
+        mode, left, out = argv[6], int(argv[7]), b""
+        for unit in argv[8:]:
+            def one(what):
+                code, data = (via or self)(rec, [*argv[:4], argv[5], what, unit, unit], timeout=timeout)
+                if code != 0:
+                    raise OSError("refused")
+                return data
+            try:
+                head, data = dict(rc=None, size=None, active=False), b""
+                if mode == "discard":
+                    one("discard")
+                else:
+                    head = json.loads(one("poll"))
+                    if head["rc"] is not None and head["size"] and head["size"] <= left:
+                        data = one("fetch")
+                        left -= len(data)
+            except (OSError, ValueError, KeyError):
+                continue
+            out += json.dumps(dict(head, unit=unit, n=len(data))).encode() + b"\n" + data
+        return 0, out
 
     def finish(self, unit, rc=0, out=None):
         entry = self.units[unit]
@@ -1517,9 +1543,15 @@ class Crash(BaseException):
 
 
 def rewrap(old, new):
-    new.__dict__.update(units=old.units, running=old.running, stopped=old.stopped, log=old.log,
-                        started=old.started, tasks=old.tasks, task_of=old.task_of)
-    return new
+    """`new` in place of the simulator `old`. A batched session is answered through `new` too, one unit at a
+    time, so a fault it injects into a poll or a fetch also reaches the sweep."""
+    def entry(rec, argv, timeout=60, token=None, conf=None, detach=None):
+        if token is None and len(argv) > 4 and argv[4] == x86_lane.SWEEP:
+            return old.sweep(rec, argv, timeout, via=new)
+        return new(rec, argv, timeout, token, conf, detach)
+    entry.__dict__.update(units=old.units, running=old.running, stopped=old.stopped, log=old.log,
+                          started=old.started, tasks=old.tasks, task_of=old.task_of, sweep=old.sweep)
+    return entry
 
 
 class Review(Lane):
@@ -1774,22 +1806,22 @@ class Review(Lane):
         self.to_two_running()
         self.finish_task(2)
         self.step()          # ids[3] in a third batch; batch 2 still open with the long task.
-        live, peak, lock = [0], [0], threading.Lock()
-        real = self.sim
+        real, sessions = self.sim, []
 
-        def slow(rec, argv, timeout=60, token=None, conf=None, detach=None):
-            if token is None and len(argv) > 6 and argv[5] == "poll":
-                with lock:
-                    live[0] += 1
-                    peak[0] = max(peak[0], live[0])
-                time.sleep(0.05)
-                with lock:
-                    live[0] -= 1
+        def seen(rec, argv, timeout=60, token=None, conf=None, detach=None):
             return real(rec, argv, timeout, token, conf, detach)
-        self.sim = rewrap(real, slow)
+        self.sim = rewrap(real, seen)
+        entry = self.sim
+
+        def counting(rec, argv, *args, **kw):
+            if len(argv) > 4 and argv[4] == x86_lane.SWEEP and argv[6] == "poll":
+                sessions.append(len(argv) - 8)
+            return entry(rec, argv, *args, **kw)
+        counting.__dict__.update(entry.__dict__)
+        self.sim = counting
         self.step(advance=200)
         self.sim = real
-        self.assertGreater(peak[0], 1, "polls of the open batches ran one after the other")
+        self.assertEqual(sessions, [2], "the units of the open batches were not asked about in one session")
 
     def test_F8_the_x86_lock_is_free_while_the_unlaunched_slots_are_judged(self):
         self.sim.start_reply = (x86.REFUSED, b"")

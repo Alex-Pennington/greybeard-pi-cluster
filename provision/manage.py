@@ -485,6 +485,8 @@ def lane_pass(lane):
                     spool.consume(policy(), state(), audit, submit, lane=lane)
                 else:
                     spool.consume(policy(), {}, None, None, lane=lane)
+                    import general_job
+                    delay = general_job.x86_class(lane=True).pace(delay)    # Short tasks: come back when one is due.
         return delay
     except Exception as exc:  # noqa: BLE001  a lane never ends because it, or the other lane, had a bad pass
         report_fault(lane, exc)
