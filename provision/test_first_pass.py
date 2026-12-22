@@ -39,6 +39,7 @@ class PiSoak(test_soak.Soaks):
         spec = job.approved(NAME)[0]
         self.other_pin = self.register(OTHER, copy.deepcopy(spec))
         self.slow, self.dead, self.busy, self.log = set(), set(), {}, []
+        self.marked = []
         self.on_wave = lambda: None
         self.lock = threading.Condition()
         for p in (patch.object(manage, "play", self.boards), patch.object(job, "PREEMPT_POLL", .01),
@@ -57,6 +58,7 @@ class PiSoak(test_soak.Soaks):
 
     def boards(self, what, names, folder, extra=(), halt=None):
         if what == "general_stop":
+            self.marked.append(bool(list(folder.parent.glob("wave-*/preempted"))))
             with self.lock:
                 self.log.append(("stop", sorted(names)))
                 out = {n: int(self.busy.pop(n, None) is not None) for n in names if n not in self.dead}
@@ -125,6 +127,7 @@ class Interrupts(PiSoak):
         before = {p.stem for p in (self.folder(key) / "accepted").glob("*.zip")}
         first = self.cut(key)
         self.assertTrue(self.stops())
+        self.assertEqual(self.marked, [True] * len(self.marked))    # the mark was on disk before each stop
         self.assertEqual(self.busy, {})
         self.assertFalse(self.halted)                       # the play ended by itself once its task was stopped
         folder = sorted(self.folder(key).glob("wave-*"))[-1]
@@ -283,6 +286,28 @@ class Reconciled(PiSoak):
                 z.writestr("metrics.json", json.dumps(dict(failure="ValueError", reason="Timeout")))
         result = self.wave(True, failing)
         self.assertEqual((list(result["failed"]), result["lost"]), (["a"], ["b"]))
+
+
+    def test_two_failures_in_a_wave_cut_short_do_not_end_the_soak(self):
+        spec, _ = job.approved(NAME)
+        by_id = {t["id"] for t in spec["tasks"]}
+
+        def dispatch(preempted):
+            def run(folder, plan):
+                self.assertGreater(len(plan), 1)
+                for name in plan:
+                    with zipfile.ZipFile(folder / (name + ".zip"), "w") as z:
+                        z.writestr("metrics.json", json.dumps(dict(failure="ValueError")))
+                if preempted:
+                    (folder / "preempted").write_text(json.dumps(dict(utc=0, by="r", unconfirmed=[])))
+            root = self.root / "jobs" / ("v%d" % preempted)
+            (root / "accepted").mkdir(parents=True)
+            return job.wave(spec, root, job.bundle_path(NAME, spec), [], {"one", "two"}, dict.fromkeys(by_id, 0),
+                            {t: set() for t in by_id}, True, {n: f for n, (_, f) in self.state.items()}, self.audit,
+                            run, frozenset(), job.ARM64)
+        self.assertIsNone(dispatch(True))
+        with self.assertRaisesRegex(ValueError, "Whole wave failed"):
+            dispatch(False)
 
 
 class FirstPass(PiSoak):
@@ -453,8 +478,10 @@ class Stop(unittest.TestCase):
             child = manage.halted_run(["/bin/sh", "-c", "sleep 60 & sleep 60"], dict(os.environ), log, 30, halt)
         self.assertLess(time.monotonic() - began, 15)
         self.assertNotEqual(child.returncode, 0)
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(child.pid, 0)
+        with self.assertRaises(ProcessLookupError):     # a killed child is a zombie until init reaps it
+            while time.monotonic() - began < 30:
+                os.killpg(child.pid, 0)
+                time.sleep(.05)
 
     def test_the_stop_play_and_script_are_pinned_and_the_worker_digest_does_not_include_them(self):
         self.assertTrue({"general_stop.py", "general_stop.yml"} <= set(job.CODE))
@@ -579,6 +606,7 @@ class X86FirstPass(backfill.BigPrimary):
         self.sim.deaf = True
         self.tick()
         self.assertEqual(len(set(self.sim.stopped)), 1)
+        self.age(**{"s%d" % self.soak_tasks.index(self.sim_task(self.sim.stopped[0])): 5000})   # now the dearest
         x86_lane.MEMO.clear()                           # a new manager
         self.tick()
         self.assertEqual(len(set(self.sim.stopped)), 1)
@@ -603,6 +631,28 @@ class X86FirstPass(backfill.BigPrimary):
         self.primary()
         self.foreign = ["someone-elses-unit"]
         self.tick()
+        self.assertEqual(self.sim.stopped, [])
+
+    def test_the_host_is_probed_again_once_the_unit_has_ended(self):
+        self.soak_fills()
+        self.primary()
+        with patch.object(x86_lane, "reprobe") as probe:
+            self.tick()
+        self.assertIn({backfill.HOST}, [c.args[1] for c in probe.call_args_list])
+
+    def test_only_soak_units_and_only_on_a_host_with_the_bundle(self):
+        self.soak_fills()
+        soak, _, _ = self.results()
+        request = soak["id"] + "-1"
+        want = dict(peak_ram_mib=448, scratch_mib=64, output_mib=8, timeout_seconds=200, network="none", now=True, tried=[])
+        self.assertEqual(x86_lane.preempt("r-1", NAME, [want], {"another-soak"}), [])
+        rec, row = self.members()[backfill.HOST][1:3]
+        route = self.route()
+        route.load_running()
+        self.assertEqual(x86_lane.standing(route, rec, row, {"another-soak"})["units"], [])
+        self.assertEqual(len(x86_lane.standing(route, rec, row, {request})["units"]), 4)
+        x86.atomic(x86.base() / "managed" / (backfill.HOST + ".json"), json.dumps(dict(bundles=["0" * 64])))
+        self.assertEqual(x86_lane.preempt("r-1", NAME, [want], {request}), [])
         self.assertEqual(self.sim.stopped, [])
 
     def test_it_works_with_backfill_off(self):
@@ -676,6 +726,8 @@ class Choose(unittest.TestCase):
         self.assertEqual(self.pick([self.want(400)], h=self.host(units, **free)), [])
         self.assertEqual(self.pick([self.want(400)] * 2, h=self.host(units, **free)), [("h", "a")])
         self.assertEqual(self.pick([self.want(400)] * 3, h=self.host(units, **free)), [("h", "a")])
+        roomy = dict(free, disk=1000, slots={"x86-h.6", "x86-h.7"})
+        self.assertEqual(self.pick([self.want(400)] * 2, h=self.host(units, **roomy)), [("h", "a")])
 
 
 if __name__ == "__main__":

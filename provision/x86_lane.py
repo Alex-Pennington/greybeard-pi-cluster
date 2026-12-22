@@ -1213,7 +1213,7 @@ def preempt(folder_name, name, wants, soaks):
     the soak, and holds_back keeps the soak off the host meanwhile. Returns the units marked."""
     spec, _ = general_job.approved(name)
     floor = spec["resources"]["min_available_mib"]
-    wants = [dict(w, min_available_mib=floor) for w in wants if w["now"]]
+    wants = [dict(w, min_available_mib=floor) for w in wants]
     entries = {u: e for u, e in inflight().items() if e["request"] in soaks}
     if not wants or not entries:
         return []

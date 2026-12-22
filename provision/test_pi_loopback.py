@@ -538,7 +538,7 @@ class Verdicts(Staged):
         self.assertEqual(job.loopback_verdict("a", self.facts["a"]), "due")
 
     def probe_play(self, passing, missing="d"):
-        def play(what, names, folder, extra):
+        def play(what, names, folder, extra, halt=None):
             self.assertEqual(what, "general")
             plan = json.loads((folder / "plan").read_bytes())
             self.assertEqual((plan["action"], set(plan["assignments"])), ("probe", set(names)))
@@ -608,7 +608,7 @@ class LoopbackWaves(Staged):
         job.stage(NAME, self.bundle)
         job.staged_bundle.cache_clear()
 
-    def fake_play(self, what, names, folder, extra):
+    def fake_play(self, what, names, folder, extra, halt=None):
         plan = json.loads((folder / "plan").read_bytes())
         if plan["action"] == "cleanup":
             return names

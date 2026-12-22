@@ -713,7 +713,8 @@ def preempt_x86(identifier, wants):
     job = get(identifier)
     soaks = {j["id"] + "-" + str(j["attempts"]) for j in map(get, ids()) if j.get("soak")}
     try:
-        general_job.x86_class().preempt(identifier + "-" + str(job["attempts"]), job["workload"], wants, soaks)
+        import x86_lane     # Not through x86_general: that file is part of the x86 role's fingerprint.
+        x86_lane.preempt(identifier + "-" + str(job["attempts"]), job["workload"], wants, soaks)
     except Exception as exc:    # noqa: BLE001
         import traceback
         print("Preemption deferred", identifier, type(exc).__name__, flush=True)
