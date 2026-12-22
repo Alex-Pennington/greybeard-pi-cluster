@@ -208,6 +208,7 @@ GENERAL_ISSUES = {
     "rhizomatica/mercury-rung-peak": 7,
     "mars-suite/kg7hf-110a-x86": 19,
     "mars-suite/modem-110-full-x86": 29,
+    "mars-suite/modem-110-full-x86-2": 44,
     "mars-suite/m110a-study-x86": 31,
     "mars-suite/m110a-study-arm64": 31,
     "mars-suite/m110a-study-ref-arm64": 31,
