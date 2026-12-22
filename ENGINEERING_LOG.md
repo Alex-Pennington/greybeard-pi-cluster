@@ -2,6 +2,11 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Version 7 against the site's receiver at 844a3ec (`feat/feed-v7`)
+
+- Tested offline: the hour window edges on both sides, unread against undesignated x86 on the drawn page, repaired titles in every place, and version 6 before and after version 7. The receiver tests are pinned to 844a3ec. The contract's requirements are those of a77e743.
+- Not tested: the deployed site and a real switch. Version 7 stays off.
+
 ## 2026-12-22 · Version 7: an unreadable x86 record folder is null (`feat/feed-v7`)
 
 - The host record reader takes a missing folder, a file in its place and an unlistable folder as no hosts. Version 7 now sends `x86: null` for these, and zeros only for a listable folder with no record. A bad record already made the whole group unavailable. Versions 4 to 6 and the pinned worker files are unchanged. Version 7 stays off.

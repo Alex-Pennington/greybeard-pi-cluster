@@ -102,7 +102,7 @@ if SITE_V6 is None and not WHY_V6.startswith(("the site repository", "the receiv
 
 
 # The site's version 7 receiver, pinned: greybeard-marscomap feat/cluster-watch-v7 at 88b9e57.
-REFS_V7 = ("88b9e57", "origin/feat/cluster-watch-v7", "feat/cluster-watch-v7")
+REFS_V7 = ("844a3ec", "origin/feat/cluster-watch-v7", "feat/cluster-watch-v7")
 SITE_V7, WHY_V7 = load_receiver(REFS_V7, "site_cluster_v7.py", "primaries")
 if SITE_V7 is None and not WHY_V7.startswith(("the site repository", "the receiver")):
     WHY_V7 = "the site's cluster.py on %s has no version 7 yet" % " or ".join(REFS_V7)
@@ -628,6 +628,12 @@ class ContractV7Test(unittest.TestCase):
         self.assertEqual(SITE_V7.latest(db), json.loads(body))
         page = SITE_V7.render(db, now)
         self.assertEqual(SITE_V7.held(page), [])
+        if json.loads(body)["version"] == 7:
+            # render() hides a page that breaks a public rule behind fixed titles, so hold the plain
+            # drawing of the snapshot to the rules as well.
+            drawn = SITE_V7._built(SITE_V7._Page7(*SITE_V7.latest_with_received(db), now))
+            self.assertEqual(SITE_V7.held(drawn), [])
+            self.assertEqual(page.html, drawn.html)
         return page.html
 
     def rejects(self, body, now=v7.NOW):
@@ -640,6 +646,76 @@ class ContractV7Test(unittest.TestCase):
 
     def test_the_contracts_example(self):
         self.accepts(v7.FIXTURE.read_bytes())
+
+    def test_the_hour_window_on_both_sides(self):
+        hour = v7.NOW
+        self.assertEqual(hour % 3600, 0)
+        # utc moves and the hour stays on the clock: (hour - utc in seconds, taken)
+        for ahead, ok in ((2, True), (-3605, True), (600, True), (601, False), (-4200, True), (-4201, False)):
+            utc = hour - ahead
+            with self.subTest(hour_minus_utc=ahead):
+                data = v7.source()
+                data.update(generated_at=utc, counts=None, lanes=None, soaks=None, runs=None, workloads=None)
+                data["throughput"]["hour"] = hour
+                made = feed.project_v7(data, utc, lambda: True)
+                self.assertEqual(made["throughput"] is not None, ok)
+                doc = dict(made, throughput=dict(data["throughput"], hour=feed.stamp_of(hour)))
+                if ok:
+                    self.assertEqual(made["throughput"], doc["throughput"])
+                    feed.validate_v7(made, utc)
+                    self.accepts(v7.body_of(made), utc)
+                else:
+                    with self.assertRaises(ValueError):
+                        feed.validate_v7(doc, utc)
+                    with self.assertRaisesRegex(ValueError, "throughput.hour"):
+                        SITE_V7.validate(SITE_V7.parse(v7.body_of(doc)), utc)
+
+    def test_the_page_tells_unread_x86_from_none_designated(self):
+        unread = v7.make(dict(v7.source(), x86=dict(available=False)))
+        none = v7.make(dict(v7.source(), x86=dict(available=True, hosts=[])))
+        self.assertIsNone(unread["x86"])
+        self.assertEqual(sum(none["x86"]["hosts"].values()), 0)
+        pages = [self.ours_and_theirs(unread), self.ours_and_theirs(none)]
+        self.assertNotEqual(*pages)
+        self.assertNotIn("None designated.", pages[0])
+        self.assertIn('<p class="cw-hint">None designated.</p>', pages[1])  # the x86 panel
+
+    def test_repaired_titles_in_every_place_are_drawn(self):
+        places = (("lanes", "x86", "primaries", "rows", 0), ("lanes", "x86", "soak"), ("lanes", "x86", "next"),
+                  ("soaks", "pi", "rows", 0), ("runs", "rows", 0), ("workloads", "rows", 0))
+        long = "zq" + " word" * 15 + " -/ and more beyond the cut"  # the cut ends on " -/"
+        cases = (("zq_a:b#c", "zq-a-b-c"), ("zq   two    spaces", "zq two spaces"),
+                 (long, "zq" + " word" * 15), ("_:_", "General job"))
+        self.assertGreater(len(long), 80)
+
+        def page(path, title):
+            data = v7.source()
+            v7.put(data, (*path, "title"), title)
+            doc = v7.make(data)
+            return self.ours_and_theirs(doc)
+
+        for path in places:
+            base = page(path, "zqmarker")
+            self.assertIn("zqmarker", base, path)  # the place is drawn
+            for bad, shown in cases:
+                with self.subTest(path=path, shown=shown[:20]):
+                    self.assertEqual(page(path, bad), base.replace("zqmarker", shown))
+
+    def test_unusual_workload_names_from_the_ledger(self):
+        for name in ("p/a_b", "p/__", "p/" + "long" * 25):
+            with self.subTest(name=name[:12]):
+                case = self.ledger()
+                case.registry[name] = v7.MARK
+                case.request(name, status="completed", manifest=v7.MARK)
+                case.request(name, status="running", soak=True,
+                             nomination=v7.server.spool.nomination(case.entry(name)))
+                case.soaks(case.entry(name))
+                with patch.object(v7.server, "declared", return_value=(4, "tasks")):
+                    doc, _ = case.built()
+                title = feed.feed_title(name, None)
+                self.assertEqual([r["title"] for r in doc["runs"]["rows"]], [title] * 2)
+                self.assertIn(title, self.accepts(v7.body_of(doc), case.now))
+                case.doCleanups()
 
     def test_each_nullable_block_null(self):
         for path in (*((b,) for b in self.BLOCKS), ("lanes", "pi"), ("lanes", "x86")):
