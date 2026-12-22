@@ -258,6 +258,11 @@ MANAGER_ENV_DIFFERENCES = {
                "0750 under setup-x86-account's LAYOUT, which the probe checks (HOME_LAYOUT), so "
                "flatpak/ cannot be created by the account. The fresh manager has no "
                "session-manager flag and no agent socket."),
+    "x86-thridi": dict(
+        adds={},
+        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "GTK_MODULES", "QT_ACCESSIBILITY", "SSH_AUTH_SOCK"),
+        reason="Ubuntu 26.04 with no desktop session: the fresh manager has no session-manager flag, "
+               "accessibility setting or agent socket. It adds nothing, and every value it has equals Munin's."),
 }
 # Variables that decide who a slot's processes are, where they find code or how they reach the
 # manager. None may appear in MANAGER_ENV_DIFFERENCES, as an addition or an omission.

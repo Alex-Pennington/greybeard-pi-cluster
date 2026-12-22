@@ -341,6 +341,11 @@ class ManagerEnvironment(Pool):
     def test_gangleri_environment_is_exact_and_the_others_are_unchanged(self):
         self.assertEqual(x86.manager_env("x86-gangleri"), GANGLERI_ENV)
         self.assertEqual(x86.expected_hooks("x86-gangleri")["environment"], GANGLERI_ENV)
+
+    def test_thridi_only_lacks_desktop_variables(self):
+        gone = {"GSM_SKIP_SSH_AGENT_WORKAROUND", "GTK_MODULES", "QT_ACCESSIBILITY", "SSH_AUTH_SOCK"}
+        self.assertEqual(x86.manager_env("x86-thridi"),
+                         {k: v for k, v in x86.MANAGER_ENV.items() if k not in gone})
         self.assertEqual(x86.manager_env("x86-saga"), SAGA_ENV)
         self.assertEqual(x86.manager_env("x86-munin"), MUNIN_ENV)
         self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=GANGLERI_ENV), GATE_ARGV(),
