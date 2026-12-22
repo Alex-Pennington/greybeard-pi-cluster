@@ -120,7 +120,7 @@ class Combine(unittest.TestCase):
         self.assertEqual((whole["verdict"], whole["errors"], whole["bits"]), ("fail", 432, 270000))
         text = C.report(results, [])
         self.assertIn(f"FAIL       {LONG} file UNBROKEN full-length run", text)
-        self.assertIn("unbroken_pass=0 unbroken_fail=1 unbroken_incomplete=0 unbroken_invalid=0 unbroken_runs=1", text)
+        self.assertIn("unbroken_pass=0 unbroken_fail=1 unbroken_incomplete=1 unbroken_invalid=0 unbroken_runs=2", text)
 
     def test_a_missing_unbroken_run_is_incomplete(self):
         d, _, _ = self.run_on([record(LONG, k=k) for k in (1, 2, 3)])
@@ -132,7 +132,7 @@ class Combine(unittest.TestCase):
         d, _, _ = self.run_on(every)
         p = subprocess.run([sys.executable, "-I", str(HERE / "combine.py"), str(d)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 1, p.stdout[-600:])
-        self.assertIn("unbroken_incomplete=1", p.stdout)
+        self.assertIn("unbroken_incomplete=2", p.stdout)
         self.assertIn(f"INCOMPLETE {LONG} file UNBROKEN", p.stdout)
 
     def test_report_says_it_is_segmented_and_exit_status(self):
@@ -146,7 +146,7 @@ class Combine(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", str(HERE / "combine.py"), str(d)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout[-600:])
         self.assertIn("pass=182 fail=0 incomplete=0 invalid=0", p.stdout)
-        self.assertIn("unbroken_pass=1 unbroken_fail=0", p.stdout)
+        self.assertIn("unbroken_pass=2 unbroken_fail=0", p.stdout)
         (d / "junk.zip").write_bytes(b"not a zip")
         p = subprocess.run([sys.executable, "-I", str(HERE / "combine.py"), str(d)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 1)

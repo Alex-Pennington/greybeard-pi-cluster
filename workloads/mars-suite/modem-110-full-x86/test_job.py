@@ -74,7 +74,7 @@ class Job(unittest.TestCase):
     def test_job_is_the_plan_once_each(self):
         s = self.spec
         self.assertEqual(sorted(t["id"] for t in s["tasks"]), sorted("conformance/" + k for k in self.lim))
-        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 1435, 1435))
+        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 1436, 1436))
         for t in s["tasks"]:
             l = self.lim[t["id"][len("conformance/"):]]
             name = l["row"] + ("__stream" if l["rx_path"] == "stream" else "")
@@ -87,7 +87,7 @@ class Job(unittest.TestCase):
         self.assertEqual([t["id"] for t in self.spec["tasks"]], ["conformance/" + k for k in self.lim])
 
     def test_the_unbroken_run_is_the_whole_row_at_seed_1_beside_its_segments(self):
-        self.assertEqual(list(self.unbroken), [("110D-D-wid0L-awgn", "file")])
+        self.assertEqual(list(self.unbroken), [("110D-D-wid0L-awgn", "file"), ("110B-C-3200VL-poor", "file")])
         for key, l in self.unbroken.items():
             self.assertEqual((l["task"], l["segment"], l["segments"], l["seed"]), (key[0] + "/d1c1", "0", "0", "1"))
             self.assertEqual((int(l["segment_s"]), int(l["duration_s"])), (self.table[key[0]]["duration"],) * 2)
@@ -95,7 +95,10 @@ class Job(unittest.TestCase):
             e = L.UNBROKEN[key]
             self.assertEqual(int(l["peak_ram_mib"]), L.peak_ram_mib(e["vmpeak_mib"], e["rss_mib"]))
             self.assertGreater(e["vmpeak_mib"], 0)
-            self.assertGreaterEqual(int(l["timeout_seconds"]), L.TIME_MARGIN * e["wall_s"])
+            self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.TIME_MARGIN * e["wall_s"], L.CAP_S))
+            self.assertGreater(int(l["timeout_seconds"]), e["wall_s"])
+        # the one task the 2x time margin does not hold for: the 18,000 s run is at the cap
+        self.assertEqual([k for k, e in L.UNBROKEN.items() if L.TIME_MARGIN * e["wall_s"] > L.CAP_S], [("110B-C-3200VL-poor", "file")])
 
     def test_task_resources_are_limits_tsv_and_the_envelope_covers_them(self):
         s = self.spec

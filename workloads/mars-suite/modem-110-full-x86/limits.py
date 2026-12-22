@@ -48,11 +48,20 @@ EVIDENCE = ("class", "row", "rx_path", "seconds", "seed", "signal_s", "vmpeak_mi
             "rss_mib", "wall_s", "load", "result", "errors", "bits")
 STREAM_SUFFIX = "__stream"
 
-# The unbroken full-length tasks: {(row, path): measured figures}. A segmented row cannot show a fault that builds up
-# over a long transmission (mARScom-modem#56). Each entry is its own measurement at the row's full length, never the
-# class's segment figures; to add a row, add its figures here with their basis.
+# The unbroken full-length tasks: {(row, path): figures}. A segmented row cannot show a fault that builds up over a
+# long transmission or appears late in one (mARScom-modem#56, #54). Each entry has its own figures, never the class's
+# segment figures; to add a row, add its figures here with their basis. No full-length run is made on Saga.
+# rss_mib: the largest resident total of the row's full-length cluster receipt at pin 5c4f472.
+# vmpeak_mib: the largest process's peak scaled by signal length from the 600 s and 1200 s Saga runs at pin b9ffb65
+#   (measure_vmpeak.py unbroken:600 unbroken:1200):
+#   wid0L  m110d_rx resident 225 MiB at 611.6 s, 445 at 1210.6 s (address space 312 and 445) -> 1325 at 3606.8 s
+#   poor   m110d_chan address space 398 MiB at 605.4 s, 791 at 1201.6 s -> 11869 at 18006.4 s
+# wall_s: wid0L, its receipt. poor, a projection: 3300 s in the receiver (880 s for 4800 s of signal on a loaded
+#   Saga; 92.5 to 93.5 CPU seconds for 600 s) and 100 s of transmit and channel. The receipt's 967 s is no basis: that
+#   run lost most of the burst. 2 x 3400 s is past CAP_S, so its timeout is the cap and the 2x margin does not hold.
 UNBROKEN = {
-    ("110D-D-wid0L-awgn", "file"): dict(vmpeak_mib=0.0, rss_mib=1378.0, wall_s=546.0),
+    ("110D-D-wid0L-awgn", "file"): dict(vmpeak_mib=1325.0, rss_mib=1378.0, wall_s=546.0),
+    ("110B-C-3200VL-poor", "file"): dict(vmpeak_mib=11869.0, rss_mib=12144.0, wall_s=3400.0),
 }
 
 

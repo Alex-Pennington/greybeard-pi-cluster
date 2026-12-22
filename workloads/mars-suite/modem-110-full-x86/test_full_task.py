@@ -78,7 +78,7 @@ class FullTask(unittest.TestCase):
         lim = L.read_limits()
         for task, l in lim.items():
             self.assertEqual(task, l["row"] + ("__stream" if l["rx_path"] == "stream" else "") + f"/d{l['seed']}c{l['seed']}")
-        self.assertEqual(len(lim), 1435)
+        self.assertEqual(len(lim), 1436)
 
 
 if __name__ == "__main__":

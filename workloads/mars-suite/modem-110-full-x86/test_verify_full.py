@@ -265,7 +265,7 @@ class Verify(unittest.TestCase):
     def test_one_modem_commit_for_every_task(self):
         commit = (HERE / "modem_commit.txt").read_text().strip()
         lim = V.load_limits()
-        self.assertEqual(len(lim), 1435)
+        self.assertEqual(len(lim), 1436)
         for l in lim.values():
             r = record(l["row"], k=int(l["segment"]), stream=l["rx_path"] == "stream")
             self.assertEqual(r["modem"]["commit"], commit)
