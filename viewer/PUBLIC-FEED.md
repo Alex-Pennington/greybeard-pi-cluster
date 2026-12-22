@@ -168,6 +168,29 @@ The old 64-task pilot folders (`summary` only, no wave record) have no finish st
 
 The producer checks the block with the contract's rules (`check_throughput`). A block that fails, or that the viewer could not build, is sent as `null`, and the failing check's name goes to the journal once an hour: `cluster-feed: throughput sent as null rule=check_throughput:NNN`. It never refuses the snapshot, and the log holds no figure. The largest valid body, with 20 recent rows and all 48 counts at 1,000,000, is 10,446 bytes compact in the producer's own worst case (the site measures its own at 11,213).
 
+## Version 7
+
+Version 7 carries what the viewer's Cluster and Workloads tabs show, on Alex's ruling of 2026-12-22 (greybeard-marscomap#4). It is a shape of its own: `fleet`, `x86` and `throughput` as in version 6, then `counts`, `lanes`, `soaks`, `runs` and `workloads`. `job`, `waves`, `recent` and `queue` are gone. The contract is the site's `docs/cluster-feed.md` at 4e60b0d. [The example](public-v7.json.example) is that file's own JSON example, verbatim. The cap is 65,536 bytes; versions 1 to 6 keep 16,384. **Version 7 is not switched on.** The site's version 7 receiver is not written, so no body has been checked against it.
+
+The producer reads `/api/feed7` on the loopback viewer, built by [feed7_view.py](feed7_view.py), with a 1 MiB read limit. Versions 1 to 6 keep reading `/api/status` with 64 KiB. Every public object is rebuilt from an explicit key list and checked. `counts`, `soaks`, `runs`, `workloads`, `lanes.pi` and `lanes.x86` are each `null` on their own when the viewer cannot read them or they break a rule. A row that breaks a rule is left out and still counted in `total`; a list with rows of which none is usable is `null`. The journal gets the block and the failing check's name, never data. `fleet` and `dispatch` are required.
+
+```sh
+python3 -I -B viewer/public_feed.py --version 7 --outbox local/cluster-watch   # writes cluster-watch-v7.json
+python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch-v7.json
+```
+
+### Switching
+
+One setting in the publisher's unit picks the version: `Environment=CLUSTER_FEED_VERSION=6` in [the service template](systemd/cluster-watch-publish.service.in). Set it to `7` and reload systemd. Before that: restart the viewer so it serves `/api/feed7`, wait for the site to accept version 7, and install the unit from this template if the installed one still names version 6 literally. `./fleet status` reports whichever of the version 6 and 7 send records is newer.
+
+### What the figures mean here
+
+- `per_hour` divides the results the current attempt checked in the last 2 hours by the time it has run, up to 2 hours. The viewer's lane pace uses the same rule.
+- The ledger keeps only the start of a soak's latest pause, so paused time is an estimate. For a Pi pass that was ever paused it is the run time of every Pi primary since the attempt started. For an x86 pass it is the run time of the primary that last paused it.
+- A run that completed with failed tasks is `completed` with `checked` below `total`. The contract has no field for failed tasks, so a soak's `history` and `completed` count such a pass as completed.
+- `checked` of a restarted run that has not started again is 0: its earlier receipts are credited when it starts.
+- `runs` and `counts` cover every run on record, those of workloads since retired included. `workloads` and `soaks` leave out what was never submitted or is retired. A workload whose new pin is not enqueued is not in `workloads`, and may be in `soaks`.
+
 ## Publication boundary
 
 The receiving site and publisher are separate from this producer. A publisher needs only the validated file and its own site-issued, publish-only credential. Keep controller credentials on the controller. Keep the local viewer on loopback.
@@ -209,4 +232,5 @@ python3 -I -B viewer/public_feed.py --check < viewer/public-v2.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v3.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v4.json.example
 python3 -I -B viewer/public_feed.py --check < viewer/public-v5.json.example
+python3 -B -m unittest discover -s viewer -p 'test_public_feed_v7.py'
 ```

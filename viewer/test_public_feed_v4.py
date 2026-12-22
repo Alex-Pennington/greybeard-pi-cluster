@@ -212,10 +212,11 @@ class Unchanged(unittest.TestCase):
         # v6 (interrupted status) since 2026-12-21; the v4 switch once left them apart.
         import re
         text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
-        exported = re.findall(r"public_feed\.py --version (\d+) ", text)
-        sent = re.findall(r"cluster-watch-v(\d+)\.json", text)
-        self.assertEqual(exported, ["6"])
-        self.assertEqual(sent, ["6"])
+        exported = re.findall(r"public_feed\.py --version (\S+) ", text)
+        sent = re.findall(r"cluster-watch-v(\S+)\.json", text)
+        self.assertEqual(exported, ["${CLUSTER_FEED_VERSION}"])
+        self.assertEqual(sent, ["${CLUSTER_FEED_VERSION}"])
+        self.assertEqual(re.findall(r"(?m)^Environment=CLUSTER_FEED_VERSION=(\d+)$", text), ["6"])
 
 def put(doc, path, value):
     row = doc

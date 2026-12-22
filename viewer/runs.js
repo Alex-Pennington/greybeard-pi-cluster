@@ -222,7 +222,8 @@
     }
     if (!under && lane.pace) {
       const p = lane.pace;
-      fact(facts, "Pace", (Math.round(p.per_hour * 10) / 10) + " tasks/h over the last " + span(p.window_s) +
+      fact(facts, "Pace", p.per_hour === null ? "too early to say" :
+        (Math.round(p.per_hour * 10) / 10) + " tasks/h over the last " + span(p.window_s) +
         (p.eta_s ? " \u00B7 \u2248 " + span(p.eta_s) + " left at that pace" : p.receipts ? "" : " \u00B7 nothing landed yet"));
     }
     box.appendChild(facts);

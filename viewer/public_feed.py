@@ -24,13 +24,17 @@ MAX_BYTES_V3 = 16384
 MAX_BYTES_V4 = 16384
 MAX_BYTES_V6 = 16384
 MAX_BYTES_V5 = 16384  # a version 5 body must be compact: indented it is 16605 bytes at the worst
+MAX_BYTES_V7 = 65536  # version 7 carries lists; the site's cap for it alone
+MAX_LOCAL = 65536     # the most read from /api/status (versions 1 to 6)
+MAX_LOCAL_V7 = 1 << 20  # the most read from /api/feed7, whose lists are cut before it is sent
 V1_FILE = "cluster-watch.json"
 V2_FILE = "cluster-watch-v2.json"
 V3_FILE = "cluster-watch-v3.json"
 V4_FILE = "cluster-watch-v4.json"
 V5_FILE = "cluster-watch-v5.json"
 V6_FILE = "cluster-watch-v6.json"
-FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE, 4: V4_FILE, 5: V5_FILE, 6: V6_FILE}
+V7_FILE = "cluster-watch-v7.json"
+FILES = {1: V1_FILE, 2: V2_FILE, 3: V3_FILE, 4: V4_FILE, 5: V5_FILE, 6: V6_FILE, 7: V7_FILE}
 MANAGER = "greybeard-manage.service"
 DISPATCH = ("active", "paused", "idle")
 MAX_AGE = 300  # Refuse to manufacture a fresh export from a stale local source.
@@ -525,6 +529,208 @@ def validate_v6(doc, now):
             require(doc["dispatch"] in ("idle", "paused"))
 
 
+# ---- Schema version 7 (contract: greybeard-marscomap docs/cluster-feed.md at 4e60b0d) ----
+# A shape of its own: fleet, x86 and throughput as in version 6, then counts, lanes, soaks, runs and
+# workloads. job, waves, recent and queue are gone. counts, soaks, runs, workloads and each lane are
+# null on their own when the cluster cannot read them.
+V7_TOP = ("version", "seq", "utc", "dispatch", "fleet", "x86", "throughput", "counts", "lanes", "soaks",
+          "runs", "workloads")
+V7_GROUPS = ("pi", "x86")
+V7_KINDS = ("primary", "soak")
+V7_WORKLOAD_WORDS = ("running", "queued", "completed", "failed", "blocked")
+V7_PRIMARY = ("issue", "title", "checked", "total", "unit", "started", "per_hour")
+V7_LANE_SOAK = (*V7_PRIMARY, "pass")
+V7_NEXT = ("kind", "issue", "title")
+V7_LATEST = ("kind", "pass", "status", "checked", "total", "unit", "started", "finished")
+V7_RUN = (*V7_LATEST, "on", "issue", "title")
+V7_SOAK_ROW = ("issue", "title", "turn", "needs_primary", "completed", "history", "history_total", "progress")
+V7_PROGRESS = ("checked", "total", "unit")
+V7_WORKLOAD = ("issue", "pr", "title", "on", "status", "latest", "soak")
+V7_WORKLOAD_SOAK = ("completed", "turn", "needs_primary")
+V7_RUNS, V7_SOAKS, V7_HISTORY, V7_WORKLOADS = 20, 20, 20, 40
+V7_UNITS_MAX = 1000000
+BAD = (ValueError, TypeError, KeyError, AttributeError, OverflowError, IndexError, OSError)
+
+
+def word(value, words):
+    require(type(value) is str and value in words)
+
+
+def check_number_link(value):
+    """An issue or pull request number, or null."""
+    if value is not None:
+        integer(value, 100000, 1)
+
+
+def check_amount(row):
+    """checked, total and unit; checked is at most total when the total is known."""
+    integer(row["checked"], V7_UNITS_MAX)
+    if row["total"] is not None:
+        integer(row["total"], V7_UNITS_MAX, 1)
+        require(row["checked"] <= row["total"])
+    word(row["unit"], UNITS)
+
+
+def check_time(value, utc):
+    if value is not None:
+        require(moment(value) <= utc + MAX_FUTURE)
+
+
+def check_pass(kind, value):
+    if kind == "soak":
+        integer(value, 100000, 1)
+    else:
+        require(value is None)
+
+
+def check_latest(row, utc):
+    word(row["kind"], V7_KINDS)
+    check_pass(row["kind"], row["pass"])
+    word(row["status"], QUEUE_V6)
+    check_amount(row)
+    check_time(row["started"], utc)
+    check_time(row["finished"], utc)
+
+
+def check_counts_v7(c):
+    exact(c, V7_KINDS)
+    for kind in V7_KINDS:
+        exact(c[kind], QUEUE_V6)
+        for state in QUEUE_V6:
+            integer(c[kind][state], 100000)
+
+
+def check_lane(lane, utc):
+    exact(lane, ("primary", "soak", "next"))
+    for kind, keys in (("primary", V7_PRIMARY), ("soak", V7_LANE_SOAK)):
+        row = lane[kind]
+        if row is None:
+            continue
+        exact(row, keys)
+        check_number_link(row["issue"])
+        title(row["title"])
+        check_amount(row)
+        check_time(row["started"], utc)
+        if row["per_hour"] is not None:
+            places(row["per_hour"], V7_UNITS_MAX)
+        if kind == "soak":
+            integer(row["pass"], 100000, 1)
+    upcoming = lane["next"]
+    if upcoming is not None:
+        exact(upcoming, V7_NEXT)
+        word(upcoming["kind"], V7_KINDS)
+        check_number_link(upcoming["issue"])
+        title(upcoming["title"])
+
+
+def check_turn(row):
+    if row["turn"] is not None:
+        integer(row["turn"], 1000)
+    require(type(row["needs_primary"]) is bool)
+    integer(row["completed"], 100000)
+
+
+def check_soak_row(row, utc):
+    exact(row, V7_SOAK_ROW)
+    check_number_link(row["issue"])
+    title(row["title"])
+    check_turn(row)
+    require(type(row["history"]) is list and len(row["history"]) <= V7_HISTORY)
+    for value in row["history"]:
+        word(value, QUEUE_V6)
+    integer(row["history_total"], 100000, len(row["history"]))
+    if row["progress"] is not None:
+        exact(row["progress"], V7_PROGRESS)
+        check_amount(row["progress"])
+
+
+def check_run_row(row, utc):
+    exact(row, V7_RUN)
+    check_latest(row, utc)
+    word(row["on"], V7_GROUPS)
+    check_number_link(row["issue"])
+    title(row["title"])
+
+
+def check_workload_row(row, utc):
+    exact(row, V7_WORKLOAD)
+    check_number_link(row["issue"])
+    check_number_link(row["pr"])
+    title(row["title"])
+    on = row["on"]
+    require(type(on) is list and 1 <= len(on) <= 2)
+    for value in on:
+        word(value, V7_GROUPS)
+    require(len(set(on)) == len(on))
+    word(row["status"], V7_WORKLOAD_WORDS)
+    if row["latest"] is not None:
+        exact(row["latest"], V7_LATEST)
+        check_latest(row["latest"], utc)
+    if row["soak"] is not None:
+        exact(row["soak"], V7_WORKLOAD_SOAK)
+        check_turn(row["soak"])
+
+
+def check_list(block, limit, check_row, utc):
+    """A {total, rows} list: at most limit rows, and a total at least as long as the list."""
+    require(type(block["rows"]) is list and len(block["rows"]) <= limit)
+    for row in block["rows"]:
+        check_row(row, utc)
+    integer(block["total"], 100000, len(block["rows"]))
+
+
+def check_soaks_v7(soaks, utc):
+    exact(soaks, V7_GROUPS)
+    for group in V7_GROUPS:
+        exact(soaks[group], ("total", "rows"))
+        check_list(soaks[group], V7_SOAKS, check_soak_row, utc)
+
+
+def check_runs_v7(runs, utc):
+    exact(runs, ("total", "rows"))
+    check_list(runs, V7_RUNS, check_run_row, utc)
+
+
+def check_workloads_v7(workloads, utc):
+    exact(workloads, ("total", "counts", "rows"))
+    exact(workloads["counts"], V7_WORKLOAD_WORDS)
+    for state in V7_WORKLOAD_WORDS:
+        integer(workloads["counts"][state], 100000)
+    check_list(workloads, V7_WORKLOADS, check_workload_row, utc)
+
+
+def check_fleet_v7(f):
+    check_fleet(f, V2_FLEET)
+    if f["min_available_mib"] is not None:
+        places(f["min_available_mib"], 16384)
+    if f["swap_mib"] is not None:
+        places(f["swap_mib"], 16384000)
+    integer(f["history_warnings"], f["enrolled"] - f["offline"])
+
+
+def validate_v7(doc, now):
+    """Check every rule of the version 7 contract. No block is compared with another."""
+    exact(doc, V7_TOP)
+    integer(doc["version"], 7, 7)
+    integer(doc["seq"], 2**53 - 1, 1)
+    require(doc["seq"] <= now + MAX_FUTURE)
+    utc = moment(doc["utc"])
+    require(utc <= now + MAX_FUTURE)
+    word(doc["dispatch"], DISPATCH)
+    check_fleet_v7(doc["fleet"])
+    check_x86(doc["x86"])
+    check_throughput(doc["throughput"], utc)
+    if doc["counts"] is not None:
+        check_counts_v7(doc["counts"])
+    exact(doc["lanes"], V7_GROUPS)
+    for group in V7_GROUPS:
+        if doc["lanes"][group] is not None:
+            check_lane(doc["lanes"][group], utc)
+    for key, check in (("soaks", check_soaks_v7), ("runs", check_runs_v7), ("workloads", check_workloads_v7)):
+        if doc[key] is not None:
+            check(doc[key], utc)
+
+
 def decode(body, now):
     """Validate the wire format, including duplicate keys and the byte limit."""
     require(type(body) is bytes and 0 < len(body) <= MAX_BYTES)
@@ -595,6 +801,17 @@ def decode_v6(body, now):
         raise ValueError("Invalid Cluster watch snapshot") from None
 
 
+def decode_v7(body, now):
+    """Validate a version 7 body: the wire format, duplicate keys and the 65536 byte cap."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V7)
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=unique, parse_constant=refuse_constant)
+        validate_v7(doc, now)
+        return doc
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        raise ValueError("Invalid Cluster watch snapshot") from None
+
+
 def version_of(body):
     """The schema version a body claims, or None. Only a hint: a validator still checks it."""
     try:
@@ -605,9 +822,12 @@ def version_of(body):
 
 
 def decode_any(body, now):
-    """Validate a v1, v2, v3, v4, v5 or v6 body, by the version it claims."""
-    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V6)
+    """Validate a v1 to v7 body, by the version it claims. Only version 7 may pass 16384 bytes."""
+    require(type(body) is bytes and 0 < len(body) <= MAX_BYTES_V7)
     version = version_of(body)
+    if version == 7:
+        return decode_v7(body, now)
+    require(len(body) <= MAX_BYTES_V6)
     if version == 6:
         return decode_v6(body, now)
     if version == 5:
@@ -1177,23 +1397,179 @@ def project_v6(data, now, running=manager_running, dropped=None):
     return doc
 
 
+def stamp_at(value):
+    """A source time (Unix seconds or null) as the contract's string."""
+    if value is None:
+        return None
+    numeric(value, 4102444800)
+    return stamp_of(value)
+
+
+def v7_note(dropped, block, rule):
+    """Record a block sent as null, or a row left out: the block and the failing check, never data."""
+    if dropped is not None:
+        dropped.append(dict(rule=rule, index=0, status="unknown", kind="v7:" + block))
+
+
+def v7_block(dropped, name, build):
+    """build(), or None. A block the cluster could not read, or that fails its rules, is null on its own."""
+    try:
+        return build()
+    except BAD as error:
+        v7_note(dropped, name, getattr(error, "check", None) or type(error).__name__)
+        return None
+
+
+def v7_rows(dropped, name, raw, limit, build, check, utc):
+    """At most limit public rows. A row that fails is left out; if none of several survives, the block fails."""
+    require(type(raw) is list)
+    out = []
+    for item in raw[:limit]:
+        try:
+            row = build(item)
+            check(row, utc)
+        except BAD as error:
+            v7_note(dropped, name + " row", getattr(error, "check", None) or type(error).__name__)
+            continue
+        out.append(row)
+    require(out or not raw)
+    return out
+
+
+def v7_latest(item):
+    """The run fields shared by runs[] rows and a workload's latest run, key by key."""
+    out = select(item, V7_LATEST)
+    out.update(started=stamp_at(out["started"]), finished=stamp_at(out["finished"]))
+    return out
+
+
+def v7_lane_run(item, keys):
+    out = select(item, keys)
+    out.update(started=stamp_at(out["started"]), per_hour=places2(out["per_hour"]))
+    return out
+
+
+def v7_lane(item, utc):
+    out = dict(primary=None if item["primary"] is None else v7_lane_run(item["primary"], V7_PRIMARY),
+               soak=None if item["soak"] is None else v7_lane_run(item["soak"], V7_LANE_SOAK),
+               next=None if item["next"] is None else select(item["next"], V7_NEXT))
+    check_lane(out, utc)
+    return out
+
+
+def v7_counts(raw):
+    out = {kind: select(raw[kind], QUEUE_V6) for kind in V7_KINDS}
+    check_counts_v7(out)
+    return out
+
+
+def v7_soak_row(item):
+    out = select(item, V7_SOAK_ROW)
+    require(type(out["history"]) is list)
+    out["history"] = out["history"][-V7_HISTORY:]
+    if out["progress"] is not None:
+        out["progress"] = select(out["progress"], V7_PROGRESS)
+    return out
+
+
+def v7_workload_row(item):
+    out = select(item, V7_WORKLOAD)
+    require(type(out["on"]) is list)
+    out["on"] = list(out["on"])
+    if out["latest"] is not None:
+        out["latest"] = v7_latest(out["latest"])
+    if out["soak"] is not None:
+        out["soak"] = select(out["soak"], V7_WORKLOAD_SOAK)
+    return out
+
+
+def v7_run_row(item):
+    return dict(v7_latest(item), **select(item, ("on", "issue", "title")))
+
+
+def v7_soaks(raw, utc, dropped):
+    out = {}
+    for group in V7_GROUPS:
+        rows = v7_rows(dropped, "soaks", raw[group]["rows"], V7_SOAKS, v7_soak_row, check_soak_row, utc)
+        out[group] = dict(total=raw[group]["total"], rows=rows)
+    check_soaks_v7(out, utc)
+    return out
+
+
+def v7_runs(raw, utc, dropped):
+    out = dict(total=raw["total"], rows=v7_rows(dropped, "runs", raw["rows"], V7_RUNS, v7_run_row,
+                                                check_run_row, utc))
+    check_runs_v7(out, utc)
+    return out
+
+
+def v7_workloads(raw, utc, dropped):
+    out = dict(total=raw["total"], counts=select(raw["counts"], V7_WORKLOAD_WORDS),
+               rows=v7_rows(dropped, "workloads", raw["rows"], V7_WORKLOADS, v7_workload_row,
+                            check_workload_row, utc))
+    check_workloads_v7(out, utc)
+    return out
+
+
+def project_v7(data, now, running=manager_running, dropped=None):
+    """Version 7 body from the viewer's /api/feed7. Every object is built from an explicit key list.
+
+    The fleet and the count of open requests are required. Any other block that the viewer could not
+    build, or that fails the contract's rules, is sent as null and noted in `dropped`; a row that fails
+    is left out. `running` is called only when a request is open.
+    """
+    integer(data["version"], 1, 1)
+    require(data["stale"] is False)
+    epoch = data["generated_at"]
+    integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
+    fleet = data["fleet"]
+    public = select(fleet, ("expected", "enrolled", *STATES, "oldest_sample_s", "peak_c", "history_warnings"))
+    public["holds"] = select(fleet["holds"], HOLDS)
+    public["min_available_mib"] = places2(fleet["min_available_mib"])
+    public["swap_mib"] = places2(fleet["swap_mib"])
+    integer(data["open"], 100000)
+    dispatch = "idle" if not data["open"] else "active" if running() else "paused"
+    lanes = data.get("lanes")
+    lanes = lanes if type(lanes) is dict else {}
+
+    def block(name, build):
+        raw = data.get(name)
+        return None if raw is None else v7_block(dropped, name, lambda: build(raw))
+
+    doc = dict(
+        version=7, seq=epoch, utc=stamp_of(epoch), dispatch=dispatch, fleet=public,
+        x86=x86_totals(data.get("x86")), throughput=throughput_block(data.get("throughput"), epoch, dropped),
+        counts=block("counts", v7_counts),
+        lanes={group: None if lanes.get(group) is None else
+               v7_block(dropped, "lanes." + group, lambda: v7_lane(lanes[group], epoch))
+               for group in V7_GROUPS},
+        soaks=block("soaks", lambda raw: v7_soaks(raw, epoch, dropped)),
+        runs=block("runs", lambda raw: v7_runs(raw, epoch, dropped)),
+        workloads=block("workloads", lambda raw: v7_workloads(raw, epoch, dropped)))
+    validate_v7(doc, now)
+    return doc
+
+
 EXPORT_TIMEOUT_S = 30  # /api/status is slow when many large job files are registered; 5 s froze the feed
 
 
 def export(now=None, version=1, running=manager_running, dropped=None):
     """Read only loopback. Never resolve a remote host, follow redirects or consult proxies."""
     client = http.client.HTTPConnection("127.0.0.1", 8787, timeout=EXPORT_TIMEOUT_S)
+    path, limit = ("/api/feed7", MAX_LOCAL_V7) if version == 7 else ("/api/status", MAX_LOCAL)
     try:
-        client.request("GET", "/api/status")
+        client.request("GET", path)
         response = client.getresponse()
         require(response.status == 200 and response.getheader("Content-Type", "").split(";")[0] == "application/json")
-        raw = response.read(65537)
-        require(len(raw) <= 65536)
+        raw = response.read(limit + 1)
+        require(len(raw) <= limit)
     finally:
         client.close()
     data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     now = int(time.time()) if now is None else now
-    if version == 6:
+    if version == 7:
+        public = project_v7(data, now, running, dropped)
+    elif version == 6:
         public = project_v6(data, now, running, dropped)
     elif version == 5:
         public = project_v5(data, now, running, dropped)
@@ -1225,7 +1601,7 @@ def save(body, folder, name=V1_FILE):
         if target.exists():
             require(target.is_file())
             with target.open("rb") as stream:
-                old = decode_any(stream.read(MAX_BYTES_V6 + 1), now)
+                old = decode_any(stream.read(MAX_BYTES_V7 + 1), now)
             if old == doc:
                 return
             require(old["seq"] < doc["seq"] and old["utc"] < doc["utc"])
@@ -1269,7 +1645,9 @@ def log_dropped(dropped, folder, version, now):
         pass
     due = {key: rows for key, rows in groups.items() if now - seen.get("|".join(key), 0) >= DROP_LOG_EVERY}
     for (rule, status, kind), rows in sorted(due.items()):
-        if kind == "throughput":
+        if kind.startswith("v7:"):
+            log("%s left out rule=%s count=%d" % (kind[3:], rule, len(rows)))
+        elif kind == "throughput":
             log("throughput sent as null rule=%s" % rule)
         else:
             log("row left out rule=%s status=%s kind=%s count=%d index=%s"
@@ -1287,19 +1665,19 @@ def log_dropped(dropped, folder, version, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", type=int, choices=(1, 2, 3, 4, 5, 6), default=1,
+    parser.add_argument("--version", type=int, choices=(1, 2, 3, 4, 5, 6, 7), default=1,
                         help="schema version to write (default 1)")
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--outbox", type=Path, metavar="DIR",
                          help="atomically replace DIR/cluster-watch.json (DIR/cluster-watch-v2.json "
-                              "for --version 2, DIR/cluster-watch-v3.json for --version 3, DIR/cluster-watch-v4.json for --version 4, DIR/cluster-watch-v5.json for --version 5, DIR/cluster-watch-v6.json for --version 6) on a "
+                              "for --version 2, DIR/cluster-watch-v3.json for --version 3, DIR/cluster-watch-v4.json for --version 4, DIR/cluster-watch-v5.json for --version 5, DIR/cluster-watch-v6.json for --version 6, DIR/cluster-watch-v7.json for --version 7) on a "
                               "successful export")
     actions.add_argument("--check", action="store_true",
                          help="check a snapshot on standard input without contacting the viewer")
     args = parser.parse_args()
     try:
         if args.check:
-            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V6 + 1), int(time.time()))
+            doc = decode_any(sys.stdin.buffer.read(MAX_BYTES_V7 + 1), int(time.time()))
             print("Valid Cluster watch v%d snapshot." % doc["version"])
             return
         dropped = []

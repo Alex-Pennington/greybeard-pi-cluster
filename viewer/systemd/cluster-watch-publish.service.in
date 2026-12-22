@@ -9,7 +9,10 @@ WorkingDirectory=@ROOT@
 UMask=0077
 NoNewPrivileges=true
 TimeoutStartSec=300
+# The one setting that picks the schema version sent to the site: 6 or 7. Version 7 needs a viewer that
+# serves /api/feed7 and a site that accepts version 7.
+Environment=CLUSTER_FEED_VERSION=6
 ExecStartPre=/bin/mkdir -p @ROOT@/local/cluster-watch
 # A failed export keeps the last good file. The publisher still runs to settle an earlier retry.
-ExecStartPre=-/usr/bin/python3 -I -B @ROOT@/viewer/public_feed.py --version 6 --outbox @ROOT@/local/cluster-watch
-ExecStart=/usr/bin/python3 -I -B @ROOT@/viewer/publish_feed.py --url @URL@ --outbox @ROOT@/local/cluster-watch/cluster-watch-v6.json
+ExecStartPre=-/usr/bin/python3 -I -B @ROOT@/viewer/public_feed.py --version ${CLUSTER_FEED_VERSION} --outbox @ROOT@/local/cluster-watch
+ExecStart=/usr/bin/python3 -I -B @ROOT@/viewer/publish_feed.py --url @URL@ --outbox @ROOT@/local/cluster-watch/cluster-watch-v${CLUSTER_FEED_VERSION}.json
