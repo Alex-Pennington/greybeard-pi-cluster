@@ -1467,6 +1467,17 @@ class FakeRoute:
     def sync_reservations(self):
         pass
 
+    memo = {}
+
+    def due(self, unit):
+        return False        # No batched session: each unit is polled by itself (poll).
+
+    def discard(self, rec, unit):
+        pass
+
+    def run(self, rec, argv, **kw):
+        return 1, b""       # A batched discard is not answered: discard() is used instead.
+
     def poll(self, rec, unit, started, limits):
         raise AssertionError("A scripted route has no unit to poll")
 
