@@ -8,6 +8,7 @@ None, never zero or empty.
 A run is one primary or one soak pass with every restart or resubmission that continued it (server.group_runs).
 The synthetic control is in no count, run, lane or soak row.
 """
+import os
 import sys
 import time
 
@@ -252,6 +253,23 @@ def workloads_block(source, view, records, runs, queue):
     return dict(total=len(rows), counts=counts, rows=rows[:WORKLOAD_ROWS])
 
 
+def x86_source(server):
+    """The viewer's x86 group, unavailable when an empty host list cannot be trusted.
+
+    x86_hosts.records reads a missing folder, a file in its place and a folder it may not list as no
+    hosts at all. Version 7 sends zeros only when the folder can be listed and holds no record."""
+    group = server.x86_group()
+    if group.get("available") is True and not group.get("hosts"):
+        try:
+            import x86
+            names = os.listdir(x86.base() / "hosts")
+        except OSError:
+            return dict(available=False)
+        if any(name.endswith(".json") for name in names):
+            return dict(available=False)
+    return group
+
+
 def snapshot(server, now=None):
     """The /api/feed7 body. fleet and the open-request count are required; every other block may be None."""
     now = time.time() if now is None else now
@@ -277,7 +295,7 @@ def snapshot(server, now=None):
     return dict(
         version=1, generated_at=int(now), stale=False, fleet=server.fleet(),
         open=sum(item.get("status") in OPEN for item in records),
-        x86=server.x86_group(),
+        x86=x86_source(server),
         throughput=attempt("throughput", lambda: server.hourly_throughput(int(now))),
         counts=attempt("counts", lambda: counts_block(need_runs())),
         lanes=lanes,

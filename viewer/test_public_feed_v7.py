@@ -4,6 +4,7 @@ The contract is greybeard-marscomap docs/cluster-feed.md at a77e743. public-v7.j
 JSON example, verbatim. The site's receiver for version 7 is not written yet, so nothing here depends on it.
 Scratch pool only. Nothing here touches the live controller or the network.
 """
+import base64
 import calendar
 import http.client
 import json
@@ -22,7 +23,8 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "provision"))
-import feed7_view  # noqa: E402
+import feed7_view
+import x86_hosts  # noqa: E402
 import fleet_status  # noqa: E402
 import public_feed as feed  # noqa: E402
 import publish_feed  # noqa: E402
@@ -301,6 +303,103 @@ def contract_titles():
         return text or "General job"
 
     return valid, feed_title
+
+
+class X86Records(unittest.TestCase):
+    """x86 is zeros only for a host folder that can be listed and holds no record; else null."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.pool = Path(folder.name)
+        self.hosts = self.pool / "x86" / "hosts"
+        patcher = patch.object(x86_hosts, "POOL", self.pool)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def record(self, name):
+        key = b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + name.encode().ljust(32, b"k")
+        line = "ssh-ed25519 " + base64.b64encode(key).decode()
+        x86_hosts.save(dict(name=name, hw_class=x86_hosts.HW_CLASS, host=name + ".invalid", user="worker",
+                            identity="/nonexistent/key", ssh=line, digest=x86_hosts.fingerprint(line),
+                            slots=2, enabled=True), self.pool)
+
+    def built(self):
+        group = feed7_view.x86_source(server)
+        return make(dict(source(), x86=group))["x86"]
+
+    def both(self):
+        """(version 7's block, the block of versions 4 to 6)."""
+        return self.built(), feed.x86_totals(server.x86_group())
+
+    def locked(self, path, mode):
+        if os.geteuid() == 0:
+            self.skipTest("root reads any mode")
+        path.chmod(mode)
+        self.addCleanup(path.chmod, 0o700)
+
+    def test_an_empty_folder_is_zeros(self):
+        self.hosts.mkdir(parents=True)
+        for stray in ("tmpleftover", "note.txt"):  # not host records
+            self.assertEqual(self.built()["hosts"], dict.fromkeys(feed.X86_STATES, 0))
+            (self.hosts / stray).write_text("x")
+
+    def test_good_records_are_counted(self):
+        self.record("x86-alpha")
+        self.record("x86-beta")
+        block, older = self.both()
+        self.assertEqual(sum(block["hosts"].values()), 2)
+        self.assertEqual(block, older)
+
+    def test_a_missing_folder_is_null(self):
+        self.assertEqual(self.both(), (None, None))
+        (self.pool / "x86").mkdir()
+        self.assertEqual(self.built(), None)
+
+    def test_a_file_in_place_of_the_folder_is_null(self):
+        (self.pool / "x86").mkdir()
+        self.hosts.write_text("")
+        self.assertIsNone(self.built())
+
+    def test_a_folder_that_may_not_be_read_is_null(self):
+        # No read permission with and without a record; readable but not searchable with one.
+        for mode, names in ((0o000, ()), (0o000, ("x86-alpha",)), (0o300, ()), (0o300, ("x86-alpha",)),
+                            (0o600, ("x86-alpha",))):
+            with self.subTest(mode=oct(mode), records=len(names)):
+                shutil.rmtree(self.hosts, ignore_errors=True)
+                self.hosts.mkdir(parents=True)
+                for name in names:
+                    self.record(name)
+                self.locked(self.hosts, mode)
+                try:
+                    self.assertIsNone(self.built())
+                finally:
+                    self.hosts.chmod(0o700)
+
+    def test_a_parent_that_may_not_be_read_is_null(self):
+        self.record("x86-alpha")
+        self.locked(self.pool / "x86", 0o000)
+        self.assertIsNone(self.built())
+
+    def test_one_bad_record_among_good_ones_is_null_never_a_lower_count(self):
+        self.record("x86-alpha")
+        bad = self.hosts / "x86-beta.json"
+        for text in ("", "{", "[]", "null", '{"name": "x86-beta"}', (self.hosts / "x86-alpha.json").read_text()):
+            with self.subTest(text=text[:16]):
+                bad.write_text(text)
+                bad.chmod(0o600)
+                self.assertEqual(self.both(), (None, None))
+        self.record("x86-beta")
+        for mode in (0o000, 0o644):
+            with self.subTest(mode=oct(mode)):
+                self.locked(bad, mode)
+                self.assertEqual(self.both(), (None, None))
+        bad.unlink()
+        bad.symlink_to(self.pool / "gone")
+        self.assertEqual(self.both(), (None, None))
+        bad.unlink()
+        bad.mkdir()
+        self.assertEqual(self.both(), (None, None))
 
 
 class Titles(unittest.TestCase):
