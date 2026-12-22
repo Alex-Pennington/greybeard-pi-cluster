@@ -103,7 +103,7 @@ function renderWork(job) {
     show("percent", "—");
   }
   show("verified", number(known ? verifiedCount(job) : job.completed) + " of " + number(job.total) + " " + units(job) + " verified" +
-    (known && job.rechecking > 0 ? ", " + number(job.rechecking) + " of them being checked again" : ""));
+    (known && job.rechecking > 0 ? ", " + number(job.rechecking) + (status === "queued" ? " of them to be checked again" : " of them being checked again") : ""));
   const outputs = byId("outputs");
   outputs.replaceChildren();
   if (job.waveforms != null) outputs.append(count(job.waveforms, "waveforms"));

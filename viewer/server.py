@@ -370,6 +370,21 @@ def saved_waiting(item):
         return 0
 
 
+def saved_before(item):
+    """How many results a requeued request that has not started will take over: those of the request it
+    replaces, on the same job file. They are checked again when it starts."""
+    try:
+        if item.get("runner") != "general" or shown_status(item) != "queued" or not item.get("requeued_from"):
+            return 0
+        before = spool.get(item["requeued_from"])
+        if (before["workload"], before.get("manifest")) != (item["workload"], item.get("manifest")):
+            return 0
+        folders = [folder_facts(root) for root in attempt_roots(before)]
+        return len(set().union(*(tasks for key, tasks in folders if key == folders[-1][0]))) if folders else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def activity(item):
     """None unless the request reads "running". Else {state, tasks, completed, total}:
     "running" with the tasks out now (null within GAP_S of the last one), "waiting" with none, or
@@ -527,6 +542,8 @@ def describe(item, detail=False):
         waiting = saved_waiting(item)
         if waiting:
             job["rechecking"] = waiting  # Local page only, as above.
+    elif saved_before(item):
+        job["rechecking"] = saved_before(item)
     if detail:
         waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
         job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
@@ -978,6 +995,7 @@ def build_link(item):
         completed=shown.get("completed") or 0, status=run_status(item) if error is None or "status" in item
         else "unreadable", failure=failure[:80] if isinstance(failure, str) else None,
         started=started, ended=ended, key=key, accepted=frozenset(accepted), error=error,
+        manifest=item.get("manifest"),
         paused_at=number(item.get("paused_at"), 4102444800), paused_for=item.get("paused_for"),
         root=roots[-1] if roots else None)
 
@@ -1001,7 +1019,8 @@ def unreadable_link(identifier, error):
     return dict(id=identifier, workload=None, general=False, soak=False, synthetic=False, requeued_from=None,
                 created=None, soak_pass=None, yielded=False, raw_status=None, lane=spool.ARM64, issue=None,
                 title="Unreadable request record", unit=None, total=0, completed=0, status="unreadable",
-                failure=None, started=None, ended=None, key=None, accepted=frozenset(), error=error, root=None)
+                failure=None, started=None, ended=None, key=None, accepted=frozenset(), error=error, root=None,
+                manifest=None)
 
 
 def pin_change(before, after):
@@ -1078,7 +1097,11 @@ def run_row(run):
                           error=link["error"]))
     status = last["status"]
     if last["general"]:
-        cumulative = last["total"] if status == "completed" else len(seen.get(last["key"], ()))
+        # A requeued link that has not started has no pin yet: it takes over what the link before it held.
+        waiting = (status == "queued" and last["key"] is None and last["how"].startswith("requeued")
+                   and len(links) > 1 and links[-2]["manifest"] == last["manifest"])
+        cumulative = last["total"] if status == "completed" else len(
+            seen.get(links[-2]["key"] if waiting else last["key"], ()))
     else:
         cumulative = last["completed"]
     started = next((link["started"] for link in links if link["started"] is not None), None)
