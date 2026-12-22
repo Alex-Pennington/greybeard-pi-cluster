@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Drop a host that cannot run a workload (`fix/x86-host-unsuited`)
+
+- Finding: `m110a-study-x86` ended `interrupted` with `Whole wave failed`. Its bundle needs CPython 3.12 and x86-thridi runs 3.14.4. The first two tasks placed there exited at once and formed a batch with no accepted receipt, while Munin and Gangleri had only accepted receipts.
+- Change: the [unsuited-host rule](MANAGEMENT.md#x86-unsuited) in `x86_lane.py`.
+- Not done: no placement by declared Python version. `target.dependencies` is free text and the manifest has no field for it.
+- Limits: a batch with one failure on the new host and one real failure elsewhere, none accepted, still stops the request. Each new request, soak passes included, spends two attempts finding an unsuited host; they are not charged.
+- Pin effects: `x86_lane.py` is in `PIN_FILES`, so queued and running x86 requests see `reviewed build changed` on activation. Worker digests and the role fingerprint do not move.
+- Tests: `test_x86_unsuited.py` (16). The first case fails on the previous code with `Whole wave failed`. Offline only; not run on any host.
+
 ## 2026-12-22 · x86-thridi joins the x86 pool (`feat/x86-thridi`)
 
 - Request: Alex, 2026-12-22, a new x86 host. Four CPUs, 7,329 MiB of memory, Ubuntu 26.04, kernel 7.0. The host was set up with `setup-x86-account --loopback` by the session he assigned.

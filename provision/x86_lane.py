@@ -21,6 +21,9 @@ reconcile_wave wrote, so stow.py, the viewer and general_job.summarize read it u
 units are also listed in `inflight/` under the x86 base: the one place that says which units the lane runs,
 for memory accounting across requests, apply (which refuses a host with a unit in flight) and the probe
 cross-check (vouched).
+
+A host that cannot run a request's workload is dropped from that request only (judge_hosts): its name is kept
+in the request's `unsuited` file, and its failures there are read as lost slots (without_unsuited).
 """
 import collections
 import concurrent.futures
@@ -48,6 +51,7 @@ import x86_hosts
 SLOT = x86_general.SLOT
 STEP_THREADS = 16
 BIG = 1 << 40
+UNSUITED_FAILURES = 2       # Failed attempts, with no accepted receipt, that drop a host from a request.
 # unit -> dict(blind, gone, due): what the polls of one unit remember between steps. One per process: a
 # Route is made afresh at every step, and a memo kept on it would forget the contact and inactivity
 # clocks each time, so no unit would ever be given up on.
@@ -129,6 +133,7 @@ class LaneRoute(x86_general.Route):
         self.request = request
         self.running = {}
         self.memo = MEMO
+        self.unsuited = set()       # Hosts this request no longer uses (judge_hosts).
         # None: this request is the lane's head and plans first. A list: a soak backfilling beside the head
         # primary, holding the limits of the primary's tasks that its own step this pass could not place
         # (step's `wants`). See ready() and holds_back().
@@ -166,7 +171,8 @@ class LaneRoute(x86_general.Route):
         free = info["free"] + run.get("own_peak", 0)
         disk = info["disk"] + run.get("own_disk", 0)
         return any(
-            want["peak_ram_mib"] <= free and want["scratch_mib"] + want["output_mib"] <= disk
+            host not in want.get("avoid", ())     # The primary dropped this host: it cannot want it.
+            and want["peak_ram_mib"] <= free and want["scratch_mib"] + want["output_mib"] <= disk
             and (want.get("network") != "loopback" or info.get("loopback")) for want in self.beside)
 
     def free(self, rec, row):
@@ -182,17 +188,33 @@ class LaneRoute(x86_general.Route):
                 - x86_book.booked(rec["name"]))     # The booking headroom is never the lane's to fill.
         return budget, tasks, max(0, free), disk
 
+    def usable(self):
+        """[(MiB, loopback, slot names)] of each enabled host with this bundle that the request still uses:
+        what the lane may fill there (its budget less its booking headroom), whether it takes a loopback
+        task, and the slots it has."""
+        out = []
+        for name, (_, rec, row, _) in x86.state().items():
+            if rec["enabled"] and name not in self.unsuited and self.staged_on(name):
+                budget, tasks = x86.effective(rec, row)
+                out.append((max(0, budget - x86_book.headroom(name)), bool(x86.loopback_ready(rec, row)),
+                            {"%s.%d" % (name, i) for i in range(tasks)}))
+        return out
+
+    def staged_anywhere(self):
+        """As Route.staged_anywhere, but a host this request dropped does not count."""
+        return bool(self.usable()) if self.unsuited else super().staged_anywhere()
+
     def fits(self):
         """Route.fits, then the same test against what the lane may fill: a host's budget less its booking
         headroom. A task no host can hold beside the headroom fails the request at once instead of waiting
-        for ever (./fleet x86 set NAME --booking-headroom MIB lowers it)."""
+        for ever (./fleet x86 set NAME --booking-headroom MIB lowers it). With a host dropped, stranded()
+        makes this test instead, over the hosts left and the tasks still to run."""
         super().fits()
-        top, top_loop = 0, 0
-        for name, (status, rec, row, _) in x86.state().items():
-            if rec["enabled"] and self.staged_on(name):
-                room = max(0, x86.effective(rec, row)[0] - x86_book.headroom(name))
-                top = max(top, room)
-                top_loop = max(top_loop, room if x86.loopback_ready(rec, row) else 0)
+        if self.unsuited:
+            return
+        hosts = self.usable()
+        top = max((room for room, _, _ in hosts), default=0)
+        top_loop = max((room for room, loop, _ in hosts if loop), default=0)
         for task in self.spec["tasks"]:
             peak = self.limits[task["id"]]["peak_ram_mib"]
             most = top_loop if self.networks.get(task["id"]) == "loopback" else top
@@ -202,11 +224,34 @@ class LaneRoute(x86_general.Route):
                     "headroom (the largest is %d MiB; ./fleet x86 set NAME --booking-headroom MIB)"
                     % (task["id"], peak, most))
 
+    def stranded(self, waiting, previous):
+        """With a host dropped: which of the waiting tasks the hosts left can never run. Raises Unplaceable
+        for one whose memory or loopback class none of them has, as fits() does. Returns {task: reason} for
+        those that have used every slot name of every host that could hold them (a task never takes a slot
+        twice). Nothing is judged while no host left has the bundle: the request waits for one
+        (staged_here)."""
+        out = {}
+        hosts = self.usable() if self.unsuited else []
+        if not hosts:
+            return out
+        dropped = ",".join(sorted(self.unsuited))
+        for task in waiting:
+            peak, loop = self.limits[task]["peak_ram_mib"], self.networks.get(task) == "loopback"
+            able = [(room, slots) for room, has_loop, slots in hosts if has_loop or not loop]
+            if not any(room >= peak for room, _ in able):
+                raise general_job.Unplaceable("Task %s needs %d MiB%s, other hosts offer %d; unsuited: %s" % (
+                    task, peak, " loopback" if loop else "", max((r for r, _ in able), default=0), dropped))
+            used = previous.get(task)
+            if used and not any(slots - used for room, slots in able if room >= peak):
+                out[task] = "Task %s has no unused slot left; unsuited: %s" % (task, dropped)
+        return out
+
     def ready(self):
         """Slots of ready hosts that no unit in flight holds."""
         self.load_running()
         taken = {w for row in self.running.values() for w in row["workers"]}
-        out = {w: f for w, f in super().ready().items() if w not in taken}
+        out = {w: f for w, f in super().ready().items()
+               if w not in taken and SLOT.fullmatch(w)[1] not in self.unsuited}
         if self.beside is not None:     # Backfill: never a host the primary could use but for this soak.
             held = {h for h in self.info if self.holds_back(h)}
             out = {w: f for w, f in out.items() if SLOT.fullmatch(w)[1] not in held}
@@ -732,15 +777,76 @@ def close_if_whole(folder, plan):
         close_batch(folder, plan, outcomes)
 
 
-def ledger(waves):
-    """attempts, previous, used, refusals, timed_out, running tasks and their workers over every batch,
-    closed or open, as general_job.submit derives them from closed waves alone."""
-    attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
-    refusals, timed_out, running = collections.Counter(), set(), {}
-    verified = collections.Counter()
+def slot_host(worker):
+    """The host of a slot named HOST.INDEX."""
+    return worker.rsplit(".", 1)[0]
+
+
+def host_failure(worker, result):
+    """True for a judged attempt that failed for another reason than its own time limit: what can say
+    something about the host. A timeout is a property of the task."""
+    return (result is not None and not result["verified"]
+            and worker not in result["refused"] and worker not in result["lost"]
+            and result["failed"].get(worker, [""])[0] != general_job.TimedOut.__name__)
+
+
+def unsuited_hosts(root):
+    """{host: dict(failed, reason, utc)}: the hosts this request no longer uses."""
+    return general_job.read(root / "unsuited") if (root / "unsuited").is_file() else {}
+
+
+def judge_hosts(root, waves, smoke):
+    """A host with UNSUITED_FAILURES failed attempts and no accepted receipt from this request, while another
+    host has one, cannot run this workload: it is added to the request's `unsuited` file, for the life of the
+    request, and logged once. Returns ({host: row} from that file, Counter of failed smoke attempts per
+    host). Without another host's receipt nothing is added, so a broken build stops the request as before."""
+    failures, good, smoked = collections.defaultdict(list), set(), collections.Counter()
     for folder in waves:
         plan = general_job.read(folder / "plan")
         results = batch_results(folder, plan)
+        for worker, row in sorted(plan["assignments"].items()):
+            host, result = slot_host(worker), results[worker]
+            if result is not None and result["verified"]:
+                good.add(host)
+            elif host_failure(worker, result):
+                failures[host].append(result["failed"].get(worker, ["unknown", ""]))
+                smoked[host] += row["task"] == smoke
+    known = unsuited_hosts(root)
+    new = {h: f for h, f in failures.items()
+           if h not in known and h not in good and good - {h} and len(f) >= UNSUITED_FAILURES}
+    for host, found in sorted(new.items()):
+        known[host] = dict(failed=len(found), reason=": ".join(found[-1])[:160], utc=time.time())
+    if new:
+        general_job.atomic(root / "unsuited", json.dumps(known, sort_keys=True))
+        for host in sorted(new):
+            print("Host unsuited", root.name, host, "failed", known[host]["failed"], "reason",
+                  known[host]["reason"], flush=True)
+    return known, smoked
+
+
+def without_unsuited(unsuited):
+    """batch_results, with the host failures of an unsuited host read as lost slots: no attempt charged and
+    nothing for general_job.systemic. The files on disk keep the verdicts."""
+    def results(folder, plan):
+        out = batch_results(folder, plan)
+        for worker, result in out.items():
+            if slot_host(worker) in unsuited and host_failure(worker, result):
+                out[worker] = dict(empty(), lost=[worker])
+        return out
+    return results
+
+
+def ledger(waves, unsuited=()):
+    """attempts, previous, used, refusals, timed_out, running tasks and their workers over every batch,
+    closed or open, as general_job.submit derives them from closed waves alone. The failures of the
+    unsuited hosts cost nothing (without_unsuited)."""
+    attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
+    refusals, timed_out, running = collections.Counter(), set(), {}
+    verified = collections.Counter()
+    read = without_unsuited(unsuited)
+    for folder in waves:
+        plan = general_job.read(folder / "plan")
+        results = read(folder, plan)
         for worker, row in plan["assignments"].items():
             used.add(worker)
             res = results[worker]
@@ -915,17 +1021,19 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     awaiting = inherit(root, spec)
     running = service(route, root, spec, bundle)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
-    attempts, previous, used, refusals, timed_out, flying, verified = ledger(waves)
+    smoke = spec["smoke"]["task"]
+    unsuited, smoked = judge_hosts(root, waves, smoke)
+    route.unsuited = set(unsuited)
+    attempts, previous, used, refusals, timed_out, flying, verified = ledger(waves, route.unsuited)
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
     carried = set(general_job.read(root / "carried")["tasks"]) if (root / "carried").is_file() else set()
     key = general_job.key
     stuck = sorted(t for t in timed_out if key(t) not in accepted)
-    smoke = spec["smoke"]["task"]
     smoke_done = verified[key(smoke)] >= spec["smoke"]["boards"]
     failed = general_job.exhausted(spec, attempts, accepted)    # closed as failed: the rest runs on
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in failed]
     runnable = [t for t in pending if t not in stuck]
-    outcomes = general_job.judged(waves, batch_results)
+    outcomes = general_job.judged(waves, without_unsuited(route.unsuited))
 
     def want(placed=()):
         """What a backfilling soak must leave room for: the tasks this request could run and did not place."""
@@ -934,7 +1042,8 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
             # now and tried are for preempt(): whether the task could start at this step, and the slots it
             # may not use again. Only the smoke task can start until the smoke has qualified the build.
             wants[:] = [dict(general_job.task_limits(spec, by_id[t]), network=general_job.network(spec, by_id[t]),
-                             now=smoke_done or t == smoke, tried=sorted(previous[t]))
+                             now=smoke_done or t == smoke, tried=sorted(previous[t]),
+                            avoid=sorted(route.unsuited))
                         for t in runnable if t not in flying and key(t) not in awaiting and t not in placed]
     progress(root, spec, accepted, carried, len(flying), len(waves))
     if stuck and (not runnable or smoke in stuck):
@@ -944,15 +1053,26 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
         route.sync_reservations()
         return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86,
                                     failed=general_job.failure_reasons(outcomes, failed))
-    fault = None
-    if (smoke in runnable and attempts[smoke] >= general_job.ATTEMPTS) or (
+    fault, stranded = None, {}
+    waiting_for = [t for t in runnable if t not in flying and key(t) not in awaiting]
+    try:
+        if route.unsuited:
+            stranded = route.stranded(waiting_for, previous)
+    except general_job.Unplaceable as exc:
+        fault = exc
+    # A task with no slot left ends the request only once nothing else can run.
+    if stranded and not running and (len(stranded) == len(runnable) or (not smoke_done and smoke in stranded)):
+        fault = general_job.Unplaceable(stranded[min(stranded)])
+    if fault:
+        pass
+    elif (smoke in runnable and attempts[smoke] >= general_job.ATTEMPTS) or (
             not smoke_done and attempts[smoke] - verified[key(smoke)] >= general_job.ATTEMPTS) or (
             general_job.systemic(outcomes, failed)):
         fault = general_job.InvalidEvidence("Repeated invalid evidence, retained for review")
     elif any(refusals[t] >= general_job.REFUSALS for t in pending):
         fault = general_job.BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
                                           "resume by submitting the workload again")
-    elif whole_failed(waves):
+    elif whole_failed(waves, route.unsuited):
         fault = ValueError("Whole wave failed")
     if fault:
         # No new task starts. The request ends when nothing of it runs, so no receipt is left behind.
@@ -976,6 +1096,8 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     facts = route.ready()
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = route.order([n for n in facts if facts[n].get("available", 0) >= floor])
+    if not smoke_done:      # A smoke attempt that failed is retried on another host first, when there is one.
+        ready.sort(key=lambda n: smoked[SLOT.fullmatch(n)[1]])
     tasks = general_job.plan_wave(spec, accepted, attempts, previous, ready, smoke_done, route,
                                   frozenset(stuck) | frozenset(failed) | frozenset(flying) | frozenset(
                                       t["id"] for t in spec["tasks"] if general_job.key(t["id"]) in awaiting),
@@ -1029,24 +1151,31 @@ def restow(request):
         deferred("restow " + request, exc)
 
 
-def whole_failed(waves):
+def whole_failed(waves, unsuited=()):
     """A batch that closed with no accepted receipt and more than one failure: general_job.wave's rule,
     for a batch that is a wave. A timeout is not counted: it is a property of the task (the no-retry rule
     already sets a task over an hour aside), so two short-lived timeouts in a small batch say nothing
     about the build; invalid receipts, wrong boots and the like still do. A batch with an interrupted
-    unit is not whole and says nothing here; its failures still count in general_job.systemic."""
+    unit is not whole and says nothing here; its failures still count in general_job.systemic. The
+    failures on an unsuited host are not counted."""
     for folder in waves:
         if (folder / "checked").exists() and not any(folder.glob("*.preempted")):
             done = general_job.read(folder / "checked")
-            bad = [w for w, why in done["failed"].items() if why[0] != general_job.TimedOut.__name__]
+            bad = [w for w, why in done["failed"].items()
+                   if why[0] != general_job.TimedOut.__name__ and slot_host(w) not in unsuited]
             if not done["accepted"] and len(bad) > 1:
                 return True
     return False
 
 
 def progress(root, spec, accepted, carried, flying, count):
-    general_job.atomic(root / "progress", json.dumps(dict(
-        completed=len(accepted), wave=count, assigned=flying, total=len(spec["tasks"]), carried=len(carried))))
+    """What ./fleet jobs and result show for the request; `unsuited` only when a host was dropped."""
+    out = dict(completed=len(accepted), wave=count, assigned=flying, total=len(spec["tasks"]),
+               carried=len(carried))
+    unsuited = unsuited_hosts(root)
+    if unsuited:
+        out["unsuited"] = unsuited
+    general_job.atomic(root / "progress", json.dumps(out))
 
 
 def launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, carried):
@@ -1149,7 +1278,8 @@ def choose(wants, hosts):
         if not want["now"] or shape in hopeless:
             continue
         plans = [(sum(u["work"] for u in picked), len(picked), name, picked)
-                 for name, picked in ((n, cheapest(h, want)) for n, h in sorted(hosts.items())) if picked is not None]
+                 for name, picked in ((n, cheapest(h, want)) for n, h in sorted(hosts.items())
+                                      if n not in want.get("avoid", ())) if picked is not None]
         if not plans:
             hopeless.add(shape)     # Room only shrinks from here: the same task would not fit later either.
             continue
@@ -1420,6 +1550,8 @@ def staged_here(route, root, name):
         WAITING.pop(root.name, None)
         return True
     why = "bundle not staged on any enabled x86 host yet; staged automatically on the next ready host"
+    if route.unsuited:
+        why = "no host left for this request has the bundle (unsuited: %s)" % ",".join(sorted(route.unsuited))
     if WAITING.get(root.name) != why:
         print("Lane waiting", root.name, why, flush=True)
         WAITING[root.name] = why
