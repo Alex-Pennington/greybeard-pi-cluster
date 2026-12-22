@@ -1,26 +1,26 @@
 task	row	rx_path	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_seconds	scratch_mib	profile	basis	flags
-110A-4800Z-1fixed	110A-4800Z-1fixed	file	serial	3600	6619	911	8000	1860	640	large	mem fit; wall own row measured (2 rows)	-
-110A-4800Z-2f-2ms-0p5hz	110A-4800Z-2f-2ms-0p5hz	file	serial	3600	6619	1102	8000	2220	640	large	mem fit; wall own row measured (2 rows)	-
-110A-2400L-1fixed	110A-2400L-1fixed	file	serial	3600	6619	1503	8000	3060	640	large	mem fit; wall own row measured (3 rows)	-
-110A-2400L-2f-2ms-1hz	110A-2400L-2f-2ms-1hz	file	serial	3600	6619	3165	8000	6360	640	large	mem fit; wall own row measured (3 rows)	-
-110A-2400L-2f-2ms-5hz	110A-2400L-2f-2ms-5hz	file	serial	3600	6619	6047	8000	12120	640	large	mem fit; wall own row measured (2 rows)	-
-110A-2400L-2f-5ms-1hz	110A-2400L-2f-5ms-1hz	file	serial	3600	6619	4776	8000	9600	640	large	mem fit; wall own row measured (2 rows)	-
-110A-1200L-2f-2ms-1hz	110A-1200L-2f-2ms-1hz	file	serial	3600	6619	3372	8000	6780	640	large	mem fit; wall own row measured (3 rows)	-
-110A-600L-2f-2ms-1hz	110A-600L-2f-2ms-1hz	file	serial	3600	6619	2488	8000	4980	640	large	mem fit; wall own row measured (2 rows)	-
-110A-300L-2f-5ms-5hz	110A-300L-2f-5ms-5hz	file	serial	3600	6619	3296	8000	6600	640	large	mem fit; wall own row measured (2 rows)	-
-110A-150L-2f-5ms-5hz	110A-150L-2f-5ms-5hz	file	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
-110A-75L-2f-5ms-5hz	110A-75L-2f-5ms-5hz	file	serial	3600	6619	536	8000	1080	640	large	mem fit; wall own row measured (2 rows)	-
-110B-4800Z-1fixed	110B-4800Z-1fixed	file	serial	3600	6619	911	8000	1860	640	large	mem fit; wall own row measured (2 rows)	-
-110B-4800Z-2f-2ms-0p5hz	110B-4800Z-2f-2ms-0p5hz	file	serial	3600	6619	1102	8000	2220	640	large	mem fit; wall own row measured (2 rows)	-
-110B-2400L-1fixed	110B-2400L-1fixed	file	serial	3600	6619	1503	8000	3060	640	large	mem fit; wall own row measured (3 rows)	-
-110B-2400L-2f-2ms-1hz	110B-2400L-2f-2ms-1hz	file	serial	3600	6619	3165	8000	6360	640	large	mem fit; wall own row measured (3 rows)	-
-110B-2400L-2f-2ms-5hz	110B-2400L-2f-2ms-5hz	file	serial	3600	6619	6047	8000	12120	640	large	mem fit; wall own row measured (2 rows)	-
-110B-2400L-2f-5ms-1hz	110B-2400L-2f-5ms-1hz	file	serial	3600	6619	4776	8000	9600	640	large	mem fit; wall own row measured (2 rows)	-
-110B-1200L-2f-2ms-1hz	110B-1200L-2f-2ms-1hz	file	serial	3600	6619	3372	8000	6780	640	large	mem fit; wall own row measured (3 rows)	-
-110B-600L-2f-2ms-1hz	110B-600L-2f-2ms-1hz	file	serial	3600	6619	2488	8000	4980	640	large	mem fit; wall own row measured (2 rows)	-
-110B-300L-2f-5ms-5hz	110B-300L-2f-5ms-5hz	file	serial	3600	6619	3296	8000	6600	640	large	mem fit; wall own row measured (2 rows)	-
-110B-150L-2f-5ms-5hz	110B-150L-2f-5ms-5hz	file	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
-110B-75L-2f-5ms-5hz	110B-75L-2f-5ms-5hz	file	serial	3600	6619	536	8000	1080	640	large	mem fit; wall own row measured (2 rows)	-
+110A-4800Z-1fixed	110A-4800Z-1fixed	file	serial	3600	6619	911	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110A-4800Z-2f-2ms-0p5hz	110A-4800Z-2f-2ms-0p5hz	file	serial	3600	6619	1102	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110A-2400L-1fixed	110A-2400L-1fixed	file	serial	3600	6619	1503	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110A-2400L-2f-2ms-1hz	110A-2400L-2f-2ms-1hz	file	serial	3600	6619	3165	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110A-2400L-2f-2ms-5hz	110A-2400L-2f-2ms-5hz	file	serial	3600	6619	6047	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110A-2400L-2f-5ms-1hz	110A-2400L-2f-5ms-1hz	file	serial	3600	6619	4776	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110A-1200L-2f-2ms-1hz	110A-1200L-2f-2ms-1hz	file	serial	3600	6619	3372	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110A-600L-2f-2ms-1hz	110A-600L-2f-2ms-1hz	file	serial	3600	6619	2488	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110A-300L-2f-5ms-5hz	110A-300L-2f-5ms-5hz	file	serial	3600	6619	3296	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110A-150L-2f-5ms-5hz	110A-150L-2f-5ms-5hz	file	serial	3600	6619	3324	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110A-75L-2f-5ms-5hz	110A-75L-2f-5ms-5hz	file	serial	3600	6619	536	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110B-4800Z-1fixed	110B-4800Z-1fixed	file	serial	3600	6619	911	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110B-4800Z-2f-2ms-0p5hz	110B-4800Z-2f-2ms-0p5hz	file	serial	3600	6619	1102	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110B-2400L-1fixed	110B-2400L-1fixed	file	serial	3600	6619	1503	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110B-2400L-2f-2ms-1hz	110B-2400L-2f-2ms-1hz	file	serial	3600	6619	3165	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110B-2400L-2f-2ms-5hz	110B-2400L-2f-2ms-5hz	file	serial	3600	6619	6047	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110B-2400L-2f-5ms-1hz	110B-2400L-2f-5ms-1hz	file	serial	3600	6619	4776	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110B-1200L-2f-2ms-1hz	110B-1200L-2f-2ms-1hz	file	serial	3600	6619	3372	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110B-600L-2f-2ms-1hz	110B-600L-2f-2ms-1hz	file	serial	3600	6619	2488	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110B-300L-2f-5ms-5hz	110B-300L-2f-5ms-5hz	file	serial	3600	6619	3296	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
+110B-150L-2f-5ms-5hz	110B-150L-2f-5ms-5hz	file	serial	3600	6619	3324	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110B-75L-2f-5ms-5hz	110B-75L-2f-5ms-5hz	file	serial	3600	6619	536	12288	36000	640	large	mem fit; wall own row measured (2 rows)	-
 110B-C-9600VL-awgn	110B-C-9600VL-awgn	file	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
 110B-C-9600VL-poor	110B-C-9600VL-poor	file	appc	18000	11807	15319	14208	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110B-C-8000VL-awgn	110B-C-8000VL-awgn	file	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
@@ -34,17 +34,17 @@ task	row	rx_path	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_
 110B-C-9600VL-doppler-shift-p75	110B-C-9600VL-doppler-shift-p75	file	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110B-C-9600VL-doppler-shift-m75	110B-C-9600VL-doppler-shift-m75	file	appc	300	302	274	384	600	64	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110B-C-9600VL-doppler-sweep	110B-C-9600VL-doppler-sweep	file	appc	3600	2447	3079	2944	6180	256	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
-110D-4800Z-1fixed	110D-4800Z-1fixed	file	serial	3600	6619	911	8000	1860	640	large	mem fit; wall sibling edition measured (2 rows)	-
-110D-4800Z-2f-2ms-0p5hz	110D-4800Z-2f-2ms-0p5hz	file	serial	3600	6619	1102	8000	2220	640	large	mem fit; wall sibling edition measured (2 rows)	-
-110D-2400L-1fixed	110D-2400L-1fixed	file	serial	3600	6619	1503	8000	3060	640	large	mem fit; wall own row measured (3 rows)	-
-110D-2400L-2f-2ms-1hz	110D-2400L-2f-2ms-1hz	file	serial	3600	6619	3165	8000	6360	640	large	mem fit; wall own row measured (3 rows)	-
-110D-2400L-2f-2ms-5hz	110D-2400L-2f-2ms-5hz	file	serial	3600	6619	6047	8000	12120	640	large	mem fit; wall sibling edition measured (2 rows)	-
-110D-2400L-2f-5ms-1hz	110D-2400L-2f-5ms-1hz	file	serial	3600	6619	4776	8000	9600	640	large	mem fit; wall sibling edition measured (2 rows)	-
-110D-1200L-2f-2ms-1hz	110D-1200L-2f-2ms-1hz	file	serial	3600	6619	3372	8000	6780	640	large	mem fit; wall own row measured (3 rows)	-
-110D-600L-2f-2ms-1hz	110D-600L-2f-2ms-1hz	file	serial	3600	6619	2488	8000	4980	640	large	mem fit; wall sibling edition measured (2 rows)	-
-110D-300L-2f-5ms-5hz	110D-300L-2f-5ms-5hz	file	serial	3600	6619	3296	8000	6600	640	large	mem fit; wall sibling edition measured (2 rows)	-
-110D-150L-2f-5ms-5hz	110D-150L-2f-5ms-5hz	file	serial	3600	6619	3324	8000	6660	640	large	mem fit; wall own row measured (3 rows)	-
-110D-75L-2f-5ms-5hz	110D-75L-2f-5ms-5hz	file	serial	3600	6619	536	8000	1080	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-4800Z-1fixed	110D-4800Z-1fixed	file	serial	3600	6619	911	12288	36000	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-4800Z-2f-2ms-0p5hz	110D-4800Z-2f-2ms-0p5hz	file	serial	3600	6619	1102	12288	36000	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-2400L-1fixed	110D-2400L-1fixed	file	serial	3600	6619	1503	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110D-2400L-2f-2ms-1hz	110D-2400L-2f-2ms-1hz	file	serial	3600	6619	3165	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110D-2400L-2f-2ms-5hz	110D-2400L-2f-2ms-5hz	file	serial	3600	6619	6047	12288	36000	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-2400L-2f-5ms-1hz	110D-2400L-2f-5ms-1hz	file	serial	3600	6619	4776	12288	36000	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-1200L-2f-2ms-1hz	110D-1200L-2f-2ms-1hz	file	serial	3600	6619	3372	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110D-600L-2f-2ms-1hz	110D-600L-2f-2ms-1hz	file	serial	3600	6619	2488	12288	36000	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-300L-2f-5ms-5hz	110D-300L-2f-5ms-5hz	file	serial	3600	6619	3296	12288	36000	640	large	mem fit; wall sibling edition measured (2 rows)	-
+110D-150L-2f-5ms-5hz	110D-150L-2f-5ms-5hz	file	serial	3600	6619	3324	12288	36000	640	large	mem fit; wall own row measured (3 rows)	-
+110D-75L-2f-5ms-5hz	110D-75L-2f-5ms-5hz	file	serial	3600	6619	536	12288	36000	640	large	mem fit; wall sibling edition measured (2 rows)	-
 110D-C-9600VL-awgn	110D-C-9600VL-awgn	file	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
 110D-C-9600VL-poor	110D-C-9600VL-poor	file	appc	18000	11807	15319	14208	36000	1088	large	mem fit; wall appc tracker 10+0.85s (TURBO.md)	-
 110D-C-8000VL-awgn	110D-C-8000VL-awgn	file	appc	3600	2447	732	2944	1500	256	large	mem fit; wall appc awgn 10+0.20s	-
@@ -90,28 +90,28 @@ task	row	rx_path	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_
 110D-D-wid10L-doppler-shift-p75	110D-D-wid10L-doppler-shift-p75	file	appd	300	292	72	384	180	64	small	mem fit; wall fit 10+0.20s	-
 110D-D-wid10L-doppler-shift-m75	110D-D-wid10L-doppler-shift-m75	file	appd	300	292	72	384	180	64	small	mem fit; wall fit 10+0.20s	-
 110D-D-wid10L-doppler-sweep	110D-D-wid10L-doppler-sweep	file	appd	3600	2437	732	2944	1500	256	large	mem fit; wall fit 10+0.20s	-
-110A-4800Z-1fixed__stream	110A-4800Z-1fixed	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-4800Z-2f-2ms-0p5hz__stream	110A-4800Z-2f-2ms-0p5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-2400L-1fixed__stream	110A-2400L-1fixed	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-2400L-2f-2ms-1hz__stream	110A-2400L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-2400L-2f-2ms-5hz__stream	110A-2400L-2f-2ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-2400L-2f-5ms-1hz__stream	110A-2400L-2f-5ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-1200L-2f-2ms-1hz__stream	110A-1200L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-600L-2f-2ms-1hz__stream	110A-600L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-300L-2f-5ms-5hz__stream	110A-300L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-150L-2f-5ms-5hz__stream	110A-150L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110A-75L-2f-5ms-5hz__stream	110A-75L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-4800Z-1fixed__stream	110B-4800Z-1fixed	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-4800Z-2f-2ms-0p5hz__stream	110B-4800Z-2f-2ms-0p5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-2400L-1fixed__stream	110B-2400L-1fixed	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-2400L-2f-2ms-1hz__stream	110B-2400L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-2400L-2f-2ms-5hz__stream	110B-2400L-2f-2ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-2400L-2f-5ms-1hz__stream	110B-2400L-2f-5ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-1200L-2f-2ms-1hz__stream	110B-1200L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-600L-2f-2ms-1hz__stream	110B-600L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-300L-2f-5ms-5hz__stream	110B-300L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-150L-2f-5ms-5hz__stream	110B-150L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110B-75L-2f-5ms-5hz__stream	110B-75L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-4800Z-1fixed__stream	110A-4800Z-1fixed	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-4800Z-2f-2ms-0p5hz__stream	110A-4800Z-2f-2ms-0p5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-2400L-1fixed__stream	110A-2400L-1fixed	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-2400L-2f-2ms-1hz__stream	110A-2400L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-2400L-2f-2ms-5hz__stream	110A-2400L-2f-2ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-2400L-2f-5ms-1hz__stream	110A-2400L-2f-5ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-1200L-2f-2ms-1hz__stream	110A-1200L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-600L-2f-2ms-1hz__stream	110A-600L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-300L-2f-5ms-5hz__stream	110A-300L-2f-5ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-150L-2f-5ms-5hz__stream	110A-150L-2f-5ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110A-75L-2f-5ms-5hz__stream	110A-75L-2f-5ms-5hz	stream	serial	3600	4653	1635	12800	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-4800Z-1fixed__stream	110B-4800Z-1fixed	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-4800Z-2f-2ms-0p5hz__stream	110B-4800Z-2f-2ms-0p5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-2400L-1fixed__stream	110B-2400L-1fixed	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-2400L-2f-2ms-1hz__stream	110B-2400L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-2400L-2f-2ms-5hz__stream	110B-2400L-2f-2ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-2400L-2f-5ms-1hz__stream	110B-2400L-2f-5ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-1200L-2f-2ms-1hz__stream	110B-1200L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-600L-2f-2ms-1hz__stream	110B-600L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-300L-2f-5ms-5hz__stream	110B-300L-2f-5ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-150L-2f-5ms-5hz__stream	110B-150L-2f-5ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110B-75L-2f-5ms-5hz__stream	110B-75L-2f-5ms-5hz	stream	serial	3600	4653	1635	12800	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
 110B-C-9600VL-awgn__stream	110B-C-9600VL-awgn	stream	appc	3600	2808	552	3392	1140	640	large	mem stream fit 100+0.75s; wall stream fit appc 10+0.15s	-
 110B-C-9600VL-poor__stream	110B-C-9600VL-poor	stream	appc	18000	13608	8115	16384	16260	3072	large	mem stream fit 100+0.75s; wall stream fit appc-fading 10+0.45s	-
 110B-C-8000VL-awgn__stream	110B-C-8000VL-awgn	stream	appc	3600	2808	552	3392	1140	640	large	mem stream fit 100+0.75s; wall stream fit appc 10+0.15s	-
@@ -125,17 +125,17 @@ task	row	rx_path	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_
 110B-C-9600VL-doppler-shift-p75__stream	110B-C-9600VL-doppler-shift-p75	stream	appc	300	333	305	448	660	64	large	mem stream fit 100+0.75s; wall stream fit appc-shift 10+0.95s	-
 110B-C-9600VL-doppler-shift-m75__stream	110B-C-9600VL-doppler-shift-m75	stream	appc	300	333	305	448	660	64	large	mem stream fit 100+0.75s; wall stream fit appc-shift 10+0.95s	-
 110B-C-9600VL-doppler-sweep__stream	110B-C-9600VL-doppler-sweep	stream	appc	3600	2808	1635	3392	3300	640	large	mem stream fit 100+0.75s; wall stream fit appc-fading 10+0.45s	-
-110D-4800Z-1fixed__stream	110D-4800Z-1fixed	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-4800Z-2f-2ms-0p5hz__stream	110D-4800Z-2f-2ms-0p5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-2400L-1fixed__stream	110D-2400L-1fixed	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-2400L-2f-2ms-1hz__stream	110D-2400L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-2400L-2f-2ms-5hz__stream	110D-2400L-2f-2ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-2400L-2f-5ms-1hz__stream	110D-2400L-2f-5ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-1200L-2f-2ms-1hz__stream	110D-1200L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-600L-2f-2ms-1hz__stream	110D-600L-2f-2ms-1hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-300L-2f-5ms-5hz__stream	110D-300L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-150L-2f-5ms-5hz__stream	110D-150L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
-110D-75L-2f-5ms-5hz__stream	110D-75L-2f-5ms-5hz	stream	serial	3600	4653	1635	5632	3300	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-4800Z-1fixed__stream	110D-4800Z-1fixed	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-4800Z-2f-2ms-0p5hz__stream	110D-4800Z-2f-2ms-0p5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-2400L-1fixed__stream	110D-2400L-1fixed	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-2400L-2f-2ms-1hz__stream	110D-2400L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-2400L-2f-2ms-5hz__stream	110D-2400L-2f-2ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-2400L-2f-5ms-1hz__stream	110D-2400L-2f-5ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-1200L-2f-2ms-1hz__stream	110D-1200L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-600L-2f-2ms-1hz__stream	110D-600L-2f-2ms-1hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-300L-2f-5ms-5hz__stream	110D-300L-2f-5ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-150L-2f-5ms-5hz__stream	110D-150L-2f-5ms-5hz	stream	serial	3600	4653	1635	8704	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
+110D-75L-2f-5ms-5hz__stream	110D-75L-2f-5ms-5hz	stream	serial	3600	4653	1635	12800	7200	640	large	mem stream fit 500+1.15s; wall stream fit serial 10+0.45s	-
 110D-C-9600VL-awgn__stream	110D-C-9600VL-awgn	stream	appc	3600	2808	552	3392	1140	640	large	mem stream fit 100+0.75s; wall stream fit appc 10+0.15s	-
 110D-C-9600VL-poor__stream	110D-C-9600VL-poor	stream	appc	18000	13608	8115	16384	16260	3072	large	mem stream fit 100+0.75s; wall stream fit appc-fading 10+0.45s	-
 110D-C-8000VL-awgn__stream	110D-C-8000VL-awgn	stream	appc	3600	2808	552	3392	1140	640	large	mem stream fit 100+0.75s; wall stream fit appc 10+0.15s	-
@@ -150,31 +150,31 @@ task	row	rx_path	family	duration_s	est_peak_mib	est_wall_s	peak_ram_mib	timeout_
 110D-C-9600VL-doppler-shift-m75__stream	110D-C-9600VL-doppler-shift-m75	stream	appc	300	333	305	448	660	64	large	mem stream fit 100+0.75s; wall stream fit appc-shift 10+0.95s	-
 110D-C-9600VL-doppler-sweep__stream	110D-C-9600VL-doppler-sweep	stream	appc	3600	2808	1635	3392	3300	640	large	mem stream fit 100+0.75s; wall stream fit appc-fading 10+0.45s	-
 110D-D-wid0L-awgn__stream	110D-D-wid0L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid0L-poor__stream	110D-D-wid0L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid0L-poor__stream	110D-D-wid0L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid1L-awgn__stream	110D-D-wid1L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid1L-poor__stream	110D-D-wid1L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid1L-poor__stream	110D-D-wid1L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid2L-awgn__stream	110D-D-wid2L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid2L-poor__stream	110D-D-wid2L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid2L-poor__stream	110D-D-wid2L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid3L-awgn__stream	110D-D-wid3L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid3L-poor__stream	110D-D-wid3L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid3L-poor__stream	110D-D-wid3L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid4L-awgn__stream	110D-D-wid4L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid4L-poor__stream	110D-D-wid4L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid4L-poor__stream	110D-D-wid4L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid5L-awgn__stream	110D-D-wid5L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid5L-poor__stream	110D-D-wid5L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid5L-poor__stream	110D-D-wid5L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid6L-awgn__stream	110D-D-wid6L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid6L-poor__stream	110D-D-wid6L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid6L-poor__stream	110D-D-wid6L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid7L-awgn__stream	110D-D-wid7L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid7L-poor__stream	110D-D-wid7L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid7L-poor__stream	110D-D-wid7L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid8L-awgn__stream	110D-D-wid8L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid8L-poor__stream	110D-D-wid8L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid8L-poor__stream	110D-D-wid8L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid9L-awgn__stream	110D-D-wid9L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid9L-poor__stream	110D-D-wid9L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid9L-poor__stream	110D-D-wid9L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid10L-awgn__stream	110D-D-wid10L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid10L-poor__stream	110D-D-wid10L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid10L-poor__stream	110D-D-wid10L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid11L-awgn__stream	110D-D-wid11L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid12L-awgn__stream	110D-D-wid12L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-wid13L-awgn__stream	110D-D-wid13L-awgn	stream	appd	3600	2808	381	3392	780	640	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
-110D-D-wid13L-poor__stream	110D-D-wid13L-poor	stream	appd	18000	13608	1821	16384	3660	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
+110D-D-wid13L-poor__stream	110D-D-wid13L-poor	stream	appd	18000	13608	1821	16384	14400	3072	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-static-3k-wid2L__stream	110D-D-static-3k-wid2L	stream	appd	600	558	81	704	180	128	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-static-3k-wid10L__stream	110D-D-static-3k-wid10L	stream	appd	600	558	81	704	180	128	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-
 110D-D-static-3k-wid12L__stream	110D-D-static-3k-wid12L	stream	appd	600	558	81	704	180	128	large	mem stream fit 100+0.75s; wall stream fit appd 20+0.1s	-

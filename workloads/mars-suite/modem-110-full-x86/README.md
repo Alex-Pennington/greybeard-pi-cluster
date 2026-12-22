@@ -40,6 +40,18 @@ Each task declares its own limits as `resources` (`peak_ram_mib`, `timeout_secon
 
 Margins and caps, for both paths: **memory x 1.20**, rounded up to 64 MiB, at most 16,384 MiB (16 GiB); **runtime x 2.00**, rounded up to 60 s, at least 120 s, at most 43,200 s (12 h); **scratch x 1.5** of the on-disk peak, rounded up to 64 MiB. Signal seconds s = duration + 11. The ceilings of the x86 contract are 24,576 MiB, 43,200 s and 8,192 MiB scratch (`general_job.X86_LIMITS`; Munin's budget 24,576 MiB, Gangleri's proposed 20,480 MiB, MANAGEMENT.md "Memory budget and task cap"). A run that hits a limit is killed and costs a rerun of hours, so the margins are wide.
 
+### Serial rows: address space, not RSS
+
+The slot limits address space (RLIMIT_AS = `peak_ram_mib` + 256 MiB), and the serial receivers reserve more than they touch. The nine attempts at the 2400L 5 Hz file rows that ended in `std::bad_alloc` ran under 8,256 MiB. Their fit came from RSS, and their wall times from a modem older than the fading fixes, which decode more slowly. `evidence_vmpeak.tsv` holds VmPeak at modem pin 60 for short runs of every serial mode on the stream path and of every mode but 600L and 150L on the file path. From it, serial tasks declare at least:
+
+| Path | `peak_ram_mib` | `timeout_seconds` |
+|---|---|---|
+| file | 12,288 | 36,000 |
+| stream | 8,704 | 7,200 |
+| stream, 75L | 12,800 | 7,200 |
+
+600L and 150L on the file path are inferred from their neighbours. Appendix C and D peaks are the channel program's, whose VmPeak equals its RSS, so their memory limits stand. The 12 Appendix D 18000 s stream rows get at least 14,400 s. The full-length values are scaled 4 to 28 times from the runs. The paragraphs below describe the fits; these floors override them for the serial rows.
+
 ### File path (91 tasks)
 
 Unchanged from the intake, except the memory cap. The estimate per row is the larger of the measured peak and the `conformance/README.md` fit (serial 300 + 1.75 s, Appendix C 100 + 0.65 s, Appendix D 90 + 0.65 s); runtime is the longest measured wall of the same serial mode and channel in any edition (536 to 6047 s, Gangleri shakedown, three rows at a time), Appendix D 10 + 0.20 s, Appendix C AWGN 10 + 0.20 s, other Appendix C 10 + 0.85 s (TURBO.md); the 10 Appendix C 18000 s Poor lines run at least 36,000 s.

@@ -29,6 +29,8 @@ Declared limit = estimate x margin, so a bad estimate costs a rerun of hours, no
   peak_ram_mib    = est x 1.20, rounded up to 64 MiB, at most CAP_MEM_MIB (16 GiB)
   timeout_seconds = est x 2.00, rounded up to 60 s, at least 120 s, at most CAP_S (12 h); an Appendix C row that is not
           AWGN and runs 18000 s (the Poor rows) gets at least APPC_FADING_MIN_S (36000 s, 10 h)
+  Serial rows are floored at SERIAL_RAM_MIB, SERIAL_FILE_MIN_S and SERIAL_STREAM_MIN_S, and Appendix D 18000 s stream
+          rows at APPD_POOR_STREAM_MIN_S (evidence_vmpeak.tsv)
   scratch_mib     = on-disk peak x 1.5, rounded up to 64 MiB (README "Disk per row": serial 115.2 KB per signal s,
           Appendix C and D 40 KB per signal s)
 `over` lists a row whose ESTIMATE passes a cap (memory or runtime); `tight` lists a row whose margin was
@@ -41,6 +43,15 @@ HERE = Path(__file__).resolve().parent
 CAP_MEM_MIB = 16 * 1024               # under the x86 contract's 24,576 MiB (general_job.X86_LIMITS) and Gangleri's 20,480 MiB budget (MANAGEMENT.md)
 CAP_S = 12 * 3600                      # a large slot's longest task
 APPC_FADING_MIN_S = 36000              # Appendix C 18000 s Poor rows: 8.25 h at the pre-tracker 1.65 rx-s per signal-s, plus headroom
+# The slot caps ADDRESS SPACE (RLIMIT_AS = peak_ram_mib + 256), so the serial rows, whose receiver reserves more than it
+# touches, are declared from VmPeak at modem pin 60 (evidence_vmpeak.tsv; evidence.tsv is RSS and wall of an older modem).
+# File: 1,215 MiB at 447 s of signal (2400L 5 Hz, the largest) scales to 9,806 MiB at 3,611 s; x 1.25 = 12,258.
+# Stream: 75L reads 970 MiB at 227 s and 1,585 at 452 s, a line to 10,220 at 3,611 s, 12,660 scaled in proportion. The others are at most
+# 8,530 (300L, 1,057 MiB at 447 s scaled in proportion, which overstates it: part of it is fixed).
+SERIAL_RAM_MIB = {"file": 12288, "stream": 8704, "stream-75L": 12800}
+SERIAL_STREAM_MIN_S = 7200             # 0.70 rx-s per signal-s (2400L 5 Hz, on a loaded host) x 3,611 s x 2 is 5,056 s
+SERIAL_FILE_MIN_S = 36000              # 4.96 rx-s per signal-s (2400L 5 Hz, on a loaded host) x 3,611 s x 2, rounded to 10 h
+APPD_POOR_STREAM_MIN_S = 14400         # 0.18 rx-s per signal-s on a loaded host is 3,300 s, against 3,660 before
 MEM_MARGIN, TIME_MARGIN, DISK_MARGIN = 1.20, 2.00, 1.5
 SMALL_MEM_MIB, SMALL_S = 448, 200
 LEAD_TAIL_S = 11
@@ -128,6 +139,12 @@ def rows():
             timeout = min(max(up(want_s, 60), 120), CAP_S)
             if fam == "appc" and not rid.endswith("-awgn") and dur >= 18000 and path == "file":
                 timeout = max(timeout, APPC_FADING_MIN_S)
+            if fam == "serial":
+                kind = "stream-75L" if path == "stream" and mode_key(rid).startswith("75L-") else path
+                peak_ram = max(peak_ram, SERIAL_RAM_MIB[kind])
+                timeout = max(timeout, SERIAL_FILE_MIN_S if path == "file" else SERIAL_STREAM_MIN_S)
+            if fam == "appd" and dur >= 18000 and path == "stream":
+                timeout = max(timeout, APPD_POOR_STREAM_MIN_S)
             kb = STREAM_DISK_KB_PER_S if path == "stream" else DISK_KB_PER_S[fam]
             scratch = up(kb * (dur + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
             flags = []
