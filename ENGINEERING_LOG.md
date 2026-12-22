@@ -2,6 +2,11 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Version 7 follows the contract at a77e743 (`feat/feed-v7`)
+
+- Change, version 7 only: `x86` is `null` only when unread and all zeros with no host designated; every title is made valid instead of costing a row or a lane; `throughput.hour` may run from 70 minutes before `utc` to 10 after. Workload status mapping confirmed and pinned by test.
+- The site's receiver at 88b9e57 predates this text and refuses an hour outside the old window. Rerun `test_feed_contract.py` against the new receiver before the switch. Version 7 stays off.
+
 ## 2026-12-22 · Version 7 against the site's receiver, and the switch guarded (`feat/feed-v7`)
 
 - Tested offline against greybeard-marscomap 88b9e57: `test_feed_contract.py` runs our bodies through its `ingest`, `render` and public-rules check. A rehearsal on loopback sent version 6, a live version 7, the widest version 7 and version 6 again through its route handler; all were stored and no page was held.

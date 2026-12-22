@@ -483,13 +483,15 @@ HOURS = 24
 PER_HOUR = 1000000
 
 
-def check_throughput(t, utc):
-    """The version 5 throughput block, or None. utc is the snapshot's time as Unix seconds."""
+def check_throughput(t, utc, ahead=0, behind=3600):
+    """The version 5 throughput block, or None. utc is the snapshot's time as Unix seconds.
+
+    hour may lie up to `ahead` seconds after utc and `behind` seconds before it."""
     if t is None:
         return
     exact(t, THROUGHPUT_KEYS)
     hour = moment(t["hour"])
-    require(hour % 3600 == 0 and hour <= utc and utc - hour <= 3600)
+    require(hour % 3600 == 0 and hour - utc <= ahead and utc - hour <= behind)
     for key in ("checked", "failed"):
         counts = t[key]
         require(type(counts) is list and len(counts) == HOURS)
@@ -529,7 +531,7 @@ def validate_v6(doc, now):
             require(doc["dispatch"] in ("idle", "paused"))
 
 
-# ---- Schema version 7 (contract: greybeard-marscomap docs/cluster-feed.md at f4a2837) ----
+# ---- Schema version 7 (contract: greybeard-marscomap docs/cluster-feed.md at a77e743) ----
 # A shape of its own: fleet, x86 and throughput as in version 6, then counts, lanes, soaks, runs and
 # workloads. job, waves, recent and queue are gone. counts, soaks, runs, workloads and each lane are
 # null on their own when the cluster cannot read them.
@@ -550,11 +552,38 @@ V7_WORKLOAD_SOAK = ("completed", "turn", "needs_primary")
 V7_RUNS, V7_SOAKS, V7_HISTORY, V7_WORKLOADS = 20, 20, 20, 40
 V7_LANE_PRIMARIES = 6
 V7_UNITS_MAX = 1000000
+V7_HOUR_AHEAD, V7_HOUR_BEHIND = 600, 4200  # the hour may turn between the two reads, either way
 BAD = (ValueError, TypeError, KeyError, AttributeError, OverflowError, IndexError, OSError)
 
 
 def word(value, words):
     require(type(value) is str and value in words)
+
+
+def check_throughput_v7(t, utc):
+    check_throughput(t, utc, V7_HOUR_AHEAD, V7_HOUR_BEHIND)
+
+
+def valid_title(text):
+    return (type(text) is str and len(text) <= 80 and "  " not in text
+            and TITLE.fullmatch(text) is not None)
+
+
+def feed_title(name, job_title=None):
+    """A version 7 title that the rule always takes (the contract's "Titles, version 7"): the workload
+    name, else the job title, else the name made to fit, else "General job"."""
+    for text in (name, job_title):
+        if valid_title(text):
+            return text
+    text = re.sub(r"[^A-Za-z0-9 .,()/+-]", "-", name if type(name) is str else "")
+    text = re.sub(r" {2,}", " ", text)[:80]
+    text = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9.)]+$", "", text)
+    return text or "General job"
+
+
+def titled(row):
+    """The selected row with a title the rule takes, so that no title costs a row, a lane or the snapshot."""
+    return dict(row, title=feed_title(row["title"]))
 
 
 def check_number_link(value):
@@ -727,7 +756,7 @@ def validate_v7(doc, now):
     word(doc["dispatch"], DISPATCH)
     check_fleet_v7(doc["fleet"])
     check_x86(doc["x86"])
-    check_throughput(doc["throughput"], utc)
+    check_throughput_v7(doc["throughput"], utc)
     if doc["counts"] is not None:
         check_counts_v7(doc["counts"])
     exact(doc["lanes"], V7_GROUPS)
@@ -1357,7 +1386,7 @@ def project_v4(data, now, running=manager_running, dropped=None):
     return doc
 
 
-def throughput_block(raw, utc, dropped=None):
+def throughput_block(raw, utc, dropped=None, check=check_throughput):
     """The public throughput object from the viewer's hourly counts, or None.
 
     The block is checked with the contract's rules. One that fails, or that the viewer could not
@@ -1370,7 +1399,7 @@ def throughput_block(raw, utc, dropped=None):
         require(type(raw) is dict and raw.keys() == {"hour", "checked", "failed"})
         integer(raw["hour"], 4102444800)
         block = dict(hour=stamp_of(raw["hour"]), checked=list(raw["checked"]), failed=list(raw["failed"]))
-        check_throughput(block, utc)
+        check(block, utc)
         return block
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
         rule = getattr(error, "check", None) or type(error).__name__
@@ -1451,8 +1480,16 @@ def v7_latest(item):
     return out
 
 
+def x86_v7(group):
+    """Version 7's x86 block. Unlike x86_totals, which versions 4 to 6 use, none designated is an object
+    of zeros: null means the group could not be read."""
+    if type(group) is dict and group.get("available") is True and group.get("hosts") == []:
+        return dict(hosts=dict.fromkeys(X86_STATES, 0), slots_ready=0, slots_cap=0, oldest_probe_s=None)
+    return x86_totals(group)
+
+
 def v7_lane_run(item, keys):
-    out = select(item, keys)
+    out = titled(select(item, keys))
     out.update(started=stamp_at(out["started"]), per_hour=places2(out["per_hour"]))
     return out
 
@@ -1463,7 +1500,7 @@ def v7_lane(item, utc):
     out = dict(primaries=dict(total=primaries["total"], rows=[v7_lane_run(row, V7_PRIMARY)
                                                              for row in primaries["rows"][:V7_LANE_PRIMARIES]]),
                soak=None if item["soak"] is None else v7_lane_run(item["soak"], V7_LANE_SOAK),
-               next=None if item["next"] is None else select(item["next"], V7_NEXT))
+               next=None if item["next"] is None else titled(select(item["next"], V7_NEXT)))
     check_lane(out, utc)
     return out
 
@@ -1475,7 +1512,7 @@ def v7_counts(raw):
 
 
 def v7_soak_row(item):
-    out = select(item, V7_SOAK_ROW)
+    out = titled(select(item, V7_SOAK_ROW))
     require(type(out["history"]) is list)
     out["history"] = out["history"][-V7_HISTORY:]
     if out["progress"] is not None:
@@ -1484,7 +1521,7 @@ def v7_soak_row(item):
 
 
 def v7_workload_row(item):
-    out = select(item, V7_WORKLOAD)
+    out = titled(select(item, V7_WORKLOAD))
     require(type(out["on"]) is list)
     out["on"] = list(out["on"])
     if out["latest"] is not None:
@@ -1495,7 +1532,7 @@ def v7_workload_row(item):
 
 
 def v7_run_row(item):
-    return dict(v7_latest(item), **select(item, ("on", "issue", "title")))
+    return dict(v7_latest(item), **titled(select(item, ("on", "issue", "title"))))
 
 
 def v7_soaks(raw, utc, dropped):
@@ -1549,7 +1586,8 @@ def project_v7(data, now, running=manager_running, dropped=None):
 
     doc = dict(
         version=7, seq=epoch, utc=stamp_of(epoch), dispatch=dispatch, fleet=public,
-        x86=x86_totals(data.get("x86")), throughput=throughput_block(data.get("throughput"), epoch, dropped),
+        x86=x86_v7(data.get("x86")),
+        throughput=throughput_block(data.get("throughput"), epoch, dropped, check_throughput_v7),
         counts=block("counts", v7_counts),
         lanes={group: None if lanes.get(group) is None else
                v7_block(dropped, "lanes." + group, lambda: v7_lane(lanes[group], epoch))
