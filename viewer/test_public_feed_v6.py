@@ -289,7 +289,7 @@ class Publisher(unittest.TestCase):
         self.assertEqual(pub.STATES[5], "publish-state-v5.json")
 
     def test_the_cli_offers_version_6_and_the_installed_default_is_unchanged(self):
-        self.assertIn("choices=(1, 2, 3, 4, 5, 6), default=1", (HERE / "public_feed.py").read_text())
+        self.assertIn("choices=(1, 2, 3, 4, 5, 6, 7), default=1", (HERE / "public_feed.py").read_text())
 
     def test_save_and_decode_round_trip_a_v6_file(self):
         import tempfile

@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Public feed version 7, built and left off (`feat/feed-v7`)
+
+- Request: Alex, 2026-12-22, the public page should match the viewer's Cluster and Workloads tabs (greybeard-marscomap#4). Contract: greybeard-marscomap `docs/cluster-feed.md` at 4e60b0d.
+- Change: `viewer/feed7_view.py` and `/api/feed7` build the source; `project_v7` and `validate_v7` in `public_feed.py`; the publisher reads and keeps state for version 7; `CLUSTER_FEED_VERSION=6` in the unit template is the one setting; `./fleet status` follows the newer of the version 6 and 7 send records. See [PUBLIC-FEED](viewer/PUBLIC-FEED.md#version-7).
+- Also changed: the viewer's lane pace divides by the time the attempt has run, up to 2 h, and shows no rate under 10 minutes. It used a fixed 2 h. `/api/status` code paths and version 1 to 6 output are unchanged.
+- Tested: `unittest discover -s viewer`, 480 tests OK, 7 skipped. `test_ci_bundle` and `test_general_job`, 86 OK. `test_fleet_feed`, 5 OK. Version 3 to 6 exports of one captured live `/api/status` are byte-identical between `main` and the branch (versions 1 and 2 refuse it on both). Version 7 bodies built from the live ledger, read-only, validate at about 13 KB with no block null. A cold `/api/feed7` build took about 14 s and a warm one 0.4 s, against a 30 s export timeout. The largest valid body in the tests is 46,165 bytes.
+- Not tested: the site's receiver (not written), a send, the installed units, the runs page's new "too early to say" line in a browser.
+- Next: the owner switches after the site accepts version 7 and the viewer is restarted.
+
 ## 2026-12-22 · x86-thridi joins the x86 pool (`feat/x86-thridi`)
 
 - Request: Alex, 2026-12-22, a new x86 host. Four CPUs, 7,329 MiB of memory, Ubuntu 26.04, kernel 7.0. The host was set up with `setup-x86-account --loopback` by the session he assigned.

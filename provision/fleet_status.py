@@ -32,7 +32,11 @@ def feed(path=None, now=None):
     try:
         sys.path.insert(0, str(VIEWER))
         import feed_freshness
-        path = path or feed_freshness.path_for(VIEWER.parent / "local" / "cluster-watch" / "publish-state-v6.json")
+        if path is None:
+            # The published version is one setting in the publisher's unit: report the record sent last.
+            folder = VIEWER.parent / "local" / "cluster-watch"
+            path = max((feed_freshness.path_for(folder / ("publish-state-v%d.json" % version)) for version in (6, 7)),
+                       key=lambda p: feed_freshness.read(p).get("time", 0))
         info = feed_freshness.assess(path, time.time() if now is None else now)
         if info["age_s"] is None:
             return {"state": "no publisher record"}

@@ -1,0 +1,546 @@
+"""Schema version 7 producer, validator and viewer-source tests. All data is synthetic.
+
+The contract is greybeard-marscomap docs/cluster-feed.md at 4e60b0d. public-v7.json.example is its version 7
+JSON example, verbatim. The site's receiver for version 7 is not written yet, so nothing here depends on it.
+Scratch pool only. Nothing here touches the live controller or the network.
+"""
+import calendar
+import http.client
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "provision"))
+import feed7_view  # noqa: E402
+import fleet_status  # noqa: E402
+import public_feed as feed  # noqa: E402
+import publish_feed  # noqa: E402
+import server  # noqa: E402
+import test_server_workloads as w  # noqa: E402
+import workload_view  # noqa: E402
+
+FIXTURE = HERE / "public-v7.json.example"
+NOW = calendar.timegm((2026, 1, 1, 0, 0, 0))  # the example's utc
+body_of = __import__("test_public_feed_v2").body_of
+MARK = "PLANTEDMARKER"
+BLOCKS = ("counts", "soaks", "runs", "workloads")
+
+
+def sample():
+    return json.loads(FIXTURE.read_text())
+
+
+def epoch(value):
+    return None if value is None else feed.moment(value)
+
+
+def source():
+    """An /api/feed7 body that projects to the contract's example: times as Unix seconds."""
+    doc = sample()
+
+    def times(value):
+        if isinstance(value, dict):
+            return {k: epoch(v) if k in ("started", "finished") else times(v) for k, v in value.items()}
+        return [times(v) for v in value] if isinstance(value, list) else value
+
+    hosts = []
+    for state, slots in (("ready", 3), ("ready", 2), ("held", 3), ("disabled", 8)):
+        hosts.append(dict(name=MARK + "-host", state=state, enabled=state != "disabled", slots=slots,
+                          probe_age_s=23, arch=MARK, booking_owners=[MARK]))
+    data = times({k: doc[k] for k in ("counts", "lanes", "soaks", "runs", "workloads")})
+    data.update(version=1, generated_at=NOW, stale=False, fleet=doc["fleet"], open=3,
+                x86=dict(available=True, hosts=hosts),
+                throughput=dict(doc["throughput"], hour=epoch(doc["throughput"]["hour"])))
+    return data
+
+
+def make(data=None, dropped=None, running=True):
+    return feed.project_v7(data or source(), NOW, lambda: running, dropped)
+
+
+def put(doc, path, value):
+    target = doc
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    return doc
+
+
+class Projection(unittest.TestCase):
+    def test_the_contracts_own_example_validates(self):
+        feed.validate_v7(sample(), NOW)
+        self.assertEqual(feed.decode_v7(FIXTURE.read_bytes(), NOW), sample())
+        self.assertEqual(feed.decode_any(FIXTURE.read_bytes(), NOW), sample())
+
+    def test_the_matching_source_projects_to_the_example(self):
+        dropped = []
+        self.assertEqual(make(dropped=dropped), sample())
+        self.assertEqual(dropped, [])
+
+    def test_dispatch_follows_open_requests_and_the_manager(self):
+        self.assertEqual(make(running=False)["dispatch"], "paused")
+        self.assertEqual(feed.project_v7(dict(source(), open=0), NOW, lambda: self.fail("asked"))["dispatch"],
+                         "idle")
+
+    def test_each_block_is_null_on_its_own(self):
+        for path in (*((b,) for b in BLOCKS), ("lanes", "pi"), ("lanes", "x86")):
+            for bad in (None, "unreadable", {}):
+                doc = make(put(source(), path, bad))
+                expected = put(sample(), path, None)
+                self.assertEqual(doc, expected, (path, bad))
+
+    def test_every_block_at_once(self):
+        data = dict(source(), counts=None, lanes=None, soaks=None, runs=None, workloads=None)
+        doc = make(data)
+        self.assertEqual([doc[b] for b in BLOCKS], [None] * 4)
+        self.assertEqual(doc["lanes"], dict(pi=None, x86=None))
+        self.assertEqual(doc["fleet"], sample()["fleet"])
+
+    def test_a_bad_row_is_left_out_and_still_counted(self):
+        for path in (("runs", "rows", 1, "checked"), ("workloads", "rows", 1, "title"),
+                     ("soaks", "pi", "rows", 1, "history_total")):
+            dropped = []
+            doc = make(put(source(), path, "bad:value"), dropped)
+            block = doc["soaks"]["pi"] if path[0] == "soaks" else doc[path[0]]
+            self.assertEqual(len(block["rows"]), 2, path)
+            self.assertEqual(block["total"], sample_total(path))
+            self.assertEqual(len(dropped), 1)
+
+    def test_a_list_with_no_usable_row_is_null_not_empty(self):
+        data = source()
+        for row in data["runs"]["rows"]:
+            row["status"] = "unknown"
+        self.assertIsNone(make(data)["runs"])
+        self.assertEqual(make(dict(source(), runs=dict(total=0, rows=[])))["runs"], dict(total=0, rows=[]))
+
+    def test_long_lists_are_cut_and_the_total_kept(self):
+        data = source()
+        data["runs"] = dict(total=55, rows=data["runs"]["rows"] * 10)
+        data["workloads"]["rows"] *= 20
+        data["workloads"]["total"] = 60
+        row = data["soaks"]["pi"]["rows"][0]
+        row.update(history=["failed"] * 5 + ["completed"] * 20, history_total=25)
+        data["soaks"]["pi"] = dict(total=30, rows=[row] * 30)
+        doc = make(data)
+        self.assertEqual((len(doc["runs"]["rows"]), doc["runs"]["total"]), (20, 55))
+        self.assertEqual((len(doc["workloads"]["rows"]), doc["workloads"]["total"]), (40, 60))
+        self.assertEqual((len(doc["soaks"]["pi"]["rows"]), doc["soaks"]["pi"]["total"]), (20, 30))
+        first = doc["soaks"]["pi"]["rows"][0]
+        self.assertEqual((first["history"], first["history_total"]), (["completed"] * 20, 25))
+
+    def test_unlisted_keys_never_reach_the_output(self):
+        def plant(value):
+            if isinstance(value, dict):
+                return dict({k: plant(v) for k, v in value.items()}, owner=MARK, notes=MARK, pin=MARK)
+            return [plant(v) for v in value] if isinstance(value, list) else value
+
+        data = source()
+        for key in ("fleet", "counts", "lanes", "soaks", "runs", "workloads"):
+            data[key] = plant(data[key])
+        data["fleet"]["holds"] = dict(data["fleet"]["holds"])
+        self.assertEqual(make(data), sample())
+
+    def test_throughput_and_x86_are_the_version_6_blocks(self):
+        self.assertIsNone(make(dict(source(), throughput=None))["throughput"])
+        self.assertIsNone(make(dict(source(), x86=dict(available=False)))["x86"])
+
+    def test_a_stale_source_is_refused(self):
+        for change in (dict(stale=True), dict(generated_at=NOW - 400), dict(version=2)):
+            with self.assertRaises(ValueError):
+                make(dict(source(), **change))
+
+
+def sample_total(path):
+    doc = sample()
+    return (doc["soaks"]["pi"] if path[0] == "soaks" else doc[path[0]])["total"]
+
+
+class Validator(unittest.TestCase):
+    def reject(self, doc):
+        with self.assertRaises(ValueError):
+            feed.validate_v7(doc, NOW)
+
+    def test_every_object_has_exactly_its_keys(self):
+        def paths(value, at=()):
+            if isinstance(value, dict):
+                yield at
+                for key, child in value.items():
+                    yield from paths(child, (*at, key))
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    yield from paths(child, (*at, index))
+
+        for path in paths(sample()):
+            doc = sample()
+            target = doc
+            for key in path:
+                target = target[key]
+            target["extra"] = 1
+            self.reject(doc)
+            del target["extra"]
+            target.pop(next(iter(target)))
+            self.reject(doc)
+
+    def test_the_rules_between_fields(self):
+        for path, value in (
+                (("runs", "rows", 0, "checked"), 6), (("runs", "rows", 0, "pass"), None),
+                (("runs", "rows", 1, "pass"), 1), (("runs", "total"), 2),
+                (("soaks", "pi", "rows", 0, "history_total"), 2),
+                (("runs", "rows", 0, "started"), "2026-01-01T00:10:01Z"),
+                (("lanes", "x86", "primary", "per_hour"), 1.234),
+                (("lanes", "x86", "soak", "pass"), None),
+                (("workloads", "rows", 0, "on"), ["pi", "pi"]), (("workloads", "rows", 0, "on"), []),
+                (("workloads", "rows", 0, "status"), "interrupted"),
+                (("soaks", "pi", "rows", 0, "progress"), dict(checked=0, total=5)),
+                (("runs", "rows", 0, "title"), "a_b"), (("counts", "soak", "failed"), 100001),
+                (("dispatch",), "off")):
+            self.reject(put(sample(), path, value))
+
+    def test_what_the_contract_leaves_alone_is_taken(self):
+        for path, value in (
+                (("runs", "rows", 0, "total"), None), (("runs", "rows", 0, "started"), "2026-01-01T00:10:00Z"),
+                (("workloads", "rows", 2, "latest", "checked"), 3), (("runs", "rows", 2, "finished"), None),
+                (("counts", "primary", "completed"), 0), (("dispatch",), "idle")):
+            feed.validate_v7(put(sample(), path, value), NOW)
+
+    def test_list_limits(self):
+        for path, limit in ((("runs",), 20), (("soaks", "pi"), 20), (("workloads",), 40)):
+            doc = sample()
+            block = doc
+            for key in path:
+                block = block[key]
+            block.update(rows=[block["rows"][0]] * (limit + 1), total=100)
+            self.reject(doc)
+        self.reject(put(sample(), ("soaks", "pi", "rows", 0, "history"), ["failed"] * 21))
+
+
+def widest():
+    """The largest valid version 7 body: every list full, every title 80 long, every number widest."""
+    doc = sample()
+    name, big, stamp = "a" * 80, 1000000, "2025-12-31T23:59:59Z"
+    fields = dict(kind="soak", status="interrupted", checked=big, total=big, unit="fixed_cases", started=stamp,
+                  finished=stamp)
+    fields["pass"] = 100000
+    lane_run = dict(issue=100000, title=name, checked=big, total=big, unit="fixed_cases", started=stamp,
+                    per_hour=999999.99)
+    lane = dict(primary=lane_run, soak=dict(lane_run, **{"pass": 100000}),
+                next=dict(kind="primary", issue=100000, title=name))
+    soak = dict(issue=100000, title=name, turn=1000, needs_primary=False, completed=100000,
+                history=["interrupted"] * 20, history_total=100000,
+                progress=dict(checked=big, total=big, unit="fixed_cases"))
+    state = dict.fromkeys(feed.QUEUE_V6, 100000)
+    doc.update(counts=dict(primary=state, soak=state), lanes=dict(pi=lane, x86=lane),
+               soaks={g: dict(total=100000, rows=[soak] * 20) for g in ("pi", "x86")},
+               runs=dict(total=100000, rows=[dict(fields, on="x86", issue=100000, title=name)] * 20),
+               workloads=dict(total=100000, counts=dict.fromkeys(feed.V7_WORKLOAD_WORDS, 100000),
+                              rows=[dict(issue=100000, pr=100000, title=name, on=["pi", "x86"],
+                                         status="completed", latest=fields,
+                                         soak=dict(completed=100000, turn=1000, needs_primary=False))] * 40))
+    return doc
+
+
+class Wire(unittest.TestCase):
+    def test_the_widest_body_fits_the_version_7_cap(self):
+        body = body_of(widest())
+        self.assertGreater(len(body), feed.MAX_BYTES_V6)
+        self.assertLessEqual(len(body), feed.MAX_BYTES_V7)
+        self.assertEqual(feed.decode_any(body, NOW), widest())
+
+    def test_the_cap_is_65536_for_version_7_only(self):
+        body = body_of(sample())
+        feed.decode_any(body + b" " * (65536 - len(body)), NOW)
+        with self.assertRaises(ValueError):
+            feed.decode_any(body + b" " * (65537 - len(body)), NOW)
+        old = (HERE / "public-v6.json.example").read_bytes()
+        now = __import__("test_public_feed_v2").NOW
+        feed.decode_any(old + b" " * (16384 - len(old)), now)
+        with self.assertRaises(ValueError):
+            feed.decode_any(old + b" " * (16385 - len(old)), now)
+
+    def test_duplicate_keys_are_refused(self):
+        body = body_of(sample()).replace(b'"version":7', b'"version":7,"version":7')
+        with self.assertRaises(ValueError):
+            feed.decode_any(body, NOW)
+
+    @patch.object(feed.http.client, "HTTPConnection")
+    def test_export_reads_feed7_with_its_own_limit(self, connect):
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.getheader.return_value = "application/json"
+        response.read.return_value = json.dumps(dict(source(), padding="x" * 100000)).encode()
+        self.assertEqual(feed.export(NOW, version=7, running=lambda: True), body_of(sample()))
+        connect.return_value.request.assert_called_with("GET", "/api/feed7")
+        response.read.assert_called_with(feed.MAX_LOCAL_V7 + 1)
+        with self.assertRaises(ValueError):
+            feed.export(NOW, version=6, running=lambda: True)  # 64 KiB, as before
+        connect.return_value.request.assert_called_with("GET", "/api/status")
+        response.read.assert_called_with(65537)
+
+    def test_the_publisher_reads_and_replaces_a_long_version_7_file(self):
+        doc = widest()
+        with tempfile.TemporaryDirectory() as folder, patch.object(feed.time, "time", return_value=NOW):
+            feed.save(body_of(doc), folder, feed.FILES[7])
+            feed.save(body_of(dict(doc, seq=NOW + 1, utc="2026-01-01T00:00:01Z")), folder, feed.FILES[7])
+            path = Path(folder) / "cluster-watch-v7.json"
+            self.assertEqual(publish_feed.read_snapshot(path, NOW)[1]["seq"], NOW + 1)
+            self.assertEqual(publish_feed.claimed_version(path), 7)
+        self.assertEqual(publish_feed.STATES[7], "publish-state-v7.json")
+
+    def test_version_6_is_published_until_the_one_setting_changes(self):
+        text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
+        self.assertEqual(text.count("CLUSTER_FEED_VERSION="), 1)
+        self.assertIn("\nEnvironment=CLUSTER_FEED_VERSION=6\n", text)
+
+    def test_fleet_status_follows_the_record_sent_last(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(fleet_status, "VIEWER", Path(folder) / "viewer"):
+            box = Path(folder) / "local" / "cluster-watch"
+            box.mkdir(parents=True)
+            for version, sent in ((6, 100), (7, 200)):
+                (box / ("publish-state-v%d.json.sent" % version)).write_text(json.dumps(dict(seq=sent, time=sent)))
+            self.assertEqual(fleet_status.feed(now=210)["last_seq"], 200)
+            (box / "publish-state-v6.json.sent").write_text(json.dumps(dict(seq=300, time=300)))
+            self.assertEqual(fleet_status.feed(now=310)["last_seq"], 300)
+
+
+class FromTheLedger(w.Scratch):
+    """feed7_view over a scratch ledger, through the projector: what the page would get."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = w.NOW
+        boards = {MARK + "-board": ("held", dict(now=self.now, temp="41000", flags=MARK))}
+        for patcher in (patch.object(server.manage, "state", return_value=boards),
+                        patch.object(server.manage, "alerts", return_value=[]),
+                        patch.object(server, "x86_group", return_value=source()["x86"]),
+                        patch.object(server, "hourly_throughput", return_value=None),
+                        patch.object(time, "time", return_value=self.now)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def soaks(self, *entries, **said):
+        w.put(self.pool / "soaks.json", dict(soaks=list(entries)))
+        w.put(self.pool / "soak-status.json", {"%d:%s" % (i, e["workload"]): said.get(e["workload"].split("/")[1],
+                                                                                   "eligible")
+                                              for i, e in enumerate(entries)})
+
+    def entry(self, name, **over):
+        out = dict(workload=name, manifest=MARK, priority=1, issue=7, stop="until-removed", note=MARK)
+        out.update(over)
+        return out
+
+    def passes(self, entry, *statuses, **more):
+        keys = []
+        for number, status in enumerate(statuses, 1):
+            keys.append(self.request(entry["workload"], status=status, soak=True,
+                                     nomination=server.spool.nomination(entry), soak_pass=number, **more))
+        return keys
+
+    def built(self, dropped=None):
+        data = json.loads(json.dumps(feed7_view.snapshot(server, now=self.now), allow_nan=False))
+        doc = feed.project_v7(data, self.now, lambda: True, dropped)
+        return doc, feed.stamp_of(self.now)
+
+    def test_no_private_field_reaches_the_output(self):
+        pin = self.workload("p/done", pin=None)
+        self.workload("p/stuck")
+        self.request("p/done", manifest=pin, host=MARK, owner=MARK)
+        self.request("p/stuck", status="failed", failure=MARK, failure_reason=MARK, manifest=MARK, revision=MARK,
+                     bundle=MARK, worker=MARK, unconfirmed_cleanup=MARK, stowed=MARK)
+        entry = self.entry("p/done", owner=MARK, owner_agent=MARK)
+        self.soaks(entry, done=MARK + " reason")
+        self.passes(entry, "interrupted", "failed", "completed", failure=MARK, paused_for=MARK)
+        for name in ("p/done", "p/stuck"):
+            w.ledger.note(name, dict(owner_agent=MARK, owner_host=MARK, owner_kind="claude", notes=MARK,
+                                     blocker=MARK, pr=12), pool=self.pool, now=self.now - 100)
+        dropped = []
+        doc, _ = self.built(dropped)
+        body = json.dumps(doc)
+        self.assertNotIn(MARK.lower(), body.lower())
+        self.assertNotIn(pin[:12], body)
+        self.assertEqual(dropped, [])
+        self.assertEqual({r["title"] for r in doc["workloads"]["rows"]} - {server.spool.SYNTHETIC},
+                         {"p/done", "p/stuck"})
+        self.assertEqual(doc["fleet"]["held"], 1)
+
+    def test_history_counts_every_numbering(self):
+        pin = self.workload("p/done")
+        self.request("p/done", manifest=pin)
+        before = self.entry("p/done", priority=9)
+        now = self.entry("p/done")
+        self.passes(before, "completed", "completed", "interrupted", "completed")
+        self.passes(now, "completed")
+        self.soaks(now)
+        doc, _ = self.built()
+        row, = doc["soaks"]["pi"]["rows"]
+        self.assertEqual((row["completed"], row["history_total"]), (4, 5))
+        self.assertEqual(row["history"], ["completed", "completed", "interrupted", "completed", "completed"])
+        self.assertEqual((row["turn"], row["needs_primary"], row["progress"]), (1, False, None))
+        self.assertEqual(doc["counts"]["soak"]["completed"], 4)
+        workload, = [r for r in doc["workloads"]["rows"] if r["title"] == "p/done"]
+        self.assertEqual(workload["soak"], dict(completed=4, turn=1, needs_primary=False))
+        self.assertEqual(workload["latest"]["pass"], 1)
+
+    def test_a_soak_without_its_primary_says_so(self):
+        self.workload("p/wait")
+        self.request("p/wait", status="interrupted")
+        entry = self.entry("p/wait")
+        self.soaks(entry, wait="awaiting a completed primary request for this workload and manifest")
+        doc, _ = self.built()
+        row, = doc["soaks"]["pi"]["rows"]
+        self.assertEqual((row["turn"], row["needs_primary"]), (None, True))
+
+    def test_the_soak_queue_lists_only_public_workloads(self):
+        self.workload("p/retired")
+        self.request("p/retired")
+        w.ledger.note("p/retired", dict(retired="gone"), pool=self.pool, now=self.now)
+        self.workload("p/never-submitted")
+        self.workload("p/unregistered", register=False)
+        self.request("p/unregistered")
+        self.soaks(*(self.entry(n) for n in ("p/retired", "p/never-submitted", "p/unregistered")))
+        doc, _ = self.built()
+        self.assertEqual(doc["soaks"]["pi"], dict(total=0, rows=[]))
+        (self.pool / "workloads.json").write_text("{")
+        doc, _ = self.built()
+        self.assertEqual((doc["soaks"], doc["workloads"]), (None, None))
+
+    def test_the_viewer_serves_the_source_on_its_own_endpoint(self):
+        viewer = server.Viewer(0)
+        thread = threading.Thread(target=viewer.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(viewer.server_close)
+        self.addCleanup(viewer.shutdown)
+        client = http.client.HTTPConnection("127.0.0.1", viewer.server_port, timeout=10)
+        self.addCleanup(client.close)
+        client.request("GET", "/api/feed7")
+        response = client.getresponse()
+        data = json.loads(response.read())
+        self.assertEqual((response.status, data["stale"], data["open"]), (200, False, 0))
+        self.assertEqual(feed.project_v7(data, data["generated_at"], lambda: True)["version"], 7)
+
+    def test_the_synthetic_control_is_in_no_count_or_run(self):
+        key = self.request(server.spool.SYNTHETIC, general=False)
+        w.put(self.pool / "requests" / key / "result", dict(accepted=1024, missing=0))
+        doc, _ = self.built()
+        self.assertEqual(doc["counts"]["primary"], dict.fromkeys(feed.QUEUE_V6, 0))
+        self.assertEqual(doc["runs"], dict(total=0, rows=[]))
+        row, = doc["workloads"]["rows"]
+        self.assertEqual((row["title"], row["latest"]["kind"], row["latest"]["pass"]),
+                         (server.spool.SYNTHETIC, "primary", None))
+
+    def test_failed_tasks_leave_a_completed_run_below_its_total(self):
+        pin = self.workload("p/done")
+        key = self.request("p/done", manifest=pin, failed_tasks=1)
+        w.put(self.pool / "requests" / key / "result",
+              dict(workload="p/done", tasks=4, accepted=3, missing=0, failed_tasks={"a": MARK}))
+        with patch.object(server, "declared", return_value=(4, "tasks")):
+            doc, _ = self.built()
+        run, = doc["runs"]["rows"]
+        self.assertEqual((run["status"], run["checked"], run["total"]), ("completed", 3, 4))
+
+    def test_retired_unsubmitted_and_unreviewed_workloads_are_left_out(self):
+        self.workload("p/retired")
+        self.request("p/retired")
+        w.ledger.note("p/retired", dict(retired="gone"), pool=self.pool, now=self.now)
+        self.workload("p/registered-only")
+        self.workload("p/folder-only", register=False)
+        self.workload("p/blocked-never-run")
+        w.ledger.note("p/blocked-never-run", dict(blocker="x"), pool=self.pool, now=self.now)
+        doc, _ = self.built()
+        self.assertEqual(doc["workloads"]["rows"], [])
+        self.assertEqual(doc["workloads"]["total"], 0)
+        self.assertEqual(sum(doc["workloads"]["counts"].values()), 0)
+
+    def test_lanes_carry_each_running_run_and_what_is_next(self):
+        live = self.request("p/a-x86", status="running", started=self.now - 900)
+        self.request("p/b-x86", status="running", soak=True, started=self.now - 300)
+        self.request("p/c-x86", status="queued")
+        for n in range(4):
+            (self.pool / "jobs" / (live + "-1") / "accepted" / ("%032x.zip" % n)).write_bytes(b"z")
+            os.utime(self.pool / "jobs" / (live + "-1") / "accepted" / ("%032x.zip" % n), (self.now - 10,) * 2)
+        doc, _ = self.built()
+        lane = doc["lanes"]["x86"]
+        self.assertEqual((lane["primary"]["title"], lane["primary"]["checked"], lane["primary"]["per_hour"]),
+                         ("p/a-x86", 4, 16))
+        self.assertEqual((lane["soak"]["title"], lane["soak"]["per_hour"]), ("p/b-x86", None))
+        self.assertEqual(lane["next"], dict(kind="primary", issue=None, title="p/c-x86"))
+        self.assertEqual(doc["lanes"]["pi"], dict(primary=None, soak=None, next=None))
+        self.assertEqual(doc["dispatch"], "active")
+
+    def test_one_unreadable_source_leaves_the_others(self):
+        self.workload("p/done")
+        self.request("p/done")
+        (self.pool / "soaks.json").write_text("{")
+        doc, _ = self.built()
+        self.assertEqual((doc["soaks"], doc["workloads"]), (None, None))
+        self.assertEqual((doc["runs"]["total"], doc["counts"]["primary"]["completed"]), (1, 1))
+        self.assertIsNotNone(doc["lanes"]["pi"])
+        (self.pool / "soaks.json").unlink()
+        with patch.object(server, "soak_queue", side_effect=OSError):
+            doc, _ = self.built()
+        self.assertEqual((doc["soaks"], doc["workloads"], doc["lanes"]), (None, None, dict(pi=None, x86=None)))
+        for target, name, nulls in ((feed7_view, "counts_block", ("counts",)), (feed7_view, "runs_block", ("runs",)),
+                                    (workload_view, "snapshot", ("workloads",)),
+                                    (feed7_view, "soaks_block", ("soaks",)),
+                                    (server, "group_runs", BLOCKS)):
+            with patch.object(target, name, side_effect=OSError(MARK)):
+                doc, _ = self.built()
+            self.assertEqual(tuple(b for b in BLOCKS if doc[b] is None), tuple(sorted(nulls, key=BLOCKS.index)))
+        with patch.object(feed7_view, "lane_block", side_effect=OSError):
+            doc, _ = self.built()
+        self.assertEqual(doc["lanes"], dict(pi=None, x86=None))
+
+
+class Rate(w.Scratch):
+    NOW = w.NOW
+
+    def link(self, age, landed, **over):
+        root = self.pool / "jobs" / "r-1"
+        (root / "accepted").mkdir(parents=True, exist_ok=True)
+        for old in (root / "accepted").iterdir():
+            old.unlink()
+        for n in range(landed):
+            path = root / "accepted" / ("%032x.zip" % n)
+            path.write_bytes(b"z")
+            os.utime(path, (self.NOW - 1,) * 2)
+        out = dict(root=root, started=self.NOW - age, soak=True, paused_at=None, paused_for=None,
+                   lane=server.spool.ARM64, total=100, completed=landed)
+        out.update(over)
+        return out
+
+    def per_hour(self, link, records=()):
+        return server.rate(link, list(records), self.NOW)[2]
+
+    def test_the_divisor_is_the_time_run_up_to_two_hours(self):
+        self.assertEqual(self.per_hour(self.link(900, 4)), 16)
+        self.assertEqual(self.per_hour(self.link(5 * 3600, 4)), 2)
+        self.assertEqual(self.per_hour(self.link(600, 1)), 6)
+
+    def test_too_little_to_judge(self):
+        self.assertIsNone(self.per_hour(self.link(599, 4)))
+        self.assertIsNone(self.per_hour(self.link(7199, 0)))
+        self.assertEqual(self.per_hour(self.link(7200, 0)), 0)
+        self.assertIsNone(self.per_hour(self.link(900, 4, started=None)))
+
+    def test_time_paused_for_primaries_is_left_out(self):
+        primary = dict(id="p", status="completed", lane=server.spool.ARM64, started=self.NOW - 3000,
+                       finished=self.NOW - 1200)
+        link = self.link(3600, 3, paused_at=self.NOW - 3000, paused_for="p")
+        self.assertEqual(self.per_hour(link, [primary]), 6)
+        self.assertEqual(self.per_hour(dict(link, paused_at=None), [primary]), 3)
+        other = dict(primary, id="q", started=self.NOW - 1100, finished=self.NOW - 500)
+        self.assertEqual(self.per_hour(link, [primary, other]), 9)                       # Pi: every primary pauses
+        x86 = dict(link, lane=server.spool.X86)
+        self.assertEqual(self.per_hour(x86, [primary, other]), 6)                        # x86: only the one named
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -658,7 +658,7 @@ def soak_row(index, entry, passes, state, lane, position, detail=False):
     return row
 
 
-def soak_queue(jobs, detail=False):
+def soak_queue(jobs, detail=False, entry_limit=SOAK_ENTRIES):
     """The soak queue per lane, in the order the scheduler will take it. Read-only; never raises.
 
     Order comes from spool.soak_rank, the function soak_due itself ranks with. The entry with a pass running
@@ -677,7 +677,7 @@ def soak_queue(jobs, detail=False):
             if job.get("soak") and isinstance(job.get("nomination"), str):
                 passes.setdefault(job["nomination"], []).append(job)
         rows, rest, text = [], {lane: [] for lane in spool.LANES}, {}
-        for index, entry in enumerate(entries[:SOAK_ENTRIES]):
+        for index, entry in enumerate(entries[:entry_limit]):
             name = entry.get("workload")
             try:
                 lane = spool.workload_lane(name) if isinstance(name, str) else spool.ARM64
@@ -840,6 +840,7 @@ def build_link(item):
         completed=shown.get("completed") or 0, status=run_status(item) if error is None or "status" in item
         else "unreadable", failure=failure[:80] if isinstance(failure, str) else None,
         started=started, ended=ended, key=key, accepted=frozenset(accepted), error=error,
+        paused_at=number(item.get("paused_at"), 4102444800), paused_for=item.get("paused_for"),
         root=roots[-1] if roots else None)
 
 
@@ -1008,9 +1009,48 @@ def empty_reason(rows, problem):
     return "No entry is eligible: " + "; ".join(states)
 
 
-def pace(link, now):
-    """Receipts the live link's own waves landed in the last PACE_WINDOW_S, from the accepted files' times.
-    Carried receipts are left out: they landed earlier, in another link."""
+RATE_MIN_S = 600  # an attempt younger than this has no rate yet
+
+
+def paused_seconds(link, records, now):
+    """Seconds of the current attempt that a soak pass spent paused for primary work.
+
+    The ledger keeps only the start of the latest pause (paused_at) and no total, so this is worked out
+    from the primaries' own run times. The Pi lane pauses its soaks for every primary that runs, so all of
+    them count. The x86 lane normally runs a soak beside its primary, so only the primary that last paused
+    the pass counts. A pass with no paused_at was never paused."""
+    start = link.get("started")
+    if not link.get("soak") or link.get("paused_at") is None or start is None:
+        return 0
+    spans = []
+    for item in records:
+        if item.get("soak"):
+            continue
+        if link["lane"] == spool.ARM64:
+            if shown_lane(item) != spool.ARM64:
+                continue
+            begin = number(item.get("started"), 4102444800)
+        elif item.get("id") == link.get("paused_for"):
+            begin = link["paused_at"]
+        else:
+            continue
+        if begin is None:
+            continue
+        end = number(item.get("finished"), 4102444800)
+        if end is None:
+            end = now if item.get("status") == "running" else last_changed(item) or begin
+        spans.append((max(begin, start), min(end, now)))
+    total, reached = 0, start
+    for begin, end in sorted(spans):
+        if end > max(begin, reached):
+            total += end - max(begin, reached)
+            reached = end
+    return total
+
+
+def landed_receipts(link, now):
+    """Receipts the current attempt's own waves landed in the last PACE_WINDOW_S, from the accepted files'
+    times, or None when they cannot be read. Carried receipts are left out: they landed earlier."""
     root = link.get("root")
     if root is None or root.is_symlink():
         return None
@@ -1019,27 +1059,53 @@ def pace(link, now):
         carried = set(read(root / "carried")["tasks"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    since = max(now - PACE_WINDOW_S, int(link.get("started") or 0) - 1)
     landed = 0
     try:
         with os.scandir(root / "accepted") as entries:
             for entry in entries:
-                if (entry.name.endswith(".zip") and entry.name[:-4] not in carried
+                name, _, suffix = entry.name.rpartition(".")
+                # General and replay receipts are ZIPs; matrix receipts are numbered JSON files.
+                if ((suffix == "zip" or (suffix == "json" and name.isdecimal())) and name not in carried
                         and entry.is_file(follow_symlinks=False)
-                        and entry.stat(follow_symlinks=False).st_mtime > now - PACE_WINDOW_S):
+                        and entry.stat(follow_symlinks=False).st_mtime > since):
                     landed += 1
     except OSError:
         return None
-    per_hour = landed * 3600 / PACE_WINDOW_S
+    return landed
+
+
+def rate(link, records, now):
+    """(receipts, divisor seconds, per hour) of a running attempt; per hour None while it cannot be judged.
+
+    The divisor is the time the attempt has run since its latest start, less pauses, up to PACE_WINDOW_S.
+    None under RATE_MIN_S, or under the whole window with nothing checked."""
+    landed = landed_receipts(link, now)
+    started = link.get("started")
+    if landed is None or started is None:
+        return landed, None, None
+    ran = max(0, now - started - paused_seconds(link, records, now))
+    divisor = min(ran, PACE_WINDOW_S)
+    if ran < RATE_MIN_S or (ran < PACE_WINDOW_S and not landed):
+        return landed, divisor, None
+    return landed, divisor, landed * 3600 / divisor
+
+
+def pace(link, now, records=()):
+    """The LAN page's lane pace, from the live link's own receipts (see rate)."""
+    landed, divisor, per_hour = rate(link, records, now)
+    if landed is None:
+        return None
     remaining = max(0, (link["total"] or 0) - (link["completed"] or 0))
-    return dict(window_s=PACE_WINDOW_S, receipts=landed, per_hour=per_hour,
-                eta_s=int(remaining * 3600 / per_hour) if per_hour > 0 and remaining else None)
+    return dict(window_s=int(divisor) if divisor else PACE_WINDOW_S, receipts=landed, per_hour=per_hour,
+                eta_s=int(remaining * 3600 / per_hour) if per_hour and remaining else None)
 
 
 def compact(row):
     return None if row is None else {key: value for key, value in row.items() if key != "links"}
 
 
-def lane_views(pairs, soak, now):
+def lane_views(pairs, soak, now, records=()):
     """Per lane: the running primary, the running and the yielded soak pass, what runs next, the pace of
     the live link, and why the soak queue is empty. pairs are (row, last link facts)."""
     queues = {lane["lane"]: lane for lane in soak.get("lanes", [])}
@@ -1063,7 +1129,7 @@ def lane_views(pairs, soak, now):
         focus = primary or live
         out[lane] = dict(primary=compact(primary and primary[0]), soak=compact(live and live[0]),
                          paused_soak=compact(paused and paused[0]), next=upcoming,
-                         pace=pace(focus[1], now) if focus else None,
+                         pace=pace(focus[1], now, records) if focus else None,
                          empty_reason=queue.get("empty_reason"))
     return out
 
@@ -1102,7 +1168,7 @@ def runs_snapshot():
     return dict(version=1, generated_at=int(now), stale=False,
                 runs=[row for row, _ in ordered[:RUN_ROWS]], runs_total=len(ordered),
                 run_counts=counts, legacy_failed=sum(legacy_failed(item) for item in jobs),
-                requests=len(records), lanes=lane_views(pairs, soak, now), soak_queue=soak)
+                requests=len(records), lanes=lane_views(pairs, soak, now, jobs), soak_queue=soak)
 
 
 # The Dispatch tab (/api/dispatch). It is served on its own endpoint, never inside /api/status, so the
@@ -1437,6 +1503,13 @@ def workloads_snapshot():
     return workload_view.snapshot(sys.modules[__name__])
 
 
+def feed7_snapshot():
+    """The /api/feed7 body: the source of public feed version 7. Its rules are in viewer/feed7_view.py.
+    Served on its own endpoint, so /api/status, which versions 1 to 6 read, is unchanged."""
+    import feed7_view
+    return feed7_view.snapshot(sys.modules[__name__])
+
+
 SLOW_BUILD_S = 5  # a snapshot build slower than this is logged
 
 
@@ -1482,6 +1555,7 @@ class Viewer(ThreadingHTTPServer):
         self.runs = Cache(runs_snapshot, "runs")  # its own endpoint; never part of /api/status
         self.workloads = Cache(workloads_snapshot, "workloads")  # its own endpoint; never part of /api/status
         self.intake = Cache(intake_view, "intake")  # its own endpoint; never part of /api/status
+        self.feed7 = Cache(feed7_snapshot, "feed7")  # read by the version 7 exporter only
         super().__init__((bind, port), Handler)
         port = self.server_port
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"{bind}:{port}"}
@@ -1538,6 +1612,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(*self.server.workloads.status())
         if self.path == "/api/intake":
             return self.reply(*self.server.intake.status())
+        if self.path == "/api/feed7":
+            return self.reply(*self.server.feed7.status())
         if self.path not in ASSETS:
             return self.send_error(404)
         name, mime = ASSETS[self.path]

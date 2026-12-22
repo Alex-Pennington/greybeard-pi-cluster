@@ -219,8 +219,9 @@ class Unchanged(unittest.TestCase):
     def test_publisher_template_sends_version_6(self):
         # The site deployed the v6 receiver on 2026-12-21 (greybeard-marscomap 66d0d19).
         text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
-        self.assertIn("public_feed.py --version 6 ", text)
-        self.assertIn("cluster-watch-v6.json", text)
+        self.assertIn("\nEnvironment=CLUSTER_FEED_VERSION=6\n", text)
+        self.assertIn("public_feed.py --version ${CLUSTER_FEED_VERSION} ", text)
+        self.assertIn("cluster-watch-v${CLUSTER_FEED_VERSION}.json", text)
 
 def put(doc, path, value):
     row = doc
