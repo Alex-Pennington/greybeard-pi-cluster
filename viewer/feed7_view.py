@@ -142,8 +142,13 @@ def lane_block(server, group, runs, records, queue, now):
             out["pass"] = run["pass_"]
         return out
 
-    waiting = sorted((r for r in mine if r["kind"] == "primary" and r["status"] == "queued"),
-                     key=lambda r: str(r["link"]["id"]))
+    table = server.priorities.table(server.spool.POOL)      # the order only; no priority leaves
+
+    def turn(run):
+        priority = table.get(run["workload"], server.priorities.DEFAULT) if run["link"]["general"] \
+            else server.priorities.DEFAULT
+        return priority, str(run["link"]["id"])
+    waiting = sorted((r for r in mine if r["kind"] == "primary" and r["status"] == "queued"), key=turn)
     if waiting:
         upcoming = dict(kind="primary", issue=waiting[0]["issue"], title=waiting[0]["title"])
     else:

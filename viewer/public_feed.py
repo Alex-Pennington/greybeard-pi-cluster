@@ -1271,6 +1271,11 @@ def project_v3(data, now, running=manager_running, dropped=None):
     integer(epoch, int(now) + MAX_FUTURE, int(now) - MAX_AGE)
     queue = select(data["queue"], states())
     check_queue(queue)
+    # Primaries run side by side on x86, so more may run than the contract counts. The rest count as queued:
+    # the totals hold, and the site still accepts the body. The viewer lists the ones that matter most.
+    over = queue["running"] - RUNNING
+    if over > 0:
+        queue = dict(queue, running=RUNNING, queued=queue["queued"] + over)
     yielded = data.get("yielded", 0)
     job = data["job"]
     if job is None:

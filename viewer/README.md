@@ -30,6 +30,14 @@ The page refreshes automatically. Freshness reflects the latest controller snaps
 - Without the run view, the queue totals cover the request ledger and the status filter applies to the 20 recent rows. Times use UTC.
 - **Offline** or **Stale** at the top means the display lacks fresh data. The last valid figures stay visible while the page retries.
 
+## Priority control
+
+The page shows the priority in force on each running or queued general primary (lane cards and Runs) and on each soak entry (Soak queue), and lets the operator set it. A lower number runs first. [MANAGEMENT.md](../MANAGEMENT.md#priority) has the rules. A soak's priority orders its first pass only, and the row says so once the entry has run.
+
+`POST /api/priority` is the only write. It takes a JSON object with exactly `kind` (`primary` or `soak`), `workload` (registered) and `priority` (a whole number, 0 to 999), at most 512 bytes, sent as `application/json`. The `Host` must be one the server answers to and the `Origin` must be `http://` and that host, so a page on another site cannot make the change. There is no sign-in: anyone who can load the page can change a priority. Each change is appended to `local/controller/priority-log.jsonl` with its time, old and new value. Every other route stays read-only. Neither the priority file nor the log reaches a public export.
+
+The lane cards list every running primary in the order it runs. On the Pi lane only the first holds boards, and the rest read as waiting. Public feed versions 3 to 6 count at most three running requests. When more run, the export counts the rest as queued, and `recent[]` keeps the job shown, each lane's first primary, then the next by priority. Version 7 carries every running primary.
+
 ## Run locally
 
 From the trusted cluster checkout used by the manager, run `python3 -B viewer/server.py` as the controller operator. Press Ctrl+C to stop the foreground server before starting the user service.
@@ -64,4 +72,4 @@ These commands leave the manager and running jobs alone.
 
 ## Public deployment
 
-The viewer listens on loopback by default. Alex ruled on 2026-12-20 that the controller on Saga may serve it on Saga's LAN: start it with `--bind ADDRESS` for each private address it should answer on (its LAN address, and its estate WireGuard address) and `--name HOST` for the names it is reached by. It keeps its loopback listener as well, which the snapshot producer reads. It refuses `0.0.0.0`, IPv6 and public addresses, and accepts only those names in the Host header. It stays read-only with no sign-in, so never bind it to an address reachable from the Internet or a tester VPN. The [snapshot producer](PUBLIC-FEED.md) writes an allowlisted aggregate file for a separate publisher. It makes no public network request. Serve those snapshots from a separate host with no access to controller files, credentials, raw logs or management services. Never expose the controller through a reverse proxy or port forward.
+The viewer listens on loopback by default. Alex ruled on 2026-12-20 that the controller on Saga may serve it on Saga's LAN: start it with `--bind ADDRESS` for each private address it should answer on (its LAN address, and its estate WireGuard address) and `--name HOST` for the names it is reached by. It keeps its loopback listener as well, which the snapshot producer reads. It refuses `0.0.0.0`, IPv6 and public addresses, and accepts only those names in the Host header. It has no sign-in and takes one write, the [priority change](#priority-control), so never bind it to an address reachable from the Internet or a tester VPN. The [snapshot producer](PUBLIC-FEED.md) writes an allowlisted aggregate file for a separate publisher. It makes no public network request. Serve those snapshots from a separate host with no access to controller files, credentials, raw logs or management services. Never expose the controller through a reverse proxy or port forward.

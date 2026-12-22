@@ -1,5 +1,5 @@
 [Unit]
-Description=Greybeard read-only cluster viewer
+Description=Greybeard cluster viewer (read-only but for priorities)
 
 [Service]
 Type=simple

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Read-only local dashboard. Only explicit aggregate fields may leave this module."""
+"""Local dashboard. Only explicit aggregate fields may leave this module.
+
+It reads, with one exception: POST /api/priority changes a workload's priority (provision/priorities.py)."""
 import argparse
 from collections import Counter
 import datetime
@@ -22,6 +24,7 @@ sys.path.insert(0, str(HERE.parent / "provision"))
 import general_job
 import intake
 import manage
+import priorities
 import spool
 
 EXPECTED = 80
@@ -1108,18 +1111,22 @@ def compact(row):
 
 
 def lane_views(pairs, soak, now, records=()):
-    """Per lane: the running primary, the running and the yielded soak pass, what runs next, the pace of
-    the live link, and why the soak queue is empty. pairs are (row, last link facts)."""
+    """Per lane: the running primaries in the order they run (`primary` is the first of them), the running and
+    the yielded soak pass, what runs next, the pace of the live link, and why the soak queue is empty. pairs
+    are (row, last link facts). The Pi lane holds boards for its first primary only; a later running one
+    there is `waiting`."""
     queues = {lane["lane"]: lane for lane in soak.get("lanes", [])}
     out = {}
     for lane in spool.LANES:
         mine = [(row, link) for row, link in pairs if row["lane"] == lane]
-        primary = next(((r, l) for r, l in mine if r["kind"] != "soak" and r["status"] == "running"), None)
+        def turn(pair):     # the scheduler's order: priority, then FIFO
+            return pair[0].get("priority", priorities.DEFAULT), str(pair[1]["id"])
+        running = sorted(((r, l) for r, l in mine if r["kind"] != "soak" and r["status"] == "running"), key=turn)
+        primary = running[0] if running else None
         live = next(((r, l) for r, l in mine if r["kind"] == "soak" and l["raw_status"] == "running"
                      and not l["yielded"]), None)
         paused = next(((r, l) for r, l in mine if r["kind"] == "soak" and l["yielded"]), None)
-        waiting = sorted(((r, l) for r, l in mine if r["kind"] != "soak" and r["status"] == "queued"),
-                         key=lambda pair: str(pair[1]["id"]))
+        waiting = sorted(((r, l) for r, l in mine if r["kind"] != "soak" and r["status"] == "queued"), key=turn)
         queue = queues.get(lane, {})
         upcoming = None
         if waiting:
@@ -1129,7 +1136,9 @@ def lane_views(pairs, soak, now, records=()):
             if row is not None:
                 upcoming = dict(kind="soak", title=row["workload"], issue=row.get("issue"), priority=row["priority"])
         focus = primary or live
-        out[lane] = dict(primary=compact(primary and primary[0]), soak=compact(live and live[0]),
+        primaries = [dict(compact(r), pace=pace(l, now, records), waiting=lane == spool.ARM64 and place > 0)
+                     for place, (r, l) in enumerate(running)]
+        out[lane] = dict(primary=compact(primary and primary[0]), primaries=primaries, soak=compact(live and live[0]),
                          paused_soak=compact(paused and paused[0]), next=upcoming,
                          pace=pace(focus[1], now, records) if focus else None,
                          empty_reason=queue.get("empty_reason"))
@@ -1166,6 +1175,10 @@ def runs_snapshot():
     for row, _ in pairs:
         tally = counts[row["kind"]]
         tally[row["status"]] = tally.get(row["status"], 0) + 1
+    table = priorities.table(spool.POOL)
+    for row, link in pairs:     # what the priority control shows: an open general primary's value in force
+        if row["kind"] == "primary" and link["general"] and row["status"] in ("running", "queued"):
+            row["priority"] = table.get(row["workload"], priorities.DEFAULT)
     ordered = sorted(pairs, key=lambda pair: run_order(pair[0]))
     return dict(version=1, generated_at=int(now), stale=False,
                 runs=[row for row, _ in ordered[:RUN_ROWS]], runs_total=len(ordered),
@@ -1457,6 +1470,26 @@ def intake_view(now=None):
     return body
 
 
+RUNNING_LISTED = 3  # the running rows public feed version 6 can carry (public_feed.RUNNING)
+
+
+def unlisted(ranked, current):
+    """The running requests left out of recent[] when more run than version 6 can carry: with primaries side
+    by side on x86 there can be many. Kept, in this order: the job shown, each lane's first primary, the
+    next primaries by priority, then the soaks. ranked is by lane and then priority. The queue counts
+    still count every one (public_feed clamps them for the export)."""
+    live = [j for j in ranked if shown_status(j) == "running"]
+    if len(live) <= RUNNING_LISTED:
+        return set()
+    heads = {}
+    for j in live:
+        if not j.get("soak"):
+            heads.setdefault(shown_lane(j), j["id"])
+    first = set(heads.values())
+    keep = sorted(live, key=lambda j: (j is not current, j["id"] not in first, bool(j.get("soak"))))
+    return {j["id"] for j in keep[RUNNING_LISTED:]}
+
+
 def snapshot():
     queue = dict.fromkeys(("queued", "running", "completed", "failed", "interrupted"), 0)
     general = dict(queue)
@@ -1470,12 +1503,15 @@ def snapshot():
         if item.get("runner") == "general":
             general[shown] += 1  # The public feed counts these but cannot show them.
     # A primary that preempts a soak runs while the paused soak is still "running".
-    # One shown job. Each hardware class runs one request (spool lanes), so two can be running: the arm64
-    # lane's first, then the x86 lane's. The other running request still sits in recent[] and the counts.
-    ranked = sorted(jobs, key=lambda j: spool.LANES.index(shown_lane(j)))
+    # One shown job: the arm64 lane's running primary first, then the x86 lane's first by priority. The other
+    # running requests sit in recent[] and the counts.
+    table = priorities.table(spool.POOL)
+    def urgency(j):
+        return priorities.effective(table, j)
+    ranked = sorted(jobs, key=lambda j: (spool.LANES.index(shown_lane(j)), urgency(j)))
     current = next((j for j in ranked if j["status"] == "running" and not j.get("soak")), None)
     current = current or next((j for j in ranked if j["status"] == "running"), None)
-    current = current or next((j for j in jobs if j["status"] == "queued"), None)
+    current = current or next(iter(sorted((j for j in jobs if j["status"] == "queued"), key=urgency)), None)
     current = current or (jobs[-1] if jobs else None)
     job, waves = describe(current, True) if current else (None, [])
     recent = []
@@ -1483,8 +1519,9 @@ def snapshot():
         recent.append({key: job[key] for key in ("lane", "issue", "title", "status", "started", "finished",
                                                   "completed", "total", "unit", "soak")})
         recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks") if key in job})
+        crowded = unlisted(ranked, current)
         for item in reversed(jobs):
-            if item is not current:
+            if item is not current and item["id"] not in crowded:
                 recent.append(describe(item)[0])
             if len(recent) == RECENT_ROWS:
                 break
@@ -1550,6 +1587,9 @@ class Cache:
             return self.response
 
 
+WRITE_BYTES = 512  # the largest priority change accepted
+
+
 class Viewer(ThreadingHTTPServer):
     def __init__(self, port=8787, bind="127.0.0.1", names=()):
         self.cache = Cache()
@@ -1589,6 +1629,52 @@ class Handler(BaseHTTPRequestHandler):
 
     def send_error(self, code, *args):
         self.reply(405 if code == 501 else code, b'{"error":true}')
+
+    def error(self, code, why):
+        self.reply(code, json.dumps(dict(error=why)).encode())
+
+    def do_POST(self):
+        """The one write: a priority. Every other path refuses POST. A page on another site cannot make it:
+        the Origin must be this page's own, the Host one the server answers to, and the JSON content type
+        makes a browser ask first (OPTIONS), which is refused."""
+        if self.path != "/api/priority" or self.path != self.requestline.split()[1]:
+            return self.send_error(405)
+        length = self.headers.get_all("Content-Length", [])
+        if (len(length) != 1 or not re.fullmatch("[0-9]{1,7}", length[0])
+                or self.headers.get("Transfer-Encoding") is not None):
+            return self.error(411, "The request needs one Content-Length")
+        size = int(length[0])
+        # Read before any refusal, so a small one is answered and not reset. Never more than this.
+        body = self.rfile.read(min(size, 4 * WRITE_BYTES))
+        hosts, host = self.headers.get_all("Host", []), self.headers.get("Host")
+        if len(hosts) != 1 or host not in self.server.hosts:
+            return self.error(403, "This server does not answer to that host name")
+        if (self.headers.get_all("Origin", []) != ["http://" + host]
+                or self.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"):
+            return self.error(403, "A change can only be made from this page")
+        kind = self.headers.get_all("Content-Type", [])
+        if len(kind) != 1 or kind[0].lower().replace(" ", "") not in (
+                "application/json", "application/json;charset=utf-8"):
+            return self.error(415, "Send the change as application/json")
+        if size > WRITE_BYTES:
+            return self.error(413, "The request is too large")
+        try:
+            data = json.loads(body)
+            if type(data) is not dict or set(data) != {"kind", "workload", "priority"}:
+                raise ValueError
+            change = {"primary": priorities.set_primary, "soak": priorities.set_soak}[data["kind"]]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return self.error(400, "Send exactly kind (primary or soak), workload and priority")
+        try:
+            saved = change(spool.POOL, data["workload"], data["priority"], "web")
+        except priorities.Refused as refused:
+            return self.error(400, str(refused))
+        except OSError as failed:
+            print("cluster-viewer: priority not saved: %s" % type(failed).__name__, file=sys.stderr, flush=True)
+            return self.error(500, "The change could not be saved on the controller")
+        for cache in (self.server.cache, self.server.runs):
+            cache.until = 0     # the next poll shows it
+        self.reply(200, json.dumps(dict(saved, ok=True)).encode())
 
     def do_GET(self):
         host = self.headers.get("Host")
@@ -1632,7 +1718,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Read-only cluster viewer.")
+    parser = argparse.ArgumentParser(description="Cluster viewer. Read-only but for priorities.")
     parser.add_argument("--bind", action="append", default=[], type=ipaddress.ip_address,
                         help="extra private IPv4 address to listen on, repeatable; loopback always listens")
     parser.add_argument("--port", default=8787, type=int)

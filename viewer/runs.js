@@ -1,7 +1,8 @@
 "use strict";
 // Run view: summary tiles, "Needs a look", one card per lane, the soak queue with pass strips, runs with
-// their links, throughput and a hardware summary. Reads /api/status and /api/runs, both read-only, and
-// /api/intake (pending submissions and failed requests from the intake watch) for "Needs a look".
+// their links, throughput and a hardware summary. Reads /api/status and /api/runs, and /api/intake (pending
+// submissions and failed requests from the intake watch) for "Needs a look". Its one write is the priority
+// control: POST /api/priority.
 // When /api/runs does not answer, nothing here shows and app.js renders the page as before.
 // Plain ES2015 with XMLHttpRequest, so older engines (and the wkhtmltoimage renderer) run it too.
 (function () {
@@ -16,7 +17,7 @@
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const SVG = "http://www.w3.org/2000/svg";
   const state = {kind: "primary", lane: "", status: "", open: new Set(), status_data: null, runs: null, intake: null,
-    timer: null};
+    prio: {}, timer: null};
 
   function el(tag, text, css) {
     const node = document.createElement(tag);
@@ -171,6 +172,68 @@
     }));
   }
 
+  // ---- priority ----------------------------------------------------------------------------------------
+  // state.prio holds, per control, what is typed and the last answer, so a refresh never loses either.
+  function priorityControl(kind, workload, value, where, hint) {
+    const key = [where, kind, workload].join(" ");
+    const slot = state.prio[key] || (state.prio[key] = {});
+    const box = el("span", null, "prio");
+    const input = el("input");
+    input.type = "number";
+    input.min = "0";
+    input.max = "999";
+    input.step = "1";
+    input.value = slot.typed != null ? slot.typed : finite(value) ? String(value) : "";
+    input.dataset.prio = key;
+    input.setAttribute("aria-label", "Priority of " + workload + (kind === "soak" ? " soak" : "") + ", lower runs first");
+    const button = el("button", "Set");
+    button.type = "button";
+    button.dataset.prio = key + " set";
+    input.addEventListener("input", () => { slot.typed = input.value; });
+    input.addEventListener("keydown", event => { if (event.key === "Enter") setPriority(slot, kind, workload, input.value); });
+    button.addEventListener("click", () => setPriority(slot, kind, workload, input.value));
+    box.appendChild(input);
+    box.appendChild(button);
+    box.appendChild(el("span", finite(value) ? "now " + value : "not set", "prio-now"));
+    if (slot.note) {
+      const note = el("span", slot.note, "prio-note" + (slot.bad ? " bad" : ""));
+      note.setAttribute("role", "status");
+      box.appendChild(note);
+    }
+    if (hint) box.appendChild(el("span", hint, "prio-hint"));
+    return box;
+  }
+  function answered(slot, text, bad) {
+    slot.note = text;
+    slot.bad = bad;
+    renderAll();
+  }
+  function setPriority(slot, kind, workload, typed) {
+    const text = String(typed).trim();
+    if (!/^[0-9]{1,3}$/.test(text)) return answered(slot, "Not saved: enter a whole number from 0 to 999", true);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/priority");
+    xhr.timeout = 8000;
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.onload = () => {
+      let reply = null;
+      try { reply = JSON.parse(xhr.responseText); } catch (e) { /* said below */ }
+      if (xhr.status !== 200 || !reply || reply.ok !== true) {
+        return answered(slot, "Not saved: " + (reply && typeof reply.error === "string" ? reply.error :
+          "the controller answered " + xhr.status), true);
+      }
+      slot.typed = null;
+      answered(slot, "Saved: " + reply.priority + " (was " + reply.previous + ")", false);
+      poll();
+    };
+    xhr.onerror = xhr.ontimeout = () => answered(slot, "Not saved: the controller did not answer", true);
+    answered(slot, "Saving\u2026", false);
+    xhr.send(JSON.stringify({kind: kind, workload: workload, priority: Number(text)}));
+  }
+  function renderAll() {
+    if (state.runs && state.status_data) render();
+  }
+
   // ---- lane cards --------------------------------------------------------------------------------------
   function resources(name, st) {
     if (name === "arm64") {
@@ -188,7 +251,7 @@
     (rv.soak_queue.lanes || []).forEach(l => l.rows.forEach(r => { if (!found && r.workload === title) found = r; }));
     return found;
   }
-  function jobBlock(row, kind, lane, rv, under) {
+  function jobBlock(row, kind, lane, rv, under, pace) {
     const box = el("div", null, "rv-job" + (under ? " under" : ""));
     const top = el("div", null, "rv-top");
     top.appendChild(pill(row.status));
@@ -220,8 +283,12 @@
       }
       if (row.pin_reset) fact(facts, "Count", "restarted from 0 when the pin or worker changed; earlier links cannot credit it");
     }
-    if (!under && lane.pace) {
-      const p = lane.pace;
+    if (kind === "primary" && finite(row.priority)) {
+      fact(facts, "Priority", priorityControl("primary", row.workload, row.priority, "lane"));
+    }
+    if (row.waiting) fact(facts, "Boards", "Waiting: the Pi lane runs one primary at a time, in priority order.");
+    if (pace) {
+      const p = pace;
       fact(facts, "Pace", p.per_hour === null ? "too early to say" :
         (Math.round(p.per_hour * 10) / 10) + " tasks/h over the last " + span(p.window_s) +
         (p.eta_s ? " \u00B7 \u2248 " + span(p.eta_s) + " left at that pace" : p.receipts ? "" : " \u00B7 nothing landed yet"));
@@ -236,8 +303,12 @@
     head.appendChild(el("h2", LANE_NAME[name] || name));
     head.appendChild(el("span", resources(name, st), "hint"));
     card.appendChild(head);
-    if (lane.primary) card.appendChild(jobBlock(lane.primary, "primary", lane, rv, false));
-    if (lane.soak) card.appendChild(jobBlock(lane.soak, "soak", lane, rv, Boolean(lane.primary)));
+    const primaries = lane.primaries || (lane.primary ? [lane.primary] : []);
+    primaries.forEach((row, i) => card.appendChild(jobBlock(row, "primary", lane, rv, i > 0,
+      row.pace !== undefined ? row.pace : lane.pace)));
+    if (lane.soak) {
+      card.appendChild(jobBlock(lane.soak, "soak", lane, rv, Boolean(lane.primary), lane.primary ? null : lane.pace));
+    }
     if (lane.paused_soak) {
       card.appendChild(el("p", "Soak pass " + (lane.paused_soak.soak_pass || "") + " of " + lane.paused_soak.title +
         " is paused while the primary runs (" + num(lane.paused_soak.current_completed) + " of " +
@@ -297,7 +368,9 @@
         work.appendChild(name);
         work.appendChild(el("div", row.state, "sub"));
         tr.appendChild(work);
-        tr.appendChild(el("td", finite(row.priority) ? String(row.priority) : "\u2014", "num"));
+        const ran = row.passes_total > 0;
+        tr.appendChild(wrap("td", priorityControl("soak", row.workload, row.priority, "soak " + lane.lane,
+          ran ? "Orders the first pass only; this one has run, so it takes its turn." : null)));
         tr.appendChild(el("td", row.stop));
         const hist = el("td");
         const strip = el("div", null, "strip");
@@ -380,6 +453,11 @@
         ", " + c.completed + " completed"), "sub"));
     }
     if (r.error) work.appendChild(el("div", "row unreadable: " + r.error, "sub"));
+    if (finite(r.priority)) {
+      const line = wrap("div", el("span", "Priority ", "prio-now"));
+      line.appendChild(priorityControl("primary", r.workload, r.priority, "run " + r.key));
+      work.appendChild(line);
+    }
     tr.appendChild(work);
     tr.appendChild(wrap("td", el("span", r.lane === "x86_64" ? "x86" : "Pi", "lane-tag " + r.lane)));
     tr.appendChild(wrap("td", pill(r.status)));
@@ -523,11 +601,17 @@
   }
   function render() {
     const st = state.status_data, rv = state.runs;
+    const held = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.prio : null;
     const parts = [
       () => renderTiles(st, rv), () => renderAttention(st, rv),
       () => fill($("lanes"), ["arm64", "x86_64"].filter(n => rv.lanes[n]).map(n => laneCard(n, st, rv))),
       () => renderSoak(rv), renderRuns, () => renderThroughput(st), () => renderHardware(st)];
     parts.forEach(part => { try { part(); } catch (e) { /* one panel never stops the others */ } });
+    if (held) {
+      Array.prototype.forEach.call(main.querySelectorAll("[data-prio]"), node => {
+        if (node.dataset.prio === held) node.focus();
+      });
+    }
   }
   function poll() {
     clearTimeout(state.timer);
@@ -546,7 +630,10 @@
       render();
     }).catch(() => {
       // Keep the last good view while the page retries; with none yet, the page stays as app.js draws it.
-    }).then(() => { state.timer = setTimeout(poll, 5000); });
+    }).then(() => {
+      clearTimeout(state.timer);      // a poll asked for while this one was out leaves one timer, not two
+      state.timer = setTimeout(poll, 5000);
+    });
   }
 
   $("run-kind").addEventListener("click", event => {
@@ -558,6 +645,7 @@
   $("run-lane").addEventListener("change", event => { state.lane = event.target.value; renderRuns(); });
   $("run-status").addEventListener("change", event => { state.status = event.target.value; renderRuns(); });
   $("run-rows").addEventListener("click", event => {
+    if (event.target.closest(".prio")) return;      // the control does not open its row
     const row = event.target.closest("tr.expandable");
     if (!row) return;
     const button = row.querySelector("button[data-key]");
