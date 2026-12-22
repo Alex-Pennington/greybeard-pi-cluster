@@ -21,6 +21,12 @@ let snapshot, receivedAt, pollTimer, online = false;
 let metric = "accepted", selectedWave = null;
 // What a running request is doing now (server.py activity()). runs.js and workloads.js use this too.
 // Returns {text, css}; css is the status class it is drawn with.
+// Verified results, with those a restart is still checking again: they were verified before it.
+function verifiedCount(job) {
+  const waiting = Number.isInteger(job.rechecking) && job.rechecking > 0 ? job.rechecking : 0;
+  return Number.isFinite(job.total) ? Math.min(job.total, job.completed + waiting) : job.completed;
+}
+
 function activityText(activity, lane) {
   const n = value => value.toLocaleString("en-US");
   if (activity && activity.state === "waiting") {
@@ -88,14 +94,16 @@ function renderWork(job) {
   const known = job.total > 0 && Number.isFinite(job.completed);
   if (known) {
     bar.max = job.total;
-    bar.value = job.completed;
-    const percent = Math.floor(job.completed * 1000 / job.total) / 10;
-    show("percent", percent === 0 && job.completed > 0 ? "<0.1%" : number(percent) + "%");
+    const verified = verifiedCount(job);
+    bar.value = verified;
+    const percent = Math.floor(verified * 1000 / job.total) / 10;
+    show("percent", percent === 0 && verified > 0 ? "<0.1%" : number(percent) + "%");
   } else {
     bar.removeAttribute("value");
     show("percent", "—");
   }
-  show("verified", number(job.completed) + " of " + number(job.total) + " " + units(job) + " verified");
+  show("verified", number(known ? verifiedCount(job) : job.completed) + " of " + number(job.total) + " " + units(job) + " verified" +
+    (known && job.rechecking > 0 ? ", " + number(job.rechecking) + " of them being checked again" : ""));
   const outputs = byId("outputs");
   outputs.replaceChildren();
   if (job.waveforms != null) outputs.append(count(job.waveforms, "waveforms"));
@@ -292,7 +300,7 @@ function renderJobs() {
     const badge = element("td");
     const doing = state(job) === "running" ? activityText(job.activity, job.lane) : null;
     badge.append(element("span", doing ? doing.text : label(state(job)), "badge " + (doing ? doing.css : state(job))));
-    const progress = number(job.completed) + " / " + number(job.total) + " " + units(job);
+    const progress = number(verifiedCount(job)) + " / " + number(job.total) + " " + units(job);
     const started = Number.isFinite(job.started) ? shortDate.format(job.started * 1000) : "—";
     row.append(title, badge, element("td", progress), element("td", started),
       element("td", elapsed(job, snapshot.generated_at)));

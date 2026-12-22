@@ -350,6 +350,23 @@ def tasks_in_flight(item, root):
     return len(boards)
 
 
+def saved_waiting(item):
+    """How many saved results of a running request are not judged again yet after a restart. They were
+    verified before; the page counts them, so its percentage does not fall to zero at a restart."""
+    try:
+        attempt = item["attempts"]
+        if type(attempt) is not int or not 0 < attempt <= 3:
+            return 0
+        root = spool.POOL / "jobs" / f'{item["id"]}-{attempt}'
+        path = root / "credit"
+        if root.is_symlink() or not path.is_file():
+            return 0
+        record = read(path)
+        return len(set(record["candidates"]) - set(record["decided"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def activity(item):
     """None unless the request reads "running". Else {state, tasks, completed, total}:
     "running" with the tasks out now (null within GAP_S of the last one), "waiting" with none, or
@@ -504,6 +521,9 @@ def describe(item, detail=False):
     doing = activity(item)
     if doing:
         job["activity"] = doing  # Local page only; the public feed selects its own fields.
+        waiting = saved_waiting(item)
+        if waiting:
+            job["rechecking"] = waiting  # Local page only, as above.
     if detail:
         waveforms = job["completed"] * (6 if issue == 6 else 1) if issue else None
         job.update(extra, waveforms=waveforms, records=waveforms * 2 if issue else None)
@@ -1728,7 +1748,8 @@ def snapshot():
     if current:
         recent.append({key: job[key] for key in ("lane", "issue", "title", "status", "started", "finished",
                                                   "completed", "total", "unit", "soak")})
-        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks", "activity")
+        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks", "activity",
+                                                  "rechecking")
                           if key in job})
         crowded = unlisted(ranked, current)
         for item in reversed(jobs):

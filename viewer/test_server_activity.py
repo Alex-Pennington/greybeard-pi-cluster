@@ -222,12 +222,41 @@ class BetweenTasks(Activity):
         self.assertIsNone(self.of(key))
 
 
+class Percentage(Activity):
+    def test_a_restart_keeps_the_results_it_is_checking_again_in_the_count(self):
+        key = self.running(FULL)
+        self.fly(key, 2)
+        before = server.snapshot()
+        self.assertNotIn("rechecking", before["job"])
+        root = self.pool / "jobs" / (key + "-1")
+        put(root / "credit", dict(candidates=["a", "b", "c", "d"], decided={"a": {}}))
+        status = server.snapshot()
+        self.assertEqual((status["job"]["rechecking"], status["recent"][0]["rechecking"]), (3, 3))
+        self.assertEqual(status["job"]["completed"], before["job"]["completed"])
+        if NODE:
+            self.assertIn(", 3 of them being checked again", self.verified(status))
+            self.assertTrue(self.verified(status).startswith("%d of 100 " % (before["job"]["completed"] + 3)))
+        put(root / "credit", dict(candidates=["a"], decided={"a": {}}))
+        self.assertNotIn("rechecking", server.snapshot()["job"])
+        (root / "credit").write_text("{")
+        self.assertNotIn("rechecking", server.snapshot()["job"])
+
+    def verified(self, status):
+        script = HARNESS.replace("console.log(JSON.stringify({lanes, runs, turns, job}));",
+                                 "console.log(JSON.stringify(ids.verified.textContent));")
+        done = subprocess.run([NODE, "-e", script, str(HERE / "app.js"), str(HERE / "runs.js")], text=True, timeout=30,
+                              input=json.dumps({"api/status": status, "api/runs": server.runs_snapshot()}), capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+
 class Feed(Activity):
     def test_every_public_version_is_byte_for_byte_the_same(self):
         first = self.running(FULL)
         self.running(OTHER)
         self.running(SHORT)
         self.fly(first, 3)
+        put(self.pool / "jobs" / (first + "-1") / "credit", dict(candidates=["a", "b"], decided={}))
         now = 1797900000
 
         def bodies():
