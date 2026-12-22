@@ -75,11 +75,11 @@ class Job(unittest.TestCase):
             self.assertEqual(int(self.lim[r]["timeout_seconds"]), 36000)
         for r, l in self.lim.items():
             if l["family"] == "appd":
-                self.assertLessEqual(int(l["timeout_seconds"]), 7260)
+                self.assertLessEqual(int(l["timeout_seconds"]), 14400 if l["rx_path"] == "stream" else 7260)
 
     def test_file_task_limits_are_the_intake_limits(self):
         """The file path keeps the limits accepted at intake (PR #22 at 25a1a1f); the table of README "Limits" anchors them."""
-        want = {"110A-2400L-1fixed": (8000, 3060, 640), "110A-2400L-2f-2ms-5hz": (8000, 12120, 640),
+        want = {"110A-2400L-1fixed": (12288, 36000, 640), "110A-2400L-2f-2ms-5hz": (12288, 36000, 640),
                 "110B-C-9600VL-awgn": (2944, 1500, 256), "110B-C-9600VL-doppler-sweep": (2944, 6180, 256),
                 "110B-C-9600VL-doppler-shift-p75": (384, 600, 64), "110D-D-wid10L-doppler-shift-p75": (384, 180, 64),
                 "110D-D-static-3k-wid2L": (640, 300, 64), "110D-D-wid10L-awgn": (2944, 1500, 256),
@@ -123,6 +123,22 @@ class Job(unittest.TestCase):
         self.assertEqual(len(s["build"]["binaries"]), 8)
         self.assertIn("build/bM/bin/m110_lan", s["build"]["binaries"])
         self.assertIn(s["smoke"]["task"], [t["id"] for t in s["tasks"]])
+
+    def test_serial_limits_cover_the_measured_address_space(self):
+        """evidence_vmpeak.tsv scaled in proportion to 3,611 s fits RLIMIT_AS (peak_ram_mib + 256) in every edition; so does the wall."""
+        points = [l.split("\t") for l in (HERE / "evidence_vmpeak.tsv").read_text().splitlines() if not l.startswith("#")]
+        checked = 0
+        for row, path, _, signal, _, vmpeak, _, wall, _, _ in points:
+            if "-C-" in row or "-D-" in row or float(signal) < 440:
+                continue                           # short runs overstate the slope: part of the peak is fixed
+            for edition in "ABD":
+                l = self.lim[f"110{edition}-{row.split('-', 1)[1]}" + ("__stream" if path == "stream" else "")]
+                scale = 3611 / float(signal)
+                space = int(l["peak_ram_mib"]) + 256
+                self.assertLessEqual(float(vmpeak) * scale, space, l["task"])
+                self.assertLessEqual(float(wall) * scale, int(l["timeout_seconds"]), l["task"])
+                checked += 1
+        self.assertGreaterEqual(checked, 36)
 
     def test_loopback_network_is_exactly_the_33_serial_stream_tasks(self):
         table = {r: f for r, f, _ in L.read_table()}
