@@ -65,6 +65,9 @@ REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request ends 
 # its exhausted attempts end the request at once, because it qualifies the build.
 FAIL_RATIO = 0.25
 FAIL_WINDOW = 8
+TASK_LOSSES = 3         # Boards a task may be lost with, outside an outage, before it is closed as failed.
+OUTAGE_BOARDS = 5       # This many boards unreachable in waves checked within OUTAGE_SECONDS of each
+OUTAGE_SECONDS = 600    # other is an outage, not a task's doing: none of those losses counts.
 # Target architectures: the job file's name -> the receipt's platform.machine(). An arm64 manifest
 # runs only on the Pi boards and an x86_64 manifest only on the confined x86 slots, never both and
 # never one in place of the other.
@@ -82,6 +85,7 @@ X86_LIMITS = dict(peak_ram_mib=(16, 24576), scratch_mib=(1, 8192), timeout_secon
                   output_mib=(1, 16), min_available_mib=(128, 900))
 # The three keys a task's own resources may set; every other resource stays global.
 TASK_RESOURCES = ("peak_ram_mib", "timeout_seconds", "scratch_mib")
+SMOKE_LOST = "The smoke task was lost with %d boards; resume by submitting the workload again" % TASK_LOSSES
 NO_RETRY_SECONDS = 3600   # An attempt that times out at a limit above this is not retried.
 X86_HOST_RESERVE_KIB = 4 << 20   # The x86 host keeps 4 GiB for its own services.
 PI_TEMP_LIMIT = 75000           # The Pi class limit, millidegrees.
@@ -742,6 +746,15 @@ def unreachable(folder):
     return {m[1] for m in re.finditer(r"(?m)^(\S+)\s+:\s+ok=[1-9]\d*.*\bunreachable=[1-9]", text)}
 
 
+def unstarted(folder):
+    """Boards Ansible's recap reports as unreachable before any step answered (ok=0): nothing started there."""
+    try:
+        text = (folder / "log").read_text(errors="replace")
+    except OSError:
+        return set()
+    return {m[1] for m in re.finditer(r"(?m)^(\S+)\s+:\s+ok=0\b.*\bunreachable=[1-9]", text)}
+
+
 def refused(folder):
     """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there.
     An x86 wave lists the slots that refused before running anything in slot-refused."""
@@ -786,6 +799,7 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
     receipt there is lost to the restart, not a worker failure, and costs no attempt.
     A board that refused at the first step (health, identity, boot) never staged or ran the task.
     That is no evidence about the task: it is recorded as refused and costs no attempt.
+    A board the play never reached (ok=0, unreachable) is lost and listed as absent: no attempt either.
     seen ({worker: judge_receipt result}): receipts judged as they landed, not verified again.
     """
     plan = read(folder / "plan")["assignments"]
@@ -794,12 +808,18 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
     interrupted = interrupted or preempted
     result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "refused": [],
               "peaks": {}, "tolerated": 0}
-    silent = unreachable(folder) if arch(spec) == ARM64 else set()
+    silent, absent = (unreachable(folder), unstarted(folder)) if arch(spec) == ARM64 else (set(), set())
     for name, spec_row in plan.items():
         if name in silent and not (folder / (name + ".zip")).exists():
             # The task may still be running: no attempt, and it is stopped before the board is used again.
             result["lost"].append(name)
             result.setdefault("unreachable", []).append(name)
+            result["utc"] = time.time()
+            continue
+        if name in absent and not (folder / (name + ".zip")).exists():
+            result["lost"].append(name)
+            result.setdefault("absent", []).append(name)
+            result["utc"] = time.time()
             continue
         if interrupted and not (folder / (name + ".zip")).exists():
             result["lost"].append(name)
@@ -852,12 +872,34 @@ def judged(waves, results=closed_results):
     return out
 
 
-def exhausted(spec, attempts, accepted):
-    """The tasks, other than the smoke task, that used up their attempts with no accepted receipt: closed as
-    failed, never planned again."""
+def loss_record(plan, checked):
+    """(when checked, boards unreachable, [(task, board) lost mid-play]) of one wave, None without any."""
+    mid, absent = checked.get("unreachable", ()), checked.get("absent", ())
+    if not mid and not absent:
+        return None
+    return (checked.get("utc", 0), set(mid) | set(absent),
+            [(plan["assignments"][n]["task"], n) for n in mid])
+
+
+def lost_tasks(records):
+    """The tasks that TASK_LOSSES different boards were lost with, counting no loss that is part of an
+    outage (OUTAGE_BOARDS). records: the loss_record of each wave that has one."""
+    boards = collections.defaultdict(set)
+    for when, _, pairs in records:
+        near = set().union(*(gone for at, gone, _ in records if abs(at - when) <= OUTAGE_SECONDS))
+        if len(near) < OUTAGE_BOARDS:
+            for task, board in pairs:
+                boards[task].add(board)
+    return {task for task, took in boards.items() if len(took) >= TASK_LOSSES}
+
+
+def exhausted(spec, attempts, accepted, lost=frozenset()):
+    """The tasks, other than the smoke task, that used up their attempts, or are in lost (lost_tasks), with
+    no accepted receipt: closed as failed, never planned again."""
     smoke = spec["smoke"]["task"]
     return sorted(t["id"] for t in spec["tasks"]
-                  if t["id"] != smoke and key(t["id"]) not in accepted and attempts[t["id"]] >= ATTEMPTS)
+                  if t["id"] != smoke and key(t["id"]) not in accepted
+                  and (attempts[t["id"]] >= ATTEMPTS or t["id"] in lost))
 
 
 def systemic(outcomes, failed):
@@ -869,12 +911,14 @@ def systemic(outcomes, failed):
             and all(why is not None for _, why in window))
 
 
-def failure_reasons(outcomes, failed):
-    """{task id: [exception class, message]} of each failed task's last attempt."""
+def failure_reasons(outcomes, failed, lost=frozenset()):
+    """{task id: [exception class, message]} of each failed task's last attempt, or of its lost boards."""
     out = {}
     for task, why in outcomes:
         if task in failed and why is not None:
             out[task] = list(why)[:2]
+    for task in lost:
+        out[task] = ["BoardLost", "%d boards were lost while running it" % TASK_LOSSES]
     return {task: out.get(task, ["unknown", ""]) for task in failed}
 
 
@@ -1047,7 +1091,10 @@ def tally(waves):
                 previous[row["task"]].add(worker)
                 continue
             if worker in lost:
-                continue  # Lost to a controller restart: neither an attempt nor a refusal.
+                # Lost: neither an attempt nor a refusal. A board lost mid-play is not handed the task again.
+                if worker in checked.get("unreachable", ()):
+                    previous[row["task"]].add(worker)
+                continue
             attempts[row["task"]] += 1
             previous[row["task"]].add(worker)
             # An x86 attempt that ended at its own timeout, under a limit too long to repeat.
@@ -1104,7 +1151,8 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
-    failed = exhausted(spec, attempts, accepted)
+    lost = lost_tasks([r for r in (loss_record(read(f / "plan"), read(f / "checked")) for f in waves) if r])
+    failed = exhausted(spec, attempts, accepted, lost)
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in failed]
     runnable = [t for t in pending if t not in stuck]
     if stuck and (not runnable or spec["smoke"]["task"] in stuck):
@@ -1114,11 +1162,14 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
         raise TaskTimeout(stuck, [task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
     outcomes = judged(waves)
     if (smoke in runnable and attempts[smoke] >= ATTEMPTS) or (
-            not smoke_done and attempts[smoke] - qualified >= ATTEMPTS) or systemic(outcomes, failed):
+            not smoke_done and attempts[smoke] - qualified >= ATTEMPTS) or systemic(
+                outcomes, [t for t in failed if attempts[t] >= ATTEMPTS]):
         raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
+    if smoke in lost and not smoke_done:
+        raise BoardRefusals(SMOKE_LOST)
     if not pending and smoke_done:
         return complete(name, pin, spec, root, bundle, audit, waves, used, play, target,
-                        failed=failure_reasons(outcomes, failed))
+                        failed=failure_reasons(outcomes, failed, lost & set(failed)))
     if any(refusals[t] >= REFUSALS for t in pending):
         raise BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
                             "resume by submitting the workload again")
@@ -1262,13 +1313,22 @@ PREEMPT_DRAIN = 60      # Seconds with nothing stopped and no receipt landed bef
 
 def stop_tasks(root, names, play):
     """Stop this request's task on these boards (general_stop.py). {board: 1 if it stopped something}
-    for the boards that answered with nothing of the request left running; the others are missing."""
+    for the boards that answered with nothing of the request left running; the others are missing. A play
+    that times out on a hung board keeps the answers already in its log."""
     folder = Path(tempfile.mkdtemp(prefix="stop-", dir=root))
+    os.environ["PYTHONUNBUFFERED"] = "1"    # play copies the environment: each line reaches the log at once.
     try:
         return play("general_stop", sorted(names), folder, ("-e", "ticket=" + sha(str(root).encode())[:32]))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print("Stop play deferred", root.name, type(error).__name__, flush=True)
+        if not isinstance(error, subprocess.TimeoutExpired):
+            return {}
+    try:    # The play's one task prints a line per board as it answers; a failed or unreachable one is "fatal".
+        text = (folder / "log").read_text(errors="replace")
+    except OSError:
         return {}
+    return {m[2]: int(m[1] == "changed") for m in re.finditer(r"(?m)^(ok|changed): \[([^\]\s]+)\]", text)
+            if m[2] in names}
 
 
 def interruptible(run, root, folder, names, preempt, play):

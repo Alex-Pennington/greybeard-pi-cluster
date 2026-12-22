@@ -95,16 +95,23 @@ class Flow:
                              for f in self.waves if (f / "checked").exists())
         # Boards Ansible could not reach: their task may still run, so it is stopped before they are used.
         self.silent, self.stop_thread = collections.Counter(), None
+        self.dirty, self.losses = set(), []
         for folder in self.waves:
             if (folder / "checked").exists():
-                checked = job.read(folder / "checked")
-                gone = set(checked.get("unreachable", ()))
-                for board in job.read(folder / "plan")["assignments"]:
+                checked, plan = job.read(folder / "checked"), job.read(folder / "plan")
+                gone, absent = set(checked.get("unreachable", ())), set(checked.get("absent", ()))
+                for board in plan["assignments"]:
                     if board in gone:
+                        self.silent[board] += 1
+                        self.dirty.add(board)
+                    elif board in absent:
                         self.silent[board] += 1
                     elif board not in checked.get("lost", ()):
                         self.silent[board] = 0
-        self.dirty = {n for n, count in self.silent.items() if count}
+                        self.dirty.discard(board)
+                record = job.loss_record(plan, checked)
+                if record:
+                    self.losses.append(record)
         self.fault_drained = False
         existing = [int(p.name[5:]) for p in root.glob("wave-[0-9][0-9][0-9][0-9]")]
         self.next_index = max(existing, default=-1) + 1
@@ -115,8 +122,11 @@ class Flow:
     def smoke_done(self):
         return self.qualified >= self.spec["smoke"]["boards"]
 
+    def lost_tasks(self):
+        return job.lost_tasks(self.losses)
+
     def failed_tasks(self):
-        return job.exhausted(self.spec, self.attempts, self.accepted)
+        return job.exhausted(self.spec, self.attempts, self.accepted, self.lost_tasks())
 
     def inflight_tasks(self):
         return {t for w in self.open for n, t in w.tasks.items() if n in w.busy()}
@@ -237,9 +247,19 @@ class Flow:
                 self.error = self.error or error
             result = job.reconcile_wave(self.root, wave.folder, self.spec, self.bundle, seen=wave.judged)
             for board in result.get("unreachable", ()):
-                self.silent[board] += 1
+                self.lose(board)
                 self.dirty.add(board)
                 self.used.add(board)
+                self.previous[wave.plan[board]["task"]].add(board)
+            for board in result.get("absent", ()):     # Never started: nothing to stop, no attempt.
+                self.lose(board)
+                self.cooldown[board] = self.clock() + REFUSAL_COOLDOWN
+            record = job.loss_record({"assignments": wave.plan}, result)
+            if record:
+                before = self.lost_tasks()
+                self.losses.append(record)
+                for task in sorted(self.lost_tasks() - before):
+                    print("Task lost with", job.TASK_LOSSES, "boards", self.root.name, task, flush=True)
             for board, row in wave.plan.items():
                 if board in wave.judged or board in result["lost"]:
                     continue
@@ -256,6 +276,11 @@ class Flow:
                 self.wave_faults = []
             self.release(wave)
         return bool(finished)
+
+    def lose(self, board):
+        self.silent[board] += 1
+        if self.silent[board] == SILENT_LIMIT:
+            print("Board dropped", self.root.name, board, "after", SILENT_LIMIT, "tasks lost in a row", flush=True)
 
     def release(self, wave):
         with self.lock:
@@ -275,8 +300,10 @@ class Flow:
         smoke, runnable = self.smoke, pending
         if (smoke in runnable and self.attempts[smoke] >= job.ATTEMPTS) or (
                 not self.smoke_done() and self.attempts[smoke] - self.qualified >= job.ATTEMPTS) \
-                or job.systemic(self.outcomes, failed):
+                or job.systemic(self.outcomes, [t for t in failed if self.attempts[t] >= job.ATTEMPTS]):
             return job.InvalidEvidence("Repeated invalid evidence, retained for review")
+        if not self.smoke_done() and smoke in self.lost_tasks():
+            return job.BoardRefusals(job.SMOKE_LOST)
         if self.streak >= FAIL_STREAK:
             return ValueError("Whole wave failed")
         if any(self.refusals[t] >= job.REFUSALS for t in pending):
@@ -340,7 +367,9 @@ class Flow:
                 admit = job.loopback_admission(facts, self.play, loop, pending,
                                                probe=lambda due: self.probe(due, facts))
             except job.NoLoopbackBoard as error:
-                if probing or self.probing():     # Boards still to hear from.
+                # Boards still to hear from: a probe, or one that is busy, to be stopped or cooling down.
+                if probing or self.probing() or any(
+                        job.loopback_verdict(n, state[n][1]) != "fail" for n in ready - lost - set(facts)):
                     self.cooling = True
                 elif not self.open and not busy:
                     self.error = error
@@ -573,7 +602,8 @@ class Flow:
                     try:
                         return job.complete(self.name, self.pin, self.spec, self.root, self.bundle, self.audit,
                                             sorted(self.waves), self.used, self.play,
-                                            failed=job.failure_reasons(self.outcomes, failed))
+                                            failed=job.failure_reasons(self.outcomes, failed,
+                                                                       self.lost_tasks() & set(failed)))
                     except (OSError, subprocess.SubprocessError) as error:
                         self.fault("completion", error)
                 if self.drain is None:

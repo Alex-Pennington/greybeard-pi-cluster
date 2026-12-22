@@ -9,6 +9,15 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Limits: waiting shows after 60 s with nothing out. A Pi wave left unchecked by a stopped controller still counts as in flight. Load is load average, not CPU use. A request that cannot start for another reason (bundle not staged, hosts held) also reads as waiting for a slot.
 - Tested: offline, and rendered from the live controller's files with a stub DOM. Not seen in a browser; the viewer was not restarted.
 
+## 2026-12-22 · Outage and lost-board handling in Pi dispatch (`fix/pi-outage`)
+
+- Change: a board the play never reached costs no attempt and stops no wave; 3 losses in a row still drop it, now logged. A task lost mid-play with 3 different boards is closed as failed (`BoardLost`), outside an outage (5 or more boards unreachable within 10 minutes); the smoke task ends the request interrupted instead. A loopback request is not ended while a board that might pass is waiting. A stop play that times out keeps the answers already logged.
+- Changed behaviour: a board that answered nothing was charged a failed attempt; the test that pinned this now pins the loss.
+- Observed (local Ansible, fake local hosts, one hung): a redirected playbook log holds no host line until the run ends unless `PYTHONUNBUFFERED` is set; with it, the answers are in the log when the play is killed. The stop play sets it.
+- Known, left as is: the audit's retry on halves is slow with a hung board; a request ended by 3 fault drains is not requeued. A group of 5 or more board-crashing tasks in flight together reads as an outage and is bounded only per board. Outage time is when a wave was checked, not when the board went silent.
+- Pin effects: `general_job.py` and `general_flow.py` are general request pin inputs. Worker digests, the x86 role and the policy files do not move; `manage.py` is unchanged.
+- Tested: offline. Not tested on a board or with a real outage.
+
 ## 2026-12-22 · Second review of continuous dispatch (`fix/pi-throughput`)
 
 - Change: keepalives of about 5 minutes for SSH and SFTP; a board lost mid-play costs no attempt and is stopped before reuse; no loopback verdict while a probe runs; 3 fault drains in a row end a request; the Pi hold shows in status and on the local page; a thread that cannot start or a plan that cannot be written leaves nothing held; a failing audit is retried on halves.
