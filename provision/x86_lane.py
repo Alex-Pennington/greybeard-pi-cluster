@@ -212,6 +212,8 @@ def keep_dispatching(clock=time.monotonic, sleep=time.sleep):
         units = inflight()
         due = [d for d in (next_due(f, units) for f in TEND) if d is not None]
         now = clock()
+        if globals().get("CREDITING"):     # Stowed receipts are judged a slice a pass: pass again at once.
+            break
         if not due or max(min(due), now + TEND_GAP) > end:
             break
         sleep(max(TEND_GAP, min(due) - now))
@@ -219,12 +221,20 @@ def keep_dispatching(clock=time.monotonic, sleep=time.sleep):
     TEND.clear()
 
 
-def pace(default, clock=time.monotonic, sleep=time.sleep):
-    """Tend this pass's requests (keep_dispatching), then the seconds the lane should wait before its next pass: until the first unit in flight is due a poll or the
+def tending(paced):
+    """pace, after this pass's requests have been tended (keep_dispatching)."""
+    def run(default, clock=time.monotonic, sleep=time.sleep):
+        keep_dispatching(clock, sleep)
+        return paced(default, clock)
+    return run
+
+
+@tending
+def pace(default, clock=time.monotonic):
+    """Seconds the lane should wait before its next pass: until the first unit in flight is due a poll or the
     first held host a re-probe (recheck_held), between
     PACE_MIN and `default`. A unit this process has not polled yet, one marked to be looked at at once (a stop
     still under way) and one long overdue pace nothing."""
-    keep_dispatching(clock, sleep)
     now = clock()
     floor = max(0.0, now - PACE_STALE)
     due = [m["due"] for m in (MEMO.get(u) for u in inflight()) if m and m["due"] > floor]
