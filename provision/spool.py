@@ -12,6 +12,7 @@ from inventory import POOL, atomic
 import functools
 
 import general_job
+import priorities
 import stow
 import tolerance
 from power_window import power_ok
@@ -326,15 +327,20 @@ def unfinished(lane=None):
     return out
 
 
+def primaries(items):
+    """The primaries among these requests in the order they run: the operator's priority (priorities.py),
+    then FIFO."""
+    return priorities.order(POOL, [i for i in items if not i.get("soak")])
+
+
 def next_job(lane=None):
-    """Primary requests first in FIFO order; a soak ticket only when no primary is unfinished.
+    """The first primary by priority and then FIFO; a soak ticket only when no primary is unfinished.
     With a lane, only that lane's requests count: a primary in the other lane never holds a soak back."""
     items = unfinished(lane)
-    return (next((i for i in items if not i.get("soak")), None)
-            or next((i for i in items if i.get("soak")), None))
+    return next(iter(primaries(items)), None) or next((i for i in items if i.get("soak")), None)
 
 
-SOAKS = "soaks.json"
+SOAKS = priorities.SOAKS
 STOPS = {"until-removed"}
 # The one knob of x86 backfill (Alex, 2026-12-21): a top-level `"x86_backfill": false` in soaks.json turns it
 # off, and the x86 lane's soaks wait for its primaries again as the Pi lane's do. Absent, or any other value,
@@ -356,6 +362,11 @@ def x86_backfill():
 
 
 def nomination(entry):
+    """The identity of one approval, which its passes carry. A priority changed by priorities.set_soak
+    keeps the approved value in nomination_priority, so the identity does not move."""
+    if "nomination_priority" in entry:
+        entry = dict(entry, priority=entry["nomination_priority"])
+        del entry["nomination_priority"]
     return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()[:24]
 
 
@@ -686,14 +697,17 @@ def consume(policy, state, audit, run, lane=None):
     """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
     With a lane, only that lane's requests are considered.
 
-    On the x86 lane the head primary steps first and sees all the free capacity; a first pass then stops
-    the soak units whose room its unplaced tasks need (preempt_x86); then one soak backfills what is left
-    (backfill). On the Pi lane a primary pauses its soaks, and a first pass cuts a soak's wave short."""
+    The head is the first primary by priority, then FIFO. On the x86 lane it steps first and sees all the
+    free capacity; a first pass then stops the soak units whose room its unplaced tasks need (preempt_x86);
+    then one soak backfills what is left (backfill). On the Pi lane a primary pauses its soaks, and a first
+    pass cuts a soak's wave short."""
     held = apply_stops(lane)
     recover_requeues(policy, lane)
     job = next_job(lane) or start_soak(policy, lane)
     if not job:
         return
+    if lane == ARM64 and not job.get("soak"):
+        stand_down(job)
     beside = backfills(job, lane)
     first = (lane in (None, X86) and job["id"] not in held and job.get("lane") == X86
              and first_pass(job))
@@ -704,6 +718,19 @@ def consume(policy, state, audit, run, lane=None):
         preempt_x86(job["id"], wants)
     if beside and stepped:
         backfill(policy, held, wants)
+
+
+def stand_down(head):
+    """A priority change put another Pi primary ahead of a running one, between two waves: the one left
+    behind clears its workers' RAM cache, as a paused soak does. It stays running with its ledger and
+    attempt, and goes on when it is first again."""
+    for item in unfinished(ARM64):
+        if (item["id"] != head["id"] and not item.get("soak") and item.get("runner") == "general"
+                and item["status"] == "running" and item["attempts"]):
+            try:
+                general_job.pause(item["id"] + "-" + str(item["attempts"]), item["workload"])
+            except (OSError, ValueError, KeyError, RuntimeError):
+                pass    # Tried again at the next pass of the one ahead.
 
 
 def preempt_x86(identifier, wants):
@@ -755,10 +782,10 @@ def backfill(policy, held, wants):
 
 
 def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True):
-    """One pass of one request: what consume did for the head before x86 backfill. True when the request
-    took a step and goes on (its step returned None); False when it did not step this pass (it was
-    published, ended, handed over, or is still crediting stowed receipts). wants and beside go to an x86
-    step (x86_lane.submit): wants from the head primary, beside for the soak that backfills after it.
+    """One pass of one request. True when the request took a step and goes on (its step returned None);
+    False when it is still crediting stowed receipts; None when it did not step (published, ended, handed
+    over, or too few boards). wants and beside go to an x86 step (x86_lane.submit): wants is filled with
+    a primary's unplaced tasks, beside holds those of the requests ahead of this one.
     pause: False for a head whose lane's soaks run beside it."""
     if not job.get("soak"):
         if pause:
@@ -837,7 +864,7 @@ def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
         if general and not job.get("soak") and not stow.credit(job, folder, tolerated=tolerance.marked()):
-            return  # Still re-verifying stowed receipts; continue at the next call.
+            return False  # Still re-verifying stowed receipts; continue at the next call.
         result = run(state, audit, folder_name=folder.name)
         if waves and result is None:
             return True  # Resume at the next wave with the same private ledger.
