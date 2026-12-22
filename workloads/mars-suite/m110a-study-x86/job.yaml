@@ -6,7 +6,7 @@ source:
   git_commit: 5c4f4722a19e0683be2f62ba05fc14476335211d
   working_directory: .
 bundle:
-  sha256: 93a75e1fd226bce53fadb9ed46408d4e52242cf7bbb8711bcbaafdf60cda2969
+  sha256: c99dcbe98e062b5c971b5bfe9188744876b4c48b6ee0f5fdd1b61f5ed8f4a7da
 build:
   architecture: x86_64
   command: Build the toolchain stage in m110a-study/Dockerfile, then python3 -I "$STUDY/public_jobs.py"

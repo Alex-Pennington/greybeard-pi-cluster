@@ -102,13 +102,17 @@ def validated(folder, task_id, seed, head, data, receipt, *, cached=None):
         )
         if row["sim"] == "m110d_chan":
             c = m["channel"]
+            # m110d_chan counts explicit paths. AWGN uses an implicit unity
+            # path with an empty vector. Fading uses two explicit paths.
+            expected = {"white": ("awgn", "0"), "fading": ("custom", "2")}
             require(
                 int(c["seed"]) == row["seed"]
                 and int(c["fs"]) == 9600
                 and float(c["snr_db"]) == row["target_snr_db"]
                 and float(c["noise_bw_hz"]) == 3000
                 and int(c["clipped"]) == 0
-                and int(c["paths"]) == (2 if row["condition"] == "fading" else 1)
+                and row["condition"] in expected
+                and (c["preset"], c["paths"]) == expected[row["condition"]]
                 and all(hash64(m[k]) for k in ["fir", "input_9600", "output_9600"]),
                 "channel metadata",
             )
