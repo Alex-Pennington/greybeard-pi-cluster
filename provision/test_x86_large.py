@@ -1014,7 +1014,7 @@ class Enforcement(base.X86Staged):
         with patch.object(x86, "gated", return_value=(0, b"")) as gate, \
                 patch.object(x86, "base", return_value=Path(tempfile.gettempdir()) / "x86-large-test"), \
                 patch("pathlib.Path.mkdir"):
-            x86.remote(dict(name="x86-munin"), ["a"], timeout=5, token="t", conf=conf, detach=("u", 9))
+            getattr(x86.remote, "unlocked", x86.remote)(dict(name="x86-munin"), ["a"], timeout=5, token="t", conf=conf, detach=("u", 9))  # x86.py's remote, not x86_lane's lock
         self.assertEqual(gate.call_args[0][:4], (dict(name="x86-munin"), ["a"], "t", 5))
         self.assertEqual(gate.call_args[0][5:], (conf, ("u", 9)))
 
@@ -2185,16 +2185,19 @@ class NoRetry(base.X86Staged):
             self.setUp()
             record, error = self.run_request()
             with self.subTest(seconds=seconds):
-                self.assertEqual(record["status"], "failed" if retried else "interrupted")
-                self.assertEqual("Repeated invalid evidence" in error, retried, error)
-                self.assertEqual(record["failure"], "InvalidEvidence" if retried else "TaskTimeout")
+                # Retried: three attempts, then the task is closed failed and the request completes with it
+                # (2026-12-22; before, one task's third failure ended the request InvalidEvidence).
+                self.assertEqual(record["status"], "completed" if retried else "interrupted")
+                self.assertEqual(record.get("failed_tasks"), 1 if retried else None, error)
+                self.assertEqual(record.get("failure"), None if retried else "TaskTimeout")
         type(self).seconds = 7200
 
     def test_a_short_task_keeps_its_three_attempts_on_three_slots(self):
         type(self).seconds = 3600
         self.setUp()
         record, error = self.run_request()
-        self.assertIn("Repeated invalid evidence", error)
+        self.assertEqual((record["status"], record["failed_tasks"], error), ("completed", 1, None))
+        self.assertIn(self.slow, spool.report(record["id"])["result"]["failed_tasks"])
         slots = [w for play in self.plays for w, task in play if task == self.slow]
         self.assertEqual((len(slots), len(set(slots))), (job.ATTEMPTS, job.ATTEMPTS))
         type(self).seconds = 7200

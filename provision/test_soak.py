@@ -86,6 +86,27 @@ class Soaks(Staged):
         fields = spool.soak_due("policy")
         self.assertEqual((fields["primary"], fields["soak"], fields["issue"]), (primary, True, 1))
 
+    def close_failed(self, key):
+        spool.save(dict(spool.get(key), failed_tasks=1))      # as publish records general_job.exhausted
+
+    def test_a_primary_completed_with_failed_tasks_does_not_start_its_soak(self):
+        self.approve(self.entry())
+        self.close_failed(self.finish_primary())
+        self.assertIsNone(spool.soak_due("policy"))
+        self.assertIn("awaiting a completed primary", self.status()["0:" + NAME])
+        whole = self.finish_primary()
+        self.assertEqual(spool.soak_due("policy")["primary"], whole)
+
+    def test_a_pass_completed_with_failed_tasks_halts_the_entry(self):
+        self.finish_primary()
+        self.approve(self.entry())
+        key = spool.start_soak("policy")["id"]
+        self.run_until(key)
+        self.assertIsNotNone(spool.soak_due("policy"))
+        self.close_failed(key)
+        self.assertIsNone(spool.soak_due("policy"))
+        self.assertIn("a pass failed", self.status()["0:" + NAME])
+
     def test_priority_order_and_unregistered_entry_skipped(self):
         self.finish_primary()
         other = dict(workload=OTHER, manifest="f" * 64, priority=1, issue=7, stop="until-removed")

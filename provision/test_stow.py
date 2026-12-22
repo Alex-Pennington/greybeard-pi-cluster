@@ -278,22 +278,36 @@ class StopAndResume(Resume):
         self.assertEqual(self.drive(second)["status"], "completed")
         self.assertEqual(spool.report(second)["result"]["carried"], 0)
 
-    def test_invalid_evidence_failure_carries_nothing(self):
+    def test_a_task_that_uses_up_its_attempts_completes_with_it_failed_and_the_rest_carries(self):
+        # 2026-12-22: one task's repeated bad evidence closes that task as failed; it no longer ends the
+        # request InvalidEvidence. The request completes with failed tasks and its receipts stay creditable.
         first = self.enqueue()
         for _ in range(2):
             self.consume()                       # smoke and one task accepted
-        self.reject.add(self.spec["tasks"][2]["params"]["row"])   # one task fails review every time
-        with self.assertRaises(job.InvalidEvidence):
-            for _ in range(10):
-                self.consume()
+        failing = self.spec["tasks"][2]
+        self.reject.add(failing["params"]["row"])   # one task fails review every time
+        self.assertEqual(self.drive(first)["status"], "completed")
         item = spool.get(first)
-        self.assertEqual(item["failure"], "InvalidEvidence")
-        self.assertIn("Repeated invalid evidence", item["failure_reason"])
+        self.assertEqual((item["failed_tasks"], item.get("failure")), (1, None))
+        result = spool.report(first)["result"]
+        self.assertEqual(list(result["failed_tasks"]), [failing["id"]])
+        self.assertEqual(result["accepted"] + 1, result["tasks"])
+        self.assertEqual(self.tasks_of(first).count(failing["id"]), job.ATTEMPTS)   # closed: never a fourth try
         self.reject.clear()
         second = self.enqueue()
         self.assertEqual(self.drive(second)["status"], "completed")
-        self.assertEqual(spool.report(second)["result"]["carried"], 0)
-        self.assertEqual(sorted(self.tasks_of(second)), sorted(self.ids()))
+        report = spool.report(second)["result"]
+        self.assertEqual((report["carried"], report.get("failed_tasks")), (result["accepted"] - 1, None))  # all but smoke
+        self.assertEqual(sorted(self.tasks_of(second)), sorted([self.spec["smoke"]["task"], failing["id"]]))
+
+    def test_invalid_evidence_carries_nothing(self):
+        self.assertFalse(stow.eligible(dict(id="a", runner="general", workload=NAME, status="failed",
+                                            failure="InvalidEvidence"), "b", NAME))
+        self.assertTrue(stow.eligible(dict(id="a", runner="general", workload=NAME, status="completed",
+                                           failed_tasks=2), "b", NAME))
+        self.assertFalse(stow.eligible(dict(id="a", runner="general", workload=NAME, status="completed"), "b", NAME))
+        self.assertFalse(stow.eligible(dict(id="a", runner="general", workload=NAME, status="completed",
+                                            failed_tasks=2, soak=True), "b", NAME))
 
     def test_a_refusal_cap_is_a_resumable_capacity_stop(self):
         # Refusals have no receipt: they say nothing about the evidence. The request is interrupted,

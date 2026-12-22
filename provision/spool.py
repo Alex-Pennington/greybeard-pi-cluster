@@ -415,7 +415,9 @@ def soak_decision(policy, entry, jobs):
     except (OSError, ValueError, KeyError):
         return None, "workload is not approved or its bundle is not staged"
     mine = [j for j in jobs if j.get("runner") == "general" and j["workload"] == name]
-    primary = [j for j in mine if not j.get("soak") and j["status"] == "completed"
+    # A request that completed with failed tasks (general_job.exhausted) is not a completed primary: resubmit
+    # it, and the pass that finishes the rest starts the soak.
+    primary = [j for j in mine if not j.get("soak") and j["status"] == "completed" and not j.get("failed_tasks")
                and json.loads((path(j["id"]) / "result").read_bytes()).get("manifest") == entry["manifest"]]
     if entry.get("primary") is not None:
         # The entry names a request; a controller requeue of it (requeued_to / requeued_from) is the same
@@ -428,7 +430,8 @@ def soak_decision(policy, entry, jobs):
     passes = [j for j in mine if j.get("soak") and j.get("nomination") == key]
     # An interrupted pass is not a failed pass: it neither halts the entry nor counts as a pass, except
     # that an operator stop of a soak pass halts its entry like the operator's other decisions.
-    if any((j["status"] == "failed" and j.get("failure") != "reviewed build changed")
+    # A pass that completed with failed tasks halts it as a failed pass does.
+    if any((j["status"] == "failed" and j.get("failure") != "reviewed build changed") or j.get("failed_tasks")
            or (j["status"] == INTERRUPTED and j.get("failure") == "operator stop") for j in passes):
         return None, "a pass failed; edit or remove the entry to approve again"
     if isinstance(stop, dict) and set(stop) == {"passes"} and type(stop["passes"]) is int and stop["passes"] > 0:
@@ -567,7 +570,19 @@ def publish(job, folder):
         if not os.path.samefile(source, result):
             raise ValueError("Conflicting completed request") from None
     job.update(status="completed", finished=time.time())
+    failed = summary.get("failed_tasks") if job.get("runner") == "general" else None
+    if failed:
+        # Completed with failed tasks: the count on the record (./fleet jobs, the viewer), the tasks and
+        # reasons in the result; its receipts are indexed for a resubmission (stow.partial).
+        job["failed_tasks"] = len(failed)
     save(job)
+    if failed and not job.get("soak"):
+        try:
+            job["stowed"] = stow.stow(job)
+            save(job)
+        except Exception as error:      # noqa: BLE001  never masks the verdict; sources rebuild the index
+            job["stowed"] = type(error).__name__
+            save(job)
 
 
 def release_general(job):

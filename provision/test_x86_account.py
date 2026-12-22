@@ -166,7 +166,7 @@ class Probe(unittest.TestCase):
         with patch.object(x86_hosts, "command", return_value=["/usr/bin/ssh", "h"]), \
                 patch.object(x86, "base", return_value=HERE / "nonexistent"), \
                 patch("pathlib.Path.mkdir"), patch.object(subprocess, "run", run):
-            x86.remote({}, argv)
+            getattr(x86.remote, "unlocked", x86.remote)({}, argv)  # x86.py's remote, not x86_lane's lock
         self.assertEqual(captured["cmd"][:2], ["/usr/bin/ssh", "h"])
         words = shlex.split(captured["cmd"][2])
         self.assertEqual(words[:5], ["exec", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin",

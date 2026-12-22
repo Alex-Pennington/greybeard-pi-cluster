@@ -25,11 +25,16 @@ cross-check (vouched).
 import collections
 import concurrent.futures
 import contextlib
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import signal
 import subprocess
+import sys
 import time
 import traceback
 import zipfile
@@ -155,6 +160,8 @@ class LaneRoute(x86_general.Route):
         primary task by at most one soak task length (its timeout_seconds plus the unit's grace). Slots
         need no test: this is asked only of a host that offers a free slot, which the primary, planning
         first, did not take, and a slot a soak unit frees goes to the primary first at the next step."""
+        if x86_book.waiting(host):
+            return True     # A booking was refused for room here: the soak gives way until it fits.
         info, run = self.info[host], self.running.get(host, {})
         free = info["free"] + run.get("own_peak", 0)
         disk = info["disk"] + run.get("own_disk", 0)
@@ -164,14 +171,36 @@ class LaneRoute(x86_general.Route):
 
     def free(self, rec, row):
         """As Route.free, less what the running tasks declared: the budget they hold and the scratch
-        they may write. The live free memory still caps it, so a foreign load is seen."""
+        they may write, and less the host's booking headroom (x86_book.headroom). The live free memory
+        still caps it, so a foreign load is seen."""
         budget, tasks = x86.effective(rec, row)
         run = self.running.get(rec["name"], {})
         total = int(row["scratch_total_kib"]) >> 10
         disk = max(0, (int(row["scratch_kib"]) >> 10) - max(x86_general.DISK_RESERVE_MIB, total // 10)
                    - run.get("disk", 0))
-        free = x86_book.limit(max(0, budget - run.get("peak", 0)), row) - x86_book.booked(rec["name"])
+        free = (x86_book.limit(max(0, budget - run.get("peak", 0)), row) - x86_book.headroom(rec["name"])
+                - x86_book.booked(rec["name"]))     # The booking headroom is never the lane's to fill.
         return budget, tasks, max(0, free), disk
+
+    def fits(self):
+        """Route.fits, then the same test against what the lane may fill: a host's budget less its booking
+        headroom. A task no host can hold beside the headroom fails the request at once instead of waiting
+        for ever (./fleet x86 set NAME --booking-headroom MIB lowers it)."""
+        super().fits()
+        top, top_loop = 0, 0
+        for name, (status, rec, row, _) in x86.state().items():
+            if rec["enabled"] and self.staged_on(name):
+                room = max(0, x86.effective(rec, row)[0] - x86_book.headroom(name))
+                top = max(top, room)
+                top_loop = max(top_loop, room if x86.loopback_ready(rec, row) else 0)
+        for task in self.spec["tasks"]:
+            peak = self.limits[task["id"]]["peak_ram_mib"]
+            most = top_loop if self.networks.get(task["id"]) == "loopback" else top
+            if peak > most:
+                raise general_job.Unplaceable(
+                    "Task %s declares peak_ram_mib %d, above every enabled x86 host's budget less its booking "
+                    "headroom (the largest is %d MiB; ./fleet x86 set NAME --booking-headroom MIB)"
+                    % (task["id"], peak, most))
 
     def ready(self):
         """Slots of ready hosts that no unit in flight holds."""
@@ -844,8 +873,10 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     stuck = sorted(t for t in timed_out if key(t) not in accepted)
     smoke = spec["smoke"]["task"]
     smoke_done = verified[key(smoke)] >= spec["smoke"]["boards"]
-    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    failed = general_job.exhausted(spec, attempts, accepted)    # closed as failed: the rest runs on
+    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in failed]
     runnable = [t for t in pending if t not in stuck]
+    outcomes = general_job.judged(waves, batch_results)
 
     def want(placed=()):
         """What a backfilling soak must leave room for: the tasks this request could run and did not place."""
@@ -857,12 +888,14 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     if stuck and (not runnable or smoke in stuck):
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise general_job.TaskTimeout(stuck, [general_job.task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
-    if not pending and smoke_done and not running:
+    if not pending and smoke_done and not running and not general_job.systemic(outcomes, failed):
         route.sync_reservations()
-        return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86)
+        return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86,
+                                    failed=general_job.failure_reasons(outcomes, failed))
     fault = None
-    if any(attempts[t] >= general_job.ATTEMPTS for t in runnable) or (
-            not smoke_done and attempts[smoke] - verified[key(smoke)] >= general_job.ATTEMPTS):
+    if (smoke in runnable and attempts[smoke] >= general_job.ATTEMPTS) or (
+            not smoke_done and attempts[smoke] - verified[key(smoke)] >= general_job.ATTEMPTS) or (
+            general_job.systemic(outcomes, failed)):
         fault = general_job.InvalidEvidence("Repeated invalid evidence, retained for review")
     elif any(refusals[t] >= general_job.REFUSALS for t in pending):
         fault = general_job.BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
@@ -884,14 +917,15 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
         if flying or running:
             return None
         raise low
-    general_job.require(route.staged_anywhere(), "Bundle staged on no enabled x86 host: run the x86 role "
-                        "(./fleet x86 apply) after registering the workload, then resubmit")
+    if not staged_here(route, root, name):
+        route.sync_reservations()
+        return None         # Registered but not yet staged on any host: the request waits for the stage.
     route.fits()
     facts = route.ready()
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = route.order([n for n in facts if facts[n].get("available", 0) >= floor])
     tasks = general_job.plan_wave(spec, accepted, attempts, previous, ready, smoke_done, route,
-                                  frozenset(stuck) | frozenset(flying) | frozenset(
+                                  frozenset(stuck) | frozenset(failed) | frozenset(flying) | frozenset(
                                       t["id"] for t in spec["tasks"] if general_job.key(t["id"]) in awaiting),
                                   carried) if ready else {}
     placed = True
@@ -1037,6 +1071,136 @@ def abandon(folder_name, name=None):
     return 0
 
 
+# ---------------------------------------------------------------- staging bundles on busy hosts
+
+HERE = Path(__file__).resolve().parent
+# The stage-only play: the bundle tasks of x86_role.yml and nothing else (no runner, no slot cap, no unit).
+# Not in x86.ROLE, so staging moves no role fingerprint. Pinned here instead: this file is a request pin
+# input (x86_general.PIN_FILES), and a play that does not hash to this literal is never run.
+BUNDLES_PLAY = "x86_bundles.yml"
+BUNDLES_PLAY_SHA256 = "3732a9d1c5a56afe25d9209b26ecb67de53647f38636a5fd56cdfdd48fa78757"
+STAGE_RETRY = 600       # Seconds between two tries to stage the same bundle on the same host.
+STAGE_TRIES = {}        # (host, bundle digest) -> monotonic time of the last try in this process
+WAITING = {}            # request folder -> the reason it last waited for, so the log says it once
+
+
+def bundle_entry(name, spec):
+    """x86_general.staged()'s entry for one registered workload: what the stage play needs."""
+    digest = x86_general.extract(name)
+    return dict(sha=digest, dir=str(x86_general.folder() / digest),
+                manifest=str(x86_general.folder() / (digest + ".json")),
+                zip=str(general_job.bundle_path(name, spec)), zip_sha=spec["bundle"]["sha256"],
+                binaries=json.dumps(spec["build"]["binaries"], sort_keys=True, separators=(",", ":")))
+
+
+def bundles_play(names, folder, staged):
+    """Run x86_bundles.yml on the named hosts with the bundles `staged`. The hosts Ansible reports clean.
+    The play's environment, inventory, timeout and recap reading are x86.play's."""
+    path = HERE / BUNDLES_PLAY
+    general_job.require(hashlib.sha256(path.read_bytes()).hexdigest() == BUNDLES_PLAY_SHA256,
+                        "x86_bundles.yml differs from its reviewed pin; nothing was staged")
+    selected = folder / "selected"
+    selected.write_text("\n".join(sorted(names)) + "\n")
+    extra = folder / "bundles.json"
+    extra.write_text(json.dumps(dict(x86_bundles=list(staged))))
+    pool = x86_hosts.POOL
+    env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "ansible.cfg"), ANSIBLE_HOME=str(pool / "ansible-home"),
+               ANSIBLE_LOCAL_TEMP=str(pool / "ansible-home/tmp"), ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0",
+               ANSIBLE_HOST_KEY_CHECKING="True")
+    env["PATH"] = str(pool / "venv/bin") + os.pathsep + env["PATH"]
+    cmd = [str(pool / "venv/bin/ansible-playbook"), "-i", str(HERE / "x86_inventory.py"), str(path),
+           "--limit", "@" + str(selected), "-e", "@" + str(extra), "--forks", str(len(names))]
+    with (folder / "log").open("wb") as log, host_sessions(names):
+        proc = subprocess.Popen(cmd, cwd=x86.ROOT, env=env, stdout=log, stderr=log, start_new_session=True)
+        try:
+            proc.wait(timeout=x86.PLAY_SECONDS)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            return []
+    clean = []
+    for line in (folder / "log").read_text(errors="replace").splitlines():
+        m = re.match(r"^(x86-[a-z0-9-]+)\s+:\s+ok=", line)
+        if m and m[1] in names:
+            fields = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+            if fields.get("ok") and fields.get("unreachable") == fields.get("failed") == 0:
+                clean.append(m[1])
+    return clean
+
+
+def stage_missing(entries=None, hosts=None, wait=0, play=None, clock=time.monotonic):
+    """Stage registered x86 bundles on ready hosts whose role receipt does not list them, busy or not, and
+    add them to the receipt. Only the stage-only play runs (bundles_play): the runner, the slot cap and
+    every running unit are left as they are, and an existing stage is never replaced (only missing digests
+    are sent, and a stage that checks current is not touched). Under the x86 lock, so it never overlaps
+    apply, a probe or a launch; with wait=0 a busy lock defers it to a later step. A host is tried again for
+    the same bundle only after STAGE_RETRY seconds. entries: bundle_entry rows (default every registered x86
+    bundle, x86.bundles()); hosts: names to consider (default every ready host). {staged, failed} or {}."""
+    stack = contextlib.ExitStack()
+    with stack:
+        if not x86_general.wait_lock(stack, wait):
+            return dict(deferred="x86 lock busy")
+        entries = x86.bundles() if entries is None else entries
+        members, now, todo = x86.state(), clock(), {}
+        for name, (status, rec, row, _) in sorted(members.items()):
+            if status != "ready" or (hosts is not None and name not in hosts):
+                continue
+            have = set(x86.read(x86.base() / "managed" / (name + ".json")).get("bundles", ()))
+            missing = [e for e in entries if e["sha"] not in have
+                       and now - STAGE_TRIES.get((name, e["sha"]), now - STAGE_RETRY) >= STAGE_RETRY]
+            if missing:
+                todo[name] = missing
+        if not todo:
+            return {}
+        union = list({e["sha"]: e for rows in todo.values() for e in rows}.values())
+        for name, rows in todo.items():
+            for e in rows:
+                STAGE_TRIES[(name, e["sha"])] = now
+        folder = x86.new_dir("stage")
+        try:
+            clean = (play or bundles_play)(sorted(todo), folder, union)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            deferred("stage", exc)
+            clean = []
+        done = []
+        for name in clean:
+            path = x86.base() / "managed" / (name + ".json")
+            receipt = x86.read(path)
+            if not receipt or receipt.get("boot") != members[name][2].get("boot"):
+                continue        # Rebooted or re-applied meanwhile: its next apply stages it.
+            receipt["bundles"] = sorted(set(receipt.get("bundles", ())) | {e["sha"] for e in todo[name]})
+            receipt["staged"] = dict(utc=time.time(), evidence=str(folder))
+            x86.atomic(path, json.dumps(receipt))
+            done.append(name)
+        print("Lane staged", len(union), "bundle(s) on", ",".join(done) or "no host",
+              "failed", ",".join(sorted(set(todo) - set(done))) or "none", flush=True)
+        return dict(staged=done, failed=sorted(set(todo) - set(done)))
+
+
+def staged_here(route, root, name):
+    """True when the request's bundle is staged on some enabled host. Every ready host that lacks it is
+    staged first (stage_missing, rate limited), so a bundle registered while the hosts are busy is staged
+    without an apply. False means the request waits: `waiting` in its folder says why."""
+    members = x86.state()
+    if any(s == "ready" and not route.staged_on(n) for n, (s, *_) in members.items()):
+        try:
+            stage_missing([bundle_entry(name, route.spec)])
+        except Exception as exc:    # noqa: BLE001  the next step tries again
+            deferred("stage " + name, exc)
+    marker = root / "waiting"
+    if route.staged_anywhere():
+        marker.unlink(missing_ok=True)
+        WAITING.pop(root.name, None)
+        return True
+    why = "bundle not staged on any enabled x86 host yet; staged automatically on the next ready host"
+    if WAITING.get(root.name) != why:
+        print("Lane waiting", root.name, why, flush=True)
+        WAITING[root.name] = why
+    general_job.atomic(marker, json.dumps(dict(utc=time.time(), reason=why)))
+    return False
+
+
 # ---------------------------------------------------------------- operator commands
 
 APPLY_WAIT = 300
@@ -1136,12 +1300,78 @@ def apply(run=None, wait=APPLY_WAIT, sleep=time.sleep, clock=time.monotonic):
         x86.state = real
     if seen:
         result = dict(result, busy={host: len(units) for host, units in sorted(seen.items())})
+        # A busy host keeps its runner and slot cap, but a newly registered bundle is staged on it.
+        staged = stage_missing(hosts=set(seen), wait=wait)
+        if staged:
+            result["staged"] = staged
     return result
+
+
+# ---------------------------------------------------------------- one controller SSH session per host at a time
+# x86_probe.scan lists every session scope of the slot account that is not its own, the lane's relay or a
+# slot. The controller's own sessions overlap (the refresh probe, the lane's parallel audit probes, its
+# polls, fetches and launches, a stage or apply play), so a probe could see another controller session as
+# a foreign process and hold the host ("hooks", 2026-12-22, Gangleri and Munin). Every controller session
+# to one host is serialized behind a per-host lock instead: x86.remote and x86.play are wrapped here, in
+# the controller, so neither the probe nor the role changes. A session that is not the controller's still
+# shows and still holds the host. The one call left unwrapped is a gated slot that holds its session to
+# the end (no detach): only x86.py's own runs use it, under x86.exclusive, which every probe path takes too.
+SESSION_SETTLE = 0.25     # seconds the lock is kept after a session ends, so its scope is gone before the next
+
+
+def host_lock_folder():
+    return x86.base() / "hostlocks"
+
+
+@contextlib.contextmanager
+def host_sessions(names, settle=None):
+    """Hold the session lock of every host in names, taken in sorted order so two holders never wait on
+    each other. Blocks: every holder is bounded by its own SSH or play timeout, and a dead one releases."""
+    folder = host_lock_folder()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        for name in sorted(set(names)):
+            general_job.require(x86_hosts.NAME.fullmatch(name) is not None, "Invalid x86 host name")
+            handle = stack.enter_context((folder / (name + ".lock")).open("a"))
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            time.sleep(SESSION_SETTLE if settle is None else settle)
+
+
+def install():
+    """Wrap x86.remote and x86.play with the per-host session lock, once per process."""
+    if getattr(x86.remote, "host_locked", False):
+        return
+    remote, play = x86.remote, x86.play
+
+    def locked_remote(rec, argv, stdin=b"", timeout=60, token=None, conf=None, detach=None):
+        if token is not None and detach is None:
+            return remote(rec, argv, stdin, timeout, token, conf, detach)
+        with host_sessions([rec["name"]]):
+            return remote(rec, argv, stdin, timeout, token, conf, detach)
+
+    def locked_play(names, folder, staged=(), caps=None):
+        with host_sessions(names):
+            return play(names, folder, staged, caps)
+    locked_remote.host_locked = locked_play.host_locked = True
+    locked_remote.unlocked, locked_play.unlocked = remote, play
+    x86.remote, x86.play = locked_remote, locked_play
+
+
+install()
 
 
 def main(argv=None):
     import argparse
     parser = argparse.ArgumentParser(prog="fleet x86", description="x86 lane commands that know the units it runs")
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] != ["apply"]:
+        try:                        # every other x86 command, with this process's SSH sessions locked per host
+            return x86.main(argv)
+        except (ValueError, BlockingIOError) as error:      # as x86.py's own entry point reports them
+            raise SystemExit(str(error)) from None
     parser.add_argument("action", choices=("apply",))
     args = parser.parse_args(argv)
     result = apply()
@@ -1152,4 +1382,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    main()
+    sys.exit(main())

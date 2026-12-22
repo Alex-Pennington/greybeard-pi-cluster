@@ -341,9 +341,13 @@ def describe(item, detail=False):
     if status == "completed" and general:
         result = read(spool.path(item["id"]) / "result")
         total = result["tasks"]
-        if type(total) is not int or result["accepted"] != total or result["missing"] != 0:
+        failed = result.get("failed_tasks", {})     # completed with failed tasks (general_job.exhausted)
+        if (type(total) is not int or type(failed) is not dict or result["accepted"] + len(failed) != total
+                or result["missing"] != 0):
             raise ValueError
-        job.update(total=total, completed=total)
+        job.update(total=total, completed=result["accepted"])
+        if failed:
+            job["failed_tasks"] = len(failed)   # the page says "completed, N failed"; the feed cannot carry it
     elif status == "completed":
         result = read(spool.path(item["id"]) / "result")
         if result["accepted"] != total * (6 if issue == 6 else 1) or result["missing"] != 0:
@@ -821,6 +825,8 @@ def build_link(item):
     ended = shown.get("finished", number(item.get("finished"), 4102444800))
     roots = attempt_roots(item)
     failure = item.get("failure")
+    if failure is None and type(item.get("failed_tasks")) is int and item["failed_tasks"] > 0:
+        failure = "completed with %d failed task%s" % (item["failed_tasks"], "" if item["failed_tasks"] == 1 else "s")
     return dict(
         id=item["id"], workload=str(item.get("workload"))[:80], general=general, soak=bool(item.get("soak")),
         synthetic=item.get("workload") == spool.SYNTHETIC, requeued_from=item.get("requeued_from"),
@@ -921,7 +927,9 @@ def run_row(run):
         else:
             added = holds = link["completed"]
         shown.append(dict(n=n, how=link["how"], status=link["status"],
-                          failure=None if link["status"] in ("running", "queued", "completed") else link["failure"],
+                          failure=None if link["status"] in ("running", "queued") or (
+                              link["status"] == "completed" and not str(link["failure"]).startswith("completed with"))
+                          else link["failure"],
                           started=link["started"], ended=None if link["status"] in ("running", "queued")
                           else link["ended"], added=added, held=holds, pin_reset=bool(pin_change(
                               links[n - 2]["key"], link["key"])) if n > 1 else False,
@@ -1403,7 +1411,7 @@ def snapshot():
     if current:
         recent.append({key: job[key] for key in ("lane", "issue", "title", "status", "started", "finished",
                                                   "completed", "total", "unit", "soak")})
-        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info") if key in job})
+        recent[0].update({key: job[key] for key in ("declared_unit", "soak_info", "failed_tasks") if key in job})
         for item in reversed(jobs):
             if item is not current:
                 recent.append(describe(item)[0])

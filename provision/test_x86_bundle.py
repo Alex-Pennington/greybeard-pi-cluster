@@ -1503,13 +1503,19 @@ class Routing(X86Staged):
         self.assertEqual(spool.get(key)["status"], "running")   # Waits for x86 slots.
         self.assertFalse([c for c in route.calls if c[0] == "play"])
 
-    def test_a_bundle_staged_on_no_enabled_host_fails_the_request(self):
+    def test_a_bundle_staged_on_no_enabled_host_waits_and_says_why(self):
+        # Superseded rule (2026-12-22, Tyr): this ended the request ("never a silent wait"). A registered bundle
+        # that is not staged yet now makes the request wait, with the reason in its folder and the log, and
+        # the lane stages it itself (x86_lane.stage_missing; test_x86_restage).
         route = FakeRoute(self, staged=False)
         key = spool.enqueue("policy", workload=NAME)["id"]
-        with patch.object(x86_lane, "LaneRoute", return_value=route), self.assertRaises(ValueError) as error:
+        with patch.object(x86_lane, "LaneRoute", return_value=route), \
+                patch.object(x86_lane, "stage_missing", return_value={}):
             spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
-        self.assertIn("staged on no enabled x86 host", str(error.exception))   # Never a silent wait.
-        self.assertEqual((spool.get(key)["status"], spool.get(key)["failure"]), ("interrupted", "ValueError"))
+            spool.consume("policy", {}, lambda names: self.fail("Pi audit"), None)
+        self.assertEqual(spool.get(key)["status"], "running")
+        why = json.loads((self.root / "jobs" / (key + "-1") / "waiting").read_text())["reason"]
+        self.assertIn("not staged", why)
         self.assertFalse([c for c in route.calls if c[0] in ("audit", "play")])
         self.assertIn(("close",), route.calls)
 
