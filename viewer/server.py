@@ -32,6 +32,7 @@ JOBS = {
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/runs.js": ("runs.js", "text/javascript")}
+ASSETS["/workloads.js"] = ("workloads.js", "text/javascript")  # the Workloads tab (workload_view.py)
 
 
 def number(value, maximum, minimum=0):
@@ -1427,6 +1428,13 @@ def snapshot():
                 x86=x86_group(), throughput=throughput, soak_queue=soak_queue(jobs))
 
 
+def workloads_snapshot():
+    """The /api/workloads body: the Workloads tab. Its rules are in viewer/workload_view.py. Served on its own
+    endpoint, never inside /api/status, so the public feed cannot carry it."""
+    import workload_view
+    return workload_view.snapshot(sys.modules[__name__])
+
+
 SLOW_BUILD_S = 5  # a snapshot build slower than this is logged
 
 
@@ -1470,6 +1478,7 @@ class Viewer(ThreadingHTTPServer):
         self.cache = Cache()
         self.dispatch = Cache(dispatch, "dispatch")  # its own endpoint; never part of /api/status
         self.runs = Cache(runs_snapshot, "runs")  # its own endpoint; never part of /api/status
+        self.workloads = Cache(workloads_snapshot, "workloads")  # its own endpoint; never part of /api/status
         self.intake = Cache(intake_view, "intake")  # its own endpoint; never part of /api/status
         super().__init__((bind, port), Handler)
         port = self.server_port
@@ -1523,6 +1532,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(*self.server.dispatch.status())
         if self.path == "/api/runs":
             return self.reply(*self.server.runs.status())
+        if self.path == "/api/workloads":
+            return self.reply(*self.server.workloads.status())
         if self.path == "/api/intake":
             return self.reply(*self.server.intake.status())
         if self.path not in ASSETS:

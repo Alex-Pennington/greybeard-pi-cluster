@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Workloads tab and owner ledger (`feat/viewer-workloads`)
+
+- Change: a third viewer tab reads `/api/workloads` (`viewer/workload_view.py`, `viewer/workloads.js`): one row per workload with a computed disposition, owner, pin, bundle, latest request, soak and a "needs a poke" mark. `./fleet workload note|list|forget` (`provision/workload_ledger.py`) keeps owners and blocker notes in `local/controller/workloads.json`. `runs.js` no longer fetches while this tab is shown.
+- Boundaries: the view reads local files and, only for a `claude` owner on its host, runs `claude agents --json`. `/api/status` and the public feed are byte-identical (tested with the v6 projection). The ledger is not a pin input (tested).
+- Merge: `integrate/1222` (main and the intake watch); `viewer/server.py` serves both `/api/intake` and `/api/workloads`.
+- Not done: nothing installed, restarted or enqueued, and no ledger entry written. The viewer service shows the tab after a restart from a checkout that holds this change.
+- Tests: provision 1,248 OK (1 skipped), viewer 443 OK (7 skipped). Page checked with wkhtmltoimage at 1400 and 700 px, not in a scripting browser that runs `app.js`.
+
 ## 2026-12-22 · Intake watch as a systemd timer (`feat/intake-watch`)
 
 - Request: Alex, 2026-12-22: "make the submission watcher a systemd timer on saga". Before: a shell loop in a Claude session polled GitHub.

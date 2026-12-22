@@ -1,0 +1,667 @@
+"""The Workloads tab (/api/workloads): one row per workload, with a computed disposition.
+
+Served on its own endpoint, never inside /api/status, so the public feed cannot carry it. server.py calls
+snapshot(server) from workloads_snapshot(); every rule lives here. Local files only, read-only. Two jobs
+run in a background thread so a build never waits for them: hashing an x86 bundle's manifest (to say which
+x86 hosts hold it) and the optional `claude agents --json` liveness listing.
+
+The full set of workloads is the union of: the registry (provision/registry.json), every workloads/PROJECT/JOB
+folder with a job.yaml, every workload a request record names (spool.ids/get), every soaks.json entry,
+the special kinds the viewer knows (issue 5, issue 6, the synthetic control) and every name in the owner
+ledger (local/controller/workloads.json, provision/workload_ledger.py).
+
+Dispositions, first match wins (see disposition()):
+
+  retired             the ledger marks it retired, or it has primary history and is no longer registered
+  running             its latest primary request is running
+  queued              its latest primary request is queued
+  blocked             the ledger holds a blocker note (the note is the reason)
+  completed           its latest primary completed under the current pin (soaking or idle)
+  failed-awaiting-fix its latest primary failed under the current pin: no newer pin yet
+  not-submitted       the pin moved since the latest primary finished, and the new pin is not enqueued
+  blocked             its latest primary was interrupted and nothing requeued it
+  blocked             a detected problem: the job file differs from its pin, the bundle is not staged on
+                      the controller or on any x86 host, or an arm64 job needs network: loopback
+  not-submitted       registered and never enqueued
+  under-review        in workloads/ (or a ledger PR) and not registered
+  blocked             soaks.json names it and it is in neither the registry nor workloads/
+
+"Needs a poke": a failed-awaiting-fix, blocked or not-submitted row older than POKE_AFTER_S (24 h), or a
+row whose owner has gone quiet: a claude owner on this host whose session is not live, or no ledger update
+and no request activity for QUIET_AFTER_S (3 days), for any row that is not completed, retired, running or
+queued.
+"""
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import zipfile
+
+import general_job
+import spool
+import workload_ledger
+
+VERSION = 1
+POKE_AFTER_S = 24 * 3600      # failed-awaiting-fix, blocked or not-submitted for this long needs a poke
+QUIET_AFTER_S = 3 * 24 * 3600  # no ledger update and no request activity for this long: the owner is quiet
+POKE = ("failed-awaiting-fix", "blocked", "not-submitted")
+SETTLED = ("completed", "retired", "running", "queued")   # an owner of these is never "quiet"
+ORDER = ("running", "queued", "failed-awaiting-fix", "blocked", "not-submitted", "under-review", "completed",
+         "retired")
+ROWS = 500
+SKIP = {"_template", "reviews"}   # workloads/ folders that hold no workload
+JOB_MAX = 8 * 1024 * 1024         # a larger job.yaml is not read for facts
+LIVENESS_EVERY_S = 60
+LIVENESS_TIMEOUT_S = 3
+LIVENESS_MAX = 1 << 20
+SPECIAL = {}                      # filled from server.JOBS at the first build: workload -> kind
+
+# job.yaml facts without a YAML parse (a 4,752-task file takes about a second to parse).
+TARGET_ARCH = re.compile(rb"^target:[ \t]*\r?\n(?:[ \t]+[^\n]*\n)*?[ \t]+architecture:[ \t]*['\"]?([A-Za-z0-9_]+)",
+                         re.M)
+BUNDLE_SHA = re.compile(rb"^bundle:[ \t]*\r?\n(?:[ \t]+[^\n]*\n)*?[ \t]+sha256:[ \t]*['\"]?([0-9a-f]{64})", re.M)
+LOOPBACK = re.compile(rb"\bnetwork:[ \t]*['\"]?loopback\b")
+
+_lock = threading.Lock()
+_facts = {}       # job.yaml path -> (stat key, facts)
+_shown = {}       # request id -> (record stat key, progress) for finished requests
+_digests = {}     # (zip stat key, pin) -> x86 bundle manifest digest, or None when it cannot be made
+_pending = set()  # digest keys the background thread still has to make
+_live = dict(checked=None, names=None, reason="not checked yet", running=False)
+
+
+def stat_key(path):
+    try:
+        info = Path(path).stat()
+    except OSError:
+        return None
+    return (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def short(pin):
+    return pin[:12] if isinstance(pin, str) else None
+
+
+def stamp(value):
+    return value if type(value) in (int, float) and 0 < value < 4102444800 else None
+
+
+def day_start(text):
+    """The UNIX time of a ledger YYYY-MM-DD date at 00:00 UTC, or None."""
+    try:
+        d = datetime.date.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return int(datetime.datetime(d.year, d.month, d.day, tzinfo=datetime.timezone.utc).timestamp())
+
+
+def ago(seconds):
+    seconds = int(seconds)
+    if seconds < 3600:
+        return "%d m" % (seconds // 60)
+    if seconds < 86400:
+        return "%d h" % (seconds // 3600)
+    return "%d d %d h" % (seconds // 86400, seconds // 3600 % 24)
+
+
+def when(t):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t)) if stamp(t) else "an unknown time"
+
+
+# ---- the union ------------------------------------------------------------------------------------------
+def job_facts(path):
+    """{sha, arch, bundle, loopback, mtime} of one job.yaml, cached by its stat identity, or None."""
+    key = stat_key(path)
+    if key is None:
+        return None
+    known = _facts.get(str(path))
+    if known is not None and known[0] == key:
+        return known[1]
+    try:
+        if Path(path).is_symlink() or key[1] > JOB_MAX:
+            return None
+        raw = Path(path).read_bytes()
+    except OSError:
+        return None
+    arch = TARGET_ARCH.search(raw)
+    bundle = BUNDLE_SHA.search(raw)
+    facts = dict(sha=hashlib.sha256(raw).hexdigest(),
+                 arch=arch.group(1).decode() if arch else general_job.ARM64,
+                 bundle=bundle.group(1).decode() if bundle else None,
+                 loopback=bool(LOOPBACK.search(raw)), mtime=int(key[2] // 10**9))
+    _facts[str(path)] = (key, facts)
+    return facts
+
+
+def folders():
+    """{name: job.yaml path} for every workloads/PROJECT/JOB folder that holds a job.yaml."""
+    out = {}
+    root = Path(general_job.WORKLOADS)
+    try:
+        projects = sorted(p for p in root.iterdir() if p.is_dir() and not p.is_symlink() and p.name not in SKIP)
+    except OSError:
+        return out
+    for project in projects:
+        try:
+            jobs = sorted(j for j in project.iterdir() if j.is_dir() and not j.is_symlink())
+        except OSError:
+            continue
+        for job in jobs:
+            name = project.name + "/" + job.name
+            if general_job.NAME.fullmatch(name) and (job / "job.yaml").is_file():
+                out[name] = job / "job.yaml"
+    return out
+
+
+def registry():
+    """(registry, problem). A bad file approves nothing, as general_job.Registry has it."""
+    try:
+        return dict(general_job.REGISTRY.items()), None
+    except general_job.RegistryError as error:
+        return {}, str(error)
+
+
+def records():
+    """Every readable request record, oldest first. spool.ids/get, never ./fleet jobs (which truncates)."""
+    out = []
+    for identifier in spool.ids():
+        try:
+            item = spool.get(identifier)
+        except Exception:  # noqa: BLE001  an unreadable record names no workload
+            continue
+        if isinstance(item, dict) and isinstance(item.get("workload"), str):
+            out.append(item)
+    return out
+
+
+def union(reg, dirs, jobs, soaks, special, ledger):
+    """The sorted, deduplicated set of workload names from every source."""
+    names = set(reg) | set(dirs) | set(special) | set(ledger)
+    names |= {item["workload"] for item in jobs}
+    names |= {entry["workload"] for entry in soaks if isinstance(entry.get("workload"), str)}
+    return sorted(name for name in names if isinstance(name, str) and name and len(name) <= 120)
+
+
+# ---- request facts --------------------------------------------------------------------------------------
+def general_counts(item):
+    """(completed, total) of a general request from its own files, without parsing its job file.
+
+    A completed request reads its result; any other reads its last attempt's progress file and counts
+    the receipts in accepted/, as describe() does. (None, None) when they cannot be read."""
+    try:
+        if item.get("status") == "completed":
+            result = json.loads((spool.path(item["id"]) / "result").read_bytes())
+            return result.get("accepted"), result.get("tasks")
+        attempt = item.get("attempts")
+        if type(attempt) is not int or not 0 < attempt <= 3:
+            return 0, None
+        root = spool.POOL / "jobs" / ("%s-%d" % (item["id"], attempt))
+        if root.is_symlink():
+            return None, None
+        total = None
+        if (root / "progress").is_file():
+            total = json.loads((root / "progress").read_bytes()).get("total")
+        done = 0
+        with os.scandir(root / "accepted") as entries:
+            for entry in entries:
+                done += entry.name.endswith(".zip") and entry.is_file(follow_symlinks=False)
+        return done, total if type(total) is int else None
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None, None
+
+
+def progress(server, item):
+    """{status, soak, soak_pass, completed, total, unit, started, finished, failure, lane} of one request.
+
+    A general request is read from its own files (general_counts); describe() would parse its job file. The
+    special kinds go through describe(), which parses nothing for them."""
+    key = None
+    if item.get("status") in spool.DONE:
+        key = stat_key(spool.path(item["id"]) / "job")
+        known = _shown.get(item["id"])
+        if known is not None and known[0] == key:
+            return known[1]
+    status = server.run_status(item) if "status" in item else "unreadable"
+    finished = stamp(item.get("finished"))
+    if finished is None and item.get("status") in spool.DONE:
+        finished = server.last_changed(item)
+    if item.get("runner") == "general":
+        completed, total = general_counts(item)
+        unit = "tasks"
+    else:
+        try:
+            shown = server.describe(item)[0]
+        except Exception:  # noqa: BLE001  one bad request leaves its row
+            shown = {}
+        completed, total, unit = shown.get("completed"), shown.get("total"), shown.get("unit")
+    failure = item.get("failure")
+    out = dict(status=status, soak=bool(item.get("soak")),
+               soak_pass=item.get("soak_pass") if type(item.get("soak_pass")) is int else None,
+               completed=completed if type(completed) is int else None,
+               total=total if type(total) is int else None, unit=unit,
+               started=stamp(item.get("started")), finished=finished,
+               failure=failure[:120] if isinstance(failure, str) and status != "completed" else None,
+               lane=item.get("lane") if item.get("lane") in spool.LANES else None,
+               created=stamp(item.get("created")),
+               manifest=item.get("manifest") if isinstance(item.get("manifest"), str) else None,
+               changed=server.last_changed(item))
+    if key is not None:
+        _shown[item["id"]] = (key, out)
+    return out
+
+
+def public(fact):
+    """A request's facts for the page: the internal fields dropped."""
+    if fact is None:
+        return None
+    return {k: v for k, v in fact.items() if k not in ("manifest", "changed", "created")}
+
+
+# ---- x86 hosts and bundles ------------------------------------------------------------------------------
+def x86_hosts_staged():
+    """{host name: set of manifest digests its role receipt lists} for every enabled x86 host, or None."""
+    try:
+        import x86
+        import x86_hosts
+        out = {}
+        for rec in x86_hosts.enabled():
+            receipt = x86.read(x86.base() / "managed" / (rec["name"] + ".json"))
+            bundles = receipt.get("bundles", ()) if isinstance(receipt, dict) else ()
+            out[rec["name"]] = {b for b in bundles if isinstance(b, str)} if isinstance(bundles, list) else set()
+        return out
+    except Exception:  # noqa: BLE001  x86 evidence is optional on this tab
+        return None
+
+
+def manifest_digest(archive, binaries):
+    """x86_general.manifest()'s SHA-256, streamed: no file is held in memory. None when not a valid bundle."""
+    import x86_general
+    files = []
+    try:
+        with zipfile.ZipFile(archive) as z:
+            for info in z.infolist():
+                if info.is_dir() or not x86_general.path_ok(info.filename):
+                    return None
+                h = hashlib.sha256()
+                with z.open(info) as stream:
+                    for block in iter(lambda: stream.read(1 << 20), b""):
+                        h.update(block)
+                files.append(dict(path=info.filename, sha256=h.hexdigest(),
+                                  mode=x86_general.EXECUTABLE if info.filename in binaries else x86_general.DATA))
+    except (OSError, zipfile.BadZipFile, ValueError, RuntimeError):
+        return None
+    files.sort(key=lambda f: f["path"])
+    return hashlib.sha256(x86_general.canonical(dict(files=files))).hexdigest()
+
+
+def _make_digests():
+    while True:
+        with _lock:
+            if not _pending:
+                return
+            key = next(iter(_pending))
+        zip_path, name, pin = key[1], key[2], key[3]
+        digest = None
+        try:
+            spec, current = general_job.approved(name)
+            if current == pin:
+                digest = manifest_digest(zip_path, spec["build"]["binaries"])
+        except Exception:  # noqa: BLE001
+            digest = None
+        with _lock:
+            _digests[key] = digest
+            _pending.discard(key)
+
+
+def bundle_digest(name, pin, zip_path, background=True):
+    """(digest or None, pending). The digest is made once per staged ZIP, off the request path."""
+    key = (stat_key(zip_path), str(zip_path), name, pin)
+    with _lock:
+        if key in _digests:
+            return _digests[key], False
+        if background:
+            if key not in _pending:
+                _pending.add(key)
+                if len(_pending) == 1:
+                    threading.Thread(target=_make_digests, name="workload-digests", daemon=True).start()
+            return None, True
+        _pending.add(key)
+    _make_digests()
+    with _lock:
+        return _digests.get(key), False
+
+
+# ---- liveness -------------------------------------------------------------------------------------------
+def this_host():
+    return socket.gethostname().split(".")[0].lower()
+
+
+def claude_path():
+    found = shutil.which("claude")
+    if found:
+        return found
+    for candidate in (Path.home() / ".local/lib/ccd-shim/bin/claude", Path.home() / ".local/bin/claude"):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    return None
+
+
+def list_sessions():
+    """{session name: state} from `claude agents --json` (active sessions on this host), or a reason string."""
+    program = claude_path()
+    if program is None:
+        return "no claude CLI on this host"
+    try:
+        done = subprocess.run([program, "agents", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=LIVENESS_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return "claude agents --json failed: " + type(error).__name__
+    if done.returncode != 0 or len(done.stdout) > LIVENESS_MAX:
+        return "claude agents --json exited %d" % done.returncode
+    try:
+        data = json.loads(done.stdout)
+    except ValueError:
+        return "claude agents --json printed no JSON"
+    if not isinstance(data, list):
+        return "claude agents --json printed no list"
+    out = {}
+    for row in data:
+        if isinstance(row, dict) and isinstance(row.get("name"), str):
+            state = row.get("status") if isinstance(row.get("status"), str) else row.get("state")
+            out[row["name"][:120]] = state[:20] if isinstance(state, str) else None
+    return out
+
+
+def _probe():
+    result = list_sessions()
+    with _lock:
+        _live.update(checked=time.time(), running=False,
+                     names=result if isinstance(result, dict) else None,
+                     reason=None if isinstance(result, dict) else result)
+
+
+def sessions(wanted, background=True):
+    """(names or None, reason, checked). Probed at most every LIVENESS_EVERY_S, only when a row wants it."""
+    with _lock:
+        due = wanted and not _live["running"] and (
+            _live["checked"] is None or time.time() - _live["checked"] >= LIVENESS_EVERY_S)
+        if due:
+            _live["running"] = True
+    if due:
+        if background:
+            threading.Thread(target=_probe, name="workload-liveness", daemon=True).start()
+        else:
+            _probe()
+    with _lock:
+        return _live["names"], _live["reason"], _live["checked"]
+
+
+# ---- the rules ------------------------------------------------------------------------------------------
+def disposition(w):
+    """(disposition, reason, since) for one workload. w is the dict row() builds; every rule reads only it.
+
+    since is when the row entered this state as far as the evidence shows, or None."""
+    led = w["ledger"]
+    primary, pin, kind = w["primary"], w["pin"], w["kind"]
+    general = kind == "general"
+    soak_text = ""
+    if w["soaks"]:
+        soak_text = "; soak " + w["soaks"][0]["state"]
+    if led.get("retired"):
+        return "retired", led["retired"], day_start(led.get("retired_date"))
+    if general and not w["registered"] and primary is not None:
+        return "retired", "no longer in the registry", primary["finished"] or primary["changed"]
+    if primary is not None and primary["status"] == "running":
+        done = primary["completed"]
+        total = primary["total"]
+        text = "primary running" + (", %s of %s" % (done, total) if total else "")
+        return "running", text, primary["started"]
+    if primary is not None and primary["status"] == "queued":
+        extra = "".join("; " + c for c in w["checks"])
+        return "queued", "primary queued" + extra, primary["created"]
+    if led.get("blocker"):
+        return "blocked", led["blocker"], day_start(led.get("blocker_date")) or led.get("updated")
+    ended = None if primary is None else (primary["finished"] or primary["changed"])
+    moved = (general and primary is not None and primary["manifest"] is not None and pin is not None
+             and primary["manifest"] != pin)
+    if primary is not None and primary["status"] == "completed" and not moved:
+        live = next((s for s in w["soaks"] if s["position"] == "running"), None)
+        if live is not None:
+            tail = "; soak pass running"
+        elif w["soaks"]:
+            tail = soak_text
+        else:
+            tail = "; no soak nominated" if general else ""
+        return "completed", "primary completed " + when(ended) + tail, ended
+    if moved:
+        return ("not-submitted", "re-pinned since the last primary (%s, %s); the new pin is not enqueued"
+                % (primary["status"], short(primary["manifest"])), ended)
+    if primary is not None and primary["status"] == "failed":
+        why = primary["failure"] or "no reason recorded"
+        return "failed-awaiting-fix", "last primary failed: %s (%s); no newer pin" % (why, when(ended)), ended
+    if primary is not None and primary["status"] == "interrupted":
+        why = primary["failure"] or "no reason recorded"
+        tail = "; soak awaiting a completed primary" if w["soaks"] else ""
+        return "blocked", "last primary interrupted: %s (%s); not requeued%s" % (why, when(ended), tail), ended
+    if primary is not None:
+        return "blocked", "latest primary record is unreadable", ended
+    since = w["file_mtime"] or led.get("updated")
+    if w["checks"]:
+        return "blocked", "; ".join(w["checks"]), since
+    if w["registered"]:
+        tail = "; soak nominated, awaiting a completed primary" if w["soaks"] else ""
+        return "not-submitted", "registered, never enqueued" + tail, since
+    if w["in_dir"]:
+        tail = " (PR #%d)" % led["pr"] if led.get("pr") else ""
+        return "under-review", "in workloads/, not registered" + tail, since
+    if led.get("pr"):
+        return "under-review", "PR #%d, not registered" % led["pr"], since
+    if w["soaks"]:
+        return "blocked", "soaks.json names a workload that is not registered", since
+    if not general:
+        return "not-submitted", "never requested", since
+    return "under-review", "ledger entry only: not in workloads/ or the registry", since
+
+
+def checks(w):
+    """Problems a registered general workload has that would stop or stall its primary. Detected, not noted."""
+    out = []
+    if w["kind"] != "general" or not w["registered"]:
+        return out
+    if w["file_sha"] is None:
+        out.append("job.yaml missing from workloads/")
+    elif w["file_sha"] != w["pin"]:
+        out.append("job.yaml differs from its registered pin")
+    if w["bundle"]["staged"] is False:
+        out.append("bundle not staged on the controller")
+    hosts = w["bundle"]["hosts"]
+    if general_job.X86 in w["lanes"] and w["bundle"]["staged"] and hosts is not None and not any(hosts.values()):
+        out.append("bundle not staged on any x86 host")
+    if general_job.ARM64 in w["lanes"] and w["loopback"]:
+        out.append("arm64 needs network: loopback")
+    return out
+
+
+def poke(w, now):
+    """(needs a poke, reason). The threshold rules are in the module docstring."""
+    reasons = []
+    since = w["since"]
+    if w["disposition"] in POKE and since is not None and now - since >= POKE_AFTER_S:
+        reasons.append("%s for %s" % (w["disposition"], ago(now - since)))
+    owner = w["owner"]
+    if owner["agent"] and w["disposition"] not in SETTLED:
+        if owner["live"] is False:
+            reasons.append("owner session not live")
+        else:
+            heard = max([t for t in (w["ledger"].get("updated"), w["activity"]) if t] or [0])
+            if heard and now - heard >= QUIET_AFTER_S:
+                reasons.append("no word from the owner for " + ago(now - heard))
+    return bool(reasons), "; ".join(reasons) or None
+
+
+# ---- the rows -------------------------------------------------------------------------------------------
+def row(server, name, ctx, now):
+    reg, dirs, by_name, soaks, ledger = ctx["registry"], ctx["dirs"], ctx["requests"], ctx["soaks"], ctx["ledger"]
+    special = SPECIAL.get(name)
+    kind = special or "general"
+    items = by_name.get(name, [])
+    primaries = [i for i in items if not i.get("soak")]
+    led = ledger.get(name, {})
+    facts = job_facts(dirs[name]) if name in dirs else None
+    pin = reg.get(name)
+    lanes = set()
+    if special:
+        lanes.add(general_job.ARM64)
+    elif facts:
+        lanes.add(general_job.X86 if facts["arch"] == general_job.X86 else general_job.ARM64)
+    latest = progress(server, items[-1]) if items else None
+    primary = progress(server, primaries[-1]) if primaries else None
+    finished = next((progress(server, i) for i in reversed(items) if i.get("status") in spool.DONE), None)
+    for fact in (latest, primary):
+        if fact and fact.get("lane") in spool.LANES:
+            lanes.add(fact["lane"])
+    issue = led.get("issue") or server.listed_issue(server.GENERAL_ISSUES.get(name))
+    if issue is None and special:
+        issue = server.listed_issue(server.JOBS[name][0])
+    for entry in soaks.get(name, []):
+        issue = issue or entry.get("issue")
+    if issue is None and items:
+        issue = server.listed_issue(items[-1].get("issue"))
+    bundle = dict(staged=None, hosts=None, pending=False)
+    if kind == "general" and pin is not None and facts and facts["bundle"]:
+        zip_path = Path(general_job.STORE) / name / (facts["bundle"] + ".zip")
+        bundle["staged"] = zip_path.is_file() and not zip_path.is_symlink()
+        if bundle["staged"] and general_job.X86 in lanes and ctx["x86"] is not None:
+            digest, bundle["pending"] = bundle_digest(name, pin, zip_path, ctx["background"])
+            if digest is not None:
+                bundle["hosts"] = {host.replace("x86-", "", 1): digest in held for host, held in ctx["x86"].items()}
+    elif kind == "general" and pin is not None:
+        bundle["staged"] = False if facts else None
+    agent = led.get("owner_agent")
+    live = state = None
+    if agent and led.get("owner_kind") == "claude" and str(led.get("owner_host", "")).lower() == ctx["host"]:
+        if ctx["sessions"] is not None:
+            live = agent in ctx["sessions"]
+            state = ctx["sessions"].get(agent)
+    activity = max([t for f in (latest, primary) if f for t in (f["changed"], f["finished"], f["started"],
+                                                                f["created"]) if t] or [0]) or None
+    w = dict(name=name, kind=kind, lanes=sorted(lanes), issue=issue, pr=led.get("pr"), registered=pin is not None,
+             pin=pin, in_dir=name in dirs, file_sha=facts["sha"] if facts else None,
+             file_mtime=facts["mtime"] if facts else None, loopback=bool(facts and facts["loopback"]),
+             bundle=bundle, latest=latest, primary=primary, last_finished=finished,
+             soaks=soaks.get(name, []), ledger=led, activity=activity,
+             owner=dict(agent=agent, host=led.get("owner_host"), kind=led.get("owner_kind"),
+                        text=workload_ledger.owner_text(led) or None, live=live, state=state))
+    w["checks"] = checks(w)
+    w["disposition"], w["reason"], w["since"] = disposition(w)
+    w["poke"], w["poke_reason"] = poke(w, now)
+    return w
+
+
+def shape(w):
+    """The public shape of a row."""
+    pin = w["pin"]
+    return dict(
+        workload=w["name"], kind=w["kind"], lanes=w["lanes"], issue=w["issue"], pr=w["pr"],
+        pin=dict(registered=w["registered"], short=short(pin), file_short=short(w["file_sha"]),
+                 matches=None if pin is None or w["file_sha"] is None else w["file_sha"] == pin),
+        bundle=w["bundle"], latest=public(w["latest"]), primary=public(w["primary"]),
+        last_finished=public(w["last_finished"]),
+        soaks=[dict(priority=s.get("priority"), passes=s.get("stop"), passes_done=s.get("passes_done"),
+                    state=s.get("state"), running=s.get("position") == "running") for s in w["soaks"]],
+        disposition=w["disposition"], reason=w["reason"], since=w["since"], checks=w["checks"],
+        poke=w["poke"], poke_reason=w["poke_reason"], owner=w["owner"],
+        blocker=dict(text=w["ledger"]["blocker"], date=w["ledger"].get("blocker_date"))
+        if w["ledger"].get("blocker") else None,
+        notes=w["ledger"].get("notes"), retired=w["ledger"].get("retired"))
+
+
+def order(w):
+    return (not w["poke"], ORDER.index(w["disposition"]) if w["disposition"] in ORDER else len(ORDER), w["workload"])
+
+
+def soak_rows(server, entries, problem, jobs):
+    """{workload: [soak entry facts]} from soaks.json, soak-status.json and the soak pass records.
+
+    The scheduler order is the Cluster tab's (/api/runs); here each entry carries its priority, passes
+    against its stop rule, the manager's state text and whether a pass is running. No job file is parsed."""
+    try:
+        status = json.loads((spool.POOL / "soak-status.json").read_bytes())
+        status = status if isinstance(status, dict) else {}
+    except (OSError, ValueError):
+        status = {}
+    passes = {}
+    for job in jobs:
+        if job.get("soak") and isinstance(job.get("nomination"), str):
+            passes.setdefault(job["nomination"], []).append(job)
+    out = {}
+    for index, entry in enumerate(entries):
+        name = entry.get("workload")
+        if not isinstance(name, str):
+            continue
+        mine = passes.get(spool.nomination(entry), [])
+        done = sum(p.get("status") == "completed" for p in mine)
+        said = status.get("%d:%s" % (index, name))
+        running = any(p.get("status") == "running" and p.get("paused") is not True for p in mine)
+        out.setdefault(name, []).append(dict(
+            priority=entry["priority"] if type(entry.get("priority")) is int else None,
+            stop=server.soak_stop_text(entry.get("stop"), done), passes_done=done,
+            state="pass running" if running else said if isinstance(said, str) else "not yet evaluated",
+            position="running" if running else None, issue=server.listed_issue(entry.get("issue"))))
+    return out, problem
+
+
+def snapshot(server, now=None, background=True):
+    """The /api/workloads body."""
+    now = time.time() if now is None else now
+    if not SPECIAL:
+        for workload, (issue, _title, _total, _unit) in server.JOBS.items():
+            SPECIAL[workload] = "synthetic" if issue is None else "issue-%d" % issue
+    reg, registry_problem = registry()
+    dirs = folders()
+    jobs = records()
+    by_name = {}
+    for item in jobs:
+        by_name.setdefault(item["workload"], []).append(item)
+    for items in by_name.values():
+        items.sort(key=lambda i: (str(i.get("id"))))
+    entries, soak_problem = spool.soak_entries()
+    soaks, soak_problem = soak_rows(server, entries, soak_problem, jobs)
+    ledger, ledger_problem = workload_ledger.load()
+    names = union(reg, dirs, jobs, entries, SPECIAL, ledger)
+    host = this_host()
+    wanted = any(e.get("owner_kind") == "claude" and str(e.get("owner_host", "")).lower() == host
+                 for e in ledger.values())
+    names_live, live_reason, checked = sessions(wanted, background) if wanted else (None, "no claude owner on this host", None)
+    ctx = dict(registry=reg, dirs=dirs, requests=by_name, soaks=soaks, ledger=ledger, x86=x86_hosts_staged(),
+               host=host, sessions=names_live, background=background)
+    rows = []
+    for name in names:
+        try:
+            rows.append(shape(row(server, name, ctx, now)))
+        except Exception as error:  # noqa: BLE001  one bad workload leaves its row, never the page
+            rows.append(dict(workload=name, kind="unknown", lanes=[], issue=None, pr=None,
+                             pin=dict(registered=name in reg, short=short(reg.get(name)), file_short=None, matches=None),
+                             bundle=dict(staged=None, hosts=None, pending=False), latest=None, primary=None,
+                             last_finished=None, soaks=[], disposition="blocked",
+                             reason="row unreadable: " + type(error).__name__, since=None, checks=[], poke=False,
+                             poke_reason=None, owner=dict(agent=None, host=None, kind=None, text=None, live=None,
+                                                          state=None),
+                             blocker=None, notes=None, retired=None))
+    rows.sort(key=order)
+    counts = dict.fromkeys(ORDER, 0)
+    for r in rows:
+        counts[r["disposition"]] = counts.get(r["disposition"], 0) + 1
+    return dict(version=VERSION, generated_at=int(now), stale=False, rows=rows[:ROWS], rows_total=len(rows),
+                counts=counts, poke=sum(r["poke"] for r in rows),
+                rules=dict(poke_after_s=POKE_AFTER_S, quiet_after_s=QUIET_AFTER_S, poke=list(POKE)),
+                problems=dict(registry=registry_problem, soaks=soak_problem, ledger=ledger_problem),
+                liveness=dict(available=names_live is not None, reason=live_reason, host=host,
+                              checked_at=int(checked) if checked else None))

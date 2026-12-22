@@ -29,6 +29,10 @@ if [ "${1-}" = x86 ]; then
     esac
     exec /usr/bin/python3 -B provision/x86_lane.py "$@"     # x86.py's commands, SSH sessions locked per host
 fi
+if [ "${1-}" = workload ]; then
+    shift
+    exec /usr/bin/python3 -B provision/workload_ledger.py "$@"
+fi
 if [ "${1-}" = status ] && [ "$#" -eq 1 ]; then
     exec /usr/bin/python3 -B provision/fleet_status.py
 fi
