@@ -5,6 +5,8 @@
   "mars-suite/kg7hf-110a-x86": "f9664300fa8366b82e4572e2b0608ebb0f56968f6c67b127c65e369b3385e2f4",
   "mars-suite/m110a-study-arm64": "7f8244ba4eb2fd9e6c230777ea0ba6c29bec70262752007c399a397fa59d5556",
   "mars-suite/m110a-study-ref-arm64": "0da6ef9fbdb638e00bb92b7cc0fe98a5259b364e23f6a4e0cab2d3da04f4b121",
+  "mars-suite/m110a-study-ref-fix-arm64": "626c55accebfbdeef8f5f74219e51efc01b36e8ab75b5c9d2156992b1131d86c",
+  "mars-suite/m110a-study-ref-fix-x86": "448e9832ac47735b6b7e59b69750fc2966ddd89574b69cb326c5495735d111d8",
   "mars-suite/m110a-study-ref-x86": "64dc2c5434540bd1f1acb8fea76ec01f8b1d8f64177069a645316f4e6b5c8b44",
   "mars-suite/m110a-study-x86": "247a1483287ae3cb791e5681197b519b140d161e10aeadba0ceeb3cd734e5541",
   "mars-suite/modem-110-full-x86": "7fd87180609e4d2201e033e8c2f90aa652dcda98439401f33c519079da05e0e5",

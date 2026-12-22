@@ -41,7 +41,8 @@ SIGNER_BRANCH = "main"
 ISSUER = "https://token.actions.githubusercontent.com"
 # Restricted workloads: their bundles hold the separately authorized Brain reference provider kit
 # and are built locally from a private input. They never take CI intake, whatever their job file says.
-REFUSE = frozenset({"mars-suite/m110a-study-ref-arm64", "mars-suite/m110a-study-ref-x86"})
+REFUSE = frozenset({"mars-suite/m110a-study-ref-arm64", "mars-suite/m110a-study-ref-x86",
+                    "mars-suite/m110a-study-ref-fix-arm64", "mars-suite/m110a-study-ref-fix-x86"})
 REPO = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?")
 RUN_URL = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/actions/runs/([0-9]+)(?:/.*)?")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
