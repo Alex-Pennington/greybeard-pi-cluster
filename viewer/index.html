@@ -272,6 +272,17 @@
       <p id="dispatch-jobs-empty" class="muted" hidden></p>
     </section>
 
+    <section id="dispatch-finished" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-finished-heading" hidden>
+      <div class="head">
+        <h2 id="dispatch-finished-heading">Finished</h2>
+        <span class="hint" id="dispatch-finished-count"></span>
+      </div>
+      <table class="dispatch-table">
+        <thead><tr><th>Name</th><th>Repo</th><th>Host</th><th>Finished</th><th>Outcome</th></tr></thead>
+        <tbody id="dispatch-finished-rows"></tbody>
+      </table>
+    </section>
+
     <section id="dispatch-queue" data-view="dispatch" class="panel wide" aria-labelledby="dispatch-queue-heading">
       <div class="head">
         <h2 id="dispatch-queue-heading">Spawn queue</h2>

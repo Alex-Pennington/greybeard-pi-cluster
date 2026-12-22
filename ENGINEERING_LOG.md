@@ -2,6 +2,13 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Finished pool jobs on the Dispatch tab (`feat/dispatch-finished`)
+
+- Request: Alex, 2026-12-22: cleanup of a finished pool job is fine; report its disposition in the cluster watch.
+- Change: `/api/dispatch` reads the `finished` array of the pool status file and the tab lists it under the running jobs, newest first, at most 20. A null or unknown state reads as ended. Only a GitHub pull request address is linked, checked in the server and the page. `owner` and `provider` are not output. The list stays off `/api/status` and every public feed.
+- Tested: offline, with synthetic status files; the page code under node with a stub DOM.
+- Not tested: a real `finished` array (the live file has none), any browser, the layout at desktop or phone width.
+
 ## 2026-12-22 · Priority on the live page, x86 primaries side by side (`feat/priority-and-parallel`)
 
 - Request: Alex, 2026-12-22: edit job priority on the live page; hand back any job projected over one hour per task; agents justify the memory they hold; run large work in parallel over the hosts.

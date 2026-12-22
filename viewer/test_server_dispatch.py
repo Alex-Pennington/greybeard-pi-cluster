@@ -22,6 +22,7 @@ import test_public_feed_v3 as v3
 import test_public_feed_v4 as v4
 import test_public_feed_v5 as v5
 import test_public_feed_v6 as v6
+import test_public_feed_v7 as v7
 import test_server_x86 as tx
 
 import x86_book
@@ -218,6 +219,127 @@ class SindriFile(Scratch):
                 self.assertTrue(self.sindri()["available"])
 
 
+PR = "https://github.com/Alex-Pennington/pc-ale-2/pull/7"
+
+
+def done(now, age=60, **over):
+    entry = {"finished": iso(now - age), "host": "munin", "name": "web-pc-ale-2-main-1222-2389", "owner": "web-alex",
+             "problem": False, "provider": "claude", "repo": "pc-ale-2", "state": "pr", "url": PR}
+    entry.update(over)
+    return entry
+
+
+class Finished(Scratch):
+    def finished(self, *entries, **over):
+        now = self.now = int(time.time())
+        self.write(status_doc(now, finished=[done(now, **e) if isinstance(e, dict) else e for e in entries], **over))
+        out = server.sindri_status(now)
+        json.dumps(out, allow_nan=False)
+        self.assertTrue(out["available"], out)
+        return out
+
+    def test_an_entry_shows_only_the_listed_fields(self):
+        out = self.finished({})
+        self.assertEqual(out["finished"], [dict(name="web-pc-ale-2-main-1222-2389", host="munin", repo="pc-ale-2",
+                                                finished=self.now - 60, age_s=60, state="pr", url=PR, problem=False)])
+        self.assertEqual((out["finished_total"], out["dropped"]), (1, 0))
+
+    def test_each_state_and_problem(self):
+        for state in ("pr", "ready", "merged", "closed", "no-changes", "unfinished"):
+            for problem in (False, True):
+                with self.subTest(state=state, problem=problem):
+                    job, = self.finished(dict(state=state, problem=problem))["finished"]
+                    self.assertEqual((job["state"], job["problem"]), (state, problem))
+
+    def test_null_or_unknown_state_and_null_fields_keep_the_entry(self):
+        for state in (None, "reverted", "", 3, ["pr"], {"a": 1}):
+            with self.subTest(state=state):
+                job, = self.finished(dict(state=state))["finished"]
+                self.assertEqual((job["state"], job["url"]), (None, PR))
+        out = self.finished(dict(url=None, repo=None, owner=None, provider=None, state=None))
+        job, = out["finished"]
+        self.assertEqual((job["url"], job["repo"], job["state"], out["dropped"]), (None, None, None, 0))
+
+    def test_a_missing_empty_or_malformed_array_is_nothing(self):
+        self.write(status_doc())
+        out = self.sindri()
+        self.assertEqual((out["finished"], out["finished_total"], out["dropped"]), ([], 0, 0))
+        for value in ([], None, "x", {"a": 1}, 7):
+            with self.subTest(value=value):
+                self.write(status_doc(finished=value))
+                out = self.sindri()
+                self.assertTrue(out["available"])
+                self.assertEqual((out["finished"], out["finished_total"]), ([], 0))
+
+    def test_bad_entries_are_skipped_among_good_ones(self):
+        bad = ["PRIVATE", None, 4, [], dict(name=None), dict(name="Fix the PRIVATE thing"), dict(name="x" * 81),
+               dict(host=None), dict(host="10.77.77.2"), dict(finished=None), dict(finished="yesterday"),
+               dict(finished="2026-12-22T12:00:00"), dict(finished=17), dict(problem=None), dict(problem="yes")]
+        out = self.finished(dict(name="first"), *bad, dict(name="last", age=90))
+        self.assertEqual([j["name"] for j in out["finished"]], ["first", "last"])
+        self.assertEqual((out["finished_total"], out["dropped"]), (2, len(bad)))
+        self.assertEqual((len(out["hosts"]), len(out["jobs"])), (2, 1))
+
+    def test_hostile_values_never_become_a_link_or_leave_the_file(self):
+        for url in ("javascript:alert(1)", "http://github.com/a/b/pull/1", "https://github.com.evil.test/a/b/pull/1",
+                    "https://evil.test/https://github.com/a/b/pull/1", "https://github.com@evil.test/a/b/pull/1",
+                    "https://github.com/a/b/pull/1?x=1", "https://github.com/a/b/pull/1#x", PR + "/files", PR + "\n",
+                    " " + PR, "https://github.com/a/../pull/1", "https://github.com/a/./pull/1",
+                    "https://github.com/a/b/pull/0", "https://github.com/a/b/issues/1", "https://GitHub.com/a/b/pull/1",
+                    "https://github.com/a/b/pull/\u0661", "https://github.com/a/" + "b" * 101 + "/pull/1", 5, [PR]):
+            with self.subTest(url=url):
+                job, = self.finished(dict(url=url))["finished"]
+                self.assertIsNone(job["url"])
+        for value in ("<img src=x onerror=alert(1)>", "a b", "alex@example.com", "../x"):
+            with self.subTest(value=value):
+                self.assertEqual(self.finished(dict(name=value))["finished"], [])
+                job, = self.finished(dict(repo=value))["finished"]
+                self.assertIsNone(job["repo"])
+        out = self.finished(dict(owner="PRIVATE-OWNER", provider="PRIVATE", prompt="PRIVATE"))
+        self.assertNotIn("PRIVATE", json.dumps(out))
+
+    def test_newest_first_at_most_20_with_the_total(self):
+        ages = [(i * 7) % 30 + 1 for i in range(30)]  # unsorted on purpose
+        out = self.finished(*[dict(name="job-%d" % age, age=age) for age in ages])
+        self.assertEqual([j["name"] for j in out["finished"]], ["job-%d" % age for age in range(1, 21)])
+        self.assertEqual((out["finished_total"], out["dropped"]), (30, 0))
+
+    def test_a_job_can_be_live_and_finished(self):
+        out = self.finished(dict(name=JOB, state="unfinished", problem=True))
+        self.assertEqual(([j["name"] for j in out["jobs"]], [j["name"] for j in out["finished"]]), ([JOB], [JOB]))
+
+    def test_thirty_full_entries_are_inside_the_read_limit(self):
+        self.assertGreaterEqual(server.SINDRI_MAX_BYTES, 64 * 1024)
+        self.assertEqual(self.finished(*[{}] * 30)["finished_total"], 30)
+        self.assertLess(self.path.stat().st_size, 16 * 1024)
+
+    def test_finished_jobs_reach_no_public_feed_or_status(self):
+        marker = "PLANTEDFINISHED"
+        now = time.time()
+        self.write(status_doc(now, finished=[done(now, name=marker, repo=marker, host=marker,
+                                                  url="https://github.com/a/%s/pull/1" % marker)]))
+        body = server.dispatch()
+        self.assertIn(marker, json.dumps(body["sindri"]["finished"]))  # planted and read
+        self.assertNotIn(marker, json.dumps(server.snapshot()))
+        self.assertNotIn(marker, json.dumps(server.feed7_snapshot()))
+        extras = (dict(finished=body["sindri"]["finished"]), dict(sindri=body["sindri"]), dict(dispatch=body))
+        cases = (("v1", feed.project, v2.viewer),
+                 ("v2", lambda d, n: feed.project_v2(d, n, running=lambda: True), v2.viewer),
+                 ("v3", lambda d, n: feed.project_v3(d, n, running=lambda: True), v3.general_viewer),
+                 ("v4", lambda d, n: feed.project_v4(d, n, running=lambda: True), lambda: v4.viewer(v4.MUNIN_READY)),
+                 ("v5", lambda d, n: feed.project_v5(d, n, running=lambda: True), lambda: v5.viewer(v5.raw())),
+                 ("v6", lambda d, n: feed.project_v6(d, n, running=lambda: True), v6.viewer))
+        for name, project, fixture in cases:
+            for extra in extras:
+                with self.subTest(version=name, extra=list(extra)):
+                    got = json.dumps(project(dict(fixture(), **copy.deepcopy(extra)), v2.NOW))
+                    self.assertNotIn(marker, got)
+        for extra in extras:
+            with self.subTest(version="v7", extra=list(extra)):
+                got = feed.project_v7(dict(v7.source(), **copy.deepcopy(extra)), v7.NOW, lambda: True)
+                self.assertNotIn(marker, json.dumps(got))
+
+
 class Bookings(Scratch):
     def setUp(self):
         super().setUp()
@@ -327,7 +449,8 @@ class Endpoint(Scratch):
                 self.assertEqual((data["version"], data["stale"]), (1, False))
                 self.assertEqual(sorted(data["sindri"]), sorted(["available", "reason", "generated", "age_s", "stale",
                                                                  "stale_after_s", "truncated", "dropped", "hosts",
-                                                                 "jobs", "queue"]))
+                                                                 "jobs", "queue",
+                                                                 "finished", "finished_total"]))
                 self.assertEqual(sorted(data["sindri"]["hosts"][0]), sorted(["name", "enabled", "eligible", "held",
                                                                              "cluster_record", "probe_age_s",
                                                                              "failing", "providers", "caps"]))
