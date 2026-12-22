@@ -529,7 +529,7 @@ def validate_v6(doc, now):
             require(doc["dispatch"] in ("idle", "paused"))
 
 
-# ---- Schema version 7 (contract: greybeard-marscomap docs/cluster-feed.md at 4e60b0d) ----
+# ---- Schema version 7 (contract: greybeard-marscomap docs/cluster-feed.md at f4a2837) ----
 # A shape of its own: fleet, x86 and throughput as in version 6, then counts, lanes, soaks, runs and
 # workloads. job, waves, recent and queue are gone. counts, soaks, runs, workloads and each lane are
 # null on their own when the cluster cannot read them.
@@ -548,6 +548,7 @@ V7_PROGRESS = ("checked", "total", "unit")
 V7_WORKLOAD = ("issue", "pr", "title", "on", "status", "latest", "soak")
 V7_WORKLOAD_SOAK = ("completed", "turn", "needs_primary")
 V7_RUNS, V7_SOAKS, V7_HISTORY, V7_WORKLOADS = 20, 20, 20, 40
+V7_LANE_PRIMARIES = 6
 V7_UNITS_MAX = 1000000
 BAD = (ValueError, TypeError, KeyError, AttributeError, OverflowError, IndexError, OSError)
 
@@ -600,21 +601,28 @@ def check_counts_v7(c):
             integer(c[kind][state], 100000)
 
 
+def check_lane_run(row, keys, utc):
+    exact(row, keys)
+    check_number_link(row["issue"])
+    title(row["title"])
+    check_amount(row)
+    check_time(row["started"], utc)
+    if row["per_hour"] is not None:
+        places(row["per_hour"], V7_UNITS_MAX)
+
+
 def check_lane(lane, utc):
-    exact(lane, ("primary", "soak", "next"))
-    for kind, keys in (("primary", V7_PRIMARY), ("soak", V7_LANE_SOAK)):
-        row = lane[kind]
-        if row is None:
-            continue
-        exact(row, keys)
-        check_number_link(row["issue"])
-        title(row["title"])
-        check_amount(row)
-        check_time(row["started"], utc)
-        if row["per_hour"] is not None:
-            places(row["per_hour"], V7_UNITS_MAX)
-        if kind == "soak":
-            integer(row["pass"], 100000, 1)
+    exact(lane, ("primaries", "soak", "next"))
+    primaries = lane["primaries"]
+    exact(primaries, ("total", "rows"))
+    require(type(primaries["rows"]) is list and len(primaries["rows"]) <= V7_LANE_PRIMARIES)
+    for row in primaries["rows"]:
+        check_lane_run(row, V7_PRIMARY, utc)
+    integer(primaries["total"], 100000, len(primaries["rows"]))
+    soak = lane["soak"]
+    if soak is not None:
+        check_lane_run(soak, V7_LANE_SOAK, utc)
+        integer(soak["pass"], 100000, 1)
     upcoming = lane["next"]
     if upcoming is not None:
         exact(upcoming, V7_NEXT)
@@ -1450,7 +1458,10 @@ def v7_lane_run(item, keys):
 
 
 def v7_lane(item, utc):
-    out = dict(primary=None if item["primary"] is None else v7_lane_run(item["primary"], V7_PRIMARY),
+    primaries = item["primaries"]
+    require(type(primaries["rows"]) is list)
+    out = dict(primaries=dict(total=primaries["total"], rows=[v7_lane_run(row, V7_PRIMARY)
+                                                             for row in primaries["rows"][:V7_LANE_PRIMARIES]]),
                soak=None if item["soak"] is None else v7_lane_run(item["soak"], V7_LANE_SOAK),
                next=None if item["next"] is None else select(item["next"], V7_NEXT))
     check_lane(out, utc)

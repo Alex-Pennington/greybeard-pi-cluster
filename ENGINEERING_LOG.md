@@ -2,6 +2,12 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Public feed version 7: each lane lists its running primaries (`feat/feed-v7`)
+
+- Contract: greybeard-marscomap `docs/cluster-feed.md` at f4a2837. `lanes.*.primary` is now `primaries` (`rows`, at most 6, oldest start first, and `total`), ready for several x86 primaries at once. Version 7 stays off.
+- A primary that would be listed and cannot be read makes its lane `null`.
+- Not tested: several primaries from a controller that runs them in parallel; the tests use scratch records.
+
 ## 2026-12-22 · Public feed version 7, built and left off (`feat/feed-v7`)
 
 - Request: Alex, 2026-12-22, the public page should match the viewer's Cluster and Workloads tabs (greybeard-marscomap#4). Contract: greybeard-marscomap `docs/cluster-feed.md` at 4e60b0d.

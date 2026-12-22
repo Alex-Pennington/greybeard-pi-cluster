@@ -1,6 +1,6 @@
 """Schema version 7 producer, validator and viewer-source tests. All data is synthetic.
 
-The contract is greybeard-marscomap docs/cluster-feed.md at 4e60b0d. public-v7.json.example is its version 7
+The contract is greybeard-marscomap docs/cluster-feed.md at f4a2837. public-v7.json.example is its version 7
 JSON example, verbatim. The site's receiver for version 7 is not written yet, so nothing here depends on it.
 Scratch pool only. Nothing here touches the live controller or the network.
 """
@@ -195,8 +195,10 @@ class Validator(unittest.TestCase):
                 (("runs", "rows", 1, "pass"), 1), (("runs", "total"), 2),
                 (("soaks", "pi", "rows", 0, "history_total"), 2),
                 (("runs", "rows", 0, "started"), "2026-01-01T00:10:01Z"),
-                (("lanes", "x86", "primary", "per_hour"), 1.234),
+                (("lanes", "x86", "primaries", "rows", 0, "per_hour"), 1.234),
                 (("lanes", "x86", "soak", "pass"), None),
+                (("lanes", "x86", "primaries", "total"), 0), (("lanes", "pi", "primaries"), None),
+                (("lanes", "x86", "primaries", "rows", 0, "checked"), 13147),
                 (("workloads", "rows", 0, "on"), ["pi", "pi"]), (("workloads", "rows", 0, "on"), []),
                 (("workloads", "rows", 0, "status"), "interrupted"),
                 (("soaks", "pi", "rows", 0, "progress"), dict(checked=0, total=5)),
@@ -220,6 +222,10 @@ class Validator(unittest.TestCase):
             block.update(rows=[block["rows"][0]] * (limit + 1), total=100)
             self.reject(doc)
         self.reject(put(sample(), ("soaks", "pi", "rows", 0, "history"), ["failed"] * 21))
+        row = sample()["lanes"]["x86"]["primaries"]["rows"][0]
+        for count in (0, 6):
+            feed.validate_v7(put(sample(), ("lanes", "x86", "primaries"), dict(total=9, rows=[row] * count)), NOW)
+        self.reject(put(sample(), ("lanes", "x86", "primaries"), dict(total=9, rows=[row] * 7)))
 
 
 def widest():
@@ -231,7 +237,7 @@ def widest():
     fields["pass"] = 100000
     lane_run = dict(issue=100000, title=name, checked=big, total=big, unit="fixed_cases", started=stamp,
                     per_hour=999999.99)
-    lane = dict(primary=lane_run, soak=dict(lane_run, **{"pass": 100000}),
+    lane = dict(primaries=dict(total=100000, rows=[lane_run] * 6), soak=dict(lane_run, **{"pass": 100000}),
                 next=dict(kind="primary", issue=100000, title=name))
     soak = dict(issue=100000, title=name, turn=1000, needs_primary=False, completed=100000,
                 history=["interrupted"] * 20, history_total=100000,
@@ -468,12 +474,58 @@ class FromTheLedger(w.Scratch):
             os.utime(self.pool / "jobs" / (live + "-1") / "accepted" / ("%032x.zip" % n), (self.now - 10,) * 2)
         doc, _ = self.built()
         lane = doc["lanes"]["x86"]
-        self.assertEqual((lane["primary"]["title"], lane["primary"]["checked"], lane["primary"]["per_hour"]),
-                         ("p/a-x86", 4, 16))
+        primary, = lane["primaries"]["rows"]
+        self.assertEqual((primary["title"], primary["checked"], primary["per_hour"], lane["primaries"]["total"]),
+                         ("p/a-x86", 4, 16, 1))
         self.assertEqual((lane["soak"]["title"], lane["soak"]["per_hour"]), ("p/b-x86", None))
         self.assertEqual(lane["next"], dict(kind="primary", issue=None, title="p/c-x86"))
-        self.assertEqual(doc["lanes"]["pi"], dict(primary=None, soak=None, next=None))
+        self.assertEqual(doc["lanes"]["pi"], dict(primaries=dict(total=0, rows=[]), soak=None, next=None))
         self.assertEqual(doc["dispatch"], "active")
+
+    def primaries(self, count):
+        """count running x86 primaries, the last submitted the oldest start."""
+        for n in range(count):
+            self.request("p/w%d-x86" % n, status="running", started=self.now - 1000 - n)
+        doc, _ = self.built()
+        return doc["lanes"]["x86"]["primaries"]
+
+    def test_no_running_primary_is_an_empty_list(self):
+        self.assertEqual(self.primaries(0), dict(total=0, rows=[]))
+
+    def test_one_running_primary(self):
+        block = self.primaries(1)
+        self.assertEqual((block["total"], [r["title"] for r in block["rows"]]), (1, ["p/w0-x86"]))
+
+    def test_several_running_primaries_are_listed_oldest_start_first(self):
+        block = self.primaries(3)
+        self.assertEqual((block["total"], [r["title"] for r in block["rows"]]),
+                         (3, ["p/w2-x86", "p/w1-x86", "p/w0-x86"]))
+
+    def test_more_than_six_are_cut_to_the_six_oldest_and_all_counted(self):
+        block = self.primaries(9)
+        self.assertEqual((block["total"], [r["title"] for r in block["rows"]]),
+                         (9, ["p/w%d-x86" % n for n in (8, 7, 6, 5, 4, 3)]))
+
+    def test_an_unreadable_primary_that_would_be_listed_fails_its_lane_only(self):
+        for n in range(8):
+            self.request("p/w%d-x86" % n, status="running", started=self.now - 1000 - n)
+        real = server.describe
+        for name, listed in (("p/w7-x86", True), ("p/w0-x86", False)):  # the oldest, then the newest
+            def describe(item, detail=False):
+                if item["workload"] == name:
+                    raise OSError(MARK)
+                return real(item, detail)
+
+            server._link_cache.clear()
+            with patch.object(server, "describe", side_effect=describe):
+                doc, _ = self.built()
+            if listed:
+                self.assertIsNone(doc["lanes"]["x86"])
+            else:  # beyond the six: the list is whole and the count still has it
+                block = doc["lanes"]["x86"]["primaries"]
+                self.assertEqual((len(block["rows"]), block["total"]), (6, 8))
+            self.assertEqual(doc["lanes"]["pi"]["primaries"], dict(total=0, rows=[]))
+            self.assertEqual(doc["counts"]["primary"]["running"], 8)
 
     def test_one_unreadable_source_leaves_the_others(self):
         self.workload("p/done")

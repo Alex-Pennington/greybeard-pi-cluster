@@ -12,6 +12,7 @@ import sys
 import time
 
 RUN_ROWS, SOAK_ROWS, HISTORY_ROWS, WORKLOAD_ROWS = 20, 20, 20, 40  # the contract's list limits
+LANE_PRIMARIES = 6
 GROUPS = ("pi", "x86")
 RUN_WORDS = ("running", "queued", "completed", "failed", "interrupted")
 OPEN = ("running", "queued")
@@ -126,16 +127,18 @@ def lane_block(server, group, runs, records, queue, now):
     mine = [r for r in runs if r["on"] == group and r["kind"] != "control"]
 
     def running(kind):
-        live = [r for r in mine if r["kind"] == kind and r["status"] == "running"]
-        if not live:
-            return None
-        run = min(live, key=lambda r: r["started"] or now)
+        """The running runs of one kind there, the one that started first ahead."""
+        return sorted((r for r in mine if r["kind"] == kind and r["status"] == "running"),
+                      key=lambda r: (r["started"] or now, str(r["link"]["id"])))
+
+    def shown(run):
+        # A running run that has to be sent and cannot be read fails the lane: leaving it out would
+        # show less work than is running, or none.
         if not run["readable"]:
-            raise ValueError("the running request cannot be read")
-        per_hour = server.rate(run["link"], records, now)[2]
+            raise ValueError("a running request cannot be read")
         out = dict(issue=run["issue"], title=run["title"], checked=run["checked"], total=run["total"],
-                   unit=run["unit"], started=run["started"], per_hour=per_hour)
-        if kind == "soak":
+                   unit=run["unit"], started=run["started"], per_hour=server.rate(run["link"], records, now)[2])
+        if run["kind"] == "soak":
             out["pass"] = run["pass_"]
         return out
 
@@ -148,7 +151,9 @@ def lane_block(server, group, runs, records, queue, now):
             raise ValueError("the soak queue cannot be read")
         row = next((r for r in queue[group] if r["turn"] == 1), None)
         upcoming = None if row is None else dict(kind="soak", issue=row["issue"], title=row["title"])
-    return dict(primary=running("primary"), soak=running("soak"), next=upcoming)
+    primaries, soaks = running("primary"), running("soak")
+    return dict(primaries=dict(total=len(primaries), rows=[shown(r) for r in primaries[:LANE_PRIMARIES]]),
+                soak=shown(soaks[0]) if soaks else None, next=upcoming)
 
 
 def soak_queue(source, records, runs):
