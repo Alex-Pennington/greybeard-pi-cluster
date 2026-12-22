@@ -1319,7 +1319,8 @@ SINDRI_WHERE = ("pool", "saga")  # where a job runs; any other value reads as un
 HANG_PR_S = 24 * 3600  # a pull request, or a branch ready to merge, open this long hangs
 HANG_WAIT_S = 15 * 60  # a session that has waited this long for an answer hangs
 HANG_BOOKING_S = 15 * 60  # a younger booking may belong to a job the status file does not list yet
-HANG_ORDER = ("stuck", "waiting", "pr", "ready", "booking")
+HANG_UNFINISHED_S = 24 * 3600  # a job whose work did not land hangs this long: nothing marks it as dealt with
+HANG_ORDER = ("stuck", "unfinished", "waiting", "pr", "ready", "booking")
 SAFE_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # names only: no spaces, "@", ":" or "/"
 
 
@@ -1503,7 +1504,8 @@ def sindri_status(now, path=None):
                    finished=finished[:SINDRI_FINISHED], finished_total=len(finished),
                    # Read by hanging() and not served: over all the finished jobs, not only those shown.
                    unsettled=[job for job in finished if job["problem"] or (
-                       job["state"] in ("pr", "ready") and job["age_s"] >= HANG_PR_S)],
+                       job["state"] in ("pr", "ready") and job["age_s"] >= HANG_PR_S) or (
+                       job["state"] == "unfinished" and job["age_s"] < HANG_UNFINISHED_S)],
                    jobs_known=isinstance(doc.get("jobs"), list) and not lost_jobs and doc.get("truncated") is False
                    and not any(str(note).startswith("ledger") for note in notes),
                    hosts=[sindri_host(row, offset) for row in hosts],
@@ -1519,7 +1521,8 @@ def sindri_status(now, path=None):
 def hanging(sindri, bookings, now):
     """What waits for a person, worst first and then oldest first, each job once:
 
-    stuck: the pool reports a problem with it. waiting: a session that has waited HANG_WAIT_S for an answer
+    stuck: the pool reports a problem with it. unfinished: it ended without landing its work, less than
+    HANG_UNFINISHED_S ago; a job that never started ends this way too. waiting: a session that has waited HANG_WAIT_S for an answer
     (the file's waiting_since). pr, ready: a pull request, or a branch ready to merge, HANG_PR_S old.
     booking: x86 memory booked HANG_BOOKING_S ago that no listed job names, by its id or its owner. Agents may
     also book by hand, so it says only that no listed job matches. It is judged only against a fresh file

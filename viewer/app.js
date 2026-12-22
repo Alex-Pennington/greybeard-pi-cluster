@@ -496,6 +496,7 @@ function sinceText(seconds) {
 // What a person must do about each hanging row. The kinds are server.py hanging().
 const HANGING = new Map([
   ["stuck", () => "reported stuck, look at it"],
+  ["unfinished", () => "ended without landing its work, see its report"],
   ["waiting", row => "waiting for your reply since " + sinceText(row.since)],
   ["pr", row => "PR open " + longAge(row.age_s) + ", not merged"],
   ["ready", row => "ready to merge for " + longAge(row.age_s) + ", not merged"],
