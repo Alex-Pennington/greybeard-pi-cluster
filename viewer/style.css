@@ -294,6 +294,61 @@ main[data-view=workloads] > [data-view=cluster], main:not([data-view=workloads])
 .job-table a, #launch a, #notice a { color: inherit; text-decoration: underline; }
 .job-table tr.hanging td:first-child { box-shadow: inset 4px 0 0 var(--amber); padding-left: 12px; }
 .job-sub { display: block; color: var(--muted); font-size: 12.5px; }
+#chat-link { margin-top: 12px; }
+#chat a { color: inherit; text-decoration: underline; }
+/* A fixed height: a question takes its room from the conversation, so nothing below it moves. */
+#chat-body {
+  position: relative; display: flex; flex-direction: column; height: clamp(320px, 62vh, 640px); margin-top: 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: hidden;
+}
+#chat-log { flex: 1 1 0; min-height: 84px; overflow-y: auto; overscroll-behavior: contain; padding: 14px; }
+#chat-log > * { width: fit-content; max-width: min(100%, 78ch); margin-bottom: 12px; overflow-wrap: anywhere; }
+#chat-log > .chat-mine {
+  max-width: min(88%, 70ch); margin-left: auto; padding: 9px 13px; border-radius: 10px;
+  background: #25394b; white-space: pre-wrap;
+}
+.chat-undelivered:not(:empty) { display: block; margin-top: 4px; font-size: 12.5px; color: var(--amber); }
+.chat-tyr > * + * { margin-top: 9px; }
+.chat-tyr p, .chat-tyr li, .chat-asked { white-space: pre-wrap; }
+.chat-tyr ul, .chat-tyr ol { margin-bottom: 0; padding-left: 24px; }
+.chat-tyr li > ul, .chat-tyr li > ol { margin-top: 0; }
+.chat-tyr code { font-family: ui-monospace, "Ubuntu Mono", monospace; font-size: .93em; padding: 1px 4px; border-radius: 4px; background: #1b2b3b; }
+.chat-tyr pre { margin-bottom: 0; max-width: 100%; padding: 10px 12px; overflow-x: auto; border-radius: 6px; background: #1b2b3b; }
+.chat-tyr pre code { padding: 0; background: none; overflow-wrap: normal; }
+.chat-asked { padding-left: 11px; border-left: 3px solid var(--amber); }
+.chat-steps { color: var(--muted); font-size: 13px; }
+.chat-steps summary { cursor: pointer; padding: 4px 0; }
+#chat-log > .chat-error { color: var(--red); white-space: pre-wrap; }
+#chat-newer { align-self: center; flex: none; margin: 6px 0; background: var(--surface); }
+#chat-question {
+  flex: 0 1 auto; max-height: 76%; overflow-y: auto; overscroll-behavior: contain; padding: 14px 14px 0;
+  border-top: 2px solid var(--amber); background: var(--surface);
+}
+.chat-ask { margin-bottom: 14px; }
+.chat-ask > .hint { display: block; }
+.chat-ask-text { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-option {
+  display: block; width: 100%; min-height: 44px; margin-top: 8px; padding: 9px 13px; text-align: left;
+  border: 1px solid #354454; border-radius: 8px; overflow-wrap: anywhere;
+}
+.chat-option span { display: block; color: var(--muted); font-size: 13.5px; }
+.chat-option[aria-pressed=true] { border-color: var(--mint); background: #17353c; box-shadow: inset 3px 0 0 var(--mint); }
+.chat-own { display: block; margin-top: 10px; font-size: 13.5px; color: var(--muted); }
+#chat textarea {
+  display: block; width: 100%; padding: 9px 11px; font: inherit; font-size: 16px; resize: vertical;
+  color: var(--ink); background: var(--bg); border: 1px solid #354454; border-radius: 6px;
+}
+.chat-own textarea { min-height: 44px; margin-top: 5px; }
+#chat-question .go { position: sticky; bottom: 0; width: 100%; margin: 0 0 12px; }
+#chat textarea:focus-visible, #chat-log:focus-visible, #chat summary:focus-visible { outline: 2px solid var(--mint); outline-offset: -2px; }
+#chat-state { margin: 10px 0; color: var(--muted); overflow-wrap: anywhere; }
+#chat-state.bad, #chat-note.bad { color: var(--red); }
+#chat-form { display: flex; flex-wrap: wrap; gap: 10px; }
+#chat-form textarea { flex: 1 0 100%; }
+#chat-form .go { margin: 0; }
+#chat-form button { min-height: 44px; }
+#chat-note { margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-mark { display: inline-block; min-width: 17px; margin-left: 6px; border-radius: 9px; font-size: 12px; line-height: 17px; text-align: center; font-weight: 700; color: var(--bg); background: var(--amber); }
 #launch-form, #launch-link { margin-top: 12px; }
 #launch-form .field { display: block; margin: 0 0 14px; }
 #launch-form fieldset { border: 0; padding: 0; margin: 0 0 6px; }
