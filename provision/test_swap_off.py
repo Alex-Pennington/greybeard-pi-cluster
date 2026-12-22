@@ -297,7 +297,9 @@ class Route(unittest.TestCase):
         self.assertIn("next reboot", out)
 
     def test_busy_controller_changes_nothing(self):
-        with manage.exclusive("workload"), self.assertRaisesRegex(SystemExit, "Controller busy"):
+        # A controller that can wait for the lock waits; this checks what happens when it cannot.
+        with patch.object(cli, "when_free", lambda act: act(), create=True), \
+                manage.exclusive("workload"), self.assertRaisesRegex(SystemExit, "Controller busy"):
             self.invoke()
         self.assertEqual(list((self.root/"drain").iterdir()), [])
         self.assertEqual(self.ran, [])
