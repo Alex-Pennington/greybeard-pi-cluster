@@ -114,3 +114,37 @@ For an exclusively public audit, omit the two reference arguments and `--provide
 - Cross-architecture attribution requires identical receiver input bytes. Differences after separate renders remain end-to-end differences. [freeze.py](freeze.py) supports a separately reviewed byte-identical diagnostic if needed. No diagnostic rerun is part of this submission.
 
 Review false deliveries, clock validity, missing markers, fallback and all holds before interpreting performance. Publish aggregate findings and case identifiers on [#3](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/3), with a link from [#13](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/13). Keep the results distinct from formal conformance, live RF and any corrected simulator.
+
+## Public task estimates and admission
+
+The [intake review](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/30#pullrequestreview-6452651241) measured 558 s for `h4751` and 1,049 s for `n0779` on public x86. Paced ML accounted for about 80% of those wall times. Public estimates are 900 s on x86 and 1,000 s on ARM64. The latter remains a planning assumption. Both have a 3,600 s ceiling.
+
+The public ARM64 manifest requires support for `network: loopback` and `build.static_only: true` on the Pi. Its admission is pending the cluster team's containment work. The two separate reference declarations keep their original pins pending review. All lanes require isolated loopback evidence for analysis. Hold any lane whose containment or review is incomplete.
+
+## Comparing repeat passes
+
+The controller can compare any two independently approved passes of **the same architecture, lane and bundle**. Never mix their receipts. First run [review.py](review.py) separately on each accepted directory as above. The original `receipt.sha256` is mandatory for integrity and covers the entire byte stream, including timings. The comparison uses a second digest computed **after** that verification. It changes neither the worker nor the receipt format.
+
+[The versioned definition](outcomes.py) uses `plan.encode` (sorted compact JSON, ASCII escaping, no non-finite numbers, one trailing LF) and SHA-256. The `m110a-outcome-v1` task digest includes the task, case, build and receiver identities, seed, payload, clean and rendered hashes where present, adapter input, and each ordered observation. Each message contributes its own length, digest of decoded octets, mode, completion, EOM evidence, quality, acceptance, route and selection when exposed. The score preserves byte, error, ordering, acquisition and delivery decisions. Missing observations fail verification. Null evidence stays distinct from a negative decision.
+
+Costs, host identity, clocks, chunk times, sequence numbers, deadlines and derived timing eligibility are excluded. Review these separately in `verified.csv.gz`, `resources.csv` and `attempt_resources.csv`. Equal digests alone cannot establish timely live delivery, freedom from fallback, equal computational cost or successful reception. A repeated miss can match. Within a pass the reader also holds duplicates with conflicting timing eligibility or deadline decisions.
+
+Each supplied lane gets `outcomes-ARCH-LANE.json` with the per-task digests and a separate qualification digest. The root hashes the format, architecture, lane, bundle SHA-256 and primary task-ID-to-digest map in canonical order. An accepted qualification, every expected primary task and zero invalid or conflicting attempts are required for a root. An identical verified retry counts once. Qualification never adds a primary observation.
+
+```sh
+STUDY=workloads/mars-suite/m110a-study
+python3 -I "$STUDY/test_outcomes.py"
+python3 -I "$STUDY/outcomes.py" compare \
+  "$FIRST/outcomes-x86_64-public.json" "$SECOND/outcomes-x86_64-public.json"
+```
+
+Exit 0 means both complete sets and qualifications agree. Exit 1 means a complete comparison differs. Exit 2 means incomplete, incompatible or invalid evidence. The JSON comparison lists changed, left-only and right-only task IDs and flags qualification changes. For a difference, inspect the corresponding waveform and input hashes before attributing it to a receiver. Use the original verified records to locate the affected profile and variant, check live evidence separately and retain both sets for review.
+
+To inspect one qualification using the unpacked **audited** bundle and the provider arguments from [local qualification](README.md#local-qualification), use the actual worker exit code as the final positional argument.
+
+```sh
+python3 -I "$REPO/workloads/mars-suite/m110a-study/outcomes.py" receipt \
+  "$D/code" "$D/attempt" qualification 990001 0 "$@"
+```
+
+Keep outcome maps and individual records private. These tools grant no approval to repeat a workload.

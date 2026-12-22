@@ -24,6 +24,7 @@ build:
     bin/signal_lab_render: f73e0cbf14ab28f0f8a6ef861bfc319d889ec9835ffb6ac61b1ce0eb05847be7
     bin/study_lan: 1a210c384cbf3b140807e58d96815a1b60014c866dc7bb511507a65a25fd326c
     bin/study_rx: 85656d878f83f19d288540b4b25fc3432ece0ce55e3beeaa195442ef4e71725c
+  static_only: true
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
@@ -31,6 +32,7 @@ target:
   - CPython 3.13
   - bundled NumPy 2.2.6 and static native tools
   - local DTE over loopback only for ML
+network: loopback
 tasks:
   - {id: qualification, group: probe, seed: 990001}
   - {id: h0000, group: probe, seed: 60000}
@@ -13214,7 +13216,7 @@ resources:
   timeout_seconds: 3600
   output_mib: 8
   min_available_mib: 704
-  expected_seconds: 420
+  expected_seconds: 1000
 outputs:
 - input.json (recipe, hashes and runtime)
 - observations.jsonl (delivery, timing and scores)

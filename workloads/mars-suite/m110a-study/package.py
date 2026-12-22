@@ -219,6 +219,9 @@ def manifest(name, arch, digest, binaries, rows, private, fixed):
     build += " using experiment " + PINS["modem"]["experiment"]
     if fixed:
         build += " --frozen FROZEN"
+    # #30 measured 558 and 1,049 s on heavy public x86 tasks.
+    # The separate reference declarations retain their existing pins pending private review.
+    estimate = (240 if x86 else 420) if private else (900 if x86 else 1000)
     before = dict(
         schema_version=2,
         project="mars-suite",
@@ -240,7 +243,7 @@ def manifest(name, arch, digest, binaries, rows, private, fixed):
             ],
         ),
     )
-    if x86:
+    if x86 or not private:
         before["network"] = "loopback"
         before["build"]["static_only"] = True
     args = ["/usr/bin/python3", "-I"]
@@ -261,7 +264,7 @@ def manifest(name, arch, digest, binaries, rows, private, fixed):
             timeout_seconds=3600,
             output_mib=8,
             min_available_mib=704,
-            expected_seconds=240 if x86 else 420,
+            expected_seconds=estimate,
         ),
         outputs=[
             "input.json (recipe, hashes and runtime)",

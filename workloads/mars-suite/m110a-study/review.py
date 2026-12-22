@@ -4,6 +4,7 @@ import argparse
 import csv
 import gzip
 import json
+import math
 from collections import Counter, defaultdict
 from pathlib import Path
 import sqlite3
@@ -18,6 +19,7 @@ import numpy as np
 import yaml
 from plan import KAT, PINS, WATCH, encode, indexed, ledger, observations, require, sha
 from provider_runtime import verifier
+import outcomes
 
 ARCH = ("arm64", "x86_64")
 PATHS = ("MF", "ML")
@@ -266,7 +268,18 @@ def ingest(db, archive, accepted, plan, rawplan, temp, problems, impl):
                 and metrics["polls"] > 0
                 and len(metrics["samples"]) >= 2
                 and 0 <= metrics["output_bytes"] <= job["resources"]["output_mib"] << 20
-                and (arch != "x86_64" or metrics["network"] == "loopback"),
+                and metrics["network"] == "loopback"
+                and (
+                    "cpu_seconds" not in metrics
+                    or (
+                        type(metrics["cpu_seconds"]) in (int, float)
+                        and 0 <= metrics["cpu_seconds"]
+                        and (
+                            isinstance(metrics["cpu_seconds"], int)
+                            or math.isfinite(metrics["cpu_seconds"])
+                        )
+                    )
+                ),
                 "runner assignment",
             )
             require(
@@ -281,7 +294,9 @@ def ingest(db, archive, accepted, plan, rawplan, temp, problems, impl):
                 temp, task, r["seed"], head, data, digest, cached=(sha(raw), lock, plan)
             )
             require(h["task"] == task, "assignment")
-            sig = signature(obs)
+            canonical = outcomes.digest(h, obs)
+            # Hold timing eligibility changes even when the canonical deliveries match.
+            sig = sha(encode([canonical, signature(obs)]))
             rows = {x["profile"] + "/" + x["variant"]: fields(x, h) for x in obs}
         except (
             ValueError,
@@ -326,7 +341,12 @@ def ingest(db, archive, accepted, plan, rawplan, temp, problems, impl):
                 "verified",
                 sig,
                 encode(rows),
-                encode({k: metrics.get(k) for k in ["wall", "rss_kib", "output_bytes", "cpu"]}),
+                encode(
+                    dict(
+                        outcomes.select(metrics, "wall rss_kib output_bytes cpu_seconds"),
+                        outcome_sha256=canonical,
+                    )
+                ),
             ),
         )
         seen.add(task)
@@ -334,7 +354,18 @@ def ingest(db, archive, accepted, plan, rawplan, temp, problems, impl):
         if len(seen) % 512 == 0:
             db.commit()
     db.commit()
-    return arch, lane, dict(stats)
+    verified = {
+        task: json.loads(meta)["outcome_sha256"]
+        for task, meta in db.execute(
+            "select task,metrics from results where arch=? and lane=? and state='verified'",
+            (arch, lane),
+        )
+    }
+    assigned = {t for t, row in plan.items() if observations(row, lane)}
+    summary = outcomes.export(
+        temp.parent, arch, lane, job["bundle"]["sha256"], assigned, verified, stats
+    )
+    return arch, lane, dict(stats, outcomes=summary)
 
 
 def pair(a, b):
@@ -469,6 +500,9 @@ def compare(rows, old, db, out, stats):
                     met = json.loads(entry[2])
                     t = rtimes[arch, lane]
                     t["task_seconds"] += met["wall"]
+                    if met.get("cpu_seconds") is not None:
+                        t["cpu_seconds"] += met["cpu_seconds"]
+                        t["cpu_reports"] += 1
                     t["max_rss_kib"] = max(t["max_rss_kib"], met["rss_kib"])
                     t["output_bytes"] += met["output_bytes"] or 0
                 for p, v in assigned:

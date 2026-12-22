@@ -13216,7 +13216,7 @@ resources:
   timeout_seconds: 3600
   output_mib: 8
   min_available_mib: 704
-  expected_seconds: 240
+  expected_seconds: 900
 outputs:
 - input.json (recipe, hashes and runtime)
 - observations.jsonl (delivery, timing and scores)
