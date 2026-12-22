@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Priority on the live page, x86 primaries side by side (`feat/priority-and-parallel`)
+
+- Request: Alex, 2026-12-22: edit job priority on the live page; hand back any job projected over one hour per task; agents justify the memory they hold; run large work in parallel over the hosts.
+- Change: `provision/priorities.py` and `./fleet priority`; `spool.side_by_side` and claims in `x86_lane`; `POST /api/priority` with a control on the Cluster tab; `general_job.py check` warnings. See [MANAGEMENT.md](MANAGEMENT.md#priority).
+- Public feed: versions 3 to 6 count at most three running requests, so the export counts the rest as queued and the viewer's `recent[]` keeps the job shown, each lane's first primary and the next by priority. The wire format and limits are unchanged. Tested with 1 to 6 x86 primaries, a soak in each lane, with and without a Pi primary, through versions 3 to 7 and the validator.
+- Pin effects: `spool.py`, `general_job.py` and `x86_lane.py` are request pin inputs, so every queued or running general request is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the policy files do not move.
+- Tested: `unittest discover -s provision`, 1,437 OK (1 skipped) before the last test addition; `-s viewer`, 534 OK (7 skipped), after merging `main` with `fix/x86-host-unsuited`. The control was driven in headless Chromium against scratch records: typing survives a refresh, saved and refused changes show, no page errors.
+- Not tested: a live controller or host, the installed services, the site's receiver with a clamped body, another browser or a narrow screen, `systemd-analyze` on the unit.
+- Not done: the viewer's fallback panels (without `/api/runs`) have no control; registered jobs over one hour are not changed.
+
 ## 2026-12-22 · Version 7 follows the contract at a77e743 (`feat/feed-v7`)
 
 - Change, version 7 only: `x86` is `null` only when unread and all zeros with no host designated; every title is made valid instead of costing a row or a lane; `throughput.hour` may run from 70 minutes before `utc` to 10 after. Workload status mapping confirmed and pinned by test.

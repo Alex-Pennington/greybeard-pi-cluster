@@ -214,5 +214,33 @@ class RoomForTwo(Two):
         self.assertEqual(spool.get(head)["status"], "running")
 
 
+class ClaimedHosts(Two):
+    """A claim covers only the hosts its request can use: not one it dropped or never had the bundle on."""
+
+    def want(self, **more):
+        return dict(peak_ram_mib=1000, scratch_mib=10, output_mib=1, timeout_seconds=60, network="none",
+                    now=True, tried=[], **more)
+
+    def held(self, want):
+        route = self.route(name=SECOND, folder="second-1", beside=[want])
+        route.info = {HOST: dict(budget=24576, tasks=4, free=5000, disk=5000, loopback=False)}
+        route.running = {}
+        return route.holds_back(HOST)
+
+    def test_holds_back_only_where_the_one_ahead_can_run(self):
+        self.assertTrue(self.held(self.want(hosts=[HOST], avoid=[])))
+        self.assertFalse(self.held(self.want(hosts=[], avoid=[])))
+        self.assertFalse(self.held(self.want(hosts=[HOST], avoid=[HOST])))
+        self.assertFalse(self.held(dict(self.want(hosts=[HOST]), tried=["%s.%d" % (HOST, i) for i in range(4)])))
+
+    def test_no_soak_unit_is_chosen_on_a_host_the_claim_leaves_out(self):
+        host = lambda: dict(budget=100, live=100, held=0, disk=100, loopback=False, available=100000,
+                            slots=set(), units=[dict(unit="u", worker=HOST + ".0", peak=2000, disk=0, work=1,
+                                                     used=2000)])
+        want = dict(self.want(), min_available_mib=0)
+        self.assertEqual(x86_lane.choose([dict(want, hosts=[HOST])], {HOST: host()}), [(HOST, "u")])
+        self.assertEqual(x86_lane.choose([dict(want, hosts=[])], {HOST: host()}), [])
+
+
 if __name__ == "__main__":
     unittest.main()
