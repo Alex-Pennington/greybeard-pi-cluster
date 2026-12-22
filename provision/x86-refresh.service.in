@@ -10,4 +10,6 @@ UMask=0077
 NoNewPrivileges=true
 # No new probe starts after 200 s and each probe is capped at 40 s, so a run ends within 240 s.
 TimeoutStartSec=280
-ExecStart=/usr/bin/python3 -B @ROOT@/provision/x86.py refresh
+# Through x86_lane.py, which serializes every controller SSH session per host (x86_lane.host_sessions), so
+# the probe never sees the lane's own sessions as foreign. It runs x86.py's refresh unchanged.
+ExecStart=/usr/bin/python3 -B @ROOT@/provision/x86_lane.py refresh

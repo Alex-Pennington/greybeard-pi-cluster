@@ -56,6 +56,14 @@ CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
 MIB = 1 << 20
 ATTEMPTS = 3
 REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request ends interrupted (BoardRefusals).
+# One task that uses up its ATTEMPTS is closed as failed and the rest of the request runs on (Tyr, 2026-12-22,
+# after modem-110-full-x86 ended InvalidEvidence with 61 good receipts over one task's own bad_alloc). The
+# request then completes with failed tasks, listed in its summary. The systemic stop: when more than
+# FAIL_RATIO of the tasks tried have failed and none of the last FAIL_WINDOW judged attempts verified, the
+# build is broken and the request ends InvalidEvidence, not creditable. The smoke task never fails alone:
+# its exhausted attempts end the request at once, because it qualifies the build.
+FAIL_RATIO = 0.25
+FAIL_WINDOW = 8
 # Target architectures: the job file's name -> the receipt's platform.machine(). An arm64 manifest
 # runs only on the Pi boards and an x86_64 manifest only on the confined x86 slots, never both and
 # never one in place of the other.
@@ -722,9 +730,65 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False):
     return result
 
 
-def summarize(name, pin, spec, root, waves, extra):
+def closed_results(folder, plan):
+    """{worker: result or None} for a wave from its `checked` file (None everywhere while it has none): the
+    shape x86_lane.batch_results gives an open batch, for judged()."""
+    if not (folder / "checked").exists():
+        return dict.fromkeys(plan["assignments"])
+    done = read(folder / "checked")
+    return {w: dict(failed={w: done["failed"][w]} if w in done["failed"] else {},
+                    lost=[w] if w in done["lost"] else [], refused=[w] if w in done.get("refused", ()) else [],
+                    verified=[row["key"]] if row["key"] in done["verified"] else [])
+            for w, row in plan["assignments"].items()}
+
+
+def judged(waves, results=closed_results):
+    """[(task id, failure or None)] for every judged attempt, oldest batch first and by worker within one.
+    A refusal, a slot lost to a restart and a unit still running are not attempts. None means it verified."""
+    out = []
+    for folder in waves:
+        plan = read(folder / "plan")
+        found = results(folder, plan)
+        for worker in sorted(plan["assignments"]):
+            res = found.get(worker)
+            if res is None or worker in res["refused"] or worker in res["lost"]:
+                continue
+            out.append((plan["assignments"][worker]["task"], res["failed"].get(worker) if not res["verified"] else None))
+    return out
+
+
+def exhausted(spec, attempts, accepted):
+    """The tasks, other than the smoke task, that used up their attempts with no accepted receipt: closed as
+    failed, never planned again."""
+    smoke = spec["smoke"]["task"]
+    return sorted(t["id"] for t in spec["tasks"]
+                  if t["id"] != smoke and key(t["id"]) not in accepted and attempts[t["id"]] >= ATTEMPTS)
+
+
+def systemic(outcomes, failed):
+    """True when the failures look like the build, not one task: more than FAIL_RATIO of the tasks tried are
+    closed failed and none of the last FAIL_WINDOW judged attempts verified."""
+    tried = {task for task, _ in outcomes}
+    window = outcomes[-FAIL_WINDOW:]
+    return (bool(failed) and len(failed) > FAIL_RATIO * len(tried) and len(window) >= FAIL_WINDOW
+            and all(why is not None for _, why in window))
+
+
+def failure_reasons(outcomes, failed):
+    """{task id: [exception class, message]} of each failed task's last attempt."""
+    out = {}
+    for task, why in outcomes:
+        if task in failed and why is not None:
+            out[task] = list(why)[:2]
+    return {task: out.get(task, ["unknown", ""]) for task in failed}
+
+
+def summarize(name, pin, spec, root, waves, extra, failed=None):
     receipts = []
+    failed = failed or {}
     for task in spec["tasks"]:
+        if task["id"] in failed:
+            continue
         with zipfile.ZipFile(root / "accepted" / (key(task["id"]) + ".zip")) as z:
             receipts.append(json.loads(z.read("metrics.json")))
     samples = [s for r in receipts for s in r["samples"]]
@@ -736,14 +800,19 @@ def summarize(name, pin, spec, root, waves, extra):
                 peak_rss_kib=max(r["rss_kib"] for r in receipts),
                 peak_c=peak_temp(samples),
                 min_available_kib=min(s["available"] for s in samples),
-                worker_seconds=sum(r["wall"] for r in receipts), **extra)
+                worker_seconds=sum(r["wall"] for r in receipts), **extra,
+                **(dict(failed_tasks=dict(sorted(failed.items()))) if failed else {}))
 
 
 def validate(summary, name):
     spec, pin = approved(name)
+    failed = summary.get("failed_tasks", {})
+    require(type(failed) is dict and set(failed) <= {t["id"] for t in spec["tasks"]}
+            and spec["smoke"]["task"] not in failed and ("failed_tasks" not in summary or failed),
+            "Invalid failed tasks")
     require(summary["workload"] == name and summary["manifest"] == pin
             and summary["bundle"] == spec["bundle"]["sha256"]
-            and summary["tasks"] == summary["accepted"] == len(spec["tasks"])
+            and summary["tasks"] == summary["accepted"] + len(failed) == len(spec["tasks"])
             and summary["missing"] == summary["invalid"] == 0 and summary["scheduled_workers"] >= 1,
             "Insufficient general runner evidence")
 
@@ -876,18 +945,21 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
     smoke = spec["smoke"]["task"]
     qualified = sum(key(smoke) in read(f / "checked")["verified"] for f in waves)
     smoke_done = qualified >= spec["smoke"]["boards"]
-    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted]
+    failed = exhausted(spec, attempts, accepted)
+    pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in failed]
     runnable = [t for t in pending if t not in stuck]
     if stuck and (not runnable or spec["smoke"]["task"] in stuck):
         # The other tasks are done (or cannot start without the smoke task): stop here, naming
         # the tasks that timed out. Not an invalid-evidence failure.
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise TaskTimeout(stuck, [task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
-    if not pending and smoke_done:
-        return complete(name, pin, spec, root, bundle, audit, waves, used, play, target)
-    if any(attempts[t] >= ATTEMPTS for t in runnable) or (
-            not smoke_done and attempts[smoke] - qualified >= ATTEMPTS):
+    outcomes = judged(waves)
+    if (smoke in runnable and attempts[smoke] >= ATTEMPTS) or (
+            not smoke_done and attempts[smoke] - qualified >= ATTEMPTS) or systemic(outcomes, failed):
         raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
+    if not pending and smoke_done:
+        return complete(name, pin, spec, root, bundle, audit, waves, used, play, target,
+                        failed=failure_reasons(outcomes, failed))
     if any(refusals[t] >= REFUSALS for t in pending):
         raise BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
                             "resume by submitting the workload again")
@@ -899,13 +971,13 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
             facts = route.ready()
             return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts,
                         route.audit, lambda folder, plan: route.play(folder, plan), frozenset(), target,
-                        pack=route, skip=stuck, carried=carried)
+                        pack=route, skip=frozenset(stuck) | frozenset(failed), carried=carried)
         finally:
             route.close()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
     return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit,
                 lambda folder, plan: play("general", sorted(plan), folder, ("-e", "@" + str(folder / "plan"))),
-                tolerated, target, carried=carried)
+                tolerated, target, skip=frozenset(failed), carried=carried)
 
 
 def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
@@ -971,7 +1043,10 @@ def pause(folder_name, name):
     return left
 
 
-def complete(name, pin, spec, root, bundle, audit, waves, used, play, target=ARM64):
+def complete(name, pin, spec, root, bundle, audit, waves, used, play, target=ARM64, failed=None):
+    """The request's summary. failed ({task id: reason}) lists the tasks closed as failed: they have no
+    accepted receipt and the summary says so (failed_tasks); every other task must have one."""
+    failed = failed or {}
     if target == X86:   # Each slot removed its own scratch; the next probe re-admits each host.
         unconfirmed, after, healthy = 0, "x86 slots", used
     else:
@@ -979,12 +1054,13 @@ def complete(name, pin, spec, root, bundle, audit, waves, used, play, target=ARM
         after, healthy = audit(sorted(used))
     atomic(root / "after", str(after))
     for task in spec["tasks"]:
-        require((root / "accepted" / (key(task["id"]) + ".zip")).is_file(), "Missing accepted task")
+        require(task["id"] in failed or (root / "accepted" / (key(task["id"]) + ".zip")).is_file(),
+                "Missing accepted task")
     ctx = read(root / "context")
     import stow  # Carried, carried_from and fresh; stow imports this module, so not at the top.
     out = summarize(name, pin, spec, root, waves, dict(
         seconds=time.time() - ctx["started"], postflight_workers=len(healthy),
-        unconfirmed_cleanup=unconfirmed, **stow.summary(root, len(spec["tasks"]))))
+        unconfirmed_cleanup=unconfirmed, **stow.summary(root, len(spec["tasks"]) - len(failed))), failed)
     validate(out, name)
     atomic(root / "summary", json.dumps(out, sort_keys=True, allow_nan=False))
     return out

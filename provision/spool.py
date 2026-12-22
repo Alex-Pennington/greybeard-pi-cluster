@@ -567,7 +567,19 @@ def publish(job, folder):
         if not os.path.samefile(source, result):
             raise ValueError("Conflicting completed request") from None
     job.update(status="completed", finished=time.time())
+    failed = summary.get("failed_tasks") if job.get("runner") == "general" else None
+    if failed:
+        # Completed with failed tasks: the count on the record (./fleet jobs, the viewer), the tasks and
+        # reasons in the result; its receipts are indexed for a resubmission (stow.partial).
+        job["failed_tasks"] = len(failed)
     save(job)
+    if failed and not job.get("soak"):
+        try:
+            job["stowed"] = stow.stow(job)
+            save(job)
+        except Exception as error:      # noqa: BLE001  never masks the verdict; sources rebuild the index
+            job["stowed"] = type(error).__name__
+            save(job)
 
 
 def release_general(job):

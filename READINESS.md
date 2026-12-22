@@ -2,6 +2,12 @@
 
 **80 worker cards released.** The five trays supplied 32 stock cards and 47 earlier copies. One of the earlier 48 copies was missing. Its original board checked in with a different card. The operator supplied a separate replacement for worker 80. The original development pilot was preserved. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
 
+## x86 staging, booking headroom, failed tasks · 2026-12-22 UTC
+
+Three fixes found by the live backfill ([staging on a busy host](MANAGEMENT.md#x86-restage), [booking headroom](MANAGEMENT.md#x86-headroom), [failed tasks](MANAGEMENT.md#failed-tasks)). A registered x86 bundle that no host lists makes its request wait, and the lane stages it on busy hosts with a stage-only play. The lane leaves 3,072 MiB per host for bookings (`./fleet x86 set NAME --booking-headroom MIB`), and a refused booking makes the soak give way on that host. A task that uses up its attempts is closed failed and the request completes with failed tasks, creditable; the whole-batch rule, a new failure-ratio stop and the smoke task still end a broken build as `InvalidEvidence`.
+
+Evidence is offline: `test_x86_restage.py` (including a real Ansible run of `x86_bundles.yml` on this machine), `test_task_failures.py`, updated `test_stow`, `test_x86_lane`, `test_x86_large` and `test_x86_bundle` cases, the viewer's `test_server_partial.py`, and a mutation pass over the new paths. **Nothing has run on the fleet.** Deploying moves every general request's fingerprint (`general_job.py`, `spool.py`, `stow.py` in `CODE`; `x86_lane.py`, `x86_book.py` in `PIN_FILES`); no `WORKER_FILES` or role file changed.
+
 ## x86 soak backfill · 2026-12-21 UTC
 
 On the x86 lane a soak now runs beside the running primary in the capacity the primary cannot use ([soak backfill](MANAGEMENT.md#x86-backfill), Alex 2026-12-21). The primary plans first every pass; the soak backfills what is left, shortest tasks first, and never starts on a host where one of the primary's unplaced tasks would fit but for the soak, so it delays a primary task by at most one soak task length. Stop, pin change, hand-over, restart, bookings and admission work per request as before. The Pi lane is unchanged. `"x86_backfill": false` in `soaks.json` turns it off.

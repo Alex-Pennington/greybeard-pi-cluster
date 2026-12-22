@@ -40,6 +40,16 @@ LOCK_WAIT = 30                  # Seconds to wait for the booking lock. Holders 
 ID = re.compile(r"bk-[0-9a-f]{16}")
 OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")      # A ccd session name: lowercase and hyphens.
 FIELDS = {"id", "host", "mib", "owner", "created", "expires"}
+# Booking headroom (Tyr, 2026-12-22, after the agent pool was refused on both hosts with the lane's tasks
+# reserving all but 128 MiB): per host, MiB the lane never fills, primary or soak, so a booking always has
+# room. The lane admits only into the budget less this and less the live bookings (x86_lane.LaneRoute.free);
+# a booking may use it. Set with `./fleet x86 set NAME --booking-headroom MIB|auto` (`auto`: this default).
+# It is controller-side state in headroom/NAME.json, not a field of the host record: the record's schema
+# lives in x86_hosts.py, a worker-digest file, and adding a field there would reset every x86 credit.
+HEADROOM_MIB = 3072
+# A booking refused for room leaves a note (waiting/NAME.json) for this long: while it is live, a soak that
+# backfills starts nothing new on that host (x86_lane.LaneRoute.holds_back), so the room frees up.
+WAITING_SECONDS = 600
 
 
 def folder():
@@ -69,6 +79,49 @@ def locked(wait=LOCK_WAIT, sleep=time.sleep, clock=time.monotonic):
 
 def whole(value, low, high):
     return type(value) is int and low <= value <= high
+
+
+def headroom_folder():
+    return x86.base() / "headroom"
+
+
+def headroom(host):
+    """MiB of `host` the lane leaves for bookings: the operator's value, else HEADROOM_MIB. A file that
+    cannot be read counts as the default, never as zero."""
+    try:
+        value = json.loads((headroom_folder() / (host + ".json")).read_bytes())["mib"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return HEADROOM_MIB
+    return value if whole(value, 0, x86_hosts.BUDGET_MAX_MIB) else HEADROOM_MIB
+
+
+def set_headroom(host, mib):
+    """`./fleet x86 set NAME --booking-headroom MIB|auto`. ValueError when refused."""
+    if not isinstance(host, str) or host not in {r["name"] for r in x86_hosts.records()}:
+        raise ValueError("No such x86 host record")
+    path = headroom_folder() / (host + ".json")
+    if mib == "auto":
+        path.unlink(missing_ok=True)
+        return dict(host=host, booking_headroom_mib=HEADROOM_MIB, default=True)
+    if not whole(mib, 0, x86_hosts.BUDGET_MAX_MIB):
+        raise ValueError("--booking-headroom is a whole number of MiB from 0 to %d, or auto" % x86_hosts.BUDGET_MAX_MIB)
+    headroom_folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+    x86.atomic(path, json.dumps(dict(mib=mib)))
+    return dict(host=host, booking_headroom_mib=mib, default=False)
+
+
+def waiting_folder():
+    return x86.base() / "waiting"
+
+
+def waiting(host, now=None):
+    """True while a booking refused for room on `host` is recent (WAITING_SECONDS)."""
+    now = time.time() if now is None else now
+    try:
+        note = json.loads((waiting_folder() / (host + ".json")).read_bytes())
+        return type(note["utc"]) in (int, float) and 0 <= now - note["utc"] < WAITING_SECONDS
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def check(rec, stem=None):
@@ -206,6 +259,8 @@ def book(host, mib, seconds, owner, allow_controller=False, now=None):
         held, running = sum(r["mib"] for r in live if r["host"] == host), reservations(host)
         free = ceiling - held - running
         if mib > free:
+            waiting_folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+            x86.atomic(waiting_folder() / (host + ".json"), json.dumps(dict(utc=now, mib=mib)))
             raise ValueError(
                 "Does not fit: %s has %d MiB to give (budget %d, live free memory less the %d MiB floor "
                 "allowing %d), with %d MiB already booked and %d MiB reserved by running tasks"
@@ -213,6 +268,7 @@ def book(host, mib, seconds, owner, allow_controller=False, now=None):
         record = dict(id="bk-" + secrets.token_hex(8), host=host, mib=mib, owner=owner,
                       created=now, expires=now + seconds)
         x86.atomic(folder() / (record["id"] + ".json"), json.dumps(record, sort_keys=True))
+        (waiting_folder() / (host + ".json")).unlink(missing_ok=True)
     return dict(record, seconds=seconds, memory_max="%dM" % mib)
 
 
@@ -262,6 +318,7 @@ def annotate(report, now=None):
     for name, info in report.get("hosts", {}).items():
         info["booked_mib"] = found.get(name, {}).get("booked_mib", 0)
         info["bookings"] = found.get(name, {}).get("count", 0)
+        info["booking_headroom_mib"] = headroom(name)
         # The last scratch kills the host's probe read from its journal (x86_probe.scratch_kills).
         info["scratch_kills"] = x86.read(x86.base() / "snapshots" / (name + ".json")).get("scratch_kills")
     report["booked_mib"] = sum(row["booked_mib"] for row in found.values())
@@ -283,6 +340,10 @@ def main(argv=None):
     two = sub.add_parser("release", help="Release a booking by id")
     two.add_argument("booking")
     two.add_argument("--owner", help="Refuse unless this owner holds it")
+    three = sub.add_parser("set", help="Set a host's booking headroom (other record fields: x86.py set)")
+    three.add_argument("host")
+    three.add_argument("--booking-headroom", required=True, metavar="MIB|auto",
+                       type=lambda v: v if v == "auto" else int(v))
     sub.add_parser("bookings", help="List live bookings")
     sub.add_parser("status", help="Admission state from stored evidence, with bookings")
     args = parser.parse_args(argv)
@@ -290,6 +351,8 @@ def main(argv=None):
         result = book(args.host, args.mib, args.seconds, args.owner, args.allow_controller)
     elif args.action == "release":
         result = release(args.booking, args.owner)
+    elif args.action == "set":
+        result = set_headroom(args.host, args.booking_headroom)
     elif args.action == "bookings":
         result = listing()
     else:

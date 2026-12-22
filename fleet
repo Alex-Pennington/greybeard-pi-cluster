@@ -19,8 +19,11 @@ if [ "${1-}" = x86 ]; then
     case "${1-}" in
         book|release|bookings|status) exec /usr/bin/python3 -B provision/x86_book.py "$@" ;;
         apply) exec /usr/bin/python3 -B provision/x86_lane.py "$@" ;;
+        set) case " $* " in      # the booking headroom is x86_book's, not a host record field
+                 *" --booking-headroom "*|*" --booking-headroom="*) exec /usr/bin/python3 -B provision/x86_book.py "$@" ;;
+             esac ;;
     esac
-    exec /usr/bin/python3 -B provision/x86.py "$@"
+    exec /usr/bin/python3 -B provision/x86_lane.py "$@"     # x86.py's commands, SSH sessions locked per host
 fi
 if [ "${1-}" = status ] && [ "$#" -eq 1 ]; then
     exec /usr/bin/python3 -B provision/fleet_status.py

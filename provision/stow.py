@@ -117,7 +117,7 @@ def stow(job):
 
     Called on every terminal failure path. Never moves or deletes a receipt.
     """
-    if job.get("runner") != "general" or job.get("soak") or job.get("status") not in STOPPED:
+    if job.get("runner") != "general" or job.get("soak") or (job.get("status") not in STOPPED and not partial(job)):
         return 0
     count = 0
     for attempt in attempts(job):
@@ -130,11 +130,18 @@ def stow(job):
     return count
 
 
+def partial(job):
+    """A request that completed with failed tasks (general_job.exhausted): its accepted receipts stay
+    creditable, like a stopped request's, so a resubmission runs only the tasks that failed."""
+    return job.get("status") == "completed" and type(job.get("failed_tasks")) is int and job["failed_tasks"] > 0
+
+
 def eligible(job, current, name):
-    """A failed general primary of the same workload whose failure did not judge its evidence invalid."""
+    """A failed general primary of the same workload whose failure did not judge its evidence invalid, or a
+    primary that completed with failed tasks."""
     return (job.get("id") != current and job.get("runner") == "general" and job.get("workload") == name
-            and not job.get("soak") and job.get("status") in STOPPED
-            and type(job.get("failure")) is str and job["failure"] not in REFUSED)
+            and not job.get("soak") and ((job.get("status") in STOPPED and type(job.get("failure")) is str
+                                          and job["failure"] not in REFUSED) or partial(job)))
 
 
 def sources(current, name, manifest, bundle, arch, worker):

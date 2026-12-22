@@ -647,7 +647,7 @@ class Refresh(Pool):
         unit = (HERE / "x86-refresh.service.in").read_text()
         self.assertIn("OnUnitActiveSec=5min", timer)
         self.assertIn("RandomizedDelaySec=45", timer)
-        self.assertIn("x86.py refresh", unit)
+        self.assertIn("provision/x86_lane.py refresh", unit)
         self.assertIn("Type=oneshot", unit)
         timeout = int(re.search(r"TimeoutStartSec=(\d+)", unit)[1])
         self.assertGreater(timeout, x86.REFRESH_SECONDS + 40)

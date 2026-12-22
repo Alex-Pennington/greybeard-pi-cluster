@@ -1,0 +1,86 @@
+---
+# Stage-only play for registered x86 bundles (x86_lane.stage_missing). It runs the bundle tasks of
+# x86_role.yml and nothing else: it does not copy the runner, the launcher's sources or x86_task.py,
+# does not write the slot cap, and starts, stops or touches no unit. So it is safe on a host with units
+# running, where `./fleet x86 apply` (the whole role) is refused. Each bundle is staged under its own
+# digest beside the others (x86_stage.py), so a stage never changes a tree a running unit was copied
+# from. The tasks below are the role's own, byte for byte (test_x86_restage pins that), with the same
+# reviewed stager literal. This file is not in x86.ROLE, so it does not move the role fingerprint; its
+# own SHA-256 is pinned in x86_lane.py (BUNDLES_PLAY_SHA256), a request pin input, and the controller
+# refuses to run a play that does not hash to it.
+- name: Stage registered x86 bundles only
+  hosts: x86
+  gather_facts: false
+  become: false
+  vars:
+    x86_stager_sha256: "b20a8f0b814b729ae3fe59827e3674177da398db5ccb109db127d610b0266a09"
+  tasks:
+    - name: Require the staging directory the host setup created for this account
+      ansible.builtin.file:
+        path: .local/lib/greybeard-x86
+        state: directory
+        mode: '0700'
+
+    - name: Require the bundle staging directory
+      ansible.builtin.file:
+        path: .local/lib/greybeard-x86/bundles
+        state: directory
+        mode: '0700'
+      when: x86_bundles | length > 0
+
+    - name: Upload the bundle stager
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/x86_stage.py"
+        dest: .local/lib/greybeard-x86/x86_stage.py
+        mode: '0600'
+      when: x86_bundles | length > 0
+
+    - name: Hash the uploaded bundle stager on the host
+      ansible.builtin.stat:
+        path: .local/lib/greybeard-x86/x86_stage.py
+        checksum_algorithm: sha256
+      register: stager
+      when: x86_bundles | length > 0
+
+    - name: Refuse to run a stager that is not the reviewed one
+      ansible.builtin.assert:
+        that: stager.stat.checksum == x86_stager_sha256
+        fail_msg: x86_stage.py on the host does not hash to the role's reviewed literal
+      when: x86_bundles | length > 0
+
+    - name: Check each registered x86 bundle's stage against its manifest
+      ansible.builtin.shell:
+        cmd: >-
+          /usr/bin/python3 -I -B .local/lib/greybeard-x86/x86_stage.py check .local/lib/greybeard-x86/bundles
+          {{ item.sha }} {{ item.zip_sha }} {{ item.binaries | quote }}
+      loop: "{{ x86_bundles }}"
+      register: bundle_check
+      changed_when: false
+      check_mode: false
+
+    - name: Choose the bundles that need staging
+      ansible.builtin.set_fact:
+        bundles_to_stage: "{{ bundle_check.results | rejectattr('stdout', 'match', 'current') | map(attribute='item') | list }}"
+
+    - name: Upload each such bundle's pinned ZIP
+      ansible.builtin.copy:
+        src: "{{ item.zip }}"
+        dest: ".local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.zip"
+        mode: '0600'
+      loop: "{{ bundles_to_stage }}"
+
+    - name: Upload each such bundle's canonical manifest
+      ansible.builtin.copy:
+        src: "{{ item.manifest }}"
+        dest: ".local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.json"
+        mode: '0600'
+      loop: "{{ bundles_to_stage }}"
+
+    - name: Unpack, verify and rename each such bundle into place
+      ansible.builtin.shell:
+        cmd: >-
+          /usr/bin/python3 -I -B .local/lib/greybeard-x86/x86_stage.py stage .local/lib/greybeard-x86/bundles
+          {{ item.sha }} {{ item.zip_sha }} {{ item.binaries | quote }}
+          .local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.zip
+          .local/lib/greybeard-x86/bundles/.up-{{ item.sha }}.json
+      loop: "{{ bundles_to_stage }}"

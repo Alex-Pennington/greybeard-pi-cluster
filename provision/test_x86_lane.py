@@ -129,6 +129,7 @@ class Lane(base.X86Staged):
         self.register()
         x86_hosts.add("x86-munin", "munin.internal", "gbx86", "/k", 4, True, key=t86.key())
         x86_hosts.update("x86-munin", mem_budget=24576, max_tasks=self.cap)
+        x86_book.set_headroom("x86-munin", 0)   # These tests count the budget itself; test_x86_headroom counts the headroom.
         x86_general.extract(NAME)
         x86_lane.MEMO.clear()
         x86_lane.FAILS.clear()
@@ -1075,29 +1076,31 @@ class Evidence(Lane):
         self.step()
         self.assertIn(self.ids[2], self.tasks_running())        # The freed name takes its third attempt.
 
-    def test_a_request_with_repeated_bad_evidence_ends_only_when_its_units_have_ended(self):
+    def test_a_task_with_repeated_bad_evidence_is_closed_failed_and_the_rest_runs_to_the_end(self):
+        # 2026-12-22: before, the third bad receipt of one task ended the request InvalidEvidence once its units
+        # had ended. Now that task is closed failed and the request completes with it listed.
         self.step()
         self.finish_task(0)
         self.step()                                       # The long task and both short ones.
-        raised = False
         for _ in range(3):
             unit = next(u for u in self.sim.running() if self.sim.task_of(u) == self.ids[2])
             self.sim.finish(unit, out=b"not a receipt")
-            try:
-                self.step()
-            except job.InvalidEvidence:
-                raised = True
-                break
-        self.assertFalse(raised)                          # Three bad receipts, and the long unit still runs.
+            self.assertIsNone(self.step())
         self.assertIn(self.ids[1], self.tasks_running())
         self.assertEqual(self.sim.stopped, [])
         started = len(self.sim.started)
         self.step()
-        self.assertEqual(len(self.sim.started), started)  # No new task starts meanwhile.
+        self.assertNotIn(self.ids[2], self.sim.tasks[started:])     # never planned again
         for unit in self.sim.running():
             self.sim.finish(unit)
-        with self.assertRaises(job.InvalidEvidence):
-            self.step()
+        summary = None
+        for _ in range(4):
+            summary = self.step() or summary
+            for unit in self.sim.running():
+                self.sim.finish(unit)
+        self.assertEqual(list(summary["failed_tasks"]), [self.ids[2]])
+        self.assertEqual(summary["accepted"], 3)
+        job.validate(summary, NAME)
 
 
 class LaunchBudget(Lane):
