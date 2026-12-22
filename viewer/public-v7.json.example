@@ -11,13 +11,14 @@
   "primary":{"running":1,"queued":1,"completed":10,"failed":1,"interrupted":2},
   "soak":{"running":2,"queued":0,"completed":17,"failed":0,"interrupted":21}},
  "lanes":{
-  "pi":{"primary":null,
+  "pi":{"primaries":{"total":0,"rows":[]},
    "soak":{"issue":1,"title":"mars-suite/modem-110-peak","pass":3,"checked":0,"total":5,
     "unit":"tasks","started":"2025-12-31T23:58:00Z","per_hour":null},
    "next":{"kind":"soak","issue":7,"title":"rhizomatica/mercury-rung-peak"}},
   "x86":{
-   "primary":{"issue":31,"title":"mars-suite/m110a-study-x86","checked":60,"total":13146,
-    "unit":"tasks","started":"2025-12-31T20:15:00Z","per_hour":40},
+   "primaries":{"total":1,"rows":[
+    {"issue":31,"title":"mars-suite/m110a-study-x86","checked":60,"total":13146,
+     "unit":"tasks","started":"2025-12-31T20:15:00Z","per_hour":40}]},
    "soak":{"issue":19,"title":"mars-suite/kg7hf-110a-x86","pass":3,"checked":12,"total":4752,
     "unit":"tasks","started":"2025-12-31T23:45:00Z","per_hour":48},
    "next":{"kind":"primary","issue":31,"title":"mars-suite/m110a-study-ref-x86"}}},
