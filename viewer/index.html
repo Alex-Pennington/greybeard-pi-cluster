@@ -30,9 +30,13 @@
     </div>
   </header>
   <main class="wrap">
-    <div class="views switch" id="views" role="group" aria-label="View">
-      <button type="button" data-view="cluster" aria-pressed="true">Cluster</button>
-      <button type="button" data-view="dispatch" aria-pressed="false">Dispatch</button>
+    <div class="view-row">
+      <div class="views switch" id="views" role="group" aria-label="View">
+        <button type="button" data-view="cluster" aria-pressed="true">Cluster</button>
+        <button type="button" data-view="dispatch" aria-pressed="false">Dispatch</button>
+      </div>
+      <!-- Opens the dispatch spawner on its own origin (Firewood sign-in, dispatch-operators). A plain link: this page stays read-only. -->
+      <a class="spawn-link" href="https://saga.internal:8444/dispatch/" target="_blank" rel="noopener noreferrer">Spawn ↗</a>
     </div>
     <p id="notice" role="alert" hidden></p>
     <!-- Run view (runs.js, /api/runs). Shown only once /api/runs answers; otherwise the panels below render as before. -->
