@@ -9,7 +9,7 @@ import sys
 import time
 
 from inventory import POOL, atomic
-from manage import exclusive, new_dir, roster, state
+from manage import exclusive, new_dir, roster, state, when_free
 
 OWN = "Ansible maintenance\n"
 # A drain this route created for a swap-only hold. Release removes it like its own drain.
@@ -136,10 +136,10 @@ def main():
                 for p in args.packages)):
         parser.error("Supply explicit package names only for install or upgrade")
     try:
-        locked(args)
+        when_free(lambda: locked(args))
     except BlockingIOError:
         raise SystemExit("Controller busy: a workload or configuration run holds the lock. "
-                         "Retry between waves.") from None
+                         "Retry later.") from None
 
 
 def locked(args, held=False, detach=False):

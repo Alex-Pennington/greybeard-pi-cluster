@@ -252,31 +252,61 @@ def declared(workload):
         return 0, "tasks"
 
 
+_checked_waves = {}     # wave folder -> (checked file's stat, its row): a request can hold thousands of waves.
+_checked_lock = threading.Lock()
+CHECKED_WAVES = 20000
+
+
+def checked_wave(folder, wave):
+    """(failed count, history row or None) of one checked wave, read once until its `checked` changes."""
+    stamp = stat_key(folder / "checked")
+    with _checked_lock:
+        known = _checked_waves.get(str(folder))
+    if known is not None and known[0] == stamp:
+        return known[1]
+    assignments = read(folder / "plan")["assignments"]
+    if not isinstance(assignments, dict) or not 1 <= len(assignments) <= EXPECTED:
+        raise ValueError
+    checked = read(folder / "checked")
+    passed, failed = checked["accepted"], checked["failed"]
+    if not isinstance(passed, list) or not isinstance(failed, dict) or not failed.keys() <= assignments.keys():
+        raise ValueError
+    settled = len(passed) + len(failed)  # a wave lost to a restart settles nothing
+    row = None
+    if settled:
+        row = dict(wave=wave, assigned=settled, accepted=len(passed), failed=len(failed),
+                   seconds=elapsed(folder), peak_c=number(checked["peaks"].get("temperature_c"), 120, 1))
+    with _checked_lock:
+        if len(_checked_waves) >= CHECKED_WAVES:
+            _checked_waves.clear()
+        _checked_waves[str(folder)] = (stamp, (len(failed), row))
+    return len(failed), row
+
+
 def general_waves(root, job, extra):
-    """The checked waves of a general-runner pass. A wave's units are those the check settled."""
-    history = []
+    """The checked waves of a general-runner pass. A wave's units are those the check settled. Several
+    waves can be in flight on disjoint boards (general_flow.py): assigned and received count the boards
+    of every unchecked one, a board once, by its latest wave."""
+    history, inflight = [], {}
     plans = sorted(p for p in root.glob("wave-????") if re.fullmatch("wave-[0-9]{4}", p.name)
                    and not p.is_symlink() and (p / "plan").is_file())
     for folder in plans:
         wave = int(folder.name[-4:]) + 1
-        assignments = read(folder / "plan")["assignments"]
-        if not isinstance(assignments, dict) or not 1 <= len(assignments) <= EXPECTED:
-            raise ValueError
         extra["wave"] = wave
         if not (folder / "checked").exists():
-            if job["status"] == "running" and folder == plans[-1]:
-                extra.update(assigned=len(assignments), received=receipts(folder, assignments))
+            assignments = read(folder / "plan")["assignments"]
+            if not isinstance(assignments, dict) or not 1 <= len(assignments) <= EXPECTED:
+                raise ValueError
+            if job["status"] == "running":
+                for board in assignments:
+                    inflight[board] = receipts(folder, {board: None})
             continue
-        checked = read(folder / "checked")
-        passed, failed = checked["accepted"], checked["failed"]
-        if not isinstance(passed, list) or not isinstance(failed, dict) or not failed.keys() <= assignments.keys():
-            raise ValueError
-        extra["rejected"] += len(failed)
-        settled = len(passed) + len(failed)  # a wave lost to a restart settles nothing
-        if settled:
-            history.append(dict(wave=wave, assigned=settled, accepted=len(passed), failed=len(failed),
-                                seconds=elapsed(folder),
-                                peak_c=number(checked["peaks"].get("temperature_c"), 120, 1)))
+        failed, row = checked_wave(folder, wave)
+        extra["rejected"] += failed
+        if row:
+            history.append(row)
+    if inflight:
+        extra.update(assigned=min(len(inflight), EXPECTED), received=min(sum(inflight.values()), EXPECTED))
     return history[-48:]
 
 

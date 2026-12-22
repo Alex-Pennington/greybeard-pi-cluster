@@ -1,0 +1,408 @@
+"""Offline tests for continuous dispatch on the Pi lane (general_flow.py). Boards are threads of a fake play:
+each writes its receipt when its task's time is up, so waves really overlap."""
+import json
+import os
+from pathlib import Path
+import threading
+import time
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import general_flow as flow
+import general_job as job
+import manage
+import spool
+import stow
+from test_general_job import NAME, Staged, dump, issue1_shaped
+
+FOLDER = "1000000000000000000-000000000001-1"
+
+
+class Hooks:
+    """The manager's view, as general_flow uses it."""
+
+    def __init__(self, case):
+        self.case, self.reason, self.chore = case, None, []
+
+    def state(self):
+        return {n: (self.case.status.get(n, "ready"), dict(boot="boot-" + n, available=800000))
+                for n in self.case.boards}
+
+    def facts(self, name):
+        return dict(available=800000)
+
+    def tolerated(self):
+        return frozenset()
+
+    def yield_reason(self):
+        return self.reason
+
+    def chores(self, busy, claim, unclaim):
+        self.chore.append(busy())
+
+
+class Case(Staged):
+    tasks = 40
+    boards_count = 12
+
+    def setUp(self):
+        super().setUp()
+        spec = issue1_shaped()
+        spec["tasks"] = spec["tasks"][:self.tasks]
+        spec["commands"] = {g: spec["commands"][g] for g in {t["group"] for t in spec["tasks"]}}
+        spec["bundle"]["sha256"] = job.digest(self.bundle)
+        self.spec = spec
+        raw = dump(spec)
+        (self.root / "workloads" / NAME / "job.yaml").write_bytes(raw)
+        import hashlib
+        job.REGISTRY[NAME] = hashlib.sha256(raw).hexdigest()
+        job.stage(NAME, self.bundle)
+        job.staged_bundle.cache_clear()
+        (self.root / "stage").mkdir()
+        self.boards = ["b%02d" % i for i in range(self.boards_count)]
+        self.status = {}
+        self.hooks = Hooks(self)
+        self.ids = [t["id"] for t in spec["tasks"]]
+        self.smoke = self.ids[0]
+        self.seconds = {}               # task -> how long it runs
+        self.default = .02
+        self.bad = set()                # tasks whose receipt the verifier refuses
+        self.dead = set()               # boards that never return a receipt
+        self.stopped, self.killed = set(), threading.Event()
+        self.running, self.runs, self.log = {}, [], []     # runs: (board, task, wave, start, end)
+        self.lock = threading.Lock()
+        for p in (patch.object(manage, "play", self.play), patch.object(job, "STAGE", self.root / "stage"),
+                  patch.object(job, "sandbox", return_value=0), patch.object(job, "preflight"),
+                  patch("subprocess.check_output", return_value="rev"),
+                  patch.object(flow, "GRACE", 0), patch.object(flow, "TICK", .01), patch.object(flow, "COALESCE", .03),
+                  patch.object(job, "PREEMPT_POLL", .01), patch.object(job, "PREEMPT_SWEEP", .01),
+                  patch.object(job, "PREEMPT_DRAIN", .5),
+                  patch.object(flow, "RAMP_PATIENCE", .3)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def audit(self, names):
+        return self.root, sorted(names)
+
+    def play(self, what, names, folder, extra, halt=None):
+        if what == "general_stop":
+            with self.lock:
+                self.log.append(("stop", sorted(names)))
+                self.stopped |= set(names)
+            return {n: 1 for n in names if n not in self.dead}
+        plan = json.loads((folder / "plan").read_bytes())
+        if plan["action"] == "cleanup":
+            return names
+        left = dict(plan["assignments"])
+        start = time.monotonic()
+        with self.lock:
+            for name, row in left.items():
+                assert name not in self.running, "two tasks at once on " + name
+                self.running[name] = row["task"]
+                self.stopped.discard(name)
+        ends = {n: start + (self.seconds.get(r["task"], self.default)) for n, r in left.items()}
+        while left:
+            for name in list(left):
+                stopped = name in self.stopped
+                if not stopped and not self.killed.is_set() and time.monotonic() < ends[name]:
+                    continue
+                row = left.pop(name)
+                with self.lock:
+                    self.running.pop(name)
+                    self.runs.append((name, row["task"], folder.name, start, time.monotonic()))
+                if not stopped and not self.killed.is_set() and name not in self.dead:
+                    self.receipt(plan, folder, name, row)
+            if halt is not None and halt.is_set():
+                break
+            time.sleep(.005)
+        return names
+
+    def receipt(self, plan, folder, name, row):
+        metrics = dict(name=name, boot=row["boot"], task=row["task"], key=row["key"], argv=row["argv"],
+                       bundle=plan["artifact"], arch="aarch64", exit=0, affinity=[0], rss_kib=1000,
+                       wall=2.0, polls=3, output_bytes=10, tolerate_power=False,
+                       samples=[dict(flags="throttled=0x0", temp=50000, available=600000, swap=0, carrier=1)] * 2)
+        if row["task"] in self.bad:
+            metrics.update(failure="ValueError", reason="Health")
+        with zipfile.ZipFile(folder / (name + ".zip"), "w") as z:
+            z.writestr("attempt/exit", "0\n")
+            z.writestr("metrics.json", json.dumps(metrics))
+
+    def submit(self, preempt=None):
+        return job.submit({}, self.audit, FOLDER, NAME, preempt=preempt, flow=self.hooks)
+
+    @property
+    def folder(self):
+        return self.root / "jobs" / FOLDER
+
+    def waves(self):
+        return sorted(p.parent for p in self.folder.glob("wave-*/plan"))
+
+    def read(self, path):
+        return json.loads(path.read_bytes())
+
+    def assert_each_board_runs_one_task_at_a_time(self):
+        by_board = {}
+        for board, task, wave, start, end in self.runs:
+            by_board.setdefault(board, []).append((start, end))
+        for spans in by_board.values():
+            spans.sort()
+            for (_, end), (start, _) in zip(spans, spans[1:]):
+                self.assertLessEqual(end, start)
+
+
+class Overlap(Case):
+    def test_a_slow_task_holds_one_board_and_no_other(self):
+        slow = self.ids[5]
+        self.seconds = {slow: 1.5}
+        out = self.submit()
+        self.assertEqual(out["accepted"], self.tasks)
+        self.assertEqual(sorted(t for _, t, *_ in self.runs), sorted(self.ids))    # each task once
+        self.assert_each_board_runs_one_task_at_a_time()
+        slow_run = next(r for r in self.runs if r[1] == slow)
+        # Boards that shared the slow task's wave took new tasks while it still ran.
+        mates = {r[0] for r in self.runs if r[2] == slow_run[2] and r[1] != slow}
+        self.assertTrue(mates)
+        self.assertTrue([r for r in self.runs if r[0] in mates and slow_run[3] < r[3] < slow_run[4]])
+        self.assertTrue(all((w / "checked").exists() for w in self.waves()))
+        self.assertEqual(out["waves"], len(self.waves()))
+        self.assertTrue(self.hooks.chore)
+
+    def test_the_ramp_bounds_the_tasks_in_flight(self):
+        seen = []
+        real = self.play
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and self.read(folder / "plan")["action"] != "cleanup":
+                seen.append((len(self.running) + len(names), len(list((self.folder / "accepted").glob("*.zip")))))
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play):
+            self.submit()
+        self.assertEqual(seen[0], (1, 0))                    # the smoke task alone
+        for inflight, done in seen:
+            self.assertLessEqual(inflight, job.ramp_size(done, self.boards_count))
+        self.assertGreater(max(n for n, _ in seen), 4)
+
+    def test_a_failed_ramp_task_does_not_hold_the_request_at_one_board(self):
+        self.bad = {self.ids[1]}
+        self.seconds = {self.ids[1]: .05}
+        out = self.submit()
+        self.assertEqual(list(out["failed_tasks"]), [self.ids[1]])
+        first = sorted((r for r in self.runs), key=lambda r: r[3])
+        self.assertEqual([r[1] for r in first[:2]], [self.smoke, self.ids[1]])
+        self.assertGreater(len(self.read(self.waves()[2] / "plan")["assignments"]), 1)
+        boards = [r[0] for r in self.runs if r[1] == self.ids[1]]
+        self.assertEqual((len(boards), len(set(boards))), (3, 3))
+
+    def test_a_board_lost_mid_wave_costs_one_attempt_and_holds_nobody(self):
+        self.default = .03
+        self.dead = {"b00"}                                  # first in order: it takes the smoke task
+        out = self.submit()
+        self.assertEqual(out["accepted"], self.tasks)
+        lost = [w for w in self.waves() if "b00" in self.read(w / "checked")["failed"]]
+        self.assertTrue(lost)
+        self.assert_each_board_runs_one_task_at_a_time()
+
+
+class LongRampTask(Case):
+    def test_a_long_ramp_task_stops_counting_against_the_ramp(self):
+        long = self.ids[1]
+        self.seconds = {long: 3}
+        self.submit()
+        run = next(r for r in self.runs if r[1] == long)
+        during = [r for r in self.runs if run[3] < r[3] < run[4] - .5]
+        self.assertGreater(len(during), 10)
+
+
+class Drain(Case):
+    def test_a_reason_to_yield_starts_nothing_new_and_finishes_what_runs(self):
+        real = self.play
+
+        def play(what, names, folder, extra, halt=None):
+            if len(list((self.folder / "accepted").glob("*.zip"))) >= 6:
+                self.hooks.reason = "another primary is now first"
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play):
+            self.assertIsNone(self.submit())
+        self.assertFalse(self.running)
+        self.assertTrue(all((w / "checked").exists() for w in self.waves()))
+        self.assertLess(len(list((self.folder / "accepted").glob("*.zip"))), self.tasks)
+        started = len(self.runs)
+        self.hooks.reason = None
+        self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertEqual(len(self.runs), self.tasks)          # nothing ran twice
+        self.assertGreater(len(self.runs), started)
+
+    def test_a_claimed_board_is_never_planned(self):
+        real = flow.Flow.__init__
+
+        def init(engine, *args, **kwargs):
+            real(engine, *args, **kwargs)
+            self.assertTrue(engine.claim("b03"))
+        with patch.object(flow.Flow, "__init__", init):
+            self.submit()
+        self.assertNotIn("b03", {r[0] for r in self.runs})
+
+    def test_a_broken_build_stops_and_nothing_is_left_running(self):
+        self.bad = set(self.ids[1:])
+        with self.assertRaises(ValueError):
+            self.submit()
+        self.assertFalse(self.running)
+        self.assertLess(len(self.runs), 2 * flow.FAIL_STREAK + 16)
+
+
+class Restart(Case):
+    def test_a_restart_amid_overlapping_waves_keeps_every_landed_receipt_and_charges_no_attempt(self):
+        class Killed(BaseException):
+            pass
+        slow = self.ids[4:8]
+        self.seconds = {t: 30 for t in slow}
+        real = flow.Flow.land
+
+        def land(engine):
+            out = real(engine)
+            if len(engine.open) >= 3 and len(engine.accepted) >= 12:
+                self.killed.set()        # the process dies: its plays end with nothing more fetched
+                raise Killed()
+            return out
+        with patch.object(flow.Flow, "land", land), self.assertRaises(Killed):
+            self.submit()
+        self.killed.clear()
+        self.seconds = {}
+        unchecked = [w for w in self.waves() if not (w / "checked").exists()]
+        self.assertGreaterEqual(len(unchecked), 2)
+        kept = {p.stem for p in (self.folder / "accepted").glob("*.zip")}
+        self.assertGreaterEqual(len(kept), 12)
+        ran = len(self.runs)
+        self.running.clear()
+        with patch.object(job, "RUN_ID", "a new process"):
+            out = self.submit()
+        self.assertEqual(out["accepted"], self.tasks)
+        stops = [names for what, names in self.log if what == "stop"]
+        self.assertTrue(stops)                               # the orphaned tasks were stopped
+        lost = [n for w in unchecked for n in self.read(w / "checked")["lost"]]
+        self.assertTrue(lost)
+        self.assertEqual(sum(len(self.read(w / "checked")["failed"]) for w in self.waves()), 0)
+        again = [r for r in self.runs[ran:] if job.key(r[1]) in kept]
+        self.assertEqual(again, [])                          # a landed receipt is never run again
+
+
+class Preempted(Case):
+    def test_a_first_pass_cuts_every_wave_in_flight_short(self):
+        self.seconds = {t: 30 for t in self.ids[3:8]}
+        seen = []
+
+        def preempt():
+            done = len(list((self.folder / "accepted").glob("*.zip")))
+            if done >= 14:
+                seen.append(sum(not (w / "checked").exists() for w in self.waves()))
+                return "1000000000000000009-000000000009"
+        started = time.monotonic()
+        self.assertIsNone(self.submit(preempt))
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertGreaterEqual(seen[0], 2)
+        self.assertFalse(self.running)
+        cut = [w for w in self.waves() if (w / "preempted").exists()]
+        self.assertGreaterEqual(len(cut), 2)
+        self.assertTrue(all((w / "checked").exists() for w in self.waves()))
+        self.assertTrue(any(self.read(w / "checked")["lost"] for w in cut))
+        self.assertEqual(sum(len(self.read(w / "checked")["failed"]) for w in self.waves()), 0)
+        self.assertEqual({n for w in cut for n in self.read(w / "preempted")["unconfirmed"]}, set())
+
+
+class Session(Case):
+    """Through spool.consume, as the manager's lane runs it."""
+
+    def setUp(self):
+        super().setUp()
+        self.wanted = False
+        case = self
+
+        class Live:
+            def state(self):
+                return case.hooks.state()
+
+            def facts(self, name):
+                return case.hooks.facts(name)
+
+            def released(self, version):
+                return True
+
+            def lock_wanted(self):
+                return case.wanted
+
+            def chores(self, busy, claim, unclaim):
+                pass
+        self.live = Live()
+        patcher = patch.object(stow, "POOL", self.root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.key = spool.enqueue("policy", workload=NAME)["id"]
+
+    def consume(self):
+        spool.consume("policy", self.hooks.state(), self.audit, None, lane=job.ARM64, live=self.live)
+        return spool.get(self.key)
+
+    def test_one_call_runs_the_whole_request(self):
+        self.assertEqual(self.consume()["status"], "completed")
+        self.assertEqual(len(self.runs), self.tasks)
+
+    def test_a_stop_drains_and_the_next_pass_ends_it(self):
+        real = self.play
+
+        def play(what, names, folder, extra, halt=None):
+            if len(self.runs) >= 6:
+                (spool.path(self.key) / "stop").touch()
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play):
+            self.assertEqual(self.consume()["status"], "running")
+            self.assertFalse(self.running)
+            ran = len(self.runs)
+            self.assertLess(ran, self.tasks)
+            done = self.consume()
+        self.assertEqual((done["status"], done["failure"]), ("interrupted", "operator stop"))
+        self.assertEqual((len(self.runs), done["stowed"]), (ran, ran))
+
+    def test_a_waiting_command_and_another_primary_drain(self):
+        session = spool.PiSession(self.live, "policy", spool.get(self.key))
+        session.job["build"] = job.fingerprint("policy", NAME)
+        self.assertIsNone(session.yield_reason())
+        self.wanted = True
+        self.assertIn("lock", session.yield_reason())
+        self.wanted = False
+        with patch.object(spool, "next_job", return_value=dict(id="other")):
+            self.assertIn("first", session.yield_reason())
+        session.next_build = 0
+        session.job["build"] = "old"
+        self.assertIn("build", session.yield_reason())
+
+
+class Waiting(unittest.TestCase):
+    def test_a_command_asks_for_the_lock_and_gets_it(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr
+        with tempfile.TemporaryDirectory() as tmp, patch.object(manage, "POOL", Path(tmp)):
+            asked = []
+
+            def act():
+                if len(asked) < 3:
+                    raise BlockingIOError
+                return "ran"
+
+            def sleep(seconds):
+                asked.append(manage.lock_wanted())
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(manage.when_free(act, sleep=sleep), "ran")
+            self.assertEqual(asked, [True] * 3)
+            self.assertFalse(manage.lock_wanted())
+            ticks = iter(range(0, 100, 50))
+            with redirect_stderr(io.StringIO()), self.assertRaises(BlockingIOError):
+                manage.when_free(lambda: (_ for _ in ()).throw(BlockingIOError()), sleep=lambda s: None,
+                                 clock=lambda: next(ticks), wait=10)
+            self.assertFalse(manage.lock_wanted())
+
+
+if __name__ == "__main__":
+    unittest.main()

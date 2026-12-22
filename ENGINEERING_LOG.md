@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Continuous dispatch on the Pi lane (`fix/pi-throughput`)
+
+- Observed (measured, one request, four waves on 70 to 74 boards): boards busy 62%, 69%, 51% and 27%, 42% in aggregate. A wave waits for its slowest task, then for verification, the lane's wait and the next audit.
+- Change: `provision/general_flow.py`: overlapping waves on disjoint free boards, receipts judged as they land, the same wave ledger. Ramp by tasks in flight. Drain and lock-request rules replace the wave boundary. Unchecked waves are reconciled at restart and before a request ends; orphaned tasks are stopped. The live page counts several waves in flight. See [MANAGEMENT.md](MANAGEMENT.md#pi-continuous).
+- Simulated (`provision/sim_pi_lane.py`, measured task times, 74 boards, modelled controller costs): the four measured waves' 284 tasks, barrier 43% busy in 3,394 s (the measured batches took 3,375 s), continuous 49% in 2,928 s, its tail set by the 19 long tasks at the end of the list. 13,146 tasks drawn from 310 measured times, barrier 21% in 90 h, continuous 85% in 22 h. 3,000 such tasks, continuous 79 to 82%. These are simulated, not measured.
+- Controller load (simulated): about 2,000 waves for 13,146 tasks and up to 33 plays open at once. One idle local playbook measured about 30 MB proportional memory, so about 1 GB more than one play with the same forks.
+- Restart: loses only the tasks still running. Before, the in-flight wave's fetched receipts were also discarded at a deploy.
+- Pin effects: `general_job.py`, `general_flow.py` (new in `general_job.CODE`) and `spool.py` are request pin inputs: every queued or running general request is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the policy files do not move.
+- Tested: offline. Not tested on a board: real concurrent plays, a swap recovery, an operator command waiting for the lock, the live page during overlap.
+
 ## 2026-12-22 · Automatic swap recovery (`fix/pi-throughput`)
 
 - Observed: 5 of about 318 attempts left a board holding swap, and each stays held until a reboot, so a long request drains the fleet. `clear-swap` then `release` at once is refused: the proof for the new boot arrives later.

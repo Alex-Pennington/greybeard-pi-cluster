@@ -293,7 +293,8 @@ class ClearSwap(unittest.TestCase):
     def test_busy_controller_is_a_clear_refusal(self):
         with (self.root/"workload.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.refused("Controller busy")
+            with patch.object(manage, "LOCK_WAIT", 0):
+                self.refused("Controller busy")
         self.assertFalse(self.drain.exists())
 
 

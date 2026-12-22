@@ -290,10 +290,11 @@ def returnable(name, db, members):
     return indicators.release_markers(name, row)
 
 
-def apply(names, *, recovering=False):
+def apply(names, *, recovering=False, held=False):
+    """held: the caller already holds the workload lock (the Pi lane's own chores while it dispatches)."""
     if not names:
         return dict(configured=0, changed=0, failed=0)
-    with exclusive("configure"), exclusive("workload"):
+    with exclusive("configure"), contextlib.nullcontext() if held else exclusive("workload"):
         if recovering:
             db = roster()
             _, eligible = audit(names)
@@ -408,14 +409,16 @@ def distributed_pilot(count):
         return result
 
 
-def reconcile():
+def reconcile(busy=frozenset(), held=False):
+    """busy: boards a running wave occupies, left alone here (held: see apply)."""
     indicators.send()
     if not policy_released():
         return {"policy_update_required": True}
     members = state()
-    pending = [n for n, (s, _) in members.items() if s == "pending"]
+    pending = [n for n, (s, _) in members.items() if s == "pending" and n not in busy]
     due = power_candidates(members) if (POOL / "power-hold").is_dir() else []
-    recovery = apply(due, recovering=True) if due else None
+    due = [n for n in due if n not in busy]
+    recovery = apply(due, recovering=True, held=held) if due else None
     # Give joining groups a turn even when an earlier board needs manual hardware repair.
     def priority(name):
         marker = POOL / "last-attempt" / name
@@ -426,7 +429,7 @@ def reconcile():
     (POOL / "last-attempt").mkdir(mode=0o700, exist_ok=True)
     for name in batch:
         (POOL / "last-attempt" / name).touch()
-    result = apply(batch)
+    result = apply(batch, held=held)
     if result["configured"]:
         _, qualified = audit(batch)
         result["qualified"] = len(qualified)
@@ -437,6 +440,62 @@ def reconcile():
 # workload lock the Pi paths (apply, pilot, submit, recovery) have always taken; the x86 lane has its own,
 # so a long x86 wave never holds a Pi writer off and a Pi writer never holds an x86 wave off.
 LANE_LOCKS = {spool.ARM64: "workload", spool.X86: "workload-x86"}
+
+# A command that needs the workload lock while the Pi lane dispatches asks for it with this marker: the
+# running request starts no new task, what runs finishes, and the lock is free before its next pass.
+LOCK_WANTED = "lock-wanted"
+LOCK_WANTED_FRESH = 30      # Seconds a marker holds without being touched again.
+LOCK_WAIT = 7200            # A task may run an hour, so a command waits for the lock up to two.
+
+
+def lock_wanted():
+    try:
+        return time.time() - (POOL / LOCK_WANTED).stat().st_mtime < LOCK_WANTED_FRESH
+    except OSError:
+        return False
+
+
+def when_free(act, sleep=time.sleep, clock=time.monotonic, wait=None):
+    """act(), waiting for the Pi lane to hand the lock over when it is held."""
+    deadline = None
+    while True:
+        try:
+            result = act()
+            (POOL / LOCK_WANTED).unlink(missing_ok=True)
+            return result
+        except BlockingIOError:
+            if deadline is None:
+                deadline = clock() + (LOCK_WAIT if wait is None else wait)
+                print("The controller is busy. Asking the Pi lane to drain; waiting.", file=sys.stderr, flush=True)
+            if clock() >= deadline:
+                (POOL / LOCK_WANTED).unlink(missing_ok=True)
+                raise
+            (POOL / LOCK_WANTED).touch()
+            sleep(2)
+
+
+class PiFlow:
+    """What continuous dispatch reads and does between tasks (spool.PiSession)."""
+
+    def state(self):
+        return state()
+
+    def facts(self, name):
+        return read(POOL / "snapshots" / (name + ".json"))
+
+    def released(self, version):
+        return policy_released() and policy() == version
+
+    def lock_wanted(self):
+        return lock_wanted()
+
+    def chores(self, busy, claim, unclaim):
+        if policy_released():
+            result = reconcile(busy=busy(), held=True)
+            if result.get("configured") or result.get("failed"):
+                print(json.dumps(result), flush=True)
+        import swap_recovery
+        swap_recovery.step(claim=claim, unclaim=unclaim, held=True)
 
 
 def policy_released():
@@ -479,13 +538,15 @@ def lane_pass(lane):
                 print(json.dumps(result), flush=True)
             delay = 90 if result.get("failed") else 15
             if (POOL / "admin.json").is_file() and policy_released():
-                import swap_recovery    # Between two waves: at most one board, one step; the reboot is its own thread.
+                import swap_recovery    # Between two requests' dispatches: one step; the reboot is its own thread.
                 swap_recovery.step()
+        if lane == spool.ARM64 and lock_wanted():
+            return 5    # A command is waiting for the lock: leave it free.
         if (spool.next_job(lane) or spool.soak_due(policy(), lane)) and policy_released():
             with exclusive(LANE_LOCKS[lane]):
                 if lane == spool.ARM64:
                     from campaign import submit
-                    spool.consume(policy(), state(), audit, submit, lane=lane)
+                    spool.consume(policy(), state(), audit, submit, lane=lane, live=PiFlow())
                 else:
                     spool.consume(policy(), {}, None, None, lane=lane)
         return delay
@@ -561,21 +622,24 @@ def main():
         result = export_inventory()
     elif args.action == "activate":
         atomic(POOL / "release", json.dumps(dict(policy=policy(), utc=time.time())))
-        result = reconcile()
+        result = when_free(reconcile)
     elif args.action == "reconcile":
-        result = reconcile()
+        result = when_free(reconcile)
     elif args.action == "apply":
-        result = apply([n for n, (s, _) in state().items() if s in ("pending", "ready")])
+        result = when_free(lambda: apply([n for n, (s, _) in state().items() if s in ("pending", "ready")]))
     elif args.action == "verify":
         names = list(roster())
         _, qualified = audit(names)
         result = dict(qualified=len(qualified), failed=len(names)-len(qualified))
     elif args.action == "pilot":
-        result = distributed_pilot(args.workers)
+        result = when_free(lambda: distributed_pilot(args.workers))
     else:
         from campaign import submit
-        with exclusive("workload"):
-            result = submit(state(), audit, recovery=args.action == "recovery")
+
+        def campaign():
+            with exclusive("workload"):
+                return submit(state(), audit, recovery=args.action == "recovery")
+        result = when_free(campaign)
     print(json.dumps(result, sort_keys=True))
     if result.get("failed") or result.get("policy_update_required"):
         raise SystemExit(1)
