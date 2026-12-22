@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -178,7 +179,31 @@ def new_dir(label):
     return Path(tempfile.mkdtemp(prefix=label + "-", dir=POOL))
 
 
-def play(what, names, folder, extra=()):
+def halted_run(cmd, env, log, timeout, halt):
+    """subprocess.run for a play that may be cut short: when the halt event is set, the local ansible and
+    its ssh children are ended. That stops nothing on a board (general_job.interruptible does that)."""
+    child = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=log, stderr=log, start_new_session=True)
+    deadline = time.monotonic() + timeout
+    try:
+        while child.poll() is None and not halt.wait(.2):
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(10)
+            except subprocess.TimeoutExpired:
+                pass
+        return child
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)    # Whatever is left of the group, ssh children included.
+        except ProcessLookupError:
+            pass
+        child.wait()
+
+
+def play(what, names, folder, extra=(), halt=None):
     if not names or not set(names) <= roster().keys() or len(names) != len(set(names)):
         raise ValueError("Require distinct enrolled workers")
     selected = folder / "selected"
@@ -189,14 +214,17 @@ def play(what, names, folder, extra=()):
                ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")
     env["PATH"] = str(POOL / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(POOL / "venv/bin/ansible-playbook"), str(HERE / (what + ".yml")),
-           "--limit", "@" + str(selected), "--forks", str(min(80 if what in ("matrix", "general") else 16, len(names))),
+           "--limit", "@" + str(selected), "--forks", str(min(80 if what in ("matrix", "general", "general_stop") else 16, len(names))),
            "-e", "evidence_dir=" + str(folder), *extra]
     start = time.time()
     (folder / "start").write_text(str(start))
     with (folder / "log").open("wb") as log:
-        child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log,
-                               timeout=(1500 if what == "matrix" else 4500 if what == "general" else 360 + 20 * len(names) +
-                                        (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0)))
+        timeout = (1500 if what == "matrix" else 4500 if what == "general" else 120 if what == "general_stop" else
+                   360 + 20 * len(names) + (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0))
+        if halt is None:
+            child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log, timeout=timeout)
+        else:
+            child = halted_run(cmd, env, log, timeout, halt)
     (folder / "finish").write_text(str(time.time()))
     result = {}
     for line in (folder / "log").read_text(errors="replace").splitlines():
@@ -206,7 +234,7 @@ def play(what, names, folder, extra=()):
             if (fields.get("ok", 0) and fields.get("unreachable") == fields.get("failed") == 0
                     and not fields.get("ignored") and not fields.get("rescued")):
                 result[m[1]] = fields["changed"]
-    if child.returncode and len(result) == len(names):
+    if child.returncode and len(result) == len(names) and not (halt and halt.is_set()):
         raise RuntimeError("Ansible returned inconsistent results")
     return result
 

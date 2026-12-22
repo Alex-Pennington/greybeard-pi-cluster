@@ -51,7 +51,7 @@ class Resume(Staged):
         job.stage(NAME, self.bundle)
         job.staged_bundle.cache_clear()
 
-    def play(self, what, names, folder, extra):
+    def play(self, what, names, folder, extra, halt=None):
         plan = json.loads((folder / "plan").read_bytes())
         if plan["action"] == "cleanup":
             self.cleaned.append((folder.parent.name, sorted(names)))

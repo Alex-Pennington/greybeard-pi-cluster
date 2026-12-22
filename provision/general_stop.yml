@@ -1,0 +1,14 @@
+---
+- name: Stop one general request's running task on the pinned workers
+  hosts: workers
+  gather_facts: false
+  become: false
+  strategy: free
+  tasks:
+    - name: Stop the request's worker and everything its task started
+      ansible.builtin.command:
+        argv: ['/usr/bin/python3', '-I', '-B', '-', "{{ ticket }}"]
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir + '/general_stop.py') }}"
+      register: stop
+      changed_when: (stop.stdout | from_json).stopped > 0
+      no_log: true

@@ -105,6 +105,12 @@ class Both(Lane):
     def primary(self):
         return spool.enqueue("policy", workload=NAME)["id"]
 
+    def passed(self):
+        """The primary's workload already has a completed pass, so it interrupts nothing."""
+        done = spool.enqueue("policy", workload=NAME)["id"]
+        spool.save(dict(spool.get(done), status="completed", finished=1.0))
+        (spool.path(done) / "result").write_text(json.dumps(dict(manifest=self.pin)))
+
 
 class BigPrimary(Both):
     """The primary's tasks are large (16,000 and 20,000 MiB), so a 24 GiB host holds one at a time and the rest
@@ -158,6 +164,7 @@ class BigPrimary(Both):
         self.assertEqual(self.tasks_of(NAME), [self.ids[1]])
 
     def test_a_soak_never_keeps_a_primary_task_out_for_longer_than_its_own_tasks(self):
+        self.passed()
         self.both_running()
         started = len(self.sim.started)
         self.finish(NAME)                               # A ends: B would fit but for the soak's 8,000 MiB

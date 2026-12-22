@@ -35,7 +35,8 @@ REGISTRY_FILE = HERE / "registry.json"
 WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
-        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py")
+        "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py",
+        "general_stop.py", "general_stop.yml")
 # The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
 # and the health checks. A request records this digest so stow.py credits a receipt only to a request
 # whose worker code is the same. A controller-only change leaves it unchanged.
@@ -317,8 +318,12 @@ def on_pis(name):
     return arch(approved(name)[0]) == ARM64
 
 
-def x86_class():
-    """The x86 slot route, loaded only for an x86_64 manifest. The Pi path never imports it."""
+def x86_class(lane=False):
+    """The x86 slot route, loaded only for an x86_64 manifest. The Pi path never imports it. lane: the x86
+    lane's own module, for a call that has no wrapper in x86_general (part of the x86 role's fingerprint)."""
+    if lane:
+        import x86_lane
+        return x86_lane
     import x86_general
     return x86_general
 
@@ -477,12 +482,13 @@ def cleanup(root, artifact, bundle, names, play):
     return len(set(names) - set(ok))
 
 
-def release(folder_name):
+def release(folder_name, orphans=False):
     """Remove one request's RAM cache from every board its waves used.
 
     Reads only the request's own wave plans, so it works on every terminal path,
     including a job file or bundle that no longer matches its pin. Returns the number
-    of boards whose cleanup was not confirmed.
+    of boards whose cleanup was not confirmed. A task that an interrupted wave left on a board that did
+    not confirm its stop is stopped first (stop_leftovers): it would hold the worker lock and the cache.
     """
     from manage import play
     require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."), "Invalid request path")
@@ -494,6 +500,10 @@ def release(folder_name):
     if last.get("arch", ARM64) != ARM64:
         return 0   # Each x86 slot removed its scratch when it exited; there is no RAM cache.
     used = {w for f in plans for w in read(f)["assignments"]}
+    try:
+        stop_leftovers(root, play, orphans)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print("Stop deferred", folder_name, type(error).__name__, flush=True)
     return cleanup(root, last["artifact"], last["bundle"], used, play)
 
 
@@ -709,6 +719,10 @@ def refused(folder):
 def reconcile_wave(root, folder, spec, bundle, interrupted=False):
     """Check every receipt of one wave once.
 
+    A wave cut short for a first pass (interruptible: it has a `preempted` file) is interrupted too, and
+    a receipt cut off in transit there is lost as well: an interrupted worker writes no whole receipt, so
+    a whole one is the task's own and is judged as in any wave.
+
     interrupted: the wave was planned by an earlier controller process. A missing
     receipt there is lost to the restart, not a worker failure, and costs no attempt.
     A board that refused at the first step (health, identity, boot) never staged or ran the task.
@@ -716,6 +730,8 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False):
     """
     plan = read(folder / "plan")["assignments"]
     turned = refused(folder)
+    preempted = (folder / "preempted").exists()
+    interrupted = interrupted or preempted
     result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "refused": [],
               "peaks": {}, "tolerated": 0}
     for name, spec_row in plan.items():
@@ -729,6 +745,9 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False):
             row = verify(folder / (name + ".zip"), spec_row, spec, bundle)
         except (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
                 subprocess.SubprocessError) as exc:
+            if preempted and isinstance(exc, zipfile.BadZipFile):
+                result["lost"].append(name)
+                continue
             result["failed"][name] = [type(exc).__name__, str(exc)[:140]]
             continue
         result["verified"].append(spec_row["key"])
@@ -899,11 +918,13 @@ def reserved(root, nbytes):
             _held.pop(token, None)
 
 
-def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
+def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, preempt=None):
     """Execute one managed wave and yield. None means resume at the next wave.
 
     An arm64 manifest runs on the Pi boards in state, audited by audit. An x86_64 manifest runs
     only on the x86 slots through x86_general.Route; state, audit and tolerance are not used.
+    preempt, given for a soak on the Pi boards, names the first pass waiting for the lane, if any
+    (spool.first_pass_waiting): the wave in flight is then cut short (interruptible).
     """
     from manage import play
     require(Path(folder_name).name == folder_name and folder_name not in ("", ".", ".."), "Invalid request path")
@@ -987,11 +1008,18 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
                         pack=route, skip=frozenset(stuck) | frozenset(failed), carried=carried)
         finally:
             route.close()
+    stop_leftovers(root, play)
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
     loop = {t["id"] for t in spec["tasks"] if network(spec, t) == "loopback"}
     admit = loopback_admission(facts, play, loop, pending) if loop & set(pending) else None
-    return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit,
-                lambda folder, plan: play("general", sorted(plan), folder, ("-e", "@" + str(folder / "plan"))),
+
+    def dispatch(folder, plan):
+        extra = ("-e", "@" + str(folder / "plan"))
+        if preempt is None:
+            return play("general", sorted(plan), folder, extra)
+        return interruptible(lambda halt: play("general", sorted(plan), folder, extra, halt=halt),
+                             root, folder, sorted(plan), preempt, play)
+    return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
                 tolerated, target, skip=frozenset(failed), carried=carried, admit=admit)
 
 
@@ -1091,21 +1119,111 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     atomic(root / "progress", json.dumps(dict(completed=len(accepted) + len(result["accepted"]),
                                              wave=len(waves) + 1, assigned=0, total=len(spec["tasks"]),
                                              last_failed=len(result["failed"]), carried=len(carried))))
-    if not result["accepted"] and len(result["failed"]) > 1:
+    if not result["accepted"] and len(result["failed"]) > 1 and not (folder / "preempted").exists():
         raise ValueError("Whole wave failed")  # spool releases the cache on every terminal path
     return None
+
+
+PREEMPT_POLL = 5        # Seconds between two looks for a waiting first pass while a soak's wave runs.
+PREEMPT_SWEEP = 3       # Seconds between two stop plays while the wave's own play is still ending.
+PREEMPT_DRAIN = 60      # Seconds with nothing stopped and no receipt landed before the wave's play is ended.
+
+
+def stop_tasks(root, names, play):
+    """Stop this request's task on these boards (general_stop.py). {board: 1 if it stopped something}
+    for the boards that answered with nothing of the request left running; the others are missing."""
+    folder = Path(tempfile.mkdtemp(prefix="stop-", dir=root))
+    try:
+        return play("general_stop", sorted(names), folder, ("-e", "ticket=" + sha(str(root).encode())[:32]))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print("Stop play deferred", root.name, type(error).__name__, flush=True)
+        return {}
+
+
+def interruptible(run, root, folder, names, preempt, play):
+    """Run a soak's wave, and cut it short when preempt() names a waiting first pass.
+
+    The tasks are stopped on their boards, not here: the wave's own play then ends by itself, fetching the
+    receipt of every task that had finished. A board still staging has no task yet, so the stop is
+    repeated until that play ends. A board that does not answer would hold it for up to its timeout, so
+    after PREEMPT_DRAIN quiet seconds the local ansible is ended (halt). With nothing left here to start
+    a task, one last stop covers every board. `preempted` is written before the first stop, naming every
+    board as unconfirmed, and again at the end with those that did not answer: a restart in between, or
+    an unreachable board, leaves the list for pause() and submit() to retry (stop_leftovers)."""
+    halt, done, found = threading.Event(), threading.Event(), []
+
+    def record(left):
+        atomic(folder / "preempted", json.dumps(dict(utc=time.time(), by=found[0], unconfirmed=sorted(left))))
+
+    def guard():
+        while not done.wait(PREEMPT_POLL):
+            try:
+                why = preempt()
+            except Exception as error:      # noqa: BLE001  no answer is no reason to stop anything
+                print("Preemption check deferred", root.name, type(error).__name__, flush=True)
+                continue
+            if not why:
+                continue
+            found.append(why)
+            record(names)
+            print("Soak wave interrupted", root.name, folder.name, "for", why, flush=True)
+            quiet, landed = time.monotonic(), -1
+            while not done.is_set():
+                stopped = any(stop_tasks(root, names, play).values())
+                count = sum(1 for _ in folder.glob("*.zip"))
+                if stopped or count != landed:
+                    quiet, landed = time.monotonic(), count
+                elif time.monotonic() - quiet >= PREEMPT_DRAIN:
+                    halt.set()
+                    return
+                done.wait(PREEMPT_SWEEP)
+            return
+
+    watcher = threading.Thread(target=guard, name="preempt-" + root.name)
+    watcher.start()
+    try:
+        return run(halt)
+    finally:
+        done.set()
+        watcher.join()
+        if found:
+            record(set(names) - set(stop_tasks(root, names, play)))
+
+
+def stop_leftovers(root, play, orphans=False):
+    """Stop again what an interrupted wave may have left on a board that did not confirm. orphans: also a
+    last wave that was never checked, whose tasks a manager restart cut loose. Returns how many boards
+    still have not confirmed."""
+    plans = sorted(root.glob("wave-*/plan"))
+    left = 0
+    for plan in plans:
+        folder = plan.parent
+        try:
+            held = read(folder / "preempted")
+        except FileNotFoundError:
+            if not orphans or plan != plans[-1] or (folder / "checked").exists():
+                continue
+            held = dict(utc=time.time(), by=None, unconfirmed=sorted(read(plan)["assignments"]))
+        if held["unconfirmed"]:
+            still = sorted(set(held["unconfirmed"]) - set(stop_tasks(root, held["unconfirmed"], play)))
+            left += len(still)
+            if held["by"] is not None:
+                atomic(folder / "preempted", json.dumps(dict(held, unconfirmed=still)))
+    return left
 
 
 PAUSE_RETRY_SECONDS = 300   # An unconfirmed pause cleanup is tried again after this long, at most.
 
 
-def pause(folder_name, name):
+def pause(folder_name, name, stop=False):
     """A soak yields to a primary request: clear its RAM cache, keep its ledger.
 
     The marker records how many boards did not confirm the cleanup. A pause that left none is done
     once. A pause that left some (a board busy with a wave a restart orphaned, or unreachable) is
     tried again, at most every PAUSE_RETRY_SECONDS, until every board confirms: a cache that stays in
-    a board's RAM starves the primary that the soak yielded to."""
+    a board's RAM starves the primary that the soak yielded to. Before each cleanup, a task an interrupted
+    wave left on a board that did not confirm its stop is stopped again; stop (the primary is a first
+    pass) also stops the tasks of a wave that a manager restart cut loose."""
     root = POOL / "jobs" / folder_name
     if not (root / "context").is_file():
         return 0
@@ -1117,7 +1235,7 @@ def pause(folder_name, name):
                 return 0
         except (OSError, ValueError, KeyError, TypeError):
             return 0
-    left = release(folder_name)  # Needs no approved spec: a changed pin must not keep the cache.
+    left = release(folder_name, orphans=stop)  # Needs no approved spec: a changed pin must not keep the cache.
     atomic(marker, json.dumps(dict(utc=time.time(), unconfirmed_cleanup=left)))
     return left
 
