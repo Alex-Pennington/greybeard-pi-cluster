@@ -56,6 +56,13 @@ UNSUITED_FAILURES = 2       # Failed attempts, with no accepted receipt, that dr
 # Route is made afresh at every step, and a memo kept on it would forget the contact and inactivity
 # clocks each time, so no unit would ever be given up on.
 MEMO = {}
+# The requests that stepped in this pass, in pass order: folder -> dict(name, beside: the claims ahead of it,
+# job: its spool record, flying: its units in flight after the step). The lane tends them between the other requests' steps and after the pass (tend, keep_dispatching): a pass
+# over several requests takes tens of seconds, and a finished task's slot must not wait for it.
+TEND = {}
+TENDING = []        # Not empty while a tending step runs: that step tends nothing itself.
+TEND_SECONDS = 30
+TEND_GAP = 1.0
 # Consecutive steps in which the handling of one unit (or of one batch folder) raised something unexpected.
 # Such an error is logged and the step goes on: the unit and its ledger entry stay and the next step tries
 # again. After RETRY_LIMIT in a row the unit is given up as lost, without an attempt charged.
@@ -140,11 +147,84 @@ def observe(workload, wall):
         EXPECT.setdefault(workload, collections.deque(maxlen=EXPECT_KEEP)).append(wall)
 
 
-def pace(default, clock=time.monotonic):
-    """Seconds the lane should wait before its next pass: until the first unit in flight is due a poll or the
+def record(folder_name):
+    """The spool record of the request whose attempt this folder is, while that attempt runs: None once it
+    is stopped, paused or ended."""
+    try:
+        import spool
+        ident, attempt = folder_name.rsplit("-", 1)
+        job = spool.get(ident)
+        if (job["status"] != "running" or str(job["attempts"]) != attempt or job.get("paused")
+                or (spool.path(ident) / "stop").is_file()):
+            return None
+        return job
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def flying_of(folder_name, units=None):
+    return [u for u, e in (inflight() if units is None else units).items() if e["request"] == folder_name]
+
+
+def next_due(folder_name, units=None):
+    """When TEND's request wants its next step: at once (0) when something else collected one of its
+    receipts since its last step, else when its first unit is due a poll; None with nothing to wait for."""
+    mine = flying_of(folder_name, units)
+    if len(mine) < TEND[folder_name]["flying"]:
+        return 0.0
+    return min((MEMO.get(u, {}).get("due", 0.0) for u in mine), default=None)
+
+
+def tend(clock=time.monotonic):
+    """Step again each request of this pass that has a slot to collect, so a finished task's slot has new
+    work without waiting for the rest of the pass. A step is the whole step: poll, judge, plan, live audit,
+    launch. A request is tended only while its spool record is the one it stepped under: any change to it
+    is for the next pass to judge. An error drops it from TEND; its next pass meets it and records it."""
+    if TENDING:
+        return
+    for folder_name in list(TEND):
+        entry = TEND.get(folder_name)
+        if entry is None:
+            continue
+        job = record(folder_name)
+        if job is None or job != entry["job"]:
+            TEND.pop(folder_name)
+            continue
+        due = next_due(folder_name)
+        if due is None or due > clock():
+            continue
+        TENDING.append(folder_name)
+        try:
+            beside = entry["beside"]
+            submit(None, None, folder_name, entry["name"], beside=None if beside is None else list(beside))
+        except Exception as exc:    # noqa: BLE001
+            TEND.pop(folder_name, None)
+            deferred("tend " + folder_name, exc)
+        finally:
+            TENDING.clear()
+
+
+def keep_dispatching(clock=time.monotonic, sleep=time.sleep):
+    """The end of a pass: for TEND_SECONDS, tend as units fall due. It ends sooner when nothing it tends
+    is in flight. The bound is how long a new request, or one with nothing running, waits for a pass."""
+    end = clock() + TEND_SECONDS
+    while TEND:
+        units = inflight()
+        due = [d for d in (next_due(f, units) for f in TEND) if d is not None]
+        now = clock()
+        if not due or max(min(due), now + TEND_GAP) > end:
+            break
+        sleep(max(TEND_GAP, min(due) - now))
+        tend(clock)
+    TEND.clear()
+
+
+def pace(default, clock=time.monotonic, sleep=time.sleep):
+    """Tend this pass's requests (keep_dispatching), then the seconds the lane should wait before its next pass: until the first unit in flight is due a poll or the
     first held host a re-probe (recheck_held), between
     PACE_MIN and `default`. A unit this process has not polled yet, one marked to be looked at at once (a stop
     still under way) and one long overdue pace nothing."""
+    keep_dispatching(clock, sleep)
     now = clock()
     floor = max(0.0, now - PACE_STALE)
     due = [m["due"] for m in (MEMO.get(u) for u in inflight()) if m and m["due"] > floor]
@@ -1226,10 +1306,21 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, w
     (root / "paused").unlink(missing_ok=True)
     route = route or LaneRoute(name, spec, folder_name, beside=beside)
     try:
-        return step(route, spec, pin, bundle, root, name, low, wants)
+        result = step(route, spec, pin, bundle, root, name, low, wants)
+    except BaseException:
+        TEND.pop(folder_name, None)
+        raise
     finally:
         route.close()
         recheck_held(route)     # Last and without the step's x86 lock: the other hosts' work is already out.
+    job = record(folder_name) if result is None else None
+    if job is None:
+        TEND.pop(folder_name, None)
+    else:
+        TEND[folder_name] = dict(name=name, beside=None if beside is None else list(beside), job=job,
+                                 flying=len(flying_of(folder_name)))
+    tend(getattr(route, "clock", time.monotonic))
+    return result
 
 
 def ancestors(request):
@@ -1458,7 +1549,8 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
 def others(request):
     """Service the units of every other request (a soak that a primary paused, a request that ended
     with units out): their receipts are collected and judged where they belong, and the slots are given
-    back. Nothing launches. A request whose reviewed spec can no longer be read is abandoned (drain)."""
+    back. Nothing launches. A request whose reviewed spec can no longer be read is abandoned (drain).
+    A receipt collected here for a request in TEND is refilled by the tend that follows this step."""
     seen = {}
     for entry in inflight().values():
         if entry["request"] != request:
@@ -1467,7 +1559,7 @@ def others(request):
         try:
             if not name:
                 abandon(other, name)
-            elif drain(other, name) == 0:
+            elif drain(other, name, harvest=True) == 0:
                 restow(other)
         except Exception:    # noqa: BLE001  one request's trouble never stops this one; it is tried again
             continue
@@ -1725,11 +1817,14 @@ def preempt(folder_name, name, wants, soaks, ahead=None):
 
 # ---------------------------------------------------------------- stop, build change, restart
 
-def drain(folder_name, name, route=None):
+def drain(folder_name, name, route=None, harvest=False):
     """Service the units a request has in flight without launching any (an operator stop, a changed
     pin, the restart limit). Receipts of tasks that finish are verified and accepted, so stow.py credits
     them. Returns how many still run: the request ends when it is zero. When the reviewed spec can no
-    longer be read, the receipts cannot be judged and the units are stopped (abandon)."""
+    longer be read, the receipts cannot be judged and the units are stopped (abandon). harvest: a step is
+    only collecting another request's receipts (others). Any other caller wants no new task for this one."""
+    if not harvest:
+        TEND.pop(folder_name, None)
     adopt_all()
     try:
         spec, pin, bundle, root = prepare(folder_name, name, judging=True)

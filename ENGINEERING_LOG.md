@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · x86 handout: tend a request between steps (`fix/x86-handout`)
+
+- Observed (measured by the coordinator, 18 slots on 3 hosts, one request holding them): about 12 tasks a minute; median task 14 s; a freed slot empty about 17 s.
+- Cause (offline replay of the real pass structure over a private copy of the controller state, with assumed session times): the request's step launches once a pass, about every 40 to 50 s, while the other requests' steps collect its receipts and cannot launch; once nothing is in flight the lane sleeps 15 s. Within a step, verification (one receipt at a time) and launches (one at a time per host) are serial.
+- Change: `x86_lane.tend` and `keep_dispatching` step a request again between the other requests' steps and for 30 s after the pass. `x86_lane.py` only. It is a request pin, so deploying requeues the x86 requests.
+- Simulated (virtual clock; SSH 1.2 s plus 0.25 s lock settle, verify 0.4 s, 14 s tasks, 800 s): 36% to 40% occupancy, 27.8 to 31.1 tasks a minute, median idle after a task 25.6 to 19.8 s, p90 25.8 to 27.9 s, max 25.9 to 34.8 s. The targets (85%, 5 s) are not met. The replay's baseline is about twice the measured rate, so read the two columns against each other only. 44 s and mixed tasks were not simulated: Alex ruled that test and timing runs on Saga stop.
+- Tested: the `provision` suite passed on Saga (1559 tests, 1 skipped) before `test_x86_tend.py` was added; that module's 7 tests passed alone. The `viewer` suite was not run. Not tested on a host.
+- Next decision: whether to merge a gain of this size, or go to the serial costs first: verify receipts side by side, launch several units of a host in one session (needs a gate change), and keep more than one bundle digest.
+
 ## 2026-12-22 · Second review of continuous dispatch (`fix/pi-throughput`)
 
 - Change: keepalives of about 5 minutes for SSH and SFTP; a board lost mid-play costs no attempt and is stopped before reuse; no loopback verdict while a probe runs; 3 fault drains in a row end a request; the Pi hold shows in status and on the local page; a thread that cannot start or a plan that cannot be written leaves nothing held; a failing audit is retried on halves.
