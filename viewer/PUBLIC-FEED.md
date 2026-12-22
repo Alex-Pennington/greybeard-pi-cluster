@@ -187,6 +187,7 @@ One setting in the publisher's unit picks the version: `Environment=CLUSTER_FEED
 3. Dry run, which writes nothing and warms the viewer: `python3 -I -B viewer/public_feed.py --version 7 | python3 -I -B viewer/public_feed.py --check`.
 4. Install the unit from the template with the setting still `6`, keeping the old one:
    ```sh
+   UNIT=~/.config/systemd/user/cluster-watch-publish.service
    cp "$UNIT" "$UNIT.v6"
    sed -e "s#@ROOT@#$PWD#g" -e 's#@URL@#https://marscom.app/admin/api/cluster#g' viewer/systemd/cluster-watch-publish.service.in > "$UNIT"
    systemctl --user daemon-reload && systemctl --user start cluster-watch-publish.service
