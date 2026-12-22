@@ -12,6 +12,7 @@ from test_verify_full import record
 
 ROW = "110A-2400L-1fixed"                  # 9 segments of 400 s; max_ber 1e-5
 WHOLE = "110D-D-static-3k-wid10L"
+LONG = "110D-D-wid0L-awgn"                  # three segments of 1200 s and one unbroken 3600 s run
 TOTAL = 9 * 2400 * 400
 MAXE = V.pass_line_errors(1e-5, TOTAL)     # 86
 SEG_MAXE = V.pass_line_errors(1e-5, 2400 * 400)
@@ -33,7 +34,7 @@ class Combine(unittest.TestCase):
             else:
                 (d / f"{i:02}.json").write_text(json.dumps(r))
         results, refused = C.combine([d])
-        return d, {(r["row"], r["path"]): r for r in results}, refused
+        return d, {(r["row"], r["path"]): r for r in results if not r["unbroken"]}, refused
 
     def one(self, records, row=ROW, path="file", **kw):
         _, results, refused = self.run_on(records, **kw)
@@ -107,6 +108,33 @@ class Combine(unittest.TestCase):
         self.assertEqual((results[ROW, "file"]["verdict"], results[ROW, "stream"]["verdict"]), ("pass", "fail"))
         self.assertEqual(results[WHOLE, "file"]["verdict"], "fail")
 
+    def test_the_unbroken_run_is_its_own_verdict_and_is_never_summed_or_hidden(self):
+        parts = [record(LONG, k=k) for k in (1, 2, 3)]
+        bad = record(LONG, k=0, errors=432)
+        d, _, refused = self.run_on(parts + [bad])
+        self.assertEqual(refused, [])
+        results, _ = C.combine([d])
+        by = {(r["row"], r["path"], r["unbroken"]): r for r in results}
+        row, whole = by[LONG, "file", False], by[LONG, "file", True]
+        self.assertEqual((row["verdict"], row["errors"], row["present"], row["required"]), ("pass", 0, 3, 3))
+        self.assertEqual((whole["verdict"], whole["errors"], whole["bits"]), ("fail", 432, 270000))
+        text = C.report(results, [])
+        self.assertIn(f"FAIL       {LONG} file UNBROKEN full-length run", text)
+        self.assertIn("unbroken_pass=0 unbroken_fail=1 unbroken_incomplete=0 unbroken_invalid=0 unbroken_runs=1", text)
+
+    def test_a_missing_unbroken_run_is_incomplete(self):
+        d, _, _ = self.run_on([record(LONG, k=k) for k in (1, 2, 3)])
+        results, _ = C.combine([d])
+        by = {(r["row"], r["path"], r["unbroken"]): r["verdict"] for r in results}
+        self.assertEqual((by[LONG, "file", False], by[LONG, "file", True]), ("pass", "incomplete"))
+        every = [record(l["row"], k=int(l["segment"]), stream=l["rx_path"] == "stream")
+                 for l in V.load_limits().values() if not V.is_unbroken(l)]
+        d, _, _ = self.run_on(every)
+        p = subprocess.run([sys.executable, "-I", str(HERE / "combine.py"), str(d)], capture_output=True, text=True)
+        self.assertEqual(p.returncode, 1, p.stdout[-600:])
+        self.assertIn("unbroken_incomplete=1", p.stdout)
+        self.assertIn(f"INCOMPLETE {LONG} file UNBROKEN", p.stdout)
+
     def test_report_says_it_is_segmented_and_exit_status(self):
         d, _, _ = self.run_on(segments())
         p = subprocess.run([sys.executable, "-I", str(HERE / "combine.py"), str(d)], capture_output=True, text=True)
@@ -118,6 +146,7 @@ class Combine(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", str(HERE / "combine.py"), str(d)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stdout[-600:])
         self.assertIn("pass=182 fail=0 incomplete=0 invalid=0", p.stdout)
+        self.assertIn("unbroken_pass=1 unbroken_fail=0", p.stdout)
         (d / "junk.zip").write_bytes(b"not a zip")
         p = subprocess.run([sys.executable, "-I", str(HERE / "combine.py"), str(d)], capture_output=True, text=True)
         self.assertEqual(p.returncode, 1)

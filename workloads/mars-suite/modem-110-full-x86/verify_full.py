@@ -15,7 +15,8 @@ receive path comes from the task ID: a file task needs the file record (no `rx_p
 `rx_stream`, the file decoder in `mode_run.rx_tool`), a stream task the stream record (name ending __stream,
 `rx_path` "stream", `rx_stream`, the live receiver in `mode_run.rx_tool` and `modem.rx_command`). Every record
 carries the one commit in modem_commit.txt.
-A whole-row task needs a conformance record (ROW__conformance__dScS.json, `record_class` conformance,
+A task that runs its row whole (a short row, or an unbroken full-length run of a long one, limits.tsv segment 0 and
+flags `unbroken`) needs a conformance record (ROW__conformance__dScS.json, `record_class` conformance,
 `conformance` true, `duration.full_length` true, no override) of the whole row. A segment task needs the record
 the runner writes for `--seconds`: ROW__short-run__dScS.json, `record_class` short-run, `conformance` false,
 `duration.override` exactly this segment's `--seconds`, and exactly rate x segment_s bits. A segment's own
@@ -33,8 +34,10 @@ HERE = Path(__file__).resolve().parent
 SCHEMA = "mARScom-conformance-record/1"
 REPO = "Alex-Pennington/mARScom-modem"
 SMOKE_TASK = "conformance/110D-D-wid10L-doppler-shift-p75/d1c1"
-SMOKE_ANSWER = {"bit_errors": 20,        # the Gangleri shakedown record of this row (modem a5ab69c); the cluster lead
-                "received_sha256": "e6d7476d62e35fd64e14e7babf139c5c1a56a6459d4339908cc32d9cc3bc5e04"}  # reproduced it at 580ef30
+# The smoke row's known answer: the Gangleri shakedown record of this row (modem a5ab69c), reproduced by the cluster lead at
+# 580ef30 and on Saga through full_task.py from the bundle of the pinned commit.
+SMOKE_ANSWER = {"bit_errors": 20,
+                "received_sha256": "e6d7476d62e35fd64e14e7babf139c5c1a56a6459d4339908cc32d9cc3bc5e04"}
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 TASK = re.compile(r"^conformance/([0-9A-Za-z_-]+)/d([0-9]+)c([0-9]+)$")
 STREAM_SUFFIX = "__stream"
@@ -93,6 +96,11 @@ def load_limits():
     lines = (HERE / "limits.tsv").read_text().splitlines()
     head = lines[0].split("\t")
     return {l.split("\t")[0]: dict(zip(head, l.split("\t"))) for l in lines[1:]}
+
+
+def is_unbroken(lim):
+    """True for the full-length run of a row that is otherwise measured in segments (limits.py UNBROKEN)."""
+    return "unbroken" in lim["flags"].split(",")
 
 
 def record_name(row, path, seed, segment):
@@ -240,7 +248,8 @@ def verify(task_id, seed, attempt_dir, exit_arg):
         for k, v in SMOKE_ANSWER.items():
             if v is not None:
                 need(r[k] == v, f"smoke {k} {r[k]!r} is not the known answer {v!r}")
-    part = f"segment={lim['segment']}/{lim['segments']}" if int(lim["segment"]) else "whole-row"
+    part = (f"segment={lim['segment']}/{lim['segments']}" if int(lim["segment"])
+            else "unbroken" if is_unbroken(lim) else "whole-row")
     return (f"accept: {task_id} path={path} {part} bits={bits} errors={errs} result={r['result']} exit={code} "
             f"peak_mib={peak} received_sha256={r['received_sha256'][:12]}")
 

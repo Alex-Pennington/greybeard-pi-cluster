@@ -8,11 +8,15 @@ receive path, at the length the class's tasks run). No other input.
 Segment plan (README "Segments"): a row of 600 s or less is one task, at seed 1. A longer row is split into equal
 segments that together carry the required time: serial rows SERIAL_SEGMENT_S, Appendix C and D rows SEGMENT_S.
 Segment k of n (k = 1..n) takes data seed and channel seed SEGMENT_SEED_BASE + k, on both receive paths.
+UNBROKEN adds, for the rows it names, one more task: the whole row in one transmission at seed 1. It is no part of
+the row's summed verdict; combine.py reports it on its own.
 
 Limits, from the largest of the class's measurements (`vmpeak_mib` is the largest address space of any one process,
 `rss_mib` the largest resident total of the run's processes together, `wall` the longest run):
-  peak_ram_mib    = MEM_MARGIN x max(vmpeak, rss), rounded up to 64 MiB. A slot caps each process's address space
-                    at peak_ram_mib + 256 MiB and the run's resident memory at peak_ram_mib.
+  peak_ram_mib    = max(MEM_MARGIN x rss, MEM_MARGIN x vmpeak - AS_HEADROOM_MIB), rounded up to 64 MiB. A slot caps
+                    each process's address space at peak_ram_mib + 256 MiB (RLIMIT_AS, provision/x86_task.py:252-254)
+                    and the unit's memory.max at peak_ram_mib + 64 MiB (provision/x86_slot.py:341), and refuses a
+                    receipt whose largest process stayed resident above peak_ram_mib (provision/x86_task.py:358).
   timeout_seconds = TIME_MARGIN x wall + TIME_PAD_S, rounded up to 60 s, at least MIN_TIMEOUT_S, at most CAP_S
   scratch_mib     = DISK_MARGIN x KB per signal second x (segment + LEAD_TAIL_S), rounded up to 64 MiB
 `flags` holds `over-30min` for a class whose measured wall passes FLAG_WALL_S.
@@ -32,6 +36,7 @@ MIN_TIMEOUT_S = 300
 SPLIT_WALL_S = 1500                    # a host twice as slow as the measuring host still finishes inside CAP_S
 FLAG_WALL_S = 1800
 MEM_MARGIN, TIME_MARGIN, TIME_PAD_S, DISK_MARGIN = 1.20, 2.0, 120, 1.5
+AS_HEADROOM_MIB = 256                  # what a slot's address space cap adds to peak_ram_mib (x86_task.py:252)
 SMALL_MEM_MIB, SMALL_S = 448, 200
 TARGET_MEM_MIB = 1500
 LEAD_TAIL_S = 11
@@ -42,6 +47,13 @@ HEADER = ("task", "row", "rx_path", "family", "class", "duration_s", "segment_s"
 EVIDENCE = ("class", "row", "rx_path", "seconds", "seed", "signal_s", "vmpeak_mib", "vmpeak_process", "vmhwm_mib",
             "rss_mib", "wall_s", "load", "result", "errors", "bits")
 STREAM_SUFFIX = "__stream"
+
+# The unbroken full-length tasks: {(row, path): measured figures}. A segmented row cannot show a fault that builds up
+# over a long transmission (mARScom-modem#56). Each entry is its own measurement at the row's full length, never the
+# class's segment figures; to add a row, add its figures here with their basis.
+UNBROKEN = {
+    ("110D-D-wid0L-awgn", "file"): dict(vmpeak_mib=0.0, rss_mib=1378.0, wall_s=546.0),
+}
 
 
 def up(x, step):
@@ -94,8 +106,31 @@ def read_evidence():
     return out
 
 
+def peak_ram_mib(vmpeak, rss):
+    return up(max(MEM_MARGIN * rss, MEM_MARGIN * vmpeak - AS_HEADROOM_MIB), 64)
+
+
+def task(rid, path, fam, cls, dur, seg_s, k, n, e, flags):
+    """One task's limits from `e`, its measured vmpeak_mib, rss_mib and wall_s. k and n are 0 for a task that runs
+    its row whole."""
+    peak_ram = peak_ram_mib(e["vmpeak_mib"], e["rss_mib"])
+    wall = e["wall_s"]
+    timeout = min(max(up(wall * TIME_MARGIN + TIME_PAD_S, 60), MIN_TIMEOUT_S), CAP_S)
+    kb = STREAM_DISK_KB_PER_S if path == "stream" else DISK_KB_PER_S[fam]
+    scratch = up(kb * (seg_s + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
+    seed = SEGMENT_SEED_BASE + k if k else WHOLE_SEED
+    base = rid + (STREAM_SUFFIX if path == "stream" else "")
+    flags = [flags] * bool(flags) + ["over-30min"] * (wall > FLAG_WALL_S)
+    return dict(task=f"{base}/d{seed}c{seed}", row=rid, rx_path=path, family=fam, **{"class": cls},
+                duration_s=dur, segment_s=seg_s, segment=k, segments=n, seed=seed,
+                est_peak_mib=round(max(e["vmpeak_mib"], e["rss_mib"])), est_wall_s=round(wall), peak_ram_mib=peak_ram,
+                timeout_seconds=timeout, scratch_mib=scratch,
+                profile="small" if peak_ram <= SMALL_MEM_MIB and timeout <= SMALL_S else "large",
+                flags=",".join(flags) or "-")
+
+
 def rows():
-    """One dict per task: the file tasks (rows.txt order, segments ascending), then the stream tasks."""
+    """One dict per task: the file tasks (rows.txt order, segments ascending), the stream tasks, then UNBROKEN's."""
     ev, out = read_evidence(), []
     for path in ("file", "stream"):
         for rid, fam, dur, _ in read_table():
@@ -103,20 +138,13 @@ def rows():
             cls = row_class(rid, fam)
             e = ev[cls, path]
             assert e["seconds"] == seg_s, f"{cls} {path} was measured at {e['seconds']} s, its tasks run {seg_s} s"
-            mem, wall = max(e["vmpeak_mib"], e["rss_mib"]), e["wall_s"]
-            peak_ram = up(mem * MEM_MARGIN, 64)
-            timeout = min(max(up(wall * TIME_MARGIN + TIME_PAD_S, 60), MIN_TIMEOUT_S), CAP_S)
-            kb = STREAM_DISK_KB_PER_S if path == "stream" else DISK_KB_PER_S[fam]
-            scratch = up(kb * (seg_s + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
-            base = rid + (STREAM_SUFFIX if path == "stream" else "")
             for k in (range(1, n + 1) if n else (0,)):
-                seed = SEGMENT_SEED_BASE + k if k else WHOLE_SEED
-                out.append(dict(task=f"{base}/d{seed}c{seed}", row=rid, rx_path=path, family=fam, **{"class": cls},
-                                duration_s=dur, segment_s=seg_s, segment=k, segments=n, seed=seed,
-                                est_peak_mib=round(mem), est_wall_s=round(wall), peak_ram_mib=peak_ram,
-                                timeout_seconds=timeout, scratch_mib=scratch,
-                                profile="small" if peak_ram <= SMALL_MEM_MIB and timeout <= SMALL_S else "large",
-                                flags="over-30min" if wall > FLAG_WALL_S else "-"))
+                out.append(task(rid, path, fam, cls, dur, seg_s, k, n, e, ""))
+    table = {rid: (fam, dur) for rid, fam, dur, _ in read_table()}
+    for (rid, path), e in UNBROKEN.items():
+        fam, dur = table[rid]
+        assert dur > WHOLE_MAX_S, f"{rid} already runs whole"
+        out.append(task(rid, path, fam, row_class(rid, fam), dur, dur, 0, 0, e, "unbroken"))
     return out
 
 

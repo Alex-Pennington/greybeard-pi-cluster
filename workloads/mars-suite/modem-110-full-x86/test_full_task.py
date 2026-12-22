@@ -56,6 +56,14 @@ class FullTask(unittest.TestCase):
             self.check_common(p, args, root, f"{name}/d1c1", WHOLE, path, "1")
             self.assertNotIn("--seconds", args)
 
+    def test_an_unbroken_task_passes_no_length(self):
+        row = "110D-D-wid0L-awgn"                                         # also three segments, seeds 101..103
+        p, args, root = self.run_task(f"conformance/{row}/d1c1")
+        self.check_common(p, args, root, f"{row}/d1c1", row, "file", "1")
+        self.assertNotIn("--seconds", args)
+        p, args, _ = self.run_task(f"conformance/{row}__stream/d1c1")    # the file path only
+        self.assertIsNone(args)
+
     def test_refuses_what_it_cannot_map(self):
         for task, seed in ((f"conformance/{ROW}/d101c101", "102"), (f"conformance/{ROW}__stream/d102c101", "101"),
                            (f"short/{ROW}/d101c101", "101"), (f"conformance/{ROW}__file/d101c101", "101"),
@@ -70,7 +78,7 @@ class FullTask(unittest.TestCase):
         lim = L.read_limits()
         for task, l in lim.items():
             self.assertEqual(task, l["row"] + ("__stream" if l["rx_path"] == "stream" else "") + f"/d{l['seed']}c{l['seed']}")
-        self.assertEqual(len(lim), 1434)
+        self.assertEqual(len(lim), 1435)
 
 
 if __name__ == "__main__":

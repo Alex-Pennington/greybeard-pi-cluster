@@ -15,6 +15,10 @@ A segmented row's verdict sums every segment: bits sent and bit errors (missing 
 errors). Pass = total errors <= floor(max_ber x total bits), the runner's floor in exact decimal. A segment's own
 result is not used. A segment that did not acquire, or lost its EOM, is flagged whatever the row's verdict.
 A whole row's verdict is its one record's result.
+
+An unbroken task (limits.tsv flags `unbroken`) is one full-length transmission of a row that is also measured in
+segments. Its bits are never summed into that row's verdict: it has its own line, marked UNBROKEN. Missing is
+incomplete and a fail is a fail.
 """
 import sys, zipfile
 from pathlib import Path
@@ -49,10 +53,10 @@ def records(folders):
 
 
 def plan():
-    """{(row, path): {seed: limits line}} in limits.tsv's order."""
+    """{(row, path, unbroken): {seed: limits line}} in limits.tsv's order."""
     out = {}
     for lim in V.load_limits().values():
-        out.setdefault((lim["row"], lim["rx_path"]), {})[int(lim["seed"])] = lim
+        out.setdefault((lim["row"], lim["rx_path"], V.is_unbroken(lim)), {})[int(lim["seed"])] = lim
     return out
 
 
@@ -66,11 +70,13 @@ def combine(folders):
             if isinstance(text, Exception):
                 raise V.Reject(str(text))
             r = V.load_record(text)
-            key = (r.get("row_id"), r.get("rx_path") or "file")
+            key = (r.get("row_id"), r.get("rx_path") or "file", False)
             if key not in want:
                 key = None
                 raise V.Reject(f"row {r.get('row_id')!r} on path {r.get('rx_path')!r} is not in limits.tsv")
             seed = (r.get("seeds") or {}).get("data")
+            if V.is_int(seed) and seed in want.get((*key[:2], True), {}):
+                key = (*key[:2], True)
             V.need(V.is_int(seed) and seed in want[key], f"seed {seed!r} is not a task of this row")
             V.check_record(r, key[0], key[1], seed, want[key][seed])
             V.need(seed not in got.setdefault(key, {}), f"duplicate record of seed {seed}")
@@ -82,10 +88,10 @@ def combine(folders):
                 bad.setdefault(key, []).append(f"{source}: {e}")
     results = []
     for key, segments in want.items():
-        row, path = key
+        row, path, unbroken = key
         t, have = table[row], got.get(key, {})
         n = int(next(iter(segments.values()))["segments"])
-        res = dict(row=row, path=path, segments=n, present=len(have), required=len(segments), problems=bad.get(key, []),
+        res = dict(row=row, path=path, unbroken=unbroken, segments=n, present=len(have), required=len(segments), problems=bad.get(key, []),
                    missing=[s for s in segments if s not in have], parts=[], bits=None, errors=None, max_errors=None, flagged=[])
         for seed in segments:
             if seed not in have:
@@ -108,15 +114,16 @@ def combine(folders):
             if n:
                 res["verdict"] = "pass" if res["errors"] <= res["max_errors"] else "fail"
             else:
-                res["verdict"] = have[V.WHOLE_SEED]["result"]
+                res["verdict"] = have[V.WHOLE_SEED]["result"]      # one record: a whole row, or the unbroken run
         results.append(res)
     return results, refused
 
 
 def report(results, refused):
     out = [SEGMENTED, ""]
-    for r in results:
-        length = f"segments={r['segments']}" if r["segments"] else "whole row"
+    for r in sorted(results, key=lambda r: r["unbroken"]):          # stable: the unbroken runs come last
+        length = (f"segments={r['segments']}" if r["segments"] else
+                  "UNBROKEN full-length run, not part of the row's segmented verdict" if r["unbroken"] else "whole row")
         line = f"{r['verdict'].upper():10} {r['row']} {r['path']} {length} present={r['present']}/{r['required']}"
         if r["bits"] is not None:
             line += f" bits={r['bits']} errors={r['errors']}"
@@ -131,9 +138,12 @@ def report(results, refused):
             out.append(f"    missing seeds {','.join(map(str, r['missing']))}")
         out += [f"    refused {p}" for p in r["problems"]]
     out += [f"refused {x}" for x in refused]
-    counts = {v: sum(r["verdict"] == v for r in results) for v in ("pass", "fail", "incomplete", "invalid")}
-    out.append(" ".join(f"{k}={v}" for k, v in counts.items()) + f" refused_inputs={len(refused)} "
-               f"flagged_rows={sum(bool(r['flagged']) for r in results)} row_paths={len(results)}")
+    rows = [r for r in results if not r["unbroken"]]
+    for label, group in (("", rows), ("unbroken_", [r for r in results if r["unbroken"]])):
+        counts = {v: sum(r["verdict"] == v for r in group) for v in ("pass", "fail", "incomplete", "invalid")}
+        tail = (f" refused_inputs={len(refused)} flagged_rows={sum(bool(r['flagged']) for r in rows)} row_paths={len(rows)}"
+                if not label else f" unbroken_runs={len(group)}")
+        out.append(" ".join(f"{label}{k}={v}" for k, v in counts.items()) + tail)
     return "\n".join(out)
 
 

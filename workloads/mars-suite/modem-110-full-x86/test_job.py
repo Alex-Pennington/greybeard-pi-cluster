@@ -20,9 +20,12 @@ class Job(unittest.TestCase):
         cls.rows = (HERE / "rows.txt").read_text().split()
         cls.lim = L.read_limits()
         cls.table = {r: dict(family=f, duration=d, rate=rate) for r, f, d, rate in L.read_table()}
-        cls.plan = {}
+        cls.plan, cls.unbroken = {}, {}
         for l in cls.lim.values():
-            cls.plan.setdefault((l["row"], l["rx_path"]), []).append(l)
+            if "unbroken" in l["flags"].split(","):
+                cls.unbroken[l["row"], l["rx_path"]] = l
+            else:
+                cls.plan.setdefault((l["row"], l["rx_path"]), []).append(l)
 
     def test_limits_file_is_what_limits_py_writes(self):
         self.assertEqual((HERE / "limits.tsv").read_text(), L.render())
@@ -71,7 +74,7 @@ class Job(unittest.TestCase):
     def test_job_is_the_plan_once_each(self):
         s = self.spec
         self.assertEqual(sorted(t["id"] for t in s["tasks"]), sorted("conformance/" + k for k in self.lim))
-        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 1434, 1434))
+        self.assertEqual((len(self.rows), len(s["tasks"]), len({t["id"] for t in s["tasks"]})), (91, 1435, 1435))
         for t in s["tasks"]:
             l = self.lim[t["id"][len("conformance/"):]]
             name = l["row"] + ("__stream" if l["rx_path"] == "stream" else "")
@@ -79,19 +82,20 @@ class Job(unittest.TestCase):
             self.assertEqual((t["id"], t["seed"], t["group"]), (f"conformance/{name}/d{seed}c{seed}", seed, "conformance"))
             self.assertEqual(t["params"], dict(row=l["row"], rx_path=l["rx_path"]))
 
-    def test_dispatch_order(self):
-        """One canary segment of the heaviest row per family and path, then longest first."""
-        got = [self.lim[t["id"][len("conformance/"):]] for t in self.spec["tasks"]]
-        keys = {(l["family"], l["rx_path"]) for l in self.lim.values()}
-        head = got[:len(keys)]
-        self.assertEqual({(l["family"], l["rx_path"]) for l in head}, keys)
-        for l in head:
-            mine = [x for x in self.lim.values() if (x["family"], x["rx_path"]) == (l["family"], l["rx_path"]) and x["segment"] != "0"]
-            self.assertEqual(l["segment"], "1")
-            self.assertEqual((int(l["duration_s"]), int(l["est_wall_s"])),
-                             max((int(x["duration_s"]), int(x["est_wall_s"])) for x in mine))
-        walls = [int(l["est_wall_s"]) for l in got[len(keys):]]
-        self.assertEqual(walls, sorted(walls, reverse=True))
+    def test_tasks_are_in_plan_order(self):
+        """The order only breaks ties: the x86 lane sorts pending tasks by timeout."""
+        self.assertEqual([t["id"] for t in self.spec["tasks"]], ["conformance/" + k for k in self.lim])
+
+    def test_the_unbroken_run_is_the_whole_row_at_seed_1_beside_its_segments(self):
+        self.assertEqual(list(self.unbroken), [("110D-D-wid0L-awgn", "file")])
+        for key, l in self.unbroken.items():
+            self.assertEqual((l["task"], l["segment"], l["segments"], l["seed"]), (key[0] + "/d1c1", "0", "0", "1"))
+            self.assertEqual((int(l["segment_s"]), int(l["duration_s"])), (self.table[key[0]]["duration"],) * 2)
+            self.assertGreater(int(self.plan[key][0]["segments"]), 0)       # the segments are there as well
+            e = L.UNBROKEN[key]
+            self.assertEqual(int(l["peak_ram_mib"]), L.peak_ram_mib(e["vmpeak_mib"], e["rss_mib"]))
+            self.assertGreater(e["vmpeak_mib"], 0)
+            self.assertGreaterEqual(int(l["timeout_seconds"]), L.TIME_MARGIN * e["wall_s"])
 
     def test_task_resources_are_limits_tsv_and_the_envelope_covers_them(self):
         s = self.spec
@@ -104,25 +108,32 @@ class Job(unittest.TestCase):
 
     def test_limits_follow_the_measurements(self):
         ev = L.read_evidence()
-        self.assertEqual(set(ev), {(l["class"], l["rx_path"]) for l in self.lim.values()})   # no unused, none missing
-        for l in self.lim.values():
+        planned = [l for parts in self.plan.values() for l in parts]
+        self.assertEqual(set(ev), {(l["class"], l["rx_path"]) for l in planned})   # no unused, none missing
+        for l in planned:
             e = ev[l["class"], l["rx_path"]]
             self.assertEqual(e["seconds"], int(l["segment_s"]), l["task"])           # measured at the length that runs
-            space, rss, wall = e["vmpeak_mib"], e["rss_mib"], e["wall_s"]
-            self.assertGreaterEqual(int(l["peak_ram_mib"]), L.MEM_MARGIN * max(space, rss), l["task"])
-            self.assertLess(int(l["peak_ram_mib"]), L.MEM_MARGIN * max(space, rss) + 64, l["task"])
+            space, rss, wall, peak = e["vmpeak_mib"], e["rss_mib"], e["wall_s"], int(l["peak_ram_mib"])
+            self.assertGreaterEqual(peak + 256, L.MEM_MARGIN * space, l["task"])      # RLIMIT_AS
+            self.assertGreaterEqual(peak, L.MEM_MARGIN * rss, l["task"])             # resident
+            self.assertLess(peak - 64, max(L.MEM_MARGIN * rss, L.MEM_MARGIN * space - 256), l["task"])
+            self.assertEqual(peak % 64, 0)
             self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.TIME_MARGIN * wall, L.CAP_S), l["task"])
             self.assertLessEqual(int(l["timeout_seconds"]), 3600, l["task"])
             self.assertLessEqual(2 * wall, 3600, l["task"])               # a host twice as slow still ends within the hour
             self.assertLessEqual(int(l["scratch_mib"]), 8192)             # general_job.X86_LIMITS
 
+    def test_memory_formula(self):
+        self.assertEqual(L.peak_ram_mib(vmpeak=1525, rss=865), 1600)      # address space rules: 1.2 x 1525 - 256
+        self.assertEqual(L.peak_ram_mib(vmpeak=500, rss=865), 1088)       # resident rules: 1.2 x 865
+
     def test_memory_target(self):
-        """Every task asks 1,500 MiB or less but the classes whose measurement needs more."""
-        over = {(l["class"], l["rx_path"]) for l in self.lim.values() if int(l["peak_ram_mib"]) > L.TARGET_MEM_MIB}
+        """Every task asks 1,500 MiB or less but the ones whose measurement needs more."""
         ev = L.read_evidence()
-        for key in over:
-            self.assertGreater(L.MEM_MARGIN * max(ev[key]["vmpeak_mib"], ev[key]["rss_mib"]),
-                               L.TARGET_MEM_MIB - 64, key)
+        for l in self.lim.values():
+            if int(l["peak_ram_mib"]) > L.TARGET_MEM_MIB:
+                e = L.UNBROKEN.get((l["row"], l["rx_path"])) if "unbroken" in l["flags"] else ev[l["class"], l["rx_path"]]
+                self.assertGreater(L.peak_ram_mib(e["vmpeak_mib"], e["rss_mib"]), L.TARGET_MEM_MIB - 64, l["task"])
 
     def test_one_commit_one_command_x86(self):
         s = self.spec

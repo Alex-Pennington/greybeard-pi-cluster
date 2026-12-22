@@ -6,7 +6,8 @@ Usage: python3 -I measure_vmpeak.py BUNDLE_DIR SCRATCH CPUS [CLASS:PATH ...]
 BUNDLE_DIR  the extracted bundle (conformance/, build/, pylib/, modem_commit.txt)
 SCRATCH     output and work directory, under the worktree
 CPUS        the taskset list the runs are pinned to, for example 2,3
-CLASS:PATH  which measurements (default: all), for example serial-2400L:stream
+CLASS:PATH  which measurements (default: all), for example serial-2400L:stream; `unbroken:SECONDS` runs each row of
+            limits.UNBROKEN for SECONDS at seed 1 (its address space at the full length is extrapolated from these)
 
 One run at a time, `nice`, seed 101 (segment 1; whole rows seed 1), the unmodified conformance/run_line.py with
 `--seconds` for a segment. Every 50 ms it reads VmPeak and VmHWM of every process of the run. A line holds the
@@ -47,12 +48,15 @@ def processes(root):
     return todo
 
 
-def measure(bundle, scratch, cpus, cls, path, row):
+def measure(bundle, scratch, cpus, cls, path, row, unbroken_s=0):
     """One run -> its evidence line, as a dict keyed by limits.EVIDENCE."""
     fam, dur = next((f, d) for r, f, d, _ in L.read_table() if r == row)
     assert L.row_class(row, fam) == cls
     secs, n = L.segment_plan(row, fam, dur)
     seed = L.SEGMENT_SEED_BASE + 1 if n else L.WHOLE_SEED
+    if unbroken_s:
+        assert n and unbroken_s < dur, "no full-length run here: the cluster runs those"
+        secs, seed = unbroken_s, L.WHOLE_SEED
     d = scratch / f"{row}_{path}_{secs}"
     (d / "work").mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, PYTHONPATH=str(bundle / "pylib"), TMPDIR=str(d / "work"), PYTHONDONTWRITEBYTECODE="1")
@@ -100,6 +104,12 @@ def main(argv):
     bundle, scratch, cpus = Path(argv[0]).resolve(), Path(argv[1]).resolve(), argv[2]
     want = [a.split(":") for a in argv[3:]] or [(c, p) for p in ("file", "stream") for c in ROWS]
     for cls, path in want:
+        if cls == "unbroken":
+            for row, rx in L.UNBROKEN:
+                fam = next(f for r, f, _, _ in L.read_table() if r == row)
+                got = measure(bundle, scratch, cpus, L.row_class(row, fam), rx, row, int(path))
+                print("\t".join(str(v) for v in got.values()), flush=True)
+            continue
         for row in [ROWS[cls], *ALSO.get((cls, path), [])]:
             print("\t".join(str(v) for v in measure(bundle, scratch, cpus, cls, path, row).values()), flush=True)
     return 0

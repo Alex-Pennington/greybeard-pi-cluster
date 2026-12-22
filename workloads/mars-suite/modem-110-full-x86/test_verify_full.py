@@ -11,6 +11,7 @@ import verify_full as V
 BER_ROW = "110A-2400L-1fixed"                       # 3600 s: segments of 400 s, seeds 101..109
 SYNC_ROW = "110D-D-wid10L-doppler-shift-p75"        # 300 s: whole (the smoke task)
 WHOLE_BER_ROW = "110D-D-static-3k-wid10L"           # 600 s: whole
+UNBROKEN_ROW = "110D-D-wid0L-awgn"                  # 3600 s: three segments and one unbroken run
 
 
 def lim_of(row, k=1, stream=False):
@@ -152,6 +153,25 @@ class Verify(unittest.TestCase):
             with self.subTest(name):
                 self.reject(WHOLE_BER_ROW, r, why)
 
+    def test_an_unbroken_task_is_a_full_length_record(self):
+        out = self.check(UNBROKEN_ROW, record(UNBROKEN_ROW, k=0), k=0)
+        self.assertIn("unbroken bits=270000", out)
+        self.assertIn("result=fail", self.check(UNBROKEN_ROW, record(UNBROKEN_ROW, k=0, errors=432), k=0))
+        cases = {
+            "segment class": (lambda r: r.update(record_class="short-run", conformance=False), "not a conformance record"),
+            "override": (lambda r: r["duration"].update(override="--seconds 1200.0", full_length=False), "full length"),
+            "one segment's bits": (lambda r: r.update(bits_sent=r["bits_sent"] // 3), "bits_sent"),
+            "a segment seed": (lambda r: r.update(seeds={"data": 101, "channel": 101}), "seeds"),
+        }
+        for name, (mutate, why) in cases.items():
+            r = record(UNBROKEN_ROW, k=0)
+            mutate(r)
+            with self.subTest(name):
+                self.reject(UNBROKEN_ROW, r, why, k=0)
+        with self.assertRaisesRegex(V.Reject, "not in limits.tsv"):
+            d, code = self.attempt(record(BER_ROW), BER_ROW)
+            V.verify(f"conformance/{UNBROKEN_ROW}__stream/d1c1", 1, d, code)
+
     def test_task_ids_outside_the_plan_are_refused(self):
         d, code = self.attempt(record(BER_ROW), BER_ROW)
         for tid, seed in ((f"conformance/{BER_ROW}/d1c1", 1), (f"conformance/{BER_ROW}/d110c110", 110),
@@ -245,7 +265,7 @@ class Verify(unittest.TestCase):
     def test_one_modem_commit_for_every_task(self):
         commit = (HERE / "modem_commit.txt").read_text().strip()
         lim = V.load_limits()
-        self.assertEqual(len(lim), 1434)
+        self.assertEqual(len(lim), 1435)
         for l in lim.values():
             r = record(l["row"], k=int(l["segment"]), stream=l["rx_path"] == "stream")
             self.assertEqual(r["modem"]["commit"], commit)
