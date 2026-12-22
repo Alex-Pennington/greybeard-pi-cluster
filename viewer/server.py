@@ -204,6 +204,8 @@ GENERAL_ISSUES = {
     "mars-suite/modem-110-short": 1,
     "mars-suite/modem-110-peak": 1,
     "mars-suite/hf-primer": 21,
+    "mars-suite/hf-phase2-arm64": 45,
+    "mars-suite/hf-phase2-x86": 45,
     "rhizomatica/mercury-rung-sweep": 7,
     "rhizomatica/mercury-rung-peak": 7,
     "mars-suite/kg7hf-110a-x86": 19,
