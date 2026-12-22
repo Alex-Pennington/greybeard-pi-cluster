@@ -241,6 +241,22 @@ class Percentage(Activity):
         (root / "credit").write_text("{")
         self.assertNotIn("rechecking", server.snapshot()["job"])
 
+    def test_a_requeued_job_that_waits_its_turn_keeps_its_results(self):
+        first = self.running(FULL, accepted=[1, 2, 3])
+        held = server.snapshot()["job"]["completed"]
+        item = server.spool.get(first)
+        self.assertGreater(held, 0)
+        path = self.pool / "requests" / first / "job"
+        put(path, dict(item, status="interrupted"))
+        second = self.request(workload=FULL, status="queued", attempts=0, requeued_from=first)
+        status, row = server.snapshot(), server.runs_snapshot()["runs"][0]
+        self.assertEqual((status["job"]["status"], status["job"]["completed"], status["job"]["rechecking"]), ("queued", 0, held))
+        self.assertEqual((row["status"], row["cumulative"]), ("queued", held))
+        path = self.pool / "requests" / second / "job"
+        put(path, dict(server.spool.get(second), manifest="f" * 64))
+        self.assertNotIn("rechecking", server.snapshot()["job"])
+        self.assertEqual(server.runs_snapshot()["runs"][0]["cumulative"], 0)
+
     def verified(self, status):
         script = HARNESS.replace("console.log(JSON.stringify({lanes, runs, turns, job}));",
                                  "console.log(JSON.stringify(ids.verified.textContent));")
