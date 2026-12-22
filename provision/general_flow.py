@@ -24,6 +24,7 @@ import zipfile
 
 import general_job as job
 from inventory import atomic
+import stow
 
 TICK = 2                # Seconds between two looks at the waves in flight, and at most before a free board is seen.
 GRACE = 10              # A receipt counts once this old: the old play has removed the copy on the board by then.
@@ -88,6 +89,7 @@ class Flow:
         self.attempts, self.previous, self.used, self.refusals = attempts, previous, used, refusals
         self.accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
         self.carried = (set(job.read(root / "carried")["tasks"]) if (root / "carried").is_file() else set())
+        self.crediting = stow.awaiting(root)    # Stowed receipts not judged yet: their tasks are not planned.
         self.outcomes = job.judged(self.waves)
         self.qualified = sum(self.keys[self.smoke] in job.read(f / "checked")["verified"]
                              for f in self.waves if (f / "checked").exists())
@@ -118,6 +120,14 @@ class Flow:
 
     def inflight_tasks(self):
         return {t for w in self.open for n, t in w.tasks.items() if n in w.busy()}
+
+    def credit(self):
+        """One slice of crediting. True: the counts changed."""
+        self.hooks.credit(self.root)
+        self.crediting = stow.awaiting(self.root)
+        self.carried = set(job.read(self.root / "carried")["tasks"])
+        self.accepted |= self.carried
+        return True
 
     def busy(self):
         with self.lock:
@@ -257,7 +267,8 @@ class Flow:
     def progress(self):
         atomic(self.root / "progress", json.dumps(dict(
             completed=len(self.accepted), wave=self.next_index, assigned=len(self.busy()),
-            total=len(self.spec["tasks"]), last_failed=self.last_failed, carried=len(self.carried))))
+            total=len(self.spec["tasks"]), last_failed=self.last_failed, carried=len(self.carried),
+            **(dict(crediting=True) if self.crediting and not self.busy() else {}))))
 
     def verdict(self, failed, pending):
         """Why the request must end now, or None. The same tests submit() makes before each wave."""
@@ -319,7 +330,9 @@ class Flow:
             if not (len(facts) >= MIN_BATCH or not self.open or len(facts) >= room
                     or now - min(self.free_since.values()) >= COALESCE):
                 return False
-        skip = set(failed) | self.inflight_tasks()
+        waiting = {t for t, k in self.keys.items() if k in self.crediting}
+        pending = [t for t in pending if t not in waiting]
+        skip = set(failed) | self.inflight_tasks() | waiting
         admit = None
         loop = {t for t in self.by_id if job.network(self.spec, self.by_id[t]) == "loopback"}
         if loop & set(pending):
@@ -545,13 +558,16 @@ class Flow:
                 self.faults = []
                 changed = self.guard("landing", self.land, False)
                 changed = self.guard("checking", self.finish, False) or changed
+                if self.crediting and self.error is None and self.drain is None:
+                    changed = self.guard("crediting", self.credit, False) or changed
                 if changed:
                     self.guard("progress", self.progress)
                 failed = self.failed_tasks()
                 pending = self.pending(failed)
                 if self.error is None:
                     self.error = self.verdict(failed, pending)
-                if not self.open and self.error is None and not pending and self.smoke_done() and not self.faults:
+                if not self.open and self.error is None and not pending and self.smoke_done() and not self.faults \
+                        and not self.crediting:
                     if chores is not None:
                         chores.join()
                     try:
@@ -579,8 +595,8 @@ class Flow:
                 if not self.faults:
                     self.fault_since = None
                     self.reported.clear()
-                    if not self.open and not started and (self.drain or self.error
-                                                          or not (self.probing() or self.stopping() or self.cooling)):
+                    if not self.open and not started and (self.drain or self.error or not (
+                            self.crediting or self.probing() or self.stopping() or self.cooling)):
                         break
                 elif self.fault_since is None:
                     self.fault_since = self.clock()

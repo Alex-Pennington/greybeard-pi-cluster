@@ -12,9 +12,15 @@ verify sandbox. Only receipts that pass count. The smoke task is never carried: 
 its boards, and the request completes only after it qualifies the current build. A soak pass never
 credits, and a primary never credits from a soak pass.
 
+A runner that dispatches between slices of crediting (x86 continuous dispatch, the Pi flow) does not
+wait for it: the tasks that had a stowed receipt when crediting began are its candidates, listed in
+root/credit, and none of them is planned until its receipt is judged (awaiting). Every other task runs
+meanwhile. A candidate whose receipts are all refused runs after all.
+
 The index is a convenience for the operator. Crediting never trusts it: every candidate is derived
 again from the origin's own wave plans and hard links, then verified again.
 """
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -39,6 +45,8 @@ REFUSED = frozenset({general_job.InvalidEvidence.__name__, general_job.Unplaceab
 STOPPED = ("interrupted", "failed")
 MACHINE = general_job.MACHINE  # job file architecture -> receipt platform.machine(), one source
 BUDGET = 240.0  # Seconds of re-verification per manager call; the request yields and continues after.
+SLICE = 10.0    # The same, for a runner that dispatches between slices: units are not looked at meanwhile.
+SOURCES = {}    # str(attempt folder) -> its sources() while crediting is unfinished: one read, not one a slice.
 CHECKS = (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
           subprocess.SubprocessError)  # As reconcile_wave: VerifierUnreachable is not among them.
 
@@ -240,13 +248,34 @@ def credited(root):
     return read(path)["tasks"] if path.is_file() else {}
 
 
-def credit(job, root, clock=time.monotonic, tolerated=frozenset()):
-    """Carry stowed receipts into a new primary before its first wave. True when crediting is done.
+def ledger(root):
+    """root/credit: the candidates and the verdicts reached so far, empty before crediting began."""
+    path = root / "credit"
+    return read(path) if path.is_file() else {}
 
-    False means the time budget ran out: the request yields and continues at the next call. Each
-    task's verdict is kept in root/credit, so no receipt is verified twice.
+
+def awaiting(root):
+    """Task keys with a stowed receipt that is not judged yet. Such a task is neither planned nor
+    linked from anywhere else until it is."""
+    record = ledger(root)
+    return set(record.get("candidates", ())) - set(record.get("decided", ()))
+
+
+def rejected(root):
+    """{task key: {(device, inode)}} of the receipt files refused for this attempt. A refused file is
+    never linked into it by another route."""
+    return {k: {tuple(i) for i in v.get("bad", ())} for k, v in ledger(root).get("decided", {}).items()}
+
+
+def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None):
+    """Carry stowed receipts into a new primary. True when crediting is done.
+
+    False means the time budget (BUDGET unless given) ran out: the next call goes on. Each task's
+    verdict is kept in root/credit, so no receipt is verified twice. The candidates are fixed at the
+    first call: a receipt that arrives later is judged by the controller that collects it.
     """
-    if (root / "carried").is_file():
+    record = ledger(root)
+    if (root / "carried").is_file() and not awaiting(root):
         return True
     name = job["workload"]
     spec, pin = general_job.approved(name)
@@ -256,38 +285,48 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset()):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     (root / "accepted").mkdir(exist_ok=True)
     total = len(spec["tasks"])
-    if any(root.glob("wave-*/plan")):
+    if "candidates" not in record and any(root.glob("wave-*/plan")):
         # This attempt dispatched before it had a credit record: never mix carried work into it.
         atomic(root / "carried", json.dumps(dict(tasks={}, sources=[], refused={}, fresh_only=True)))
         return True
     general_job.preflight()  # An unreachable verifier stops the request before any receipt is judged.
     arch = machine(spec)
     smoke = general_job.key(spec["smoke"]["task"])
-    ledger = read(root / "credit") if (root / "credit").is_file() else dict(decided={})
-    decided = ledger["decided"]
-    found = sources(job["id"], name, pin, bundle_sha, arch, general_job.worker_digest(general_job.arch(spec)))
-    deadline = clock() + BUDGET
+    decided = record.get("decided", {})
+    found = SOURCES.get(str(root))
+    if found is None:
+        found = SOURCES[str(root)] = sources(job["id"], name, pin, bundle_sha, arch,
+                                             general_job.worker_digest(general_job.arch(spec)))
+    keys = {general_job.key(t["id"]): t for t in spec["tasks"]}
+    candidates = record.get("candidates")
+    if candidates is None:      # The smoke task always runs fresh.
+        candidates = [k for k in keys if k != smoke and (k in decided or any(k in tasks for _, _, tasks in found))]
+    deadline = clock() + (BUDGET if budget is None else budget)
 
     def save(finished):
-        atomic(root / "credit", json.dumps(dict(decided=decided)))
-        carried = {k: v["from"] for k, v in decided.items() if v["from"]}
-        atomic(root / "progress", json.dumps(dict(completed=len(carried), wave=0, assigned=0, total=total,
-                                                  carried=len(carried), crediting=not finished)))
+        held = read(root / "carried") if (root / "carried").is_file() else {}
+        carried = dict(held.get("tasks", {}), **{k: v["from"] for k, v in decided.items() if v["from"]})
+        # The receipts first: a kill between the two writes re-verifies, never loses one.
+        atomic(root / "carried", json.dumps(dict(
+            tasks=carried, sources=sorted(set(carried.values())),
+            considered=sorted({identifier for identifier, _, _ in found}),
+            refused={k: v["refused"] for k, v in decided.items() if v["refused"]}), sort_keys=True))
+        atomic(root / "credit", json.dumps(dict(candidates=candidates, decided=decided)))
+        progress = read(root / "progress") if (root / "progress").is_file() else dict(wave=0, assigned=0)
+        # "crediting" is for a request that is only re-checking: with work out it reads as running.
+        atomic(root / "progress", json.dumps(dict(
+            progress, completed=sum(1 for _ in (root / "accepted").glob("*.zip")), total=total,
+            carried=len(carried), crediting=not finished and not progress.get("assigned"))))
         if finished:
-            atomic(root / "carried", json.dumps(dict(
-                tasks=carried, sources=sorted(set(carried.values())),
-                considered=sorted({identifier for identifier, _, _ in found}),
-                refused={k: v["refused"] for k, v in decided.items() if v["refused"]}), sort_keys=True))
+            SOURCES.pop(str(root), None)
 
-    for task in spec["tasks"]:
-        task_key = general_job.key(task["id"])
-        if task_key == smoke or task_key in decided:
-            continue  # The smoke task always runs fresh.
-        if not any(task_key in tasks for _, _, tasks in found):
-            continue  # Nothing stowed for it: it runs fresh, no verdict to keep.
+    for task_key in candidates:
+        if task_key in decided:
+            continue
         if clock() > deadline:
             save(False)
             return False
+        task = keys[task_key]
         verdict = dict(refused=[])
         for identifier, origin, tasks in found:
             if task_key not in tasks:
@@ -296,6 +335,9 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset()):
                               link_to=root / "accepted" / (task_key + ".zip"))
             if not ok:
                 verdict["refused"].append([identifier, why])
+                with contextlib.suppress(OSError):
+                    seen = os.stat(origin / "accepted" / (task_key + ".zip"), follow_symlinks=False)
+                    verdict.setdefault("bad", []).append([seen.st_dev, seen.st_ino])
                 continue
             verdict["from"] = identifier
             break

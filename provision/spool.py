@@ -740,6 +740,10 @@ class PiSession:
             return self.stale()
         return None
 
+    def credit(self, root):
+        """One slice of crediting stowed receipts, between the flow's ticks (stow.credit)."""
+        stow.credit(self.job, root, tolerated=tolerance.marked(), budget=stow.SLICE)
+
     def fault_drain(self):
         """Count a drain for a fault that persists on the request record; how many in a row."""
         self.job["fault_drains"] = self.job.get("fault_drains", 0) + 1
@@ -819,11 +823,11 @@ def side_by_side(policy, held):
     A first pass, wherever it stands, stops the soak units whose room its unplaced tasks need
     (preempt_x86), except on a host claimed by a request ahead. Primaries never stop each other. Each
     request fails, stops, drains and is requeued by itself: an error in one is raised after the others
-    have had their step. While one is still crediting stowed receipts, what it needs is unknown, so
-    nothing behind it steps in this pass."""
+    have had their step. A request still crediting stowed receipts steps like any other: the tasks not
+    judged yet are not planned and claim no room, so those behind it step too."""
     queue = primaries(unfinished(X86))
     claims, above, failure = [], [], None
-    stepped_any = beside_any = crediting = False
+    stepped_any = beside_any = False
     for place, job in enumerate(queue):
         key = job["id"]
         try:
@@ -839,9 +843,6 @@ def side_by_side(policy, held):
             else:
                 stepped = advance(policy, {}, None, None, job, wants=wants,
                                   beside=list(claims) if place else None, pause=not beside)
-            if stepped is False:
-                crediting = True
-                break
             stepped_any = stepped_any or bool(stepped)
             if first and wants and (stepped or waiting):
                 preempt_x86(key, wants, **(dict(ahead=list(claims)) if place else {}))
@@ -852,7 +853,7 @@ def side_by_side(policy, held):
             if failure is not None:
                 print("Primary deferred", key, type(error).__name__, flush=True)
             failure = failure or error
-    if beside_any and stepped_any and not crediting:
+    if beside_any and stepped_any:
         backfill(policy, held, claims)
     if failure is not None:
         raise failure
@@ -938,7 +939,7 @@ def backfill(policy, held, wants):
 
 def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True, live=None):
     """One pass of one request. True when the request took a step and goes on (its step returned None);
-    False when it is still crediting stowed receipts; None when it did not step (published, ended, handed
+    False when it is still crediting stowed receipts and cannot dispatch meanwhile; None when it did not step (published, ended, handed
     over, or too few boards). wants and beside go to an x86 step (x86_lane.submit): wants is filled with
     a primary's unplaced tasks, beside holds those of the requests ahead of this one.
     pause: False for a head whose lane's soaks run beside it."""
@@ -1019,7 +1020,12 @@ def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True,
         save(job)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
-        if general and not job.get("soak") and not stow.credit(job, folder, tolerated=tolerance.marked()):
+        # x86 steps and the Pi flow dispatch between short slices of crediting, leaving out the tasks
+        # not judged yet. A Pi wave without a flow cannot, so it waits for all of it.
+        beside_credit = general and (not pis or live is not None)
+        if general and not job.get("soak") and not stow.credit(
+                job, folder, tolerated=tolerance.marked(), **(dict(budget=stow.SLICE) if beside_credit else {})) \
+                and not beside_credit:
             return False  # Still re-verifying stowed receipts; continue at the next call.
         result = run(state, audit, folder_name=folder.name)
         if waves and result is None:

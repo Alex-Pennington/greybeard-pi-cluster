@@ -67,6 +67,7 @@ RETRY_LIMIT = 10
 POLL_MIN = 3.0
 PACE_MIN = 2.0
 PACE_STALE = 60.0       # A due time this far past belongs to a unit nobody is polling: it paces nothing.
+CREDITING = set()       # Requests whose last step left stowed receipts to judge (pace).
 # A host held by the hooks check alone is probed again after these many seconds, the last one repeating
 # (recheck_held). HELD: host -> (re-probes made, clock time the next is due).
 HELD_BACKOFF = (5.0, 10.0, 20.0, 60.0)
@@ -145,6 +146,9 @@ def pace(default, clock=time.monotonic):
     first held host a re-probe (recheck_held), between
     PACE_MIN and `default`. A unit this process has not polled yet, one marked to be looked at at once (a stop
     still under way) and one long overdue pace nothing."""
+    if CREDITING:           # A request is re-verifying stowed receipts a slice a pass: come back at once.
+        CREDITING.clear()
+        return min(PACE_MIN, default)
     now = clock()
     floor = max(0.0, now - PACE_STALE)
     due = [m["due"] for m in (MEMO.get(u) for u in inflight()) if m and m["due"] > floor]
@@ -1284,7 +1288,10 @@ def inherit(root, spec):
     hosts pending role), as well as one that lands during this step. Only folders judged under this
     request's own workload, manifest pin, bundle and worker code are used, as stow.credit's sources are.
     The smoke task is neither credited nor skipped: it qualifies this build. A task whose unit is still out
-    is skipped; one whose unit ended with no receipt is not, and runs here."""
+    is skipped; one whose unit ended with no receipt is not, and runs here. A task whose stowed receipt
+    stow.credit has not judged yet is left to it, and a file it refused is never taken."""
+    import stow
+    waiting, bad = stow.awaiting(root), stow.rejected(root)
     smoke = general_job.key(spec["smoke"]["task"])
     keys = [general_job.key(t["id"]) for t in spec["tasks"]]
     here = general_job.read(root / "context") if (root / "context").is_file() else None
@@ -1302,6 +1309,12 @@ def inherit(root, spec):
                     file = folder / "accepted" / (task + ".zip")
                     if task == smoke or task in have or task + ".zip" not in theirs or not file.is_file():
                         continue
+                    if task in waiting:
+                        continue
+                    if bad.get(task):
+                        seen = os.stat(file, follow_symlinks=False)
+                        if (seen.st_dev, seen.st_ino) in bad[task]:
+                            continue
                     if general_job.accept(root, file, task):
                         if carried is None:
                             carried = dict(general_job.read(root / "carried")) if (
@@ -1359,7 +1372,11 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     adopt_all()                     # Before everything: units no ledger knows are taken over first.
     route.sync_reservations()       # First: a restarted manager's bookings must see the units already out.
     others(root.name)               # The predecessors' units land in their own folders.
-    awaiting = inherit(root, spec)
+    import stow
+    crediting = stow.awaiting(root)         # Judged by stow.credit first: not planned until it has.
+    awaiting = inherit(root, spec) | crediting
+    if crediting:
+        CREDITING.add(root.name)
     running = service(route, root, spec, bundle)
     waves = wave_folders(root)
     smoke = spec["smoke"]["task"]
@@ -1385,7 +1402,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     if stuck and (not runnable or smoke in stuck):
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise general_job.TaskTimeout(stuck, [general_job.task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
-    if not pending and smoke_done and not running and not general_job.systemic(outcomes, failed):
+    if not pending and smoke_done and not running and not crediting and not general_job.systemic(outcomes, failed):
         route.sync_reservations()
         return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86,
                                     failed=general_job.failure_reasons(outcomes, failed))
@@ -1510,6 +1527,9 @@ def progress(root, spec, accepted, carried, flying, count):
     unsuited = unsuited_hosts(root)
     if unsuited:
         out["unsuited"] = unsuited
+    import stow
+    if not flying and stow.awaiting(root):
+        out["crediting"] = True
     general_job.atomic(root / "progress", json.dumps(out))
 
 
