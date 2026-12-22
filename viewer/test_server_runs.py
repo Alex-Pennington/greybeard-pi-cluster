@@ -300,7 +300,7 @@ class SoakAndLanes(Ledger):
 class Page(unittest.TestCase):
     def test_the_page_loads_the_run_view_and_keeps_the_old_panels_for_fallback(self):
         page = (HERE / "index.html").read_text()
-        self.assertIn('<script src="/runs.js" defer></script>', page)
+        self.assertIn('<script src="runs.js" defer></script>', page)
         for panel in ('id="work" class="panel old-only"', 'id="queue" class="panel old-only"',
                       'id="soak" class="panel old-only"', 'id="runs" class="panel new-only'):
             self.assertIn(panel, page)

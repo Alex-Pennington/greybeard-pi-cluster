@@ -158,8 +158,6 @@ dd { font-weight: 500; }
 .switch button:hover { color: var(--ink); }
 .switch button[aria-pressed=true] { background: #25394b; color: var(--ink); }
 .view-row { display: flex; align-items: center; gap: 12px; }
-.spawn-link { font-size: 13px; padding: 6px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; border: 1px solid #25394b; }
-.spawn-link:hover { color: var(--ink); background: #25394b; }
 #axis-label { margin-top: 7px; }
 .empty { display: grid; min-height: 165px; place-items: center; color: var(--muted); font-size: 14px; }
 .plot { display: flex; gap: 12px; height: 126px; margin: 20px 0 35px; }
@@ -291,10 +289,39 @@ main[data-view=workloads] > [data-view=cluster], main:not([data-view=workloads])
 #dispatch-queue-summary { margin: 10px 0 14px; }
 #dispatch-reason, #dispatch-bookings-reason { margin-top: 8px; color: var(--amber); }
 .dispatch-table td .badge { display: inline-flex; }
-#dispatch-finished td { overflow-wrap: anywhere; }
-#dispatch-finished a { color: inherit; text-decoration: underline; }
+.job-table td { overflow-wrap: anywhere; vertical-align: top; }
+.job-table tr > :last-child { text-align: left; }
+.job-table a, #launch a, #notice a { color: inherit; text-decoration: underline; }
+.job-table tr.hanging td:first-child { box-shadow: inset 4px 0 0 var(--amber); padding-left: 12px; }
+.job-sub { display: block; color: var(--muted); font-size: 12.5px; }
+#launch-form, #launch-link { margin-top: 12px; }
+#launch-form .field { display: block; margin: 0 0 14px; }
+#launch-form fieldset { border: 0; padding: 0; margin: 0 0 6px; }
+#launch-form legend { padding: 0; }
+#launch-form input:not([type=radio]):not([type=checkbox]), #launch-form select, #launch-form textarea {
+  display: block; width: 100%; margin-top: 5px; padding: 9px 11px; font: inherit; font-size: 16px;
+  color: var(--ink); background: var(--bg); border: 1px solid #354454; border-radius: 6px;
+}
+#launch-form textarea { resize: vertical; }
+#launch-form :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+#launch summary { cursor: pointer; padding: 11px 0; }
+.pick { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; margin-right: 20px; cursor: pointer; }
+.pick input { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--mint); }
+.pick:has(input:disabled) { opacity: .5; cursor: default; }
+.go, .plain-button { padding: 10px 18px; border-radius: 8px; border: 1px solid var(--line); }
+.go { display: block; margin-top: 10px; font-weight: 600; color: var(--bg); background: var(--mint); border-color: var(--mint); }
+.go:disabled { opacity: .5; }
+#launch-result { margin-top: 14px; padding: 11px 14px; border: 1px solid var(--line); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#launch-result.ok { border-color: #2c7568; }
+#launch-result.bad { border-color: #8a3d42; color: var(--red); }
 @media (max-width: 805px) {
   .dispatch-table td::before { content: attr(data-label) " "; }
+  .job-table td:nth-child(n+3) { grid-column: 1 / -1; }
+  .job-table td:nth-child(5) { color: var(--ink); }
+  .job-table tr.hanging td { box-shadow: none; }
+  .job-table tr.hanging { box-shadow: inset 4px 0 0 var(--amber); padding-left: 12px; }
+  .job-table tr.hanging td:first-child { padding-left: 0; }
+  .go { width: 100%; min-height: 46px; }
 }
 
 /* Run view (runs.js). Literal colours and flex, no grid or color-mix, so every engine draws it alike. */

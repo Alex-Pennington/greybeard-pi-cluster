@@ -81,7 +81,7 @@ setImmediate(() => setImmediate(() => {
 
 def render(status, runs):
     done = subprocess.run([NODE, "-e", HARNESS, str(HERE / "app.js"), str(HERE / "runs.js")],
-                          input=json.dumps({"/api/status": status, "/api/runs": runs}),
+                          input=json.dumps({"api/status": status, "api/runs": runs}),
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
