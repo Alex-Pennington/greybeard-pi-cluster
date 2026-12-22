@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · x86 hosts: jafnhar set up, Gangleri cooling and station services
+
+- jafnhar: reinstalled with Ubuntu 24.04, HWE kernel 7.0, new pinned host key (accepted by Alex), `setup-x86-account --loopback`. Role applied, state `ready`. Its fresh user manager lacked the four desktop variables of `x86.MANAGER_ENV`; root-owned `/etc/environment.d/90-greybeard-x86.conf` on the host sets them. An entry in `MANAGER_ENV_DIFFERENCES` would have changed the worker digest and stopped every earlier x86 receipt from crediting.
+- jafnhar limit: Celeron N2930, about 5 times slower than Munin on a single-core loop. Tasks whose timeout assumes a fast core can run out of time there. Its booking headroom is set to 1,048,576 MiB, so the lane sends it nothing while `modem-110-full-x86` runs; `--booking-headroom auto` releases it. The 1,024-task pilot has not been run on it.
+- Gangleri: `FanCtrlOvrd` enabled and active after a reboot. At load 3 to 5 the median fell from about 80 °C to under 60 °C. An x86 host reboot needs a new `x86 apply` before the lane uses the host.
+- Gangleri: the reboot also started its station services, which had not been running. On Alex's ruling they are stopped and disabled. The list with their earlier state is on the host in `/var/lib/gangleri-cooling/station-units-off.txt`.
+- Munin: booking headroom 6,144 MiB, so agent sessions find room beside tasks. Off the LAN from about 20:41 to 20:49 UTC (network only, no restart).
+
 ## 2026-12-22 · Renew x86 memory bookings
 
 - Added [renewal](MANAGEMENT.md#x86-bookings) to the local CLI and forced SSH command. A matching owner can reset a live booking to 1–604,800 seconds from now. The controller checks expiry under the booking lock and atomically updates only the deadline.
