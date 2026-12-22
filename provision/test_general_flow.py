@@ -43,6 +43,13 @@ class Hooks:
     def stale(self):
         return None
 
+    def progressed(self):
+        self.faulted = 0
+
+    def fault_drain(self):
+        self.faulted = getattr(self, "faulted", 0) + 1
+        return self.faulted
+
     def chores(self, busy, claim, unclaim):
         self.chore.append(busy())
 
@@ -589,7 +596,8 @@ class Ssh(unittest.TestCase):
                 patch("subprocess.run", run), self.assertRaises(OSError):
             manage.play("general", ["a"], Path(tmp))
         self.assertIn("ServerAliveInterval=15", seen["ANSIBLE_SSH_EXTRA_ARGS"])
-        self.assertIn("ServerAliveCountMax=4", seen["ANSIBLE_SSH_EXTRA_ARGS"])
+        self.assertIn("ServerAliveCountMax=20", seen["ANSIBLE_SSH_EXTRA_ARGS"])
+        self.assertEqual(seen["ANSIBLE_SFTP_EXTRA_ARGS"], seen["ANSIBLE_SSH_EXTRA_ARGS"])
 
 
 class Hold(Session):
@@ -605,6 +613,37 @@ class Hold(Session):
         self.assertFalse(self.running)
         self.assertLess(len(self.runs), self.tasks)
 
+    def test_ctrl_c_while_draining_removes_the_hold(self):
+        import io
+        from contextlib import redirect_stderr
+        out = io.StringIO()
+
+        def sleep(seconds):
+            raise KeyboardInterrupt
+        with patch.object(manage, "POOL", self.root), redirect_stderr(out), manage.exclusive("workload"), \
+                self.assertRaises(SystemExit):
+            manage.drain_pi(sleep=sleep)
+        self.assertFalse((self.root / "pi-hold").exists())
+        self.assertIn("removed", out.getvalue())
+
+    def test_the_hold_is_in_status_and_logged_hourly(self):
+        import io
+        from contextlib import redirect_stdout
+        import fleet_status
+        out = io.StringIO()
+        with patch.object(manage, "POOL", self.root), patch.object(manage, "HOLD_REPORTED", [None]), \
+                redirect_stdout(out):
+            self.assertIsNone(manage.pi_hold_age())
+            (self.root / "pi-hold").touch()
+            for now in (0, 100, 3599, 3600, 3700):
+                manage.report_hold(clock=lambda: now)
+            with patch.object(manage, "reconcile", return_value={}):
+                manage.HOLD_REPORTED[0] = None
+                manage.lane_pass(spool.ARM64)
+        self.assertEqual(out.getvalue().count("resume-pi"), 3)
+        source = Path(fleet_status.__file__).read_text()
+        self.assertIn('out["pi_hold"]', source)
+
     def test_the_command_waits_for_the_lock_and_the_marker_stays(self):
         import io
         from contextlib import redirect_stderr
@@ -614,8 +653,8 @@ class Hold(Session):
 
                 def sleep(seconds):
                     waits.append(manage.pi_held())
-                    raise KeyboardInterrupt
-                with self.assertRaises(KeyboardInterrupt):
+                    raise RuntimeError("enough")
+                with self.assertRaises(RuntimeError):
                     manage.drain_pi(sleep=sleep)
             self.assertEqual(waits, [True])
             self.assertEqual(manage.drain_pi()["pi_dispatch"], "drained")
@@ -642,6 +681,163 @@ class Chores(Session):
             spool.apply_stops(job.ARM64)            # the pass between dispatches
         self.assertEqual(spool.get(other["id"])["status"], "interrupted")
         self.assertEqual(len(calls), 1)
+
+
+def cut_off(folder, names):
+    """What Ansible's recap says of hosts whose session dropped."""
+    (folder / "log").write_text("".join(
+        "%s : ok=3 changed=1 unreachable=1 failed=0 skipped=0\n" % n for n in names))
+
+
+class Unreachable(Case):
+    def setUp(self):
+        super().setUp()
+        p = patch.object(flow, "REFUSAL_COOLDOWN", .05)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_an_outage_charges_no_attempt_and_stops_the_tasks_before_reuse(self):
+        real, down = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and len(self.runs) >= 4 and len(names) >= 4 and not down:
+                down.append(sorted(names))
+                cut_off(folder, names)
+                return []
+            if what == "general":
+                for name in down[0] if down else ():
+                    if name in names:
+                        assert any(w == "stop" and name in ns for w, ns in self.log), "reused unstopped"
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play):
+            out = self.submit()
+        self.assertEqual(out["accepted"], self.tasks)
+        checked = [self.read(w / "checked") for w in self.waves()]
+        self.assertEqual(sum(len(c["failed"]) for c in checked), 0)
+        self.assertEqual(sorted(n for c in checked for n in c.get("unreachable", ())), down[0])
+
+    def test_a_board_that_is_always_unreachable_gets_a_bounded_number_of_tasks(self):
+        real, lost = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and "b05" in names and json.loads((folder / "plan").read_bytes())["action"] \
+                    != "cleanup":
+                lost.append(1)
+                out = real(what, [n for n in names if n != "b05"], folder, extra, halt)
+                cut_off(folder, ["b05"])
+                (folder / "b05.zip").unlink(missing_ok=True)
+                return out
+            return real(what, names, folder, extra, halt)
+        self.default = .05
+        with patch.object(manage, "play", play):
+            self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertLessEqual(len(lost), flow.SILENT_LIMIT)
+
+    def test_when_every_board_is_unreachable_the_request_ends(self):
+        real = self.play
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general":
+                cut_off(folder, names)
+                return []
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play), self.assertRaises(job.BoardRefusals):
+            self.submit()
+
+
+class Later(Case):
+    def test_no_loopback_verdict_is_final_while_a_probe_runs(self):
+        answered, seen = threading.Event(), []
+
+        def admission(facts, play, loop, pending, probe=None):
+            if not seen:
+                probe(["b00"])
+            seen.append(answered.is_set())
+            raise job.NoLoopbackBoard("canary failed")
+
+        def probe(names, facts, play):
+            time.sleep(.5)
+            answered.set()
+        with patch.object(job, "loopback_admission", admission), patch.object(job, "probe_loopback", probe), \
+                patch.object(job, "network", return_value="loopback"), self.assertRaises(job.NoLoopbackBoard):
+            self.submit()
+        self.assertEqual((seen[0], seen[-1]), (False, True))    # final only once the probe had answered
+
+    def test_a_wave_thread_that_cannot_start_frees_its_wave(self):
+        real = threading.Thread.start
+
+        def start(thread):
+            if thread.name.startswith("wave-"):
+                raise RuntimeError("can't start new thread")
+            return real(thread)
+        engines = []
+        init = flow.Flow.__init__
+
+        def keep(engine, *args, **kwargs):
+            init(engine, *args, **kwargs)
+            engines.append(engine)
+        with patch.object(threading.Thread, "start", start), patch.object(flow.Flow, "__init__", keep), \
+                patch.object(flow, "FAULT_PATIENCE", .1):
+            self.assertIsNone(self.submit())
+        self.assertEqual((engines[0].open, dict(job._held)), ([], {}))
+
+    def test_a_probe_thread_that_cannot_start_frees_its_claims(self):
+        engines = []
+        init = flow.Flow.__init__
+
+        def keep(engine, *args, **kwargs):
+            init(engine, *args, **kwargs)
+            engines.append(engine)
+            with patch.object(threading.Thread, "start", side_effect=RuntimeError("no thread")), \
+                    self.assertRaises(RuntimeError):
+                engine.probe(["b00"], {})
+            assert not engine.claimed and engine.probe_thread is None
+        with patch.object(flow.Flow, "__init__", keep):
+            self.submit()
+        self.assertTrue(engines)
+
+    def test_a_plan_that_cannot_be_written_does_not_block_the_next(self):
+        real, broke = flow.atomic, []
+
+        def atomic(path, data):
+            if path.name == "plan" and len(self.runs) >= 4 and not broke:
+                broke.append(path)
+                raise OSError("disk")
+            return real(path, data)
+        with patch.object(flow, "atomic", atomic), patch.object(flow, "AUDIT_COOLDOWN", .05):
+            self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertTrue(broke)
+
+    def test_one_board_that_breaks_the_audit_holds_back_only_itself(self):
+        real = self.audit
+
+        def audit(names):
+            if "b03" in names:
+                raise subprocess.TimeoutExpired("audit", 1)
+            return real(names)
+        with patch.object(self, "audit", audit), patch.object(flow, "AUDIT_COOLDOWN", .05):
+            self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertNotIn("b03", {r[0] for r in self.runs})
+        self.assertGreater(len({r[0] for r in self.runs}), 8)
+
+
+class FaultDrains(Session):
+    def test_a_planning_fault_that_never_clears_ends_after_three_drains(self):
+        with patch.object(flow.Flow, "plan", side_effect=OSError("never")), \
+                patch.object(flow, "FAULT_PATIENCE", .05):
+            for count in (1, 2):
+                self.assertEqual(self.consume()["status"], "running")
+                self.assertEqual(spool.get(self.key)["fault_drains"], count)
+            with self.assertRaisesRegex(ValueError, "3 drains"):
+                self.consume()
+        self.assertEqual(spool.get(self.key)["status"], "interrupted")
+
+    def test_an_accepted_receipt_resets_the_count(self):
+        item = spool.get(self.key)
+        item["fault_drains"] = 2
+        spool.save(item)
+        self.assertEqual(self.consume()["status"], "completed")
+        self.assertNotIn("fault_drains", spool.get(self.key))
 
 
 if __name__ == "__main__":

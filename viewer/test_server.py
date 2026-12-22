@@ -248,6 +248,17 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual((doc["dispatch"], doc["job"]["kind"], doc["job"]["soak"]["repeats"]), ("paused", "general", 7))
         self.assertEqual(doc["job"]["soak"]["stop"], {"rule": "passes", "passes": 5})
 
+    def test_a_hold_on_pi_dispatch_shows_on_this_page_and_not_in_the_public_feed(self):
+        self.assertNotIn("pi_hold", server.snapshot())
+        put(self.pool / "pi-hold", {})
+        data = server.snapshot()
+        self.assertEqual(data["pi_hold"]["since"], int((self.pool / "pi-hold").stat().st_mtime))
+        import public_feed
+        doc = public_feed.project_v3(data, data["generated_at"], lambda: True)
+        self.assertNotIn("pi_hold", json.dumps(doc))
+        for name, marker in (("index.html", 'id="pi-hold"'), ("app.js", "data.pi_hold")):
+            self.assertIn(marker, (Path(server.__file__).parent / name).read_text())
+
     def test_waves_in_flight_count_each_board_once_by_its_latest_wave(self):
         root = self.pool / "waves"
         put(root / "wave-0000" / "plan", dict(assignments=dict(w1={}, w2={})))

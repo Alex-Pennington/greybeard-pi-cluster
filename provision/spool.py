@@ -740,6 +740,17 @@ class PiSession:
             return self.stale()
         return None
 
+    def fault_drain(self):
+        """Count a drain for a fault that persists on the request record; how many in a row."""
+        self.job["fault_drains"] = self.job.get("fault_drains", 0) + 1
+        save(self.job)
+        return self.job["fault_drains"]
+
+    def progressed(self):
+        """A receipt was accepted: the fault drains are not in a row."""
+        if self.job.pop("fault_drains", None) is not None:
+            save(self.job)
+
     def stale(self):
         """Why this build may start nothing more, or None. Read before every wave."""
         self.next_build = self.clock() + SESSION_CHECK

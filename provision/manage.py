@@ -203,6 +203,9 @@ def halted_run(cmd, env, log, timeout, halt):
         child.wait()
 
 
+KEEPALIVE = "-o ServerAliveInterval=15 -o ServerAliveCountMax=20"
+
+
 def play(what, names, folder, extra=(), halt=None):
     if not names or not set(names) <= roster().keys() or len(names) != len(set(names)):
         raise ValueError("Require distinct enrolled workers")
@@ -218,7 +221,8 @@ def play(what, names, folder, extra=(), halt=None):
            "-e", "evidence_dir=" + str(folder), *extra]
     # A board that loses power ends its session after a minute, not at the play's timeout. Given here and
     # not in ansible.cfg or inventory.py, which are inside the policy digest.
-    env["ANSIBLE_SSH_EXTRA_ARGS"] = "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
+    # About five minutes: a switch that reboots must not end every session.
+    env["ANSIBLE_SSH_EXTRA_ARGS"] = env["ANSIBLE_SFTP_EXTRA_ARGS"] = KEEPALIVE
     start = time.time()
     (folder / "start").write_text(str(start))
     with (folder / "log").open("wb") as log:
@@ -461,15 +465,40 @@ def pi_held():
 
 
 def drain_pi(sleep=time.sleep):
-    """Hold Pi dispatch and return once no dispatch has the workload lock."""
+    """Hold Pi dispatch and return once no dispatch has the workload lock. Ctrl-C removes the hold."""
     atomic(POOL / PI_HOLD, json.dumps(dict(utc=time.time())))
     print("Pi dispatch is held. Waiting for the running tasks.", file=sys.stderr, flush=True)
-    while True:
-        try:
-            with exclusive("workload"):
-                return dict(pi_dispatch="drained", resume="./fleet resume-pi")
-        except BlockingIOError:
-            sleep(2)
+    try:
+        while True:
+            try:
+                with exclusive("workload"):
+                    return dict(pi_dispatch="drained", resume="./fleet resume-pi")
+            except BlockingIOError:
+                sleep(2)
+    except KeyboardInterrupt:
+        resume_pi()
+        print("Interrupted: the hold on Pi dispatch is removed.", file=sys.stderr, flush=True)
+        raise SystemExit(130) from None
+
+
+def pi_hold_age(now=None):
+    """Seconds Pi dispatch has been held, or None."""
+    try:
+        return max(0, (time.time() if now is None else now) - (POOL / PI_HOLD).stat().st_mtime)
+    except OSError:
+        return None
+
+
+HOLD_REPORTED = [None]      # when the hold was last logged
+
+
+def report_hold(clock=time.monotonic):
+    """A forgotten hold leaves the fleet idle: say so once an hour."""
+    now = clock()
+    if HOLD_REPORTED[0] is None or now - HOLD_REPORTED[0] >= REPEAT_EVERY:
+        HOLD_REPORTED[0] = now
+        print("Pi dispatch is held by the operator for %.1f h; ./fleet resume-pi ends the hold."
+              % ((pi_hold_age() or 0) / 3600), flush=True)
 
 
 def resume_pi():
@@ -577,6 +606,7 @@ def lane_pass(lane):
                 import swap_recovery    # Between two requests' dispatches: one step; the reboot is its own thread.
                 swap_recovery.step()
         if lane == spool.ARM64 and pi_held():
+            report_hold()
             return delay
         if lane == spool.ARM64 and lock_wanted():
             return 5    # A command is waiting for the lock: leave it free.

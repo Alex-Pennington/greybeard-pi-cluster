@@ -2,6 +2,11 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Second review of continuous dispatch (`fix/pi-throughput`)
+
+- Change: keepalives of about 5 minutes for SSH and SFTP; a board lost mid-play costs no attempt and is stopped before reuse; no loopback verdict while a probe runs; 3 fault drains in a row end a request; the Pi hold shows in status and on the local page; a thread that cannot start or a plan that cannot be written leaves nothing held; a failing audit is retried on halves.
+- Tested: offline. Not tested on a board or with a real network outage.
+
 ## 2026-12-22 · Continuous dispatch beside `swap-off` (`fix/pi-throughput`)
 
 - Change: merged `main`. Swap recovery leaves a board alone when `swap-off` turned its swap off on that boot, since a snapshot taken before the change still shows swap. A command waiting for the lock hands it back when it is refused, not 30 s later. `./fleet maintain all swap-off` waits for the running tasks to drain.

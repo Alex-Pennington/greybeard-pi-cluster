@@ -732,6 +732,16 @@ def accept(root, file, task_key):
     return os.path.samefile(file, dest)
 
 
+def unreachable(folder):
+    """Boards Ansible's recap reports as lost mid-play: unreachable after at least one step had answered, so
+    the task may be running. One that answered nothing (ok=0) never started it."""
+    try:
+        text = (folder / "log").read_text(errors="replace")
+    except OSError:
+        return set()
+    return {m[1] for m in re.finditer(r"(?m)^(\S+)\s+:\s+ok=[1-9]\d*.*\bunreachable=[1-9]", text)}
+
+
 def refused(folder):
     """Boards whose first task failed: ok=0, failed=1, reachable. Nothing was staged or run there.
     An x86 wave lists the slots that refused before running anything in slot-refused."""
@@ -784,7 +794,13 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
     interrupted = interrupted or preempted
     result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "refused": [],
               "peaks": {}, "tolerated": 0}
+    silent = unreachable(folder) if arch(spec) == ARM64 else set()
     for name, spec_row in plan.items():
+        if name in silent and not (folder / (name + ".zip")).exists():
+            # The task may still be running: no attempt, and it is stopped before the board is used again.
+            result["lost"].append(name)
+            result.setdefault("unreachable", []).append(name)
+            continue
         if interrupted and not (folder / (name + ".zip")).exists():
             result["lost"].append(name)
             continue
@@ -1316,9 +1332,13 @@ def stop_leftovers(root, play, orphans=False):
         try:
             held = read(folder / "preempted")
         except FileNotFoundError:
-            if not orphans or (folder / "checked").exists():
+            if not orphans:
                 continue
-            held = dict(utc=time.time(), by=None, unconfirmed=sorted(read(plan)["assignments"]))
+            names = (read(folder / "checked").get("unreachable") if (folder / "checked").exists()
+                     else read(plan)["assignments"])
+            if not names:
+                continue
+            held = dict(utc=time.time(), by=None, unconfirmed=sorted(names))
         if held["unconfirmed"]:
             still = sorted(set(held["unconfirmed"]) - set(stop_tasks(root, held["unconfirmed"], play)))
             left += len(still)

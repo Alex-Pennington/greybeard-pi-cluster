@@ -524,6 +524,11 @@ async function refresh() {
     show("updated", timestamp.slice(11, 19) + " UTC");
     renderWork(data.job);
     renderFleet(data.fleet);
+    byId("pi-hold").hidden = !data.pi_hold;
+    if (data.pi_hold) {
+      show("pi-hold", `Pi dispatch is held for ${((data.generated_at - data.pi_hold.since) / 3600).toFixed(1)} h: ` +
+        "no Pi job starts until ./fleet resume-pi.");
+    }
     try { renderX86(data.x86); } catch { byId("x86").hidden = true; }
     renderJobs();
     try { renderSoak(data.soak_queue); } catch { byId("soak").hidden = true; }

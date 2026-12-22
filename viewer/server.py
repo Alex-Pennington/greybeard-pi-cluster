@@ -1592,9 +1592,14 @@ def snapshot():
         throughput = hourly_throughput(generated)
     except Exception:  # noqa: BLE001  the ledger never fails the page
         throughput = None
-    return dict(version=1, generated_at=generated, stale=False, fleet=fleet(),
-                queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent,
-                x86=x86_group(), throughput=throughput, soak_queue=soak_queue(jobs))
+    result = dict(version=1, generated_at=generated, stale=False, fleet=fleet(),
+                  queue=queue, general=general, yielded=yielded, job=job, waves=waves, recent=recent,
+                  x86=x86_group(), throughput=throughput, soak_queue=soak_queue(jobs))
+    try:        # The operator's hold on Pi dispatch (./fleet drain-pi). Local page only; the public feed drops it.
+        result["pi_hold"] = dict(since=int((spool.POOL / "pi-hold").stat().st_mtime))
+    except OSError:
+        pass
+    return result
 
 
 def workloads_snapshot():

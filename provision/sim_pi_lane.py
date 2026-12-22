@@ -46,7 +46,7 @@ class Sim(flow.Flow):
         names = ["b%02d" % i for i in range(boards)]
         state = {n: ("ready", {}) for n in names}
         hooks = type("Hooks", (), dict(state=lambda _: state, tolerated=lambda _: frozenset(),
-                                    stale=lambda _: None))()
+                                    stale=lambda _: None, progressed=lambda _: None))()
         (root / "accepted").mkdir()
         super().__init__("sim", "pin", spec, root, None, [], hooks, None, None, clock=lambda: self.now)
         # Start past the ramp, as the measured waves did: the smoke task passed and 22 receipts accepted.
