@@ -84,6 +84,12 @@ X86_SCOPE = "signal"             # x86_task.SCOPE, recorded once the task's scop
 # with a private network namespace holding only lo; a task that does not has no network at all.
 X86_NETNS = dict(interfaces=["lo"], lo_up=True, outbound_refused=True, loopback_tcp=True, loopback_udp=True,
                  unix=dict(socket_refused=True, pair=True, pair_connect_refused=True))
+# The Pi loopback class (general_worker.NETNS): the same observation, made by the task's own process
+# in a user and network namespace it entered before exec. A board takes a loopback task only with a
+# passing probe for its current boot and worker code, kept in POOL/loopback/NAME.json; every other
+# task, and every board without the proof, is unchanged.
+PI_NETNS = copy.deepcopy(X86_NETNS)
+PROBE_RETRY_SECONDS = 300   # A probe that returned nothing (a busy or unreachable board) is due again after this.
 # This controller process. A wave plan records it, so a wave left unchecked by an earlier
 # process (a manager restart or controller reboot) is told apart from a worker failure.
 RUN_ID = secrets.token_hex(8)
@@ -204,8 +210,8 @@ def load(raw):
         raise ValueError("Job file is not YAML") from error
     require(isinstance(spec, dict) and set(spec) - {"network"} == TOP, "Job file sections")
     require("network" not in spec or (spec["network"] == "loopback" and isinstance(spec.get("target"), dict)
-                                      and spec["target"].get("architecture") == X86),
-            "network is loopback, for x86_64 manifests only")
+                                      and spec["target"].get("architecture") in MACHINE),
+            "network is loopback, for arm64 or x86_64 manifests")
     require(spec["schema_version"] == 2, "Job file schema_version 2 is required")
     for key in ("project", "job_name"):
         require(type(spec[key]) is str and re.fullmatch(r"[a-z0-9][a-z0-9-]*", spec[key]), key)
@@ -233,11 +239,10 @@ def load(raw):
     for task in tasks:
         require(not (isinstance(task, dict) and "resources" in task) or target["architecture"] == X86,
                 "Per-task resources are for x86_64 manifests")
-        require(not (isinstance(task, dict) and "network" in task)
-                or (task["network"] == "loopback" and target["architecture"] == X86),
-                "A task's network is loopback, for x86_64 manifests only")
-        require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params"}
-                | ({"resources", "network"} if target["architecture"] == X86 else set())
+        require(not (isinstance(task, dict) and "network" in task) or task["network"] == "loopback",
+                "A task's network is loopback")
+        require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params", "network"}
+                | ({"resources"} if target["architecture"] == X86 else set())
                 and type(task.get("id")) is str and TASK.fullmatch(task["id"])
                 and ".." not in task["id"].split("/") and task["id"] not in seen, "Stable unique task ID")
         seed = task.get("seed")
@@ -290,7 +295,7 @@ def task_limits(spec, task):
 
 def network(spec, task):
     """"loopback" when this task needs the loopback-only network namespace (its own `network` or the
-    manifest's), else "none". Only x86 manifests may ask."""
+    manifest's), else "none". An x86 task runs in the x86 loopback class, an arm64 task in the Pi one."""
     return task.get("network", spec.get("network", "none"))
 
 
@@ -383,6 +388,12 @@ class BoardRefusals(ValueError):
     never requeued by itself."""
 
 
+class NoLoopbackBoard(ValueError):
+    """Only loopback tasks are left and every ready Pi board's probe failed for its current boot. Not
+    evidence about the workload: the request ends interrupted and resumable (stow.py credits its
+    receipts) rather than holding the arm64 lane; resubmit once a board passes the probe."""
+
+
 def check_zip(z, total):
     files = z.infolist()
     require(len(files) <= 20000, "Unbounded archive")
@@ -435,6 +446,8 @@ def assignment(name, task, spec, facts, tolerate=False):
             out["static_only"] = True   # Only when set, so every other x86 argv is unchanged.
         if network(spec, task) == "loopback":
             out["network"] = "loopback"   # Likewise: a task without it has an unchanged assignment.
+    elif network(spec, task) == "loopback":
+        out["network"] = "loopback"       # The Pi loopback class; a task without it is unchanged.
     return out
 
 
@@ -522,11 +535,11 @@ def same(a, b):
     return a == b
 
 
-def network_ok(row, spec_row):
-    """A loopback task's receipt records the namespace its process observed (X86_NETNS) and says
-    network loopback; any other x86 receipt records neither."""
+def network_ok(row, spec_row, expected=X86_NETNS):
+    """A loopback task's receipt records the namespace its process observed (X86_NETNS on x86,
+    PI_NETNS on a Pi) and says network loopback; any other receipt records neither."""
     if spec_row.get("network") == "loopback":
-        return row.get("network") == "loopback" and same(row.get("netns"), X86_NETNS)
+        return row.get("network") == "loopback" and same(row.get("netns"), expected)
     return "network" not in row and "netns" not in row
 
 
@@ -548,8 +561,7 @@ def metrics(row, spec_row, spec):
     if arch(spec) == X86:   # A slot below ABI 6, or a task that ran without its signal scope.
         require(type(row.get("landlock_abi")) is int and row["landlock_abi"] >= X86_MIN_LANDLOCK
                 and row.get("scope") == X86_SCOPE, "Landlock ABI or signal scope")
-    if arch(spec) == X86:
-        require(network_ok(row, spec_row), "Network namespace")
+    require(network_ok(row, spec_row, X86_NETNS if arch(spec) == X86 else PI_NETNS), "Network namespace")
     for s in row["samples"]:
         require(sample_ok(s, spec_row.get("tolerate_power"), arch(spec)), "Operating limits")
 
@@ -631,8 +643,7 @@ def verify(file, spec_row, spec, bundle):
         row = json.loads(z.read("metrics.json"))
         task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
         require(spec_row["limits"] == task_limits(spec, task), "Limits differ from the manifest")
-        require(spec_row.get("network", "none") == network(spec, task) if arch(spec) == X86 else True,
-                "Network differs from the manifest")
+        require(spec_row.get("network", "none") == network(spec, task), "Network differs from the manifest")
         metrics(row, spec_row, spec)
         names = [n for n in z.namelist() if n.startswith("attempt/")]
         require("attempt/exit" in names and z.read("attempt/exit").strip() == str(row["exit"]).encode(),
@@ -748,7 +759,8 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset()):
+def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset(),
+              admit=None):
     """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all. A pack with a ramp
     (the x86 route) sets the wave size itself.
 
@@ -756,9 +768,10 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
     order (the host with the most free budget first), pack.rank orders the pending tasks and
     pack.admit(worker, task_id, chosen) says whether a worker may take a task given the tasks
-    already chosen for this wave. The Pi path passes none, and plans exactly as before."""
+    already chosen for this wave. The Pi path passes no pack, and plans exactly as before; admit
+    (the same signature) is the Pi loopback class's hold, given only when a loopback task is pending."""
     smoke = spec["smoke"]["task"]
-    admit = pack.admit if pack else (lambda worker, task, chosen: True)
+    admit = pack.admit if pack else (admit or (lambda worker, task, chosen: True))
     if not smoke_done:
         free = [n for n in (available if pack else sorted(available)) if n not in previous[smoke]]
         free = [n for n in free if admit(n, smoke, {})]
@@ -903,13 +916,79 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None):
         finally:
             route.close()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
+    loop = {t["id"] for t in spec["tasks"] if network(spec, t) == "loopback"}
+    admit = loopback_admission(facts, play, loop, pending) if loop & set(pending) else None
     return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit,
                 lambda folder, plan: play("general", sorted(plan), folder, ("-e", "@" + str(folder / "plan"))),
-                tolerated, target, carried=carried)
+                tolerated, target, carried=carried, admit=admit)
+
+
+def loopback_passing(row):
+    """A probe row (general_worker.loopback_probe) that shows the Pi loopback class working: the child
+    exited 0, observed exactly PI_NETNS, and started a process and a thread under the filter."""
+    return (isinstance(row, dict) and same(row.get("exit"), 0) and same(row.get("netns"), PI_NETNS)
+            and row.get("spawn") is True and row.get("thread") is True)
+
+
+def loopback_verdict(name, facts, now=None):
+    """A board's standing for loopback tasks: "pass" or "fail" from a probe of its current boot under
+    the current worker code, "wait" after a probe that returned nothing (due again after
+    PROBE_RETRY_SECONDS), "due" otherwise (never probed, rebooted since, or the worker code changed)."""
+    try:
+        rec = read(POOL / "loopback" / (name + ".json"))
+    except (OSError, ValueError):
+        return "due"
+    if (not isinstance(rec, dict) or not rec.get("boot") or rec.get("boot") != facts.get("boot")
+            or rec.get("worker") != worker_digest(ARM64)):
+        return "due"
+    if rec.get("missing"):
+        recent = (time.time() if now is None else now) - rec.get("utc", 0) < PROBE_RETRY_SECONDS
+        return "wait" if recent else "due"
+    return "pass" if loopback_passing(rec.get("row")) else "fail"
+
+
+def probe_loopback(names, facts, play):
+    """Run the worker's probe action on these ready boards in one play and record each verdict
+    against the board's boot and the worker digest. Sends no task and no bundle."""
+    folder = Path(tempfile.mkdtemp(prefix="loopback-", dir=POOL))
+    digest_now = worker_digest(ARM64)
+    plan = dict(ticket=sha(str(folder).encode())[:32], artifact=digest_now, bundle="", action="probe",
+                assignments={n: dict(name=n, boot=facts[n]["boot"]) for n in names})
+    atomic(folder / "plan", json.dumps(plan))
+    play("general", sorted(names), folder, ("-e", "@" + str(folder / "plan")))
+    store = POOL / "loopback"
+    store.mkdir(mode=0o700, exist_ok=True)
+    for name in names:
+        rec = dict(boot=facts[name]["boot"], worker=digest_now, utc=time.time(), evidence=str(folder))
+        try:
+            rec["row"] = json.loads((folder / (name + ".loopback")).read_bytes())
+        except (OSError, ValueError):
+            rec["missing"] = True
+        atomic(store / (name + ".json"), json.dumps(rec))
+
+
+def loopback_admission(facts, play, loop, pending):
+    """The Pi loopback class's hold, for a request with a loopback task pending: probe the ready boards
+    whose verdict is due (only one, the canary, while no ready board has a verdict under this worker
+    code), then admit a loopback task only to a board that passed. A board that did not
+    pass still takes every other task. When every ready board has failed and only loopback tasks are
+    left, the request stops interrupted (NoLoopbackBoard) rather than hold the lane."""
+    verdict = {n: loopback_verdict(n, f) for n, f in facts.items()}
+    due = sorted(n for n, v in verdict.items() if v == "due")
+    if not {"pass", "fail"} & set(verdict.values()):
+        due = due[:1]   # The canary: one board first, until one board has a verdict under this code.
+    if due:
+        probe_loopback(due, facts, play)
+        verdict.update({n: loopback_verdict(n, facts[n]) for n in due})
+    able = {n for n, v in verdict.items() if v == "pass"}
+    if verdict and set(verdict.values()) == {"fail"} and set(pending) <= loop:
+        raise NoLoopbackBoard("No ready Pi board has the loopback class: every probe failed for its current boot "
+                          "(local/controller/loopback/NAME.json holds each board's row)")
+    return lambda worker, task, chosen: task not in loop or worker in able
 
 
 def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
-         tolerated, target, pack=None, skip=(), carried=frozenset()):
+         tolerated, target, pack=None, skip=(), carried=frozenset(), admit=None):
     """Plan, audit, dispatch and check one wave on the workers in facts ({worker: facts}).
     pack (the x86 route) orders the workers, ranks the tasks and admits each by memory."""
     if not facts:
@@ -917,7 +996,7 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = [n for n in facts if facts[n].get("available", 0) >= floor]
     ready = pack.order(ready) if pack else sorted(ready)
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, skip, carried)
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, skip, carried, admit)
     if not tasks:
         return None
     # Identity and health immediately before dispatch. The x86 route also needs the tasks, to

@@ -1,4 +1,13 @@
-"""Ansible transport for the general runner. The controller chose the argv; this checks and bounds it."""
+"""Ansible transport for the general runner. The controller chose the argv; this checks and bounds it.
+
+A task whose assignment says network "loopback" runs in the Pi loopback class (enter_loopback): its
+own process, between fork and exec, unshares a user and a network namespace, maps this uid and gid
+onto themselves, raises lo, drops every capability, sets no_new_privs and installs socket_filter(),
+then observes its network and exits REFUSED before exec unless the observation is exactly NETNS.
+Unprivileged: no root, no helper and no image change. The "probe" action measures the class on a
+board, in a child that enters it the same way. A task without network runs exactly as before.
+"""
+import errno
 import fcntl
 import hashlib
 import json
@@ -10,9 +19,11 @@ import resource
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 
@@ -27,6 +38,333 @@ KEYS = ("peak_ram_mib", "scratch_mib", "timeout_seconds", "output_mib", "min_ava
 def check(ok, why):
     if not ok:
         raise ValueError(why)
+
+
+# The loopback class. NETNS is what a task's process must observe, as general_job.PI_NETNS (and the
+# x86 class's x86.NETNS) states it; a test keeps them equal.
+REFUSED = 71
+NETNS = dict(interfaces=["lo"], lo_up=True, outbound_refused=True, loopback_tcp=True, loopback_udp=True,
+             unix=dict(socket_refused=True, pair=True, pair_connect_refused=True))
+OUTSIDE = ("192.0.2.1", 9)   # TEST-NET-1: never routed, and a loopback-only namespace has no route at all.
+CLONE_NEWUSER, CLONE_NEWNET = 0x10000000, 0x40000000
+# CLONE_NEWNS, _NEWCGROUP, _NEWUTS, _NEWIPC, _NEWUSER, _NEWPID and _NEWNET.
+CLONE_NS_FLAGS = 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000
+AF_UNIX, AF_INET = 1, 2
+SOCK_STREAM, SOCK_DGRAM = 1, 2
+SOCK_FLAGS = 0x00080000 | 0x00000800     # SOCK_CLOEXEC | SOCK_NONBLOCK, masked off the type.
+IPPROTO_TCP, IPPROTO_UDP = 6, 17
+SIOCGIFNAME, SIOCGIFFLAGS, SIOCSIFFLAGS, IFF_UP = 0x8910, 0x8913, 0x8914, 1
+INTERFACE_SCAN = 4096        # Interface indexes tried; a fresh namespace holds lo at index 1 and nothing else.
+PR_SET_NO_NEW_PRIVS, PR_CAPBSET_DROP, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = 38, 24, 47, 4
+PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 22, 2
+# Per machine: the seccomp audit value and the syscall numbers the filter names. aarch64 is the Pi
+# (asm-generic numbers); AArch32 compat calls carry another audit value and are killed. x86_64 is
+# here only so the same filter runs in a real process on the controller (test_pi_loopback); main()
+# refuses any machine but aarch64.
+ARCHES = {
+    "aarch64": dict(audit=0xC00000B7, x32=False, unshare=97, setns=268, clone=220, clone3=435,
+                    socket=198, socketpair=199, prctl=167, capset=91),
+    "x86_64": dict(audit=0xC000003E, x32=True, unshare=272, setns=308, clone=56, clone3=435,
+                   socket=41, socketpair=53, prctl=157, capset=126),
+}
+# Read for the probe's report only: what the board's kernel says about unprivileged namespaces.
+SYSCTLS = ("user/max_user_namespaces", "user/max_net_namespaces", "kernel/unprivileged_userns_clone",
+           "kernel/apparmor_restrict_unprivileged_userns")
+
+
+def same(a, b):
+    """Equality of two JSON values by exact type (general_job.same and x86_slot.same; a test keeps them equal)."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def syscall(number, *args):
+    """(result, errno) of one raw syscall. ctypes is loaded only by the loopback class."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    ctypes.set_errno(0)
+    result = libc.syscall(ctypes.c_long(number), *args)
+    return result, ctypes.get_errno()
+
+
+def socket_filter(machine):
+    """The loopback class's seccomp filter, as (sock_filter bytes, instruction count):
+      - any other architecture (AArch32 compat on a Pi), and on x86_64 any x32 number, is killed;
+      - unshare and setns answer EPERM, clone with any namespace flag answers EPERM, and clone3 (whose
+        flags sit behind a pointer) answers ENOSYS so the C library falls back to clone;
+      - socket() is allowed only for AF_INET with SOCK_STREAM and protocol 0 or TCP, or SOCK_DGRAM and
+        protocol 0 or UDP (SOCK_CLOEXEC and SOCK_NONBLOCK masked): no AF_UNIX (a pathname bind or
+        connect needs socket()), no AF_INET6, netlink, packet, SCTP, MPTCP, UDPLite or raw socket, and
+        anything else answers EPERM. socketpair() is a different call and stays allowed;
+      - everything else is allowed. The same program as x86_slot.namespace_filter, per machine."""
+    n = ARCHES[machine]
+    eperm, enosys = 0x00050000 | errno.EPERM, 0x00050000 | errno.ENOSYS
+    ld, alu_and, jeq, jge, jset, ret = 0x20, 0x54, 0x15, 0x35, 0x45, 0x06
+    prog = [(ld, None, None, 4), (jeq, "nr", "kill", n["audit"]), ("nr", ), (ld, None, None, 0)]
+    if n["x32"]:
+        prog.append((jge, "kill", None, 0x40000000))
+    prog += [
+        (jeq, "E", None, n["unshare"]),
+        (jeq, "E", None, n["setns"]),
+        (jeq, "N", None, n["clone3"]),
+        (jeq, "S", None, n["socket"]),
+        (jeq, "clone", "A", n["clone"]),
+        ("clone", ),
+        (ld, None, None, 16),
+        (jset, "E", "A", CLONE_NS_FLAGS),
+        ("S", ),
+        (ld, None, None, 16),
+        (jeq, "S2", "E", AF_INET),
+        ("S2", ),
+        (ld, None, None, 24),
+        (alu_and, None, None, ~SOCK_FLAGS & 0xFFFFFFFF),
+        (jeq, "T", "S3", SOCK_STREAM),
+        ("S3", ),
+        (jeq, "U", "E", SOCK_DGRAM),
+        ("T", ),
+        (ld, None, None, 32),
+        (jeq, "A", "T2", 0),
+        ("T2", ),
+        (jeq, "A", "E", IPPROTO_TCP),
+        ("U", ),
+        (ld, None, None, 32),
+        (jeq, "A", "U2", 0),
+        ("U2", ),
+        (jeq, "A", "E", IPPROTO_UDP),
+        ("A", ),
+        (ret, None, None, 0x7FFF0000),
+        ("E", ),
+        (ret, None, None, eperm),
+        ("N", ),
+        (ret, None, None, enosys),
+        ("kill", ),
+        (ret, None, None, 0x80000000),
+    ]
+    labels, insns = {}, []
+    for item in prog:
+        if len(item) == 1:
+            labels[item[0]] = len(insns)
+        else:
+            insns.append(item)
+    out = b""
+    for at, (code, jt, jf, k) in enumerate(insns):
+        jump = lambda label: 0 if label is None else labels[label] - at - 1
+        out += struct.pack("=HBBI", code, jump(jt), jump(jf), k)
+    return out, len(insns)
+
+
+def install_filter(machine):
+    """no_new_privs, then socket_filter(machine) in force for this process and everything it execs."""
+    import ctypes
+    n = ARCHES[machine]
+    blob, count = socket_filter(machine)
+    insns = ctypes.create_string_buffer(blob, len(blob))
+    prog = ctypes.create_string_buffer(struct.pack("=HxxxxxxQ", count, ctypes.addressof(insns)), 16)
+    result, err = syscall(n["prctl"], ctypes.c_int(PR_SET_NO_NEW_PRIVS), ctypes.c_ulong(1),
+                          ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0))
+    check(result == 0, "prctl(PR_SET_NO_NEW_PRIVS) errno %d" % err)
+    result, err = syscall(n["prctl"], ctypes.c_int(PR_SET_SECCOMP), ctypes.c_ulong(SECCOMP_MODE_FILTER),
+                          prog, ctypes.c_ulong(0), ctypes.c_ulong(0))
+    check(result == 0, "seccomp filter errno %d" % err)
+
+
+def status():
+    return dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
+
+
+def drop_capabilities(machine):
+    """The bounding set, then the effective, permitted, inheritable and ambient sets. The capabilities
+    the new user namespace granted are needed only to raise lo."""
+    import ctypes
+    n = ARCHES[machine]
+    last = int(Path("/proc/sys/kernel/cap_last_cap").read_text())
+    for cap in range(last + 1):
+        result, err = syscall(n["prctl"], ctypes.c_int(PR_CAPBSET_DROP), ctypes.c_ulong(cap),
+                              ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0))
+        check(result == 0, "prctl(PR_CAPBSET_DROP) errno %d" % err)
+    syscall(n["prctl"], ctypes.c_int(PR_CAP_AMBIENT), ctypes.c_ulong(PR_CAP_AMBIENT_CLEAR_ALL),
+            ctypes.c_ulong(0), ctypes.c_ulong(0), ctypes.c_ulong(0))
+    header = ctypes.create_string_buffer(struct.pack("=Ii", 0x20080522, 0), 8)
+    result, err = syscall(n["capset"], header, ctypes.create_string_buffer(24))
+    check(result == 0, "capset errno %d" % err)
+
+
+def confined():
+    """Every capability set empty, no_new_privs on and a seccomp filter in force, read from inside."""
+    info = status()
+    return (all(int(info.get(k, "1").strip() or "1", 16) == 0 for k in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"))
+            and info.get("NoNewPrivs", "").strip() == "1" and info.get("Seccomp", "").strip() == "2")
+
+
+def interface_names():
+    """This namespace's interface names, sorted, asked by index over an AF_INET socket (SIOCGIFNAME):
+    socket.if_nameindex() would open a netlink socket the filter refuses."""
+    import socket
+    names = []
+    with socket.socket(AF_INET, SOCK_DGRAM) as probe:
+        for index in range(1, INTERFACE_SCAN + 1):
+            try:
+                reply = fcntl.ioctl(probe.fileno(), SIOCGIFNAME, struct.pack("16si16x", b"", index))
+            except OSError:
+                continue
+            names.append(reply[:16].split(b"\0")[0].decode("ascii", "replace"))
+    return sorted(names)
+
+
+def unix_state():
+    """socket(AF_UNIX) refused (EPERM, the filter), socketpair() working for SOCK_DGRAM and SOCK_STREAM
+    with CLOEXEC or NONBLOCK, and connect() on a connected stream pair refused."""
+    import socket
+    state = dict(socket_refused=False, pair=False, pair_connect_refused=False)
+    try:
+        socket.socket(socket.AF_UNIX, socket.SOCK_STREAM).close()
+    except PermissionError:
+        state["socket_refused"] = True
+    except OSError:
+        pass
+    try:
+        for kind in (socket.SOCK_DGRAM, socket.SOCK_STREAM):
+            for flag in (socket.SOCK_CLOEXEC, socket.SOCK_NONBLOCK):
+                a, b = socket.socketpair(socket.AF_UNIX, kind | flag)
+                a.close()
+                b.close()
+        state["pair"] = True
+        a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        with a, b:
+            try:
+                a.connect("/dev/null")        # Connected already: a stream pair connects nowhere.
+            except OSError:
+                state["pair_connect_refused"] = True
+    except OSError:
+        pass
+    return state
+
+
+def observe_network():
+    """The network this process sees, in NETNS's shape: interface names, lo up, a connect off the
+    host refused, a byte over TCP and over UDP on 127.0.0.1, and the AF_UNIX state."""
+    import socket
+    result = dict(interfaces=interface_names(), lo_up=False, outbound_refused=False,
+                  loopback_tcp=False, loopback_udp=False)
+    try:
+        with socket.socket(AF_INET, SOCK_DGRAM) as probe:
+            flags = struct.unpack("16sH", fcntl.ioctl(probe.fileno(), SIOCGIFFLAGS, struct.pack("16sH", b"lo", 0)))[1]
+        result["lo_up"] = bool(flags & IFF_UP)
+    except OSError:
+        pass
+    try:
+        with socket.socket(AF_INET, SOCK_STREAM) as out:
+            out.settimeout(2)
+            out.connect(OUTSIDE)
+    except OSError:
+        result["outbound_refused"] = True
+    try:
+        with socket.socket(AF_INET, SOCK_STREAM) as server, socket.socket(AF_INET, SOCK_STREAM) as client:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            server.settimeout(2)
+            client.settimeout(2)
+            client.connect(server.getsockname())
+            peer, _ = server.accept()
+            with peer:
+                peer.settimeout(2)
+                client.sendall(b"x")
+                result["loopback_tcp"] = peer.recv(1) == b"x"
+    except OSError:
+        pass
+    try:
+        with socket.socket(AF_INET, SOCK_DGRAM) as one, socket.socket(AF_INET, SOCK_DGRAM) as two:
+            one.bind(("127.0.0.1", 0))
+            one.settimeout(2)
+            two.sendto(b"y", one.getsockname())
+            result["loopback_udp"] = one.recv(1) == b"y"
+    except OSError:
+        pass
+    result["unix"] = unix_state()
+    return result
+
+
+def enter_loopback(machine=None):
+    """Put this process in the loopback class and return what it then observes. Raises on any step
+    that fails; the caller never runs a task after a raise. Read the uid and gid before unshare:
+    inside a namespace with no map yet they read as the overflow id."""
+    import ctypes
+    import socket
+    machine = machine or platform.machine()
+    uid, gid = os.getuid(), os.getgid()
+    result, err = syscall(ARCHES[machine]["unshare"], ctypes.c_ulong(CLONE_NEWUSER | CLONE_NEWNET))
+    check(result == 0, "unshare errno %d" % err)
+    for name, text in (("setgroups", "deny"), ("gid_map", "%d %d 1" % (gid, gid)), ("uid_map", "%d %d 1" % (uid, uid))):
+        with open("/proc/self/" + name, "w") as fp:
+            fp.write(text)
+    with socket.socket(AF_INET, SOCK_DGRAM) as probe:
+        flags = struct.unpack("16sH", fcntl.ioctl(probe.fileno(), SIOCGIFFLAGS, struct.pack("16sH", b"lo", 0)))[1]
+        fcntl.ioctl(probe.fileno(), SIOCSIFFLAGS, struct.pack("16sH", b"lo", flags | IFF_UP))
+    drop_capabilities(machine)
+    install_filter(machine)
+    check(confined(), "capabilities remain or the filter is not in force")
+    return observe_network()
+
+
+def loopback_child(fd):
+    """A preexec_fn: enter the class in the task's own process, write the observation to fd, and exit
+    REFUSED before exec unless it is NETNS. The task never runs in the host's network."""
+    def enter():
+        try:
+            observed = enter_loopback()
+            os.write(fd, json.dumps(observed).encode())
+            passed = same(observed, NETNS)
+        except BaseException as error:
+            try:
+                os.write(fd, json.dumps(dict(error=("%s: %s" % (type(error).__name__, error))[:200])).encode())
+            finally:
+                os._exit(REFUSED)
+        if not passed:
+            os._exit(REFUSED)
+    return enter
+
+
+def loopback_probe():
+    """The class on this board, measured in a child that enters it as a task does, then starts a
+    process and a thread under the filter (clone3 answers ENOSYS: the C library must fall back)."""
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(reader)
+            observed = enter_loopback()
+            spawn = subprocess.run(["/usr/bin/true"], timeout=10).returncode == 0
+            ran = []
+            thread = threading.Thread(target=ran.append, args=(True,))
+            thread.start()
+            thread.join(10)
+            os.write(writer, json.dumps(dict(netns=observed, spawn=spawn, thread=ran == [True])).encode())
+            os._exit(0)
+        except BaseException as error:
+            try:
+                os.write(writer, json.dumps(dict(error=("%s: %s" % (type(error).__name__, error))[:200])).encode())
+            finally:
+                os._exit(REFUSED)
+    os.close(writer)
+    with os.fdopen(reader, "rb") as pipe:
+        raw = pipe.read(65536)
+    _, code = os.waitpid(pid, 0)
+    row = dict(kernel=platform.release(), exit=os.waitstatus_to_exitcode(code),
+               sysctls={k: (Path("/proc/sys", k).read_text().strip() if Path("/proc/sys", k).exists() else None)
+                        for k in SYSCTLS},
+               lsm=Path("/sys/kernel/security/lsm").read_text().strip() if Path("/sys/kernel/security/lsm").exists() else None)
+    try:
+        found = json.loads(raw)
+        row.update(found if isinstance(found, dict) else dict(error="no observation"))
+    except ValueError:
+        row["error"] = "no observation"
+    return row
 
 
 def health():
@@ -156,10 +494,27 @@ def execute(work, spec, info):
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     peak, polls, start, before = 0, 0, time.monotonic(), os.times()
     info["started"] = time.time()
+    loopback = spec.get("network") == "loopback"
+    if loopback:
+        reader, writer = os.pipe()
     with (work / "runner.log").open("xb") as log:
         proc = subprocess.Popen(argv, cwd=code, env=env, stdout=log, stderr=subprocess.STDOUT,
-                                start_new_session=True)
+                                start_new_session=True, **(dict(preexec_fn=loopback_child(writer)) if loopback else {}))
         try:
+            if loopback:
+                # The child closed its end at exec, or exited REFUSED: either way this read ends.
+                os.close(writer)
+                with os.fdopen(reader, "rb") as pipe:
+                    seen = pipe.read(65536)
+                try:
+                    observed = json.loads(seen)
+                except ValueError:
+                    observed = None
+                info["network"] = "loopback"
+                if not same(observed, NETNS):
+                    info["netns_error"] = observed
+                    raise ValueError("Network namespace")
+                info["netns"] = observed
             while proc.poll() is None:
                 peak = max(peak, rss(proc.pid))
                 polls += 1
@@ -212,6 +567,10 @@ def main():
         check(Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot, "Boot changed")
         check(re.fullmatch("[a-f0-9]{64}", digest), "Assignment")
         spec = json.loads(raw)
+        if action == "probe":
+            check(same(spec, dict(name=name, boot=boot)), "Assignment")
+            print(json.dumps(loopback_probe()))
+            return
         check(spec["name"] == name and spec["boot"] == boot and set(KEYS) <= set(spec["limits"]), "Assignment")
         path = slot(token, False)
         if action == "reserve":
