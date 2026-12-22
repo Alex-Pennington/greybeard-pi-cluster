@@ -1,0 +1,74 @@
+{
+  "design": "m110a-c4-v1",
+  "modem": {
+    "repo": "Alex-Pennington/mARScom-modem",
+    "branch": "integration/full-110-60",
+    "commit": "5c4f4722a19e0683be2f62ba05fc14476335211d",
+    "observer": "cd6a88d9beb198eaedd1e46adff424537677ac2b",
+    "experiment": "4293d72c332445a03887b10cc13cab26ef305287"
+  },
+  "primer": {
+    "commit": "b7ee8f1395f51eb49a1b6f949dfc7ebe077d779d",
+    "fixture": "experiments/hf-primer/expected.json",
+    "fixture_sha256": "e377cfde67d12b6a6c45e5e6a18fdc889f1f0a0703dbe8859494e9387a03c722"
+  },
+  "brain_reference": {
+    "repo": "Alex-Pennington/brain_core",
+    "commit": "c45998c3f5341ca0c12e394c0ea90cd50d1ad4f1",
+    "role": "separate_licensed_linux_reference",
+    "known_win64_hashes": {
+      "lib/win64/libm188110a.a": "958c413c75f536e9a9460dc4acea69936b8e85cdc86a5068dd0e07d2034baefd",
+      "brain_modem_server.exe": "97bfbbaac916d2d788cc0b4c9415761584dd1669ec8ef0ebb64f58de409e7ce6"
+    },
+    "linux_arm64": {
+      "abi": "cm110s-msb32-v1",
+      "adapter_sha256": "ce1cb8a6826c164c74e86c188da6d17b9c276fdc91ccfc2b63fb0059d7700eec",
+      "architecture": "arm64",
+      "core_sha256": "3470fc39031d88dde87d5620c696e722e7fb1588d5c078c3b2726e8322ee6de9",
+      "header_sha256": "7981215298342a38a05bacc3eea75e764e5b430d64fa30e0ed7886c81a6b85b3",
+      "provider_id": "cm110s-linux-qt-compat-v1",
+      "reference_sha256": "14c61b3fef3967d44ae23eb46b05e8c4f4e8dfad69231c9d441532755c0eed1f",
+      "revision": "a5621a93d4c9b4c46167dfde26e1b184882f1d85c248b0968603e7d37c6264e1",
+      "rx_hz": 9600,
+      "tx_hz": 9600
+    },
+    "linux_x86_64": {
+      "abi": "cm110s-msb32-v1",
+      "adapter_sha256": "ce1cb8a6826c164c74e86c188da6d17b9c276fdc91ccfc2b63fb0059d7700eec",
+      "architecture": "x86_64",
+      "core_sha256": "cd4e2d9e57b886f420b857ccd3509f12d19926b147676ed04ddd088433a68ef8",
+      "header_sha256": "7981215298342a38a05bacc3eea75e764e5b430d64fa30e0ed7886c81a6b85b3",
+      "provider_id": "cm110s-linux-qt-compat-v1",
+      "reference_sha256": "83784260fa6131bbf48cf6ac36e46d3f1670a884e5ad2f00de6f61d647e12302",
+      "revision": "a5621a93d4c9b4c46167dfde26e1b184882f1d85c248b0968603e7d37c6264e1",
+      "rx_hz": 9600,
+      "tx_hz": 9600
+    },
+    "fixture_native_tx": "fb4f72e75376d81cea3579d2a324df84e306d37b22d29108f52d444aac7e8293"
+  },
+  "paul": {
+    "source": "https://github.com/Alex-Pennington/mars-suite/issues/27#issuecomment-7803947635",
+    "url": "https://github.com/user-attachments/files/36494390/110a-matrix-extension.zip",
+    "archive_sha256": "28e6700e1703f8ec82040e75abbbaf1edbedbf6d4470a26dd4ae0a27086a679f",
+    "root": "110a-matrix-extension",
+    "member_sha256": {
+      "data/cases.csv": "d98ceb94ee681c6c2ad145146eff33e09b1a708b59bb4d5f3436a03471641198",
+      "reproduce/base-cases.csv": "5fe6a9c1e15c69831b5f1c520d54c400b58728f0360fbd1823bc793eee69039e",
+      "reproduce/rules.json": "e086e2e36b14cc299a8b1c8439159de87e6792319d43eb4ad411bd435f9683e4",
+      "reproduce/matrix.py": "c4278156921e0853006595e502fdfed9d180f7c957fa3768e4a87c4530cac0b6",
+      "reproduce/source-revisions.json": "5ffd868835d0d0e1d4c462497ff631c13dee47778c1b655f1ab38c006f62e970",
+      "reproduce/reference-build.json": "0a53410effda49580f5d84a3eaefb4532b3395925bcc36f4a247c7707bc0bef8"
+    },
+    "source_commits": {
+      "kg7hf/modem-core": "066305602abefad3599f15b6dbbbc1760db6f089",
+      "kg7hf/modem-workspace": "e4fb1e4e2d196b76a61f3d44e1096c4a17a1cc0f",
+      "kg7hf/waveform-generator": "8a1c44095d47ca3beef0c6e3eb56896532af359a",
+      "bubnikv/pathsim": "b5fa9aef68a0c2cdd2895f149e9baf5f3bccef51",
+      "Alex-Pennington/greybeard-ale-public": "94bbc11a6d23b5ab2fa2b55fa8da81081356d80b"
+    }
+  },
+  "numpy": {
+    "x86_64": "fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249",
+    "arm64": "f92729c95468a2f4f15e9bb94c432a9229d0d50de67304399627a943201baa2f"
+  }
+}

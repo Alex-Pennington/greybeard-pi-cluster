@@ -1,0 +1,59 @@
+diff --git a/host/tools/live_receiver.cpp b/host/tools/live_receiver.cpp
+index ba5d5f3..0bbcfee 100644
+--- a/host/tools/live_receiver.cpp
++++ b/host/tools/live_receiver.cpp
+@@ -582,6 +582,32 @@ public:
+     }
+ 
++    // Study observer. Clock the existing file host at one block per 5 ms.
++    // Count lateness against both the original sample clock and the host's
++    // ready time. Never issue a burst of catch-up blocks after a stall.
++    using Clock = std::chrono::steady_clock;
++    Clock::time_point origin{}, previous{};
++    std::uint64_t played = 0, stalls = 0, starved = 0;
++    long long worst_us = 0, wake_us = 0;
++
++    long long usec() const {
++        return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - origin).count();
++    }
++
+     void play_block(SampleSpan raw)
+     {
++        const auto interval = std::chrono::microseconds(5000);
++        if (played == 0) previous = origin = Clock::now();
++        const auto due = origin + interval * static_cast<long long>(played + 1);
++        const auto next = std::max(Clock::time_point(due), previous + std::chrono::microseconds(4900));
++        const auto ready = Clock::now();
++        if (ready > next + interval) ++stalls;
++        if (ready < next) std::this_thread::sleep_until(next);
++        previous = Clock::now();
++        const long long delay = std::chrono::duration_cast<std::chrono::microseconds>(previous - due).count();
++        const long long wake = std::chrono::duration_cast<std::chrono::microseconds>(previous - std::max(ready, next)).count();
++        worst_us = std::max(worst_us, delay);
++        wake_us = std::max(wake_us, wake);
++        if (wake > 5000) ++starved;
++        ++played;
+         // The input stage first: the ring and both receivers take the conditioned block,
+         // and a device event comes back due at its place in it (before the whole block
+@@ -1141,4 +1167,6 @@ private:
+         if (auto* burst = find_burst(sequence); burst != nullptr)
+         {
++            std::fprintf(stderr, "dte %u %lld %llu %zu %d\n", static_cast<unsigned>(sequence),
++                         usec(), static_cast<unsigned long long>(played * block_samples), octets.size(), from_worker ? 1 : 0);
+             burst->octets.insert(burst->octets.end(), octets.begin(), octets.end());
+             if (!from_worker)
+@@ -2003,4 +2031,5 @@ private:
+     void close_burst(BurstRecord& burst, bool settled)
+     {
++        std::fprintf(stderr, "close %u %lld\n", static_cast<unsigned>(burst.sequence), usec());
+         burst.closed = true;
+         const auto expected = expected_for(burst.index);
+@@ -2518,4 +2547,8 @@ LiveReceiverSummary run_live_receiver(const LiveReceiverOptions& options, std::s
+     }
+     host->finish();
++    std::fprintf(stderr, "pace %llu %lld %llu %lld %llu %lld\n",
++                 static_cast<unsigned long long>(host->played), host->usec(),
++                 static_cast<unsigned long long>(host->stalls), host->worst_us,
++                 static_cast<unsigned long long>(host->starved), host->wake_us);
+ 
+     if (!host->status().has_value())

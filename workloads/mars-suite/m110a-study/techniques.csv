@@ -1,0 +1,13 @@
+variant,parent,profiles,active_modes,contrast,panels
+stock,-,all,none,Six required profiles at the reference pins,HTCDOLNVX
+short,stock,MF ML,600S 1200S 2400S,Use the coded 4-pass MMSE path with correct short geometry,HTCDOLNVX
+one,short,MF ML,600S 1200S 2400S,One equalization pass and zero feedback updates,HCDN
+light,short,MF ML,600S 1200S 2400S,Multiply only the equalizer noise diagonal by 0.5,HCDN
+heavy,short,MF ML,600S 1200S 2400S,Multiply only the equalizer noise diagonal by 2,HCDN
+brief,short,MF ML,600S 1200S 2400S,Fit over plus or minus 2 frames with fixed data availability,HCDN
+damp,short,MF ML,600S 1200S 2400S,Scale extrinsic LLRs by 0.75 before updating priors,HCDN
+split,short,MF ML,600S 1200S 2400S,Fit on the same side of an observed timing grid step,HCDN
+joint,short,MF ML,600S 1200S 2400S,Combine split and damp for the prescribed two-factor contrast,HCDN
+norm,stock,MF ML,600S 1200S 2400S,After unchanged training switch only the DFE adaptation law to NLMS,HCDN
+repeat,stock,MF ML,150S 300S 150L 300L,Short repeated modes on both paths and long repeated modes on live only,HCDN
+slow,stock,MF ML,600S 1200S 2400S,Halve the post-training DFE tracking steps,HCDON
