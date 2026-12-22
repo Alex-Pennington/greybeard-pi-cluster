@@ -33,6 +33,10 @@ if [ "${1-}" = workload ]; then
     shift
     exec /usr/bin/python3 -B provision/workload_ledger.py "$@"
 fi
+if [ "${1-}" = priority ]; then
+    shift
+    exec /usr/bin/python3 -B provision/priorities.py "$@"
+fi
 if [ "${1-}" = status ] && [ "$#" -eq 1 ]; then
     exec /usr/bin/python3 -B provision/fleet_status.py
 fi

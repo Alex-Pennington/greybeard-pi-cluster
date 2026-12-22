@@ -37,7 +37,7 @@
         <button type="button" data-view="dispatch" aria-pressed="false">Dispatch</button>
         <button type="button" data-view="workloads" aria-pressed="false">Workloads</button>
       </div>
-      <!-- Opens the dispatch spawner on its own origin (Firewood sign-in, dispatch-operators). A plain link: this page stays read-only. -->
+      <!-- Opens the dispatch spawner on its own origin (Firewood sign-in, dispatch-operators). A plain link: nothing here spawns. -->
       <a class="spawn-link" href="https://saga.internal:8444/dispatch/" target="_blank" rel="noopener noreferrer">Spawn ↗</a>
     </div>
     <p id="notice" role="alert" hidden></p>
@@ -335,6 +335,6 @@
       <p class="hint" id="wl-rules">A row needs a poke when it has been failed-awaiting-fix, blocked or not-submitted for 24 h, or when its owner has gone quiet. Owners and blocker notes come from the operator ledger (<code>./fleet workload note</code>).</p>
     </section>
   </main>
-  <footer class="wrap"><span>Greybeard Pi Cluster</span><span>Read-only · Refreshes every 5 s</span></footer>
+  <footer class="wrap"><span>Greybeard Pi Cluster</span><span>Read-only but for priority · Refreshes every 5 s</span></footer>
 </body>
 </html>
