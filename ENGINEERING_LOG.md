@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Carried receipts count toward the Pi ramp (`fix/pi-ramp`)
+
+- Request: Alex, 2026-12-22: run the cluster efficiently, at maximum capacity.
+- Observed: a requeued arm64 request with 307 carried receipts ramped from one board again, and its single ramp task ran for over 20 minutes after failing on two boards, with about 70 ready boards idle.
+- Change: on the Pi boards the ramp counts every accepted receipt, carried ones included, and every task with a failed attempt and no accepted receipt (`general_job.plan_wave`). The smoke task still runs first and alone. x86 is unchanged.
+- Why the ramp can trust a carried receipt: it is credited only under the same manifest, bundle and worker code, after the verifier accepts it again, and only counts once the smoke task has passed on the current build. The whole-wave and systemic stops still end a broken build.
+- Limit: a wave still waits for its slowest task.
+- Pin effects: `general_job.py` is a request pin input, so every queued or running general request is requeued once at deploy. The arm64 and x86 worker digests, the role fingerprint and the policy files do not move.
+- Tested: offline. `unittest discover -s provision`, 1,443 OK (1 skipped); `-s viewer`, 545 OK (7 skipped). Not tested on a board.
+
 ## 2026-12-22 · Priority on the live page, x86 primaries side by side (`feat/priority-and-parallel`)
 
 - Request: Alex, 2026-12-22: edit job priority on the live page; hand back any job projected over one hour per task; agents justify the memory they hold; run large work in parallel over the hosts.

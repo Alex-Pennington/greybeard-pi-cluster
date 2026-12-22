@@ -847,12 +847,22 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
+def ramp_size(done, available):
+    """The Pi ramp, in tasks at once: 1, 4, 16, then every available board."""
+    return 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else available
+
+
 def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset(),
-              admit=None):
+              admit=None, settled=0):
     """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all. A pack with a ramp
     (the x86 route) sets the wave size itself.
 
-    The ramp counts only receipts this request ran: carried receipts (stow.py) do not skip it.
+    On the Pi boards the ramp counts every accepted receipt, carried ones included, plus `settled`, the
+    tasks with a failed attempt and no accepted receipt. The ramp runs only after the smoke task has
+    passed on this build, and a carried receipt is credited only under the same manifest, bundle and worker
+    code and after the verifier accepts it again, so both say the build runs. A failed ramp task therefore
+    does not hold the request at one board; a broken build is still stopped by the whole-wave and systemic
+    rules. On an x86 pack only receipts this request ran count.
     pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
     order (the host with the most free budget first), pack.rank orders the pending tasks and
     pack.admit(worker, task_id, chosen) says whether a worker may take a task given the tasks
@@ -867,10 +877,9 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in skip]
     if pack:
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
-    done = len(set(accepted) - set(carried))
     ramp = getattr(pack, "ramp", None)
-    size = ramp(done, len(available)) if ramp else (
-        1 if done < 2 else 4 if done < 6 else 16 if done < 22 else len(available))
+    done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
+    size = ramp(done, len(available)) if ramp else ramp_size(done, len(available))
     free, tasks = (list(available) if pack else sorted(available)), {}
     for task in pending:
         if len(tasks) >= size:
@@ -1125,7 +1134,8 @@ def wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, fa
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = [n for n in facts if facts[n].get("available", 0) >= floor]
     ready = pack.order(ready) if pack else sorted(ready)
-    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, skip, carried, admit)
+    settled = 0 if pack else len({t for t, why in judged(waves) if why is not None and key(t) not in accepted})
+    tasks = plan_wave(spec, accepted, attempts, previous, ready, smoke_done, pack, skip, carried, admit, settled)
     if not tasks:
         return None
     # Identity and health immediately before dispatch. The x86 route also needs the tasks, to
