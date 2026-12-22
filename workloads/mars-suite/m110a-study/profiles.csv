@@ -1,0 +1,13 @@
+arch,core,profile,feed,interface,clock,input_format,prerequisite,required,historical_count
+arm64,mars-recording,MF,recording,m110a_rx,file,96k_cf32,qualify_recording_adapter,1,4752
+arm64,mars-realtime,ML,live,m110_lan,paced_1x,48k_pcm16,approved_arm_dte_path_required,1,4752
+arm64,kg7hf,KF,recording,m110_app_decode,file,48k_pcm16,qualify_historical_profile,1,4752
+arm64,kg7hf,KL,live,live_receiver,paced_1x,48k_pcm16,qualify_paced_observer,1,4752
+arm64,brain,BF,recording,authorized_m188110a,file,9k6_pcm16,native_reference_required,1,4752
+arm64,brain,BL,live,authorized_m188110a,paced_1x,9k6_pcm16,native_reference_and_callbacks_required,1,4752
+x86_64,mars-recording,MF,recording,m110a_rx,file,96k_cf32,qualify_recording_adapter,1,4752
+x86_64,mars-realtime,ML,live,m110_lan,paced_1x,48k_pcm16,qualify_isolated_loopback_dte,1,4752
+x86_64,kg7hf,KF,recording,m110_app_decode,file,48k_pcm16,qualify_historical_profile,1,4752
+x86_64,kg7hf,KL,live,live_receiver,paced_1x,48k_pcm16,qualify_paced_observer,1,4752
+x86_64,brain,BF,recording,authorized_m188110a,file,9k6_pcm16,native_reference_required,1,4752
+x86_64,brain,BL,live,authorized_m188110a,paced_1x,9k6_pcm16,native_reference_and_callbacks_required,1,4752
