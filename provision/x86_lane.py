@@ -67,6 +67,12 @@ RETRY_LIMIT = 10
 POLL_MIN = 3.0
 PACE_MIN = 2.0
 PACE_STALE = 60.0       # A due time this far past belongs to a unit nobody is polling: it paces nothing.
+# A host held by the hooks check alone is probed again after these many seconds, the last one repeating
+# (recheck_held). HELD: host -> (re-probes made, clock time the next is due).
+HELD_BACKOFF = (5.0, 10.0, 20.0, 60.0)
+HELD = {}
+REFRESH_RETRY_SECONDS = 30      # How long a skipped scheduled refresh retries while such a host is held.
+REFRESH_RETRY_GAP = 3
 EXPECT = {}
 EXPECT_KEEP = 16
 # CLOSED: batch folder -> (identity, plan, results, whole, preempted) of a batch with a `checked` file, which
@@ -135,11 +141,14 @@ def observe(workload, wall):
 
 
 def pace(default, clock=time.monotonic):
-    """Seconds the lane should wait before its next pass: until the first unit in flight is due a poll, between
+    """Seconds the lane should wait before its next pass: until the first unit in flight is due a poll or the
+    first held host a re-probe (recheck_held), between
     PACE_MIN and `default`. A unit this process has not polled yet, one marked to be looked at at once (a stop
     still under way) and one long overdue pace nothing."""
     now = clock()
-    due = [m["due"] for m in (MEMO.get(u) for u in inflight()) if m and m["due"] > max(0.0, now - PACE_STALE)]
+    floor = max(0.0, now - PACE_STALE)
+    due = [m["due"] for m in (MEMO.get(u) for u in inflight()) if m and m["due"] > floor]
+    due += [at for _, at in HELD.values() if at > floor]
     return max(min(PACE_MIN, default), min(default, min(due) - now)) if due else default
 
 
@@ -941,6 +950,48 @@ def reprobe(route, hosts):
             print("Probe after a stop deferred", host, type(exc).__name__, flush=True)
 
 
+def held_for_hooks():
+    """{name: record} of the hosts whose stored evidence fails the hooks check and nothing else."""
+    return {name: rec for name, (status, rec, _, found) in x86.state().items()
+            if status == "held" and found.get("hooks") is False and x86.passing(found, skip=("hooks",))}
+
+
+def recheck_held(route):
+    """Probe again each host held by the hooks check alone, without waiting for the scheduled refresh. A
+    session that was ending when one probe looked (a unit's relay) is gone seconds later. Only the new
+    probe's own facts change the host's state: it is judged by x86.state like any other, so a foreign
+    process that is still there keeps it held, and the delay grows to HELD_BACKOFF's last step. A busy
+    x86 lock (`apply`, `refresh`) is not an attempt. Never raises."""
+    try:
+        held = held_for_hooks()
+        for name in set(HELD) - set(held):
+            del HELD[name]
+        now = route.clock()
+        due = [name for name in held if HELD.setdefault(name, (0, now + HELD_BACKOFF[0]))[1] <= now]
+        if not due:
+            return
+
+        def look(name):
+            try:
+                route.probe(held[name])
+            except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+                print("Probe of a held host deferred", name, type(exc).__name__, flush=True)
+        try:
+            with x86.exclusive():
+                together(look, due)
+        except BlockingIOError:
+            for name in due:
+                HELD[name] = (HELD[name][0], now + HELD_BACKOFF[0])
+            return
+        still, done = held_for_hooks(), route.clock()
+        for name in due:
+            tries = HELD[name][0] + 1
+            # A host that cleared is due now, so the next pass comes at once and plans on it.
+            HELD[name] = (tries, done + HELD_BACKOFF[min(tries, len(HELD_BACKOFF) - 1)] if name in still else done)
+    except Exception as exc:    # noqa: BLE001  the step's own work is done; the next one tries again
+        deferred("held hosts", exc)
+
+
 def folder_failed(route, root, spec, bundle, folder, exc):
     """An unexpected error handling a whole batch folder: deferred; RETRY_LIMIT in a row gives it up."""
     if failing(str(folder), exc):
@@ -1178,6 +1229,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, w
         return step(route, spec, pin, bundle, root, name, low, wants)
     finally:
         route.close()
+        recheck_held(route)     # Last and without the step's x86 lock: the other hosts' work is already out.
 
 
 def ancestors(request):
@@ -1959,6 +2011,28 @@ def apply(run=None, wait=APPLY_WAIT, sleep=time.sleep, clock=time.monotonic):
     return result
 
 
+def refresh(once, sleep=time.sleep, clock=time.monotonic):
+    """once() is x86.refresh, which skips when the x86 lock is held. A lane step holds it for seconds, so
+    while a host is held by the hooks check alone, try again for up to REFRESH_RETRY_SECONDS (with x86's
+    own 240 s, inside the unit's TimeoutStartSec) instead of leaving it to the next timer run."""
+    deadline = clock() + REFRESH_RETRY_SECONDS
+    result = once()
+    while result.get("skipped") and clock() < deadline and held_for_hooks():
+        sleep(REFRESH_RETRY_GAP)
+        result = once()
+    return result
+
+
+def scheduled(argv):
+    """`x86.py refresh` with that retry."""
+    once = x86.refresh
+    x86.refresh = lambda: refresh(once)
+    try:
+        return x86.main(argv)
+    finally:
+        x86.refresh = once
+
+
 # ---------------------------------------------------------------- one controller SSH session per host at a time
 # x86_probe.scan lists every session scope of the slot account that is not its own, the lane's relay or a
 # slot. The controller's own sessions overlap (the refresh probe, the lane's parallel audit probes, its
@@ -2021,7 +2095,7 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] != ["apply"]:
         try:                        # every other x86 command, with this process's SSH sessions locked per host
-            return x86.main(argv)
+            return (scheduled if argv[:1] == ["refresh"] else x86.main)(argv)
         except (ValueError, BlockingIOError) as error:      # as x86.py's own entry point reports them
             raise SystemExit(str(error)) from None
     parser.add_argument("action", choices=("apply",))
