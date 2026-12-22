@@ -65,6 +65,7 @@ REFUSALS = 3 * ATTEMPTS  # Board-side refusals per task before the request ends 
 # its exhausted attempts end the request at once, because it qualifies the build.
 FAIL_RATIO = 0.25
 FAIL_WINDOW = 8
+FAIL_WINDOW_MAX = 128   # fail_limit: the longest run of first failures any request may have.
 TASK_LOSSES = 3         # Boards a task may be lost with, outside an outage, before it is closed as failed.
 OUTAGE_BOARDS = 5       # This many boards unreachable in waves checked within OUTAGE_SECONDS of each
 OUTAGE_SECONDS = 600    # other is an outage, not a task's doing: none of those losses counts.
@@ -906,12 +907,22 @@ def exhausted(spec, attempts, accepted, lost=frozenset()):
                   and (attempts[t["id"]] >= ATTEMPTS or t["id"] in lost))
 
 
-def systemic(outcomes, failed):
+def fail_limit(proven):
+    """How many tasks in a row may fail on their first try, with nothing verified between, before the build
+    counts as broken: FAIL_WINDOW, or FAIL_RATIO of the proven results (verified by this build, carried ones
+    too) if that is more, at most FAIL_WINDOW_MAX. A job file can hold a long block of tasks that never pass
+    (48 in a row in m110a-study-ref-arm64, 2026-12-22), and a requeue tries every known bad task first."""
+    return max(FAIL_WINDOW, min(FAIL_WINDOW_MAX, FAIL_RATIO * proven))
+
+
+def systemic(outcomes, failed, proven=0):
     """True when the failures look like the build, not one task: more than FAIL_RATIO of the tasks tried are
-    closed failed and none of the last FAIL_WINDOW judged attempts verified."""
+    closed failed and none of the last FAIL_WINDOW judged attempts verified. proven: the request's verified
+    results, carried ones too; they and the failed tasks count as tried."""
     tried = {task for task, _ in outcomes}
     window = outcomes[-FAIL_WINDOW:]
-    return (bool(failed) and len(failed) > FAIL_RATIO * len(tried) and len(window) >= FAIL_WINDOW
+    return (bool(failed) and len(failed) > FAIL_RATIO * max(len(tried), proven + len(failed))
+            and len(window) >= FAIL_WINDOW
             and all(why is not None for _, why in window))
 
 

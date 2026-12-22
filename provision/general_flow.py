@@ -34,8 +34,9 @@ AUDIT_COOLDOWN = 60     # A board the preflight turned away is not tried again f
 REFUSAL_COOLDOWN = 300  # A board that refused a task (busy, short of memory, not ready).
 CHORES_EVERY = 60
 RAMP_PATIENCE = 600     # A task running longer than this no longer counts against the ramp.
-FAIL_STREAK = job.FAIL_WINDOW   # Failed attempts in a row with no accepted receipt: the build is broken.
-WHOLE_WAVE = 4                  # A wave of at least this many with none accepted and two failures: the same.
+FAIL_STREAK = job.FAIL_WINDOW   # Tasks in a row failed on their first try: the build is broken (job.fail_limit).
+WHOLE_WAVE = 4                  # A wave of at least this many with none accepted and two failures: the same,
+                                # while the request has too few verified results to raise job.fail_limit.
 MAX_OPEN = 16           # Waves in flight at once: each is one ansible-playbook on the controller.
 FAULT_PATIENCE = 300    # A fault that persists this long drains; a wave fault that does ends the request.
 WAVE_FAULTS = 3         # Preflight errors or play timeouts in a row, with no clean wave between them.
@@ -79,7 +80,7 @@ class Flow:
         self.cooldown, self.free_since = {}, {}
         self.aborting = False           # set by preemption: a wave not yet dispatched does not dispatch
         self.error = self.drain = None
-        self.streak = 0
+        self.streak, self.tried = 0, set()      # tried: tasks whose first failure is counted.
         self.faults, self.reported, self.fault_since = [], set(), None
         self.wave_faults = []           # when each wave fault in a row happened
         self.probe_thread, self.probe_halt = None, threading.Event()
@@ -115,6 +116,10 @@ class Flow:
 
     def lost_tasks(self):
         return job.lost_tasks(self.losses)
+
+    def proven(self):
+        """Results this build verified: the accepted receipts and the stowed ones still to be judged again."""
+        return len(self.accepted | self.crediting)
 
     def failed_tasks(self):
         return job.exhausted(self.spec, self.attempts, self.accepted, self.lost_tasks())
@@ -197,7 +202,9 @@ class Flow:
             if task == self.smoke:
                 self.qualified += 1
         else:
-            self.streak += 1
+            if task not in self.tried:      # A retry that fails says nothing new about the build.
+                self.tried.add(task)
+                self.streak += 1
             self.last_failed += 1
 
     def land(self):
@@ -263,7 +270,7 @@ class Flow:
             if timed_out:
                 self.wave_fault(error)
             elif (len(wave.plan) >= WHOLE_WAVE and not result["accepted"] and len(result["failed"]) > 1
-                    and not (wave.folder / "preempted").exists()):
+                    and job.fail_limit(self.proven()) == FAIL_STREAK and not (wave.folder / "preempted").exists()):
                 self.error = self.error or ValueError("Whole wave failed")
             elif error is None:
                 self.wave_faults = []
@@ -293,11 +300,11 @@ class Flow:
         smoke, runnable = self.smoke, pending
         if (smoke in runnable and self.attempts[smoke] >= job.ATTEMPTS) or (
                 not self.smoke_done() and self.attempts[smoke] - self.qualified >= job.ATTEMPTS) \
-                or job.systemic(self.outcomes, [t for t in failed if self.attempts[t] >= job.ATTEMPTS]):
+                or job.systemic(self.outcomes, [t for t in failed if self.attempts[t] >= job.ATTEMPTS], self.proven()):
             return job.InvalidEvidence("Repeated invalid evidence, retained for review")
         if not self.smoke_done() and smoke in self.lost_tasks():
             return job.BoardRefusals(job.SMOKE_LOST)
-        if self.streak >= FAIL_STREAK:
+        if self.streak >= job.fail_limit(self.proven()):
             return ValueError("Whole wave failed")
         if any(self.refusals[t] >= job.REFUSALS for t in pending):
             return job.BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "

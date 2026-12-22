@@ -1744,7 +1744,8 @@ class Review(Lane):
         ten, more = self.failure_batch("ten", 10), self.failure_batch("more", 22)
         self.assertTrue(x86_lane.whole_failed([ten], (), 32))
         self.assertFalse(x86_lane.whole_failed([ten], (), 62))
-        self.assertTrue(x86_lane.whole_failed([ten, more], (), 5000))
+        self.assertFalse(x86_lane.whole_failed([ten, more], (), 5000))
+        self.assertEqual([job.fail_limit(n) for n in (0, 32, 62, 512, 5000)], [8, 8, 15.5, 128, 128])
 
     def check_skipped(self, skipped, unsuited=()):
         waves = [self.failure_batch("before", job.FAIL_WINDOW - 2), skipped, self.failure_batch("after", 1)]

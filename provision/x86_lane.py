@@ -80,7 +80,6 @@ EXPECT_KEEP = 16
 # is never written again. A large request has thousands, and every step reads them all.
 CLOSED = {}
 CLOSED_MAX = 100000
-FAIL_WINDOW_MAX = 32             # whole_failed: the longest run of first failures any request may have.
 # One SSH session that polls, fetches or discards several units of one host: the gate's own long modes, run
 # from its own source (argv[1]) once per unit, in place of one session per unit and mode. argv: gate source,
 # "poll" or "discard", a byte budget for receipts, units. It prints for each unit one JSON line {unit, rc,
@@ -1393,7 +1392,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     runnable = [t for t in pending if t not in stuck]
     outcomes = judged(waves, without_unsuited(route.unsuited))
     # Carried receipts too: this build verified them, so they weigh against "the build is broken".
-    proven = [(t["id"], None) for t in spec["tasks"] if key(t["id"]) in accepted]
+    proven = len(accepted | crediting)
 
     def want(placed=()):
         """What the requests behind must leave room for: the tasks this one could run and did not place."""
@@ -1404,9 +1403,9 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     if stuck and (not runnable or smoke in stuck):
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise general_job.TaskTimeout(stuck, [general_job.task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
-    broken = whole_failed(waves, route.unsuited, len(proven))
+    broken = whole_failed(waves, route.unsuited, proven)
     if (not pending and smoke_done and not running and not crediting and not broken
-            and not general_job.systemic(proven + outcomes, failed)):
+            and not general_job.systemic(outcomes, failed, proven)):
         route.sync_reservations()
         return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86,
                                     failed=general_job.failure_reasons(outcomes, failed))
@@ -1424,7 +1423,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
         pass
     elif (smoke in runnable and attempts[smoke] >= general_job.ATTEMPTS) or (
             not smoke_done and attempts[smoke] - verified[key(smoke)] >= general_job.ATTEMPTS) or (
-            general_job.systemic(proven + outcomes, failed)):
+            general_job.systemic(outcomes, failed, proven)):
         fault = general_job.InvalidEvidence("Repeated invalid evidence, retained for review")
     elif any(refusals[t] >= general_job.REFUSALS for t in pending):
         fault = general_job.BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
@@ -1510,8 +1509,7 @@ def restow(request):
 
 def whole_failed(waves, unsuited=(), proven=0):
     """True when the last tasks tried for the first time all failed, with nothing verified since: the build is
-    broken. It takes FAIL_WINDOW of them, or a quarter (FAIL_RATIO) of the proven results if that is more, at
-    most FAIL_WINDOW_MAX: a requeue tries every known bad task first, beside the receipts it carries.
+    broken. general_job.fail_limit says how many it takes.
     A retry that fails says nothing new about the build, so it neither counts nor resets: a few tasks that can
     never pass do not end a request whose other work is done. Timeouts, failures on unsuited hosts and batches
     with an interrupted unit are passed over too."""
@@ -1527,7 +1525,7 @@ def whole_failed(waves, unsuited=(), proven=0):
             elif failure[0] != general_job.TimedOut.__name__ and task not in tried:
                 tried.add(task)
                 failures += 1
-    return failures >= max(general_job.FAIL_WINDOW, min(FAIL_WINDOW_MAX, general_job.FAIL_RATIO * proven))
+    return failures >= general_job.fail_limit(proven)
 
 
 def progress(root, spec, accepted, carried, flying, count):

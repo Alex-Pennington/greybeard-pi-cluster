@@ -1079,3 +1079,9 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - Reproduced the stop after 55 verified tasks and two verifier rejections. The simulated request now continues and verifies all 60 tasks.
 - The lane stops when the last 8 tasks tried for the first time all failed with nothing verified since. Failed retries do not count, so a few tasks that can never pass (six over their memory limit in the job that stopped) do not end a request at its tail.
 - Offline tests cover the threshold, a verification reset, retries, the tail of a request, a bad host that fails fast, timeouts, dropped hosts and interrupted batches. No live dispatch or replay.
+
+## 2026-12-22 · One stop rule on both lanes, with room for a block of bad tasks
+
+- In `m110a-study-ref-arm64` the project's verifier rejects each of the 48 white-noise tasks tried so far with "channel metadata": it requires `paths` 1 where the reference simulator reports 0. The job holds 576 such tasks.
+- The Pi lane stopped a request after 8 failed attempts in a row, or a wave of 4 with none accepted. Both lanes now count a task's first failure only, and allow a run of a quarter of the verified results, between 8 and 128 (`general_job.fail_limit`).
+- Offline tests only.

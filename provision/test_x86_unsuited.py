@@ -167,7 +167,7 @@ class FailureWindow(Two):
         summary = None
         real, limit = x86_lane.whole_failed, job.systemic
         with patch.object(x86_lane, "whole_failed", lambda w, u=(), proven=0: real(w, u, proven + 62)), \
-                patch.object(job, "systemic", lambda out, failed: limit([("c%d" % i, None) for i in range(62)] + out, failed)):
+                patch.object(job, "systemic", lambda out, failed, proven=0: limit(out, failed, proven + 62)):
             for _ in range(200):
                 summary = self.step()
                 if summary:

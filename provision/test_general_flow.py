@@ -266,6 +266,24 @@ class Drain(Case):
         self.assertLess(len(self.runs), 2 * flow.FAIL_STREAK + 16)
 
 
+    def test_a_long_block_of_bad_tasks_does_not_end_a_request_with_many_verified_results(self):
+        self.bad = set(self.ids[10:22])             # 12 in a row, more than FAIL_STREAK
+        real = flow.Flow.proven
+        with patch.object(flow.Flow, "proven", lambda engine: real(engine) + 200):
+            summary = self.submit()
+        self.assertEqual(set(summary["failed_tasks"]), self.bad)
+        self.assertEqual(summary["accepted"], self.tasks - len(self.bad))
+
+    def test_a_failed_retry_is_not_counted_again(self):
+        engine = object.__new__(flow.Flow)
+        engine.used, engine.silent, engine.previous = set(), {}, {"t": set()}
+        engine.attempts, engine.outcomes, engine.tried = {"t": 0}, [], set()
+        engine.streak = engine.last_failed = 0
+        for board in ("a", "b", "c"):
+            engine.account(board, dict(task="t", key="k"), ["ValueError", "bad"])
+        self.assertEqual((engine.streak, engine.last_failed, engine.attempts["t"]), (1, 3, 3))
+
+
 class Restart(Case):
     def test_a_restart_amid_overlapping_waves_keeps_every_landed_receipt_and_charges_no_attempt(self):
         class Killed(BaseException):
