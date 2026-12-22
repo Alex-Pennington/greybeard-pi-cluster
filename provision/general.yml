@@ -15,12 +15,21 @@
       - "{{ artifact }}"
       - "{{ assignments[inventory_hostname] | to_json }}"
   tasks:
-    - name: Check live health and identity or remove the request's RAM cache
+    - name: Check live health and identity, probe the loopback class or remove the request's RAM cache
       ansible.builtin.command:
         argv: "{{ ['/usr/bin/python3','-I','-B','-',action] + worker_args }}"
         stdin: "{{ runner }}"
       changed_when: false
       register: slot
+      no_log: true
+
+    - name: Return the loopback class probe to private controller storage
+      when: action == 'probe'
+      ansible.builtin.copy:
+        content: "{{ slot.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.loopback"
+        mode: '0600'
+      delegate_to: localhost
       no_log: true
 
     - name: Run one declared task with the reviewed bounds
