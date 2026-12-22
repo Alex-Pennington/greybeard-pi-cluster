@@ -3,7 +3,7 @@
 
 There is no default URL. The Bearer token is read from a private file and never printed.
 Exit codes: 0 sent or nothing new, 1 not delivered (try again next run), 2 refused before
-sending (bad setup, invalid snapshot or stop marker), 3 the site rejected the request,
+sending (bad setup, invalid snapshot, version mismatch or stop marker), 3 the site rejected the request,
 4 token fault (401 or 403; a stop marker is written), 5 stale (the last successful send is older than
 three publish intervals, so the unit shows as failed; a run that already failed keeps its own code).
 """
@@ -88,6 +88,33 @@ def claimed_version(path):
             return feed.version_of(stream.read(feed.MAX_BYTES_V7 + 1))
     except OSError:
         return None
+
+
+VERSION_SETTING = "CLUSTER_FEED_VERSION"  # the unit's one setting (systemd/cluster-watch-publish.service.in)
+
+
+def mismatch(outbox, doc, now, setting=None):
+    """Why the file about to be sent is not the version being exported, or None.
+
+    The export and the send are separate commands. Naming different versions, they leave an old file
+    being offered for ever while the new one is never sent, and the page freezes. Three checks: the
+    file's name against its content; the unit's setting, when set, against the content; and no other
+    version's file beside it that is newer by more than the stale limit.
+    """
+    version = doc["version"]
+    named = {name: number for number, name in feed.FILES.items()}.get(outbox.name)
+    if named is not None and named != version:
+        return "%s holds a version %d snapshot, not version %d" % (outbox.name, version, named)
+    if setting is not None and setting != str(version):
+        return "%s is %r but the file to send, %s, is version %d" % (VERSION_SETTING, setting[:16], outbox.name, version)
+    if named is None:
+        return None
+    for number, name in sorted(feed.FILES.items()):
+        other = None if number == version else read_snapshot(outbox.parent / name, now)
+        if other is not None and other[1]["version"] == number and other[1]["seq"] - doc["seq"] > feed_freshness.STALE_AFTER:
+            return ("%s is newer than %s by %d s: version %d is being exported and version %d sent"
+                    % (name, outbox.name, other[1]["seq"] - doc["seq"], number, version))
+    return None
 
 
 class State:
@@ -210,6 +237,10 @@ def _run(url, outbox, token_path, state_path, sleep, clock, timeout, fresh):
         log("refused: the outbox snapshot is missing or invalid; nothing sent")
         return REFUSED
     body, doc = current
+    wrong = mismatch(outbox, doc, int(clock()), os.environ.get(VERSION_SETTING))
+    if wrong:
+        log("refused: version mismatch: %s. Nothing sent. Make the export and the send name one version." % wrong)
+        return REFUSED
     if state.seen(doc["seq"]):
         log("nothing new: seq %d was already settled" % doc["seq"])
         return OK
@@ -247,7 +278,8 @@ def _run(url, outbox, token_path, state_path, sleep, clock, timeout, fresh):
         sleep(DELAYS[attempt])
         attempt += 1
         newer = read_snapshot(outbox, int(clock()))
-        if newer is not None and newer[1]["seq"] > seq and not state.seen(newer[1]["seq"]):
+        if (newer is not None and newer[1]["seq"] > seq and not state.seen(newer[1]["seq"])
+                and newer[1]["version"] == doc["version"]):
             body, doc = newer
             log("switching to newer seq %d" % doc["seq"])
 

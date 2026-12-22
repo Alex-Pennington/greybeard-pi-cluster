@@ -170,18 +170,41 @@ The producer checks the block with the contract's rules (`check_throughput`). A 
 
 ## Version 7
 
-Version 7 carries what the viewer's Cluster and Workloads tabs show, on Alex's ruling of 2026-12-22 (greybeard-marscomap#4). It is a shape of its own: `fleet`, `x86` and `throughput` as in version 6, then `counts`, `lanes`, `soaks`, `runs` and `workloads`. `job`, `waves`, `recent` and `queue` are gone. The contract is the site's `docs/cluster-feed.md` at f4a2837. [The example](public-v7.json.example) is that file's own JSON example, verbatim. The cap is 65,536 bytes; versions 1 to 6 keep 16,384. **Version 7 is not switched on.** The site's version 7 receiver is not written, so no body has been checked against it.
+Version 7 carries what the viewer's Cluster and Workloads tabs show, on Alex's ruling of 2026-12-22 (greybeard-marscomap#4). It is a shape of its own: `fleet`, `x86` and `throughput` as in version 6, then `counts`, `lanes`, `soaks`, `runs` and `workloads`. `job`, `waves`, `recent` and `queue` are gone. The contract is the site's `docs/cluster-feed.md` at f4a2837. [The example](public-v7.json.example) is that file's own JSON example, verbatim. The cap is 65,536 bytes; versions 1 to 6 keep 16,384. **Version 7 is not switched on.** The site's version 7 receiver (greybeard-marscomap 88b9e57) is written and not deployed; `test_feed_contract.py` runs our bodies through it offline.
 
 The producer reads `/api/feed7` on the loopback viewer, built by [feed7_view.py](feed7_view.py), with a 1 MiB read limit. Versions 1 to 6 keep reading `/api/status` with 64 KiB. Every public object is rebuilt from an explicit key list and checked. `counts`, `soaks`, `runs`, `workloads`, `lanes.pi` and `lanes.x86` are each `null` on their own when the viewer cannot read them or they break a rule. A row that breaks a rule is left out and still counted in `total`; a list with rows of which none is usable is `null`. The journal gets the block and the failing check's name, never data. `fleet` and `dispatch` are required.
 
 ```sh
-python3 -I -B viewer/public_feed.py --version 7 --outbox local/cluster-watch   # writes cluster-watch-v7.json
-python3 -I -B viewer/public_feed.py --check < local/cluster-watch/cluster-watch-v7.json
+python3 -I -B viewer/public_feed.py --version 7 | python3 -I -B viewer/public_feed.py --check
 ```
 
 ### Switching
 
-One setting in the publisher's unit picks the version: `Environment=CLUSTER_FEED_VERSION=6` in [the service template](systemd/cluster-watch-publish.service.in). Set it to `7` and reload systemd. Before that: restart the viewer so it serves `/api/feed7`, wait for the site to accept version 7, and install the unit from this template if the installed one still names version 6 literally. `./fleet status` reports whichever of the version 6 and 7 send records is newer.
+One setting in the publisher's unit picks the version: `Environment=CLUSTER_FEED_VERSION` in [the service template](systemd/cluster-watch-publish.service.in). Run these from the controller's checkout, in order. `UNIT` is `~/.config/systemd/user/cluster-watch-publish.service`.
+
+1. The site deploys its version 7 receiver and its owner confirms it. It still accepts version 6.
+2. The viewer serves the source: `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/api/feed7` prints `200`. If not, restart `greybeard-viewer.service`.
+3. Dry run, which writes nothing and warms the viewer: `python3 -I -B viewer/public_feed.py --version 7 | python3 -I -B viewer/public_feed.py --check`.
+4. Install the unit from the template with the setting still `6`, keeping the old one:
+   ```sh
+   UNIT=~/.config/systemd/user/cluster-watch-publish.service
+   cp "$UNIT" "$UNIT.v6"
+   sed -e "s#@ROOT@#$PWD#g" -e 's#@URL@#https://marscom.app/admin/api/cluster#g' viewer/systemd/cluster-watch-publish.service.in > "$UNIT"
+   systemctl --user daemon-reload && systemctl --user start cluster-watch-publish.service
+   journalctl --user -u cluster-watch-publish.service -n 5    # sent seq ...
+   ```
+5. Switch:
+   ```sh
+   sed -i 's/^Environment=CLUSTER_FEED_VERSION=6$/Environment=CLUSTER_FEED_VERSION=7/' "$UNIT"
+   systemctl --user daemon-reload && systemctl --user start cluster-watch-publish.service
+   ```
+6. Check: the journal says `sent seq`, `local/cluster-watch/publish-state-v7.json.sent` exists, `./fleet status` reports the feed fresh, and the public page shows the Cluster and Workloads views.
+
+**Rollback**, at any point after step 4: set the line back to `6`, then `systemctl --user daemon-reload && systemctl --user start cluster-watch-publish.service`. The site takes version 6 after version 7. Old version 7 files may stay. To return to the unit as it was, copy `$UNIT.v6` over it and reload.
+
+### A version mismatch refuses to send
+
+The export and the send are two commands. The publisher sends nothing, exits 2 and logs `refused: version mismatch: ...` when the outbox file's name and content name different versions, when `CLUSTER_FEED_VERSION` is set and differs from the file, or when another version's file in the same folder is more than 180 s newer than the file to send. The last one catches a unit edited by hand on one line only. A hand export of another version into the publisher's folder can trip it; print to standard output instead. `./fleet status` reports whichever of the version 6 and 7 send records is newer.
 
 ### What the figures mean here
 
@@ -218,7 +241,7 @@ python3 -I -B viewer/publish_feed.py --url URL [--outbox FILE] [--token-file FIL
 | --- | --- |
 | 0 | Sent, or nothing new to send |
 | 1 | Not delivered after the retries. The next run continues |
-| 2 | Refused before sending: token files, invalid or missing snapshot, bad URL or stop marker |
+| 2 | Refused before sending: token files, invalid or missing snapshot, version mismatch, bad URL or stop marker |
 | 3 | The site rejected the snapshot or the request |
 | 4 | Token fault. The stop marker is written |
 

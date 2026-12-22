@@ -317,6 +317,105 @@ class Wire(unittest.TestCase):
             self.assertEqual(fleet_status.feed(now=310)["last_seq"], 300)
 
 
+class Switch(unittest.TestCase):
+    """The export and the send must name one version, or nothing is sent."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.box = Path(scratch.name) / "cluster-watch"
+        self.box.mkdir()
+        token = Path(scratch.name) / "secret" / "token"
+        token.parent.mkdir(mode=0o700)
+        token.write_text("t0ken")
+        token.chmod(0o600)
+        self.token = token
+        self.posted = []
+        self.lines = []
+        for patcher in (patch.object(publish_feed, "post",
+                                     side_effect=lambda url, token, body, timeout: (self.posted.append(body), (200, ""))[1]),
+                        patch.object(publish_feed, "log", side_effect=self.lines.append),
+                        patch.dict(os.environ)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("CLUSTER_FEED_VERSION", None)
+
+    def write(self, version, age=0, name=None):
+        """A valid snapshot of one version, `age` seconds older than NOW."""
+        doc = sample() if version == 7 else json.loads((HERE / "public-v6.json.example").read_text())
+        doc.update(seq=NOW - age, utc=feed.stamp_of(NOW - age))
+        if version == 6:
+            for row in [doc["job"], *doc["recent"]]:
+                row.update(started=None, finished=feed.stamp_of(NOW - 86400), status="failed")
+            doc["queue"].update(failed=100, interrupted=0)
+        doc["throughput"] = None  # its hour belongs to the unshifted utc
+        path = self.box / (name or feed.FILES[version])
+        path.write_bytes(body_of(doc))
+        return path
+
+    def send(self, path):
+        return publish_feed.run("http://127.0.0.1:1/", path, self.token, clock=lambda: NOW)
+
+    def refused(self, path, words):
+        self.assertEqual(self.send(path), publish_feed.REFUSED)
+        self.assertEqual(self.posted, [])
+        self.assertTrue(any("version mismatch" in line and words in line for line in self.lines), self.lines)
+
+    def test_both_sides_on_one_version_send(self):
+        for setting, version in (("6", 6), ("7", 7)):
+            os.environ["CLUSTER_FEED_VERSION"] = setting
+            self.posted.clear()
+            path = self.write(version)
+            self.assertEqual(publish_feed.mismatch(path, json.loads(path.read_bytes()), NOW, setting), None)
+            self.assertEqual(self.send(path), publish_feed.OK)
+            self.assertEqual(self.posted, [path.read_bytes()])
+            path.unlink()
+
+    def test_a_leftover_older_file_of_another_version_does_not_stop_a_send(self):
+        for version, other in ((7, 6), (6, 7)):  # after the switch, and after the rollback
+            self.posted.clear()
+            self.write(other, age=3600)
+            self.assertEqual(self.send(self.write(version)), publish_feed.OK)
+            self.assertEqual(len(self.posted), 1)
+            for path in self.box.iterdir():
+                path.unlink()
+
+    def test_the_setting_and_the_file_sent_disagree(self):
+        os.environ["CLUSTER_FEED_VERSION"] = "7"      # a drop-in over a unit that names v6 literally
+        self.refused(self.write(6), "CLUSTER_FEED_VERSION is '7'")
+
+    def test_the_export_moved_and_the_send_did_not(self):
+        sent = self.write(6, age=600)                 # the v5 freeze: an old file offered for ever
+        self.write(7)
+        self.refused(sent, "version 7 is being exported and version 6 sent")
+
+    def test_the_send_moved_and_the_export_did_not(self):
+        sent = self.write(7, age=600)
+        self.write(6)
+        self.refused(sent, "version 6 is being exported and version 7 sent")
+
+    def test_an_already_sent_file_is_still_refused(self):
+        sent = self.write(6, age=600)
+        self.assertEqual(self.send(sent), publish_feed.OK)
+        self.posted.clear()
+        self.write(7)
+        self.refused(sent, "version 7 is being exported")
+
+    def test_a_file_named_for_another_version_is_refused(self):
+        self.refused(self.write(6, name="cluster-watch-v7.json"), "holds a version 6 snapshot")
+
+    def test_a_missing_new_file_sends_nothing_and_not_the_old_one(self):
+        self.write(6)
+        self.assertEqual(self.send(self.box / "cluster-watch-v7.json"), publish_feed.REFUSED)
+        self.assertEqual(self.posted, [])
+
+    def test_the_unit_names_the_version_only_through_the_setting(self):
+        text = (HERE / "systemd" / "cluster-watch-publish.service.in").read_text()
+        commands = [line for line in text.splitlines() if line.startswith("Exec")]
+        self.assertFalse([line for line in commands if "cluster-watch-v6" in line or "--version 6" in line])
+        self.assertEqual(sum("${CLUSTER_FEED_VERSION}" in line for line in commands), 2)
+
+
 class FromTheLedger(w.Scratch):
     """feed7_view over a scratch ledger, through the projector: what the page would get."""
 
