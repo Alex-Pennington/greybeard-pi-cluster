@@ -73,6 +73,7 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet x86 probe` | Refresh the stored facts of enabled x86 hosts over pinned SSH. Read-only on the host. |
 | `./fleet x86 status` | The same report as the `x86` key of `./fleet status`, with each host's `booked_mib` and `bookings` and the totals ([memory bookings](#x86-bookings)). No network operations. |
 | `./fleet x86 book HOST --mib N --seconds S --owner NAME [--allow-controller]` | Book N MiB on an enabled x86 host for S seconds (at most 604,800, 7 days) for the ccd session NAME. Prints JSON with the booking `id`, or exits non-zero with the reason it does not fit. Writes one file under `local/controller/x86/bookings/`. See [memory bookings](#x86-bookings). |
+| `./fleet x86 renew ID --owner NAME --seconds N` | Reset a live booking to expire N seconds from now (1 to 604,800). Prints the same JSON fields as `book`. |
 | `./fleet x86 release ID [--owner NAME]` | Release a booking. With `--owner`, only that owner's. |
 | `./fleet x86 bookings` | List live bookings, with seconds remaining. No network operations. |
 | `./fleet x86 activate` | Approve the current x86 role fingerprint. It is separate from the Pi role. |
@@ -427,7 +428,18 @@ These are proposals. **None has been applied**: changing a record is an operator
 
 <a id="x86-headroom"></a>*Booking headroom (2026-12-22).* Each host keeps a headroom for bookings that the lane never fills, primary or soak: the lane admits only into the free budget less the headroom and less the live bookings (`x86_lane.LaneRoute.free`), and a booking may use it. Default 3,072 MiB per host. Set with `./fleet x86 set NAME --booking-headroom MIB` (0 to 1,048,576, or `auto` for the default); `fleet` routes that option to `x86_book.py`, which keeps it in `local/controller/x86/headroom/NAME.json`. It is not a field of the host record: the record schema is in `x86_hosts.py`, a worker-digest file, and a new field there would move the x86 worker digest and stop every earlier receipt from crediting. A file that cannot be read counts as the default. `./fleet x86 status` shows `booking_headroom_mib` per host. A task whose `peak_ram_mib` is above every enabled host's budget less its headroom fails the request at its first step (`Unplaceable`). Running units are never stopped for it: on a host already full when this is deployed, the headroom frees up as units end. *The soak gives way.* A booking refused for room leaves a note (`waiting/NAME.json`, live for 10 minutes, cleared by the next booking that fits there); while it is live a backfilling soak starts nothing new on that host (`holds_back`).
 
-*Refusals.* The host must be an enabled x86 record with a fresh probe (under 1,000 s old: the snapshot's free memory is the evidence). A host that runs the controller (record flag `controller`, Saga) is refused unless `--allow-controller` is given, and `x86-book-gate` never passes it, so remote callers cannot book there; a controller host with no explicit memory budget derives none and refuses on that. Also refused: `--mib` outside 1 to 1,048,576, `--seconds` outside 1 to 604,800 (7 days: the cap, so a forgotten booking cannot hold memory for more than a week; renew by booking again), an `--owner` that is not a ccd session name (lowercase letters, digits and hyphens, 1 to 64 characters, starting and ending with a letter or digit), and a 65th live booking. A `held` or `pending` host can be booked while its probe is fresh: bookings do not depend on the slot role.
+*New booking refusals.* The host must be an enabled x86 record with a fresh probe (under 1,000 s old: the snapshot's free memory is the evidence). A host that runs the controller (record flag `controller`, Saga) is refused unless `--allow-controller` is given, and `x86-book-gate` never passes it, so remote callers cannot book there; a controller host with no explicit memory budget derives none and refuses on that. Also refused: `--mib` outside 1 to 1,048,576, `--seconds` outside 1 to 604,800 (7 days: the cap, so a forgotten booking cannot hold memory for more than a week), an `--owner` that is not a ccd session name (lowercase letters, digits and hyphens, 1 to 64 characters, starting and ending with a letter or digit), and a 65th live booking. A `held` or `pending` host can be booked while its probe is fresh: bookings do not depend on the slot role.
+
+*Renewal.* Run `./fleet x86 renew ID --owner NAME --seconds N` before expiry. Under the booking lock, the controller checks that the booking is still live and the owner matches exactly, then atomically replaces the record. Only `expires` changes. The new deadline is the current time plus N seconds (1 to 604,800), so renewal can shorten or extend the booking. The JSON response has the same fields as `book`, with `seconds` set to N. Renewal reserves no additional memory and needs no probe, even on a held or full host. Once the deadline passes, the memory may have been reassigned. Use `book` for a new allocation.
+
+*Renewal exit codes.* The remote gate passes through the same codes.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Renewed. |
+| 1 | Operational failure, including a busy booking lock. |
+| 2 | Invalid arguments, including a malformed ID, owner or duration. |
+| 3 | Missing, released or expired booking, or wrong owner. All report `No matching live booking`. |
 
 *Expiry and release.* A booking carries its own `expires`, and counts only while the clock is before it, so an expired booking frees its memory the moment it is due, with no sweeper running; the next `book` or `release` deletes the file. `./fleet x86 release ID` frees it earlier; releasing an id that is already gone or expired exits non-zero. Release the booking when the job ends: the expiry is the backstop for a crashed session.
 
@@ -443,10 +455,11 @@ ssh CONTROLLER "release $ID --owner ccd-session-name"
 
 Use the same number for `--mib` and `MemoryMax=` (the booking's `memory_max` field is that value). On the controller's own account, `./fleet x86 book` takes the place of the `ssh CONTROLLER` call. A job that needs more than it booked is killed by the kernel inside its own scope, not the host's other work; it books again, bigger, if the host has room.
 
-*Remote callers: the forced command.* [`provision/x86-book-gate`](provision/x86-book-gate) is the only thing a remote caller's key may run. It reads `SSH_ORIGINAL_COMMAND` and accepts exactly three commands, each matched whole against a strict pattern (no shell is ever involved; the matched pieces become a fixed argument list for `provision/x86_book.py`, which validates again):
+*Remote callers: the forced command.* [`provision/x86-book-gate`](provision/x86-book-gate) is the only thing a remote caller's key may run. It reads `SSH_ORIGINAL_COMMAND` and accepts exactly four commands, each matched whole against a strict pattern (no shell is ever involved; the matched pieces become a fixed argument list for `provision/x86_book.py`, which validates again):
 
 ```
 book --host x86-NAME --mib N --seconds S --owner SESSION
+renew bk-HEX16 --owner SESSION --seconds N
 release bk-HEX16 --owner SESSION
 bookings
 ```

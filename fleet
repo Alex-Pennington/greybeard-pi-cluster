@@ -21,7 +21,7 @@ fi
 if [ "${1-}" = x86 ]; then
     shift
     case "${1-}" in
-        book|release|bookings|status) exec /usr/bin/python3 -B provision/x86_book.py "$@" ;;
+        book|renew|release|bookings|status) exec /usr/bin/python3 -B provision/x86_book.py "$@" ;;
         apply) exec /usr/bin/python3 -B provision/x86_lane.py "$@" ;;
         set) case " $* " in      # the booking headroom is x86_book's, not a host record field
                  *" --booking-headroom "*|*" --booking-headroom="*) exec /usr/bin/python3 -B provision/x86_book.py "$@" ;;
