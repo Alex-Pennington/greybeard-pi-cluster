@@ -438,8 +438,7 @@ class Rules(lane.Lane):
         self.step()
         self.step(advance=x86.contact_budget(lane.LONG) - 200)
         self.assertEqual(len(x86_lane.inflight()), 2)
-        with self.assertRaisesRegex(ValueError, "Whole wave failed"):       # Both lost: the old rules judge it.
-            self.step(advance=400)
+        self.assertIsNone(self.step(advance=400))
         self.assertEqual(x86_lane.inflight(), {})
 
     def test_a_launched_unit_is_due_early_and_a_drain_looks_at_once(self):

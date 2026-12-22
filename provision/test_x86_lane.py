@@ -1708,16 +1708,40 @@ class Review(Lane):
         self.step()
         self.assertEqual(len(self.accepted()), 1)
 
-    def test_F6_a_batch_with_an_accepted_receipt_is_not_a_whole_failure(self):
-        waves = []
-        for name, accepted in (("a", ["k"]), ("b", [])):
-            folder = self.root / name
-            folder.mkdir()
-            (folder / "checked").write_text(json.dumps(dict(accepted=accepted, failed={
-                "w1": ["ValueError", "bad"], "w2": ["ValueError", "bad"]})))
-            waves.append(folder)
-        self.assertFalse(x86_lane.whole_failed(waves[:1]))
-        self.assertTrue(x86_lane.whole_failed(waves[1:]))
+    def failure_batch(self, name, count, reason="ValueError", host="worker"):
+        folder = self.root / name
+        folder.mkdir()
+        rows = {f"{host}.{i}": dict(task=f"{name}-{i}", key=f"k{i}") for i in range(count)}
+        verdict = x86_lane.empty()
+        verdict["failed"] = {w: [reason, "bad"] for w in rows}
+        if reason == "verified":
+            verdict.update(failed={}, accepted=["k0"], verified=["k0"])
+        (folder / "plan").write_text(json.dumps(dict(assignments=rows)))
+        (folder / "checked").write_text(json.dumps(verdict))
+        return folder
+
+    def test_F6_only_a_full_streak_since_the_last_verification_stops(self):
+        old = self.failure_batch("old", job.FAIL_WINDOW)
+        good = self.failure_batch("good", 1, "verified")
+        recent = self.failure_batch("recent", job.FAIL_WINDOW - 1)
+        self.assertFalse(x86_lane.whole_failed([old, good, recent]))
+        self.assertTrue(x86_lane.whole_failed([old, good, recent, self.failure_batch("last", 1)]))
+
+    def check_skipped(self, skipped, unsuited=()):
+        waves = [self.failure_batch("before", job.FAIL_WINDOW - 2), skipped, self.failure_batch("after", 1)]
+        self.assertFalse(x86_lane.whole_failed(waves, unsuited))
+        self.assertTrue(x86_lane.whole_failed(waves + [self.failure_batch("last", 1)], unsuited))
+
+    def test_timeout_neither_counts_nor_breaks_the_streak(self):
+        self.check_skipped(self.failure_batch("timeout", 1, "TimedOut"))
+
+    def test_unsuited_failure_neither_counts_nor_breaks_the_streak(self):
+        self.check_skipped(self.failure_batch("dropped", 2, host="other"), {"other"})
+
+    def test_interrupted_batch_neither_counts_nor_breaks_the_streak(self):
+        batch = self.failure_batch("interrupted", 2)
+        (batch / "worker.0.preempted").touch()
+        self.check_skipped(batch)
 
     def test_F9_a_changed_bundle_stops_the_old_units_too(self):
         self.step()
@@ -1795,12 +1819,12 @@ class Review(Lane):
         self.step()
         self.step()
 
-    def test_F6_two_invalid_receipts_in_a_batch_still_do(self):
+    def test_F6_two_invalid_receipts_in_a_batch_do_not_stop_dispatch(self):
         self.to_two_running()
         for unit in list(self.sim.running()):
             self.sim.finish(unit, out=b"not a receipt")
-        with self.assertRaises(ValueError):
-            self.step()
+        self.assertIsNone(self.step())
+        self.assertTrue(self.sim.running())
 
     def test_F7_open_batches_are_polled_together(self):
         self.to_two_running()

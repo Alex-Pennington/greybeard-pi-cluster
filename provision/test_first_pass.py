@@ -681,7 +681,10 @@ class X86FirstPass(backfill.BigPrimary):
     def test_an_interrupted_batch_is_not_a_whole_failed_one(self):
         folder = self.root / "b"
         folder.mkdir()
-        (folder / "checked").write_text(json.dumps(dict(accepted=[], failed=dict(a=["ValueError", ""], b=["ValueError", ""]))))
+        rows = {f"worker.{i}": dict(task=str(i), key=str(i)) for i in range(job.FAIL_WINDOW)}
+        (folder / "plan").write_text(json.dumps(dict(assignments=rows)))
+        verdict = dict(x86_lane.empty(), failed={w: ["ValueError", ""] for w in rows})
+        (folder / "checked").write_text(json.dumps(verdict))
         self.assertTrue(x86_lane.whole_failed([folder]))
         (folder / "c.preempted").write_text("{}")
         self.assertFalse(x86_lane.whole_failed([folder]))

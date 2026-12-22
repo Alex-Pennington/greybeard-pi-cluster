@@ -101,6 +101,39 @@ class Two(Lane):
         self.fail("The request did not complete")
 
 
+class FailureWindow(Two):
+    tasks = 60
+
+    def test_two_verifier_rejections_after_55_verified_leave_more_work(self):
+        self.free[THRIDI] = 0
+        self.step()
+        for _ in range(28):  # Smoke and 27 pairs.
+            for unit in self.sim.running():
+                self.sim.finish(unit)
+            self.step()
+        self.assertEqual(len(self.accepted()), 55)
+        self.assertEqual(len(self.sim.running()), 2)
+        for unit in self.sim.running():
+            self.sim.finish(unit)
+        with patch.object(job, "sandbox", return_value=1) as verifier:
+            self.assertIsNone(self.step())
+            self.assertEqual(verifier.call_count, 2)
+        self.assertTrue(self.sim.running())
+        self.assertEqual(self.drive()["accepted"], self.tasks)
+
+    def test_first_full_batch_fails_across_hosts_after_smoke(self):
+        for host in (MUNIN, THRIDI):
+            x86_hosts.update(host, max_tasks=4)
+        self.step()
+        self.sim.finish(self.sim.running()[0])
+        self.step()
+        self.assertEqual(len(self.sim.running()), job.FAIL_WINDOW)
+        for unit in self.sim.running():
+            self.bad(unit)
+        with self.assertRaisesRegex(ValueError, "Whole wave failed"):
+            self.step()
+
+
 class Unsuited(Two):
     def test_two_bad_receipts_drop_the_host_and_the_request_goes_on(self):
         self.thridi_batch()

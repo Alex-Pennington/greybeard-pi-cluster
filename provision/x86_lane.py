@@ -76,7 +76,7 @@ REFRESH_RETRY_SECONDS = 30      # How long a skipped scheduled refresh retries w
 REFRESH_RETRY_GAP = 3
 EXPECT = {}
 EXPECT_KEEP = 16
-# CLOSED: batch folder -> (identity, plan, results, whole, preempted) of a batch with a `checked` file, which
+# CLOSED: batch folder -> (identity, plan, results, workers, preempted) of a batch with a `checked` file, which
 # is never written again. A large request has thousands, and every step reads them all.
 CLOSED = {}
 CLOSED_MAX = 100000
@@ -667,7 +667,7 @@ def wave_folders(root):
 
 
 def closed_batch(folder):
-    """(plan, results, whole, preempted) of a closed batch, read once; None for an open one. The plan keeps only
+    """(plan, results, workers, preempted) of a closed batch, read once; None for an open one. The plan keeps only
     what the ledger reads. Kept against the identity of `checked` and the folder's own change time, so a file
     added or replaced reads again."""
     try:
@@ -687,11 +687,9 @@ def closed_batch(folder):
                            lost=[w] if w in verdict["lost"] else [], refused=[w] if w in verdict["refused"] else [],
                            verified=[row["key"]] if row["key"] in verdict["verified"] else [])
                    for w, row in plan["assignments"].items()}
-        whole = (bool(verdict["accepted"]), [w for w, why in verdict["failed"].items()
-                                             if why[0] != general_job.TimedOut.__name__])
         if len(CLOSED) >= CLOSED_MAX:
             CLOSED.clear()
-        kept = CLOSED[name] = (identity, plan, results, whole, any(folder.glob("*.preempted")))
+        kept = CLOSED[name] = (identity, plan, results, sorted(results), any(folder.glob("*.preempted")))
     return kept[1:]
 
 
@@ -705,9 +703,10 @@ def judged(waves, results):
     """general_job.judged over batch_plan."""
     out = []
     for folder in waves:
-        plan = batch_plan(folder)
+        kept = closed_batch(folder)
+        plan = kept[0] if kept else batch_plan(folder)
         found = results(folder, plan)
-        for worker in sorted(plan["assignments"]):
+        for worker in kept[2] if kept else sorted(plan["assignments"]):
             res = found[worker]
             if res is None or worker in res["refused"] or worker in res["lost"]:
                 continue
@@ -1105,17 +1104,29 @@ def judge_hosts(root, waves, smoke):
     request, and logged once. Returns ({host: row} from that file, Counter of failed smoke attempts per
     host). Without another host's receipt nothing is added, so a broken build stops the request as before."""
     failures, good, smoked = collections.defaultdict(list), set(), collections.Counter()
+    first = True
+    defer_drop = False
     for folder in waves:
         plan = batch_plan(folder)
         results = batch_results(folder, plan)
+        if first and any(row["task"] != smoke for row in plan["assignments"].values()):
+            first = False
+            # Smoke alone must not disqualify the other hosts during a failing first full batch.
+            defer_drop = (len(results) >= general_job.FAIL_WINDOW
+                          and sum(r is None or host_failure(w, r) for w, r in results.items())
+                          >= general_job.FAIL_WINDOW and not any(folder.glob("*.preempted")))
         for worker, row in sorted(plan["assignments"].items()):
             host, result = slot_host(worker), results[worker]
             if result is not None and result["verified"]:
+                if row["task"] != smoke:
+                    defer_drop = False
                 good.add(host)
             elif host_failure(worker, result):
                 failures[host].append(result["failed"].get(worker, ["unknown", ""]))
                 smoked[host] += row["task"] == smoke
     known = unsuited_hosts(root)
+    if defer_drop:
+        return known, smoked
     new = {h: f for h, f in failures.items()
            if h not in known and h not in good and good - {h} and len(f) >= UNSUITED_FAILURES}
     for host, found in sorted(new.items()):
@@ -1402,7 +1413,9 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     if stuck and (not runnable or smoke in stuck):
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise general_job.TaskTimeout(stuck, [general_job.task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
-    if not pending and smoke_done and not running and not crediting and not general_job.systemic(outcomes, failed):
+    broken = whole_failed(waves, route.unsuited)
+    if (not pending and smoke_done and not running and not crediting and not broken
+            and not general_job.systemic(outcomes, failed)):
         route.sync_reservations()
         return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86,
                                     failed=general_job.failure_reasons(outcomes, failed))
@@ -1425,7 +1438,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     elif any(refusals[t] >= general_job.REFUSALS for t in pending):
         fault = general_job.BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
                                           "resume by submitting the workload again")
-    elif whole_failed(waves, route.unsuited):
+    elif broken:
         fault = ValueError("Whole wave failed")
     if fault:
         # No new task starts. The request ends when nothing of it runs, so no receipt is left behind.
@@ -1505,17 +1518,22 @@ def restow(request):
 
 
 def whole_failed(waves, unsuited=()):
-    """A batch that closed with no accepted receipt and more than one failure: general_job.wave's rule,
-    for a batch that is a wave. A timeout is not counted: it is a property of the task (the no-retry rule
-    already sets a task over an hour aside), so two short-lived timeouts in a small batch say nothing
-    about the build; invalid receipts, wrong boots and the like still do. A batch with an interrupted
-    unit is not whole and says nothing here; its failures still count in general_job.systemic. The
-    failures on an unsuited host are not counted."""
-    for folder in waves:
+    """Check the last FAIL_WINDOW eligible attempts in reverse judged order. Carried receipts
+    have no local attempt. Skip interrupted batches entirely, even while still open."""
+    failures = 0
+    read = without_unsuited(unsuited)
+    for folder in reversed(waves):
         kept = closed_batch(folder)
-        if kept and not kept[3]:
-            accepted, failed = kept[2]
-            if not accepted and sum(slot_host(w) not in unsuited for w in failed) > 1:
+        preempted = kept[3] if kept else any(folder.glob("*.preempted"))
+        if preempted:
+            continue
+        for _, failure in reversed(judged([folder], read)):
+            if failure is None:
+                return False
+            if failure[0] == general_job.TimedOut.__name__:
+                continue
+            failures += 1
+            if failures == general_job.FAIL_WINDOW:
                 return True
     return False
 

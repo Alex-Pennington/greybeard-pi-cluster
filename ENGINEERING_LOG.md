@@ -1073,3 +1073,9 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - Also fixed: the x86 hand-over linked every receipt a chain predecessor had accepted, including one that crediting had just refused.
 - Not done: parallel verification (Saga is shared and hot, and crediting no longer holds a lane); skipping verification on recorded evidence (no record names the verifier or the receipt bytes).
 - Tested: offline. Not tested against the live controller, a host or a board. Idle time after the change is an estimate.
+
+## 2026-12-22 · x86 dispatch counts consecutive failures across batches
+
+- Reproduced the stop after 55 verified tasks and two verifier rejections. The simulated request now continues and verifies all 60 tasks.
+- The lane checks the last 8 eligible local attempts in judged order, including open batches. Carried receipts cannot reset the streak. Host exclusions wait while the first batch after smoke could still supply 8 failures with no further verification. The mixed-host test stops on all 8 failures.
+- Offline tests cover the threshold, a verification reset, timeouts, dropped hosts and interrupted batches. No live dispatch or replay.
