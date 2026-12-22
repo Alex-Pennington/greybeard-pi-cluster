@@ -279,6 +279,7 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
 
 .views { grid-column: 1 / -1; width: max-content; }
 main[data-view=dispatch] > [data-view=cluster], main:not([data-view=dispatch]) > [data-view=dispatch] { display: none; }
+main[data-view=workloads] > [data-view=cluster], main:not([data-view=workloads]) > [data-view=workloads] { display: none; }
 .panel.wide { grid-column: 1 / -1; }
 .dispatch-sub { font-size: 15px; font-weight: 600; margin: 18px 0 4px; }
 #dispatch-queue-summary { margin: 10px 0 14px; }
@@ -398,6 +399,38 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin: 0 4px 0 10px; }
 .sw.ok { background: #89bafe; }
 .sw.bad { background: #ff888b; }
+/* Workloads tab (workloads.js). Literal colours and tables, so the wkhtmltoimage renderer draws it too. */
+.wl-summary { margin: 4px 0 10px; line-height: 30px; }
+.wl-chip { display: inline-block; margin: 0 8px 4px 0; padding: 1px 10px; border-radius: 6px; font-size: 13px; background: #15212f; border: 1px solid #2c3c52; color: #cbd8e6; cursor: pointer; }
+.wl-chip b { font-weight: 600; margin-right: 5px; color: #f0f6fc; }
+.wl-chip.poke { border-color: #7b5a2e; color: #ffc072; background: #2e2416; }
+.wl-table td { vertical-align: top; }
+.wl-table tr.poke td { background: #1f1a12; }
+.wl-table tr.poke td:first-child { box-shadow: inset 4px 0 0 #ffc072; }
+.wl-meta { color: #a1b2c6; font-size: 12.5px; margin-top: 3px; overflow-wrap: anywhere; }
+.wl-meta b { color: #cbd8e6; font-weight: 500; }
+.wl-meta .note { color: #ffc072; }
+.wl-meta a, .wl-table a { color: #89bafe; text-decoration: none; }
+.wl-why { color: #cbd8e6; font-size: 13px; margin-top: 4px; max-width: 360px; overflow-wrap: anywhere; }
+.wl-pokewhy { color: #ffc072; font-size: 12.5px; margin-top: 3px; }
+.dsp { display: inline-block; font-size: 12.5px; font-weight: 600; padding: 2px 9px; border-radius: 6px; border: 1px solid; white-space: nowrap; }
+.dsp.running { color: #5fe0c7; border-color: #2c7568; background: #11302f; }
+.dsp.queued { color: #ffc072; border-color: #7b5a2e; background: #2e2416; }
+.dsp.completed { color: #89bafe; border-color: #36557f; background: #142538; }
+.dsp.failed-awaiting-fix { color: #ff888b; border-color: #8a3d42; background: #33181d; }
+.dsp.blocked { color: #ffb36b; border-color: #8a5a2a; background: #33220f; }
+.dsp.not-submitted { color: #d9c9ff; border-color: #4b3f6e; background: #221d33; }
+.dsp.under-review { color: #b6c4d4; border-color: #46586c; background: #18232f; }
+.dsp.retired { color: #7d8fa3; border-color: #2f3e4f; background: #121a24; }
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin: 0 4px 0 6px; background: #4a5c70; }
+.live-dot.on { background: #5fe0c7; }
+.live-dot.off { background: #ff888b; }
+.host-tag { display: inline-block; font-size: 11.5px; padding: 0 6px; margin: 2px 4px 0 0; border-radius: 5px; border: 1px solid #2f4257; color: #a1b2c6; }
+.host-tag.yes { border-color: #2c7568; color: #5fe0c7; }
+.host-tag.no { border-color: #8a3d42; color: #ff888b; }
+.yes { color: #5fe0c7; }
+.no { color: #ff888b; }
+
 @media (max-width: 805px) {
   .rv-lanes, .rv-pair { flex-direction: column; }
   .rv-lanes > .panel + .panel, .rv-pair > .panel + .panel { margin: 14px 0 0; }

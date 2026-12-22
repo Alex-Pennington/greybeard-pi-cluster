@@ -330,7 +330,8 @@ function renderChart() {
 }
 
 // Dispatch tab: /api/dispatch, fetched only while the tab is shown. Never part of /api/status.
-let view = location.hash === "#dispatch" ? "dispatch" : "cluster";
+const VIEWS = ["cluster", "dispatch", "workloads"];  // Workloads: workloads.js, /api/workloads
+let view = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "cluster";
 const plain = value => typeof value === "string" && value ? value : "—";
 const ageText = seconds => Number.isFinite(seconds) ? sampleAge(seconds) : "—";
 const objects = list => Array.isArray(list) ? list.filter(item => item && typeof item === "object") : [];
@@ -444,12 +445,12 @@ async function getJson(path, signal) {
 }
 
 function setView(next) {
-  view = next === "dispatch" ? "dispatch" : "cluster";
+  view = VIEWS.includes(next) ? next : "cluster";
   document.querySelector("main").dataset.view = view;
   for (const button of byId("views").children) {
     button.setAttribute("aria-pressed", String(button.dataset.view === view));
   }
-  history.replaceState(null, "", view === "dispatch" ? "#dispatch" : location.pathname);
+  history.replaceState(null, "", view === "cluster" ? location.pathname : "#" + view);
 }
 
 function connection(ok) {
