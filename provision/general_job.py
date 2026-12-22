@@ -996,12 +996,18 @@ def reserved(root, nbytes):
     and less every other lane's hold. Taken and released under one lock, so two lanes near the
     threshold cannot both be admitted into room only one of them has. Released on every exit."""
     token = object()
+
+    def shrink(left):
+        """Give back the part of the hold that is now on disk."""
+        with _reserve:
+            if token in _held:
+                _held[token] = min(_held[token], left)
     with _reserve:
         free = shutil.disk_usage(root).free - sum(_held.values())
         require(free - nbytes >= STORAGE_RESERVE, "Controller storage low")
         _held[token] = nbytes
     try:
-        yield
+        yield shrink
     finally:
         with _reserve:
             _held.pop(token, None)
@@ -1173,7 +1179,7 @@ def probe_loopback(names, facts, play):
         atomic(store / (name + ".json"), json.dumps(rec))
 
 
-def loopback_admission(facts, play, loop, pending):
+def loopback_admission(facts, play, loop, pending, probe=None):
     """The Pi loopback class's hold, for a request with a loopback task pending: probe the ready boards
     whose verdict is due (only one, the canary, while no ready board has a verdict under this worker
     code), then admit a loopback task only to a board that passed. A board that did not
@@ -1183,7 +1189,9 @@ def loopback_admission(facts, play, loop, pending):
     due = sorted(n for n, v in verdict.items() if v == "due")
     if not {"pass", "fail"} & set(verdict.values()):
         due = due[:1]   # The canary: one board first, until one board has a verdict under this code.
-    if due:
+    if due and probe:
+        probe(due)      # Elsewhere (general_flow): admit on the verdicts there are.
+    elif due:
         probe_loopback(due, facts, play)
         verdict.update({n: loopback_verdict(n, facts[n]) for n in due})
     able = {n for n, v in verdict.items() if v == "pass"}

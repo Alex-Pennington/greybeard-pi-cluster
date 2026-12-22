@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import fcntl
 import io
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import time
@@ -289,6 +290,16 @@ class ClearSwap(unittest.TestCase):
         self.wave(job, 0, ["board"], checked=False)
         (job/"paused").write_text("{}")
         self.refused("Running request " + REQUEST)
+
+    def test_a_reboot_that_never_returns_is_given_up_on_with_the_drain_kept(self):
+        def hang(argv, stdout, timeout=None, **kwargs):
+            self.assertEqual(timeout, cli.REBOOT_TIMEOUT)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        self.run.side_effect = hang
+        with self.assertRaises(SystemExit) as ctx:
+            self.invoke()
+        self.assertIn("timed out", str(ctx.exception.code))
+        self.assertEqual(self.drain.read_text(), cli.SWAP)
 
     def test_busy_controller_is_a_clear_refusal(self):
         with (self.root/"workload.lock").open("a") as lock:

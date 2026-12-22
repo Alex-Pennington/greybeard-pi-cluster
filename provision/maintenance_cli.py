@@ -234,6 +234,9 @@ def locked(args, held=False, detach=False):
     return run
 
 
+REBOOT_TIMEOUT = 1800    # A reboot that has not returned by then is left drained for the operator.
+
+
 def maintain(name, operation, packages, folder):
     args_list = ["sudo", "-n", "systemd-run", "--collect", "--quiet", "--wait", "--pipe",
                  "--uid=greybeard-admin", "--gid=greybeard-admin", "-p", "NoNewPrivileges=yes",
@@ -241,7 +244,11 @@ def maintain(name, operation, packages, folder):
                  "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
                  name, operation, *packages]
     with (folder/"log").open("wb") as log:
-        proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        try:
+            proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                                  timeout=REBOOT_TIMEOUT if operation == "reboot" else None)
+        except subprocess.TimeoutExpired:
+            raise SystemExit("Maintenance timed out. Private log saved. Drain retained.") from None
     atomic(POOL/"latest-maintenance", str(folder))
     lines = (folder/"log").read_text(errors="replace").splitlines()
     recap = next((v for v in reversed(lines) if v.startswith(name+" ") and "changed=" in v), "")

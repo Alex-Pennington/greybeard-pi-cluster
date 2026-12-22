@@ -34,6 +34,10 @@ CHORES_EVERY = 60
 RAMP_PATIENCE = 600     # A task running longer than this no longer counts against the ramp.
 FAIL_STREAK = job.FAIL_WINDOW   # Failed attempts in a row with no accepted receipt: the build is broken.
 WHOLE_WAVE = 4                  # A wave of at least this many with none accepted and two failures: the same.
+MAX_OPEN = 16           # Waves in flight at once: each is one ansible-playbook on the controller.
+FAULT_PATIENCE = 300    # A fault that persists this long drains; a wave fault that does ends the request.
+WAVE_FAULTS = 3         # Preflight errors or play timeouts in a row, with no clean wave between them.
+PROBE_TIMEOUT = 600     # A loopback probe still running after this is ended; its boards are probed again later.
 
 
 class Wave:
@@ -44,6 +48,8 @@ class Wave:
         self.done, self.halt = threading.Event(), threading.Event()
         self.error = self.thread = self.hold = None
         self.started = 0.0
+        self.shrink = None          # gives back the storage hold of receipts already landed
+        self.counted = False        # its fault is counted once, however often its check is retried
 
     def busy(self):
         """The boards this wave still occupies: every board until its own receipt is judged."""
@@ -53,7 +59,7 @@ class Wave:
 
 class Flow:
     """hooks is the manager's live view (spool.PiSession): state(), facts(name), tolerated(),
-    yield_reason(), chores(busy, claim, unclaim), released-state checks. See spool.PiSession."""
+    yield_reason(), stale(), chores(busy, claim, unclaim). See spool.PiSession."""
 
     def __init__(self, name, pin, spec, root, bundle, waves, hooks, audit, play, preempt=None,
                  clock=time.monotonic):
@@ -71,6 +77,11 @@ class Flow:
         self.aborting = False           # set by preemption: a wave not yet dispatched does not dispatch
         self.error = self.drain = None
         self.streak = 0
+        self.faults, self.reported, self.fault_since = [], set(), None
+        self.wave_faults = []           # when each wave fault in a row happened
+        self.probe_thread, self.probe_halt = None, threading.Event()
+        self.cooling = False
+        self.waves_started = 0
         attempts, previous, used, refusals, _ = job.tally(self.waves)
         self.attempts, self.previous, self.used, self.refusals = attempts, previous, used, refusals
         self.accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
@@ -114,7 +125,28 @@ class Flow:
 
     # ---- judging ----
 
-    def account(self, board, row, why, refused=False):
+    def guard(self, what, call, default=None):
+        """One step of the loop. A failure is reported, remembered for this tick and retried at the next."""
+        try:
+            return call()
+        except Exception as error:     # noqa: BLE001  one failed read must not end the request
+            self.fault(what, error)
+            return default
+
+    def fault(self, what, error):
+        self.faults.append(what)
+        if what not in self.reported:
+            self.reported.add(what)
+            print("Dispatch fault", self.root.name, what, type(error).__name__, str(error)[:200], flush=True)
+
+    def wave_fault(self, error):
+        now = self.clock()
+        self.wave_faults.append(now)
+        print("Wave fault", self.root.name, type(error).__name__, str(error)[:200], flush=True)
+        if len(self.wave_faults) >= WAVE_FAULTS and now - self.wave_faults[0] >= FAULT_PATIENCE:
+            self.error = self.error or error
+
+    def account(self, board, row, why, refused=False, streak=True):
         task = row["task"]
         self.used.add(board)
         self.previous[task].add(board)
@@ -123,6 +155,10 @@ class Flow:
             self.cooldown[board] = self.clock() + REFUSAL_COOLDOWN
             return
         self.attempts[task] += 1
+        if not streak and why is not None:     # A play that timed out says nothing about the build.
+            self.last_failed += 1
+            self.cooldown[board] = self.clock() + REFUSAL_COOLDOWN
+            return
         self.outcomes.append((task, why))
         if why is None:
             self.accepted.add(row["key"])
@@ -149,6 +185,7 @@ class Flow:
                 verdict = job.judge_receipt(self.root, file, wave.plan[board], self.spec, self.bundle)
                 wave.judged[board] = verdict
                 self.account(board, wave.plan[board], verdict[1])
+                wave.shrink(job.write_budget({n: t for n, t in wave.tasks.items() if n not in wave.judged}, self.spec))
                 landed = True
         return landed
 
@@ -157,11 +194,20 @@ class Flow:
         finished = [w for w in self.open if w.done.is_set()]
         for wave in finished:
             wave.thread.join()
-            if wave.error is not None:
-                self.error = self.error or wave.error
+            error = wave.error
+            timed_out = isinstance(error, subprocess.TimeoutExpired)
             if wave.plan is None:       # nothing was dispatched: audit turned every board away, or aborted
+                if error is not None:
+                    for name in wave.tasks:
+                        self.cooldown[name] = self.clock() + AUDIT_COOLDOWN
+                    if isinstance(error, Exception):
+                        self.wave_fault(error)
+                    else:
+                        self.error = self.error or error
                 self.release(wave)
                 continue
+            if error is not None and not timed_out:
+                self.error = self.error or error
             result = job.reconcile_wave(self.root, wave.folder, self.spec, self.bundle, seen=wave.judged)
             for board, row in wave.plan.items():
                 if board in wave.judged or board in result["lost"]:
@@ -169,18 +215,23 @@ class Flow:
                 if board in result["refused"]:
                     self.account(board, row, None, refused=True)
                 else:
-                    self.account(board, row, result["failed"].get(board))
-            if (len(wave.plan) >= WHOLE_WAVE and not result["accepted"] and len(result["failed"]) > 1
+                    self.account(board, row, result["failed"].get(board), streak=not timed_out)
+            if timed_out:
+                self.wave_fault(error)
+            elif (len(wave.plan) >= WHOLE_WAVE and not result["accepted"] and len(result["failed"]) > 1
                     and not (wave.folder / "preempted").exists()):
                 self.error = self.error or ValueError("Whole wave failed")
+            elif error is None:
+                self.wave_faults = []
             self.release(wave)
         return bool(finished)
 
     def release(self, wave):
-        if wave.hold is not None:
-            wave.hold.__exit__(None, None, None)
-            wave.hold = None
-        self.open.remove(wave)
+        with self.lock:
+            if wave.hold is not None:
+                wave.hold.__exit__(None, None, None)
+                wave.hold = None
+            self.open.remove(wave)
 
     def progress(self):
         atomic(self.root / "progress", json.dumps(dict(
@@ -205,6 +256,9 @@ class Flow:
 
     def plan(self, failed, pending):
         """Start one wave on the free boards when it is worth it. True when one was started."""
+        if len(self.open) >= MAX_OPEN:
+            return False
+        self.cooling = False
         state = self.hooks.state()
         with self.lock:
             busy, claimed = self.busy(), set(self.claimed)
@@ -217,6 +271,8 @@ class Flow:
         for name in facts:
             self.free_since.setdefault(name, now)
         if not facts:
+            # Boards there are, all waiting out a cooldown: stay, so that a repeating fault is counted.
+            self.cooling = bool(ready - busy - claimed)
             return False
         inflight = len(busy)
         if not self.smoke_done():
@@ -238,7 +294,8 @@ class Flow:
         loop = {t for t in self.by_id if job.network(self.spec, self.by_id[t]) == "loopback"}
         if loop & set(pending):
             try:
-                admit = job.loopback_admission(facts, self.play, loop, pending)
+                admit = job.loopback_admission(facts, self.play, loop, pending,
+                                               probe=lambda due: self.probe(due, facts))
             except job.NoLoopbackBoard as error:
                 if not self.open and not busy:
                     self.error = error
@@ -247,33 +304,68 @@ class Flow:
                               self.smoke_done(), None, skip, admit=admit, size=room)
         if not tasks:
             return False
-        self.start(tasks, facts)
-        return True
+        stale = self.hooks.stale()      # The build is checked before every wave, not only by the minute.
+        if stale:
+            self.drain = stale
+            print("Draining", self.root.name, stale, flush=True)
+            return False
+        return self.start(tasks, facts)
+
+    def probe(self, due, facts):
+        """The loopback probe in its own thread, so a board that hangs it holds up no landing, drain or
+        preemption. The probed boards are claimed until it ends."""
+        if self.probe_thread is not None and self.probe_thread.is_alive():
+            return
+        with self.lock:
+            due = [n for n in due if n not in self.claimed and n not in self.busy()]
+            self.claimed |= set(due)
+        if not due:
+            return
+
+        def run():
+            timer = threading.Timer(PROBE_TIMEOUT, self.probe_halt.set)
+            timer.daemon = True
+            timer.start()
+            try:
+                job.probe_loopback(due, facts, lambda *args: self.play(*args, halt=self.probe_halt))
+            except Exception as error:     # noqa: BLE001  unprobed boards are due again
+                print("Loopback probe deferred", self.root.name, type(error).__name__, flush=True)
+            finally:
+                timer.cancel()
+                with self.lock:
+                    self.claimed -= set(due)
+                self.wake.set()
+        self.probe_halt = threading.Event()
+        self.probe_thread = threading.Thread(target=run, name="loopback-probe", daemon=True)
+        self.probe_thread.start()
+
+    def probing(self):
+        return self.probe_thread is not None and self.probe_thread.is_alive()
 
     def start(self, tasks, facts):
-        with self.lock:     # A chore may have claimed a board since plan() looked.
-            tasks = {n: t for n, t in tasks.items() if n not in self.claimed}
-        if not tasks:
-            return
-        folder = self.root / f"wave-{self.next_index:04d}"
-        folder.mkdir()
-        self.next_index += 1
-        wave = Wave(folder, tasks)
-        try:
-            hold = job.reserved(self.root, job.write_budget(tasks, self.spec))
-            hold.__enter__()
-        except ValueError as error:
-            self.error = self.error or error
-            return
-        wave.hold = hold
-        wave.started = self.clock()
+        """Hand these boards to a new wave thread. False when none of them could be taken."""
         tolerated = self.hooks.tolerated()
-        wave.thread = threading.Thread(target=self.work, args=(wave, facts, tolerated),
-                                       name="wave-" + folder.name, daemon=True)
-        self.open.append(wave)
+        with self.lock:     # From the claim filter through the append: a chore cannot take one between.
+            tasks = {n: t for n, t in tasks.items() if n not in self.claimed}
+            if not tasks:
+                return False
+            try:
+                hold = job.reserved(self.root, job.write_budget(tasks, self.spec))
+                shrink = hold.__enter__()
+            except ValueError as error:
+                if not self.open:       # Nothing will free room: the request cannot go on.
+                    self.error = self.error or error
+                return False            # Otherwise wait for the waves in flight.
+            wave = Wave(None, tasks)
+            wave.hold, wave.shrink, wave.started = hold, shrink, self.clock()
+            self.waves_started += 1
+            wave.thread = threading.Thread(target=self.work, args=(wave, facts, tolerated),
+                                           name="wave-%d" % self.waves_started, daemon=True)
+            self.open.append(wave)
         for name in tasks:
             self.free_since.pop(name, None)
         wave.thread.start()
+        return True
 
     def work(self, wave, facts, tolerated):
         """One wave's thread: preflight its boards, write its plan, run its play."""
@@ -289,10 +381,15 @@ class Flow:
                     return
                 plan = {n: job.assignment(n, self.by_id[t], self.spec, facts[n], n in tolerated)
                         for n, t in live.items()}
-                atomic(wave.folder / "plan", json.dumps(job.options(
-                    self.root, self.spec["bundle"]["sha256"], plan, self.bundle)))
-                wave.tasks, wave.plan = live, plan
-                self.waves.append(wave.folder)
+                body = json.dumps(job.options(self.root, self.spec["bundle"]["sha256"], plan, self.bundle))
+                # The folder is made only now: a wave that dispatches nothing uses no number.
+                folder = self.root / f"wave-{self.next_index:04d}"
+                folder.mkdir()
+                atomic(folder / "plan", body)
+                self.next_index += 1
+                wave.folder, wave.tasks, wave.plan = folder, live, plan
+                wave.shrink(job.write_budget(live, self.spec))
+                self.waves.append(folder)
             extra = ("-e", "@" + str(wave.folder / "plan"))
             if self.preempt is None:
                 self.play("general", sorted(plan), wave.folder, extra)
@@ -352,42 +449,54 @@ class Flow:
         try:
             while True:
                 self.wake.clear()
-                changed = self.land()
-                changed = self.finish() or changed
+                self.faults = []
+                changed = self.guard("landing", self.land, False)
+                changed = self.guard("checking", self.finish, False) or changed
                 if changed:
-                    self.progress()
+                    self.guard("progress", self.progress)
                 failed = self.failed_tasks()
                 pending = self.pending(failed)
                 if self.error is None:
                     self.error = self.verdict(failed, pending)
-                if not self.open and self.error is None and not pending and self.smoke_done():
+                if not self.open and self.error is None and not pending and self.smoke_done() and not self.faults:
                     if chores is not None:
                         chores.join()
-                    return job.complete(self.name, self.pin, self.spec, self.root, self.bundle, self.audit,
-                                        sorted(self.waves), self.used, self.play,
-                                        failed=job.failure_reasons(self.outcomes, failed))
+                    try:
+                        return job.complete(self.name, self.pin, self.spec, self.root, self.bundle, self.audit,
+                                            sorted(self.waves), self.used, self.play,
+                                            failed=job.failure_reasons(self.outcomes, failed))
+                    except (OSError, subprocess.SubprocessError) as error:
+                        self.fault("completion", error)
                 if self.drain is None:
-                    self.drain = self.hooks.yield_reason()
+                    self.drain = self.guard("stop and priority check", self.hooks.yield_reason)
                     if self.drain:
                         print("Draining", self.root.name, self.drain, flush=True)
                 if self.preempt is not None and self.open and self.clock() >= next_preempt:
                     next_preempt = self.clock() + job.PREEMPT_POLL
-                    try:
-                        why = self.preempt()
-                    except Exception as error:  # noqa: BLE001  no answer is no reason to stop anything
-                        print("Preemption check deferred", self.root.name, type(error).__name__, flush=True)
-                        why = None
+                    why = self.guard("preemption check", self.preempt)
                     if why:
                         self.drain = "first pass"
                         self.interrupt(why)
                         continue
                 started = False
-                if self.error is None and self.drain is None and pending:
-                    started = self.plan(failed, pending)
+                if self.error is None and self.drain is None and pending and not self.faults:
+                    started = self.guard("planning", lambda: self.plan(failed, pending), False)
                     if started:
-                        self.progress()
-                if not self.open and not started:
-                    break
+                        self.guard("progress", self.progress)
+                if not self.faults:
+                    self.fault_since = None
+                    self.reported.clear()
+                    if not self.open and not started and (self.drain or self.error
+                                                          or not (self.probing() or self.cooling)):
+                        break
+                elif self.fault_since is None:
+                    self.fault_since = self.clock()
+                elif self.clock() - self.fault_since >= FAULT_PATIENCE:
+                    if self.drain is None:
+                        self.drain = "a fault that persists"
+                        print("Draining", self.root.name, self.drain, ", ".join(self.faults), flush=True)
+                    if all(w.done.is_set() for w in self.open):
+                        break
                 if (chores is None or not chores.is_alive()) and self.drain is None and self.clock() >= next_chores:
                     next_chores = self.clock() + CHORES_EVERY
                     chores = threading.Thread(target=self.hooks.chores, args=(self.busy, self.claim, self.unclaim),
@@ -397,13 +506,16 @@ class Flow:
         finally:
             # Nothing is left running behind the lock: every play is waited for on every way out.
             self.aborting = True
+            self.probe_halt.set()
+            if self.probe_thread is not None:
+                self.probe_thread.join()
             for wave in self.open:
                 wave.thread.join()
             for wave in list(self.open):
                 self.release(wave)
             if chores is not None:
                 chores.join()
-        self.progress()
+        self.guard("progress", self.progress)
         if self.error is not None:
             raise self.error
         return None

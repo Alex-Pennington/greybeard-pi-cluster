@@ -216,6 +216,9 @@ def play(what, names, folder, extra=(), halt=None):
     cmd = [str(POOL / "venv/bin/ansible-playbook"), str(HERE / (what + ".yml")),
            "--limit", "@" + str(selected), "--forks", str(min(80 if what in ("matrix", "general", "general_stop") else 16, len(names))),
            "-e", "evidence_dir=" + str(folder), *extra]
+    # A board that loses power ends its session after a minute, not at the play's timeout. Given here and
+    # not in ansible.cfg or inventory.py, which are inside the policy digest.
+    env["ANSIBLE_SSH_EXTRA_ARGS"] = "-o ServerAliveInterval=15 -o ServerAliveCountMax=4"
     start = time.time()
     (folder / "start").write_text(str(start))
     with (folder / "log").open("wb") as log:
@@ -448,6 +451,32 @@ LOCK_WANTED_FRESH = 30      # Seconds a marker holds without being touched again
 LOCK_WAIT = 7200            # A task may run an hour, so a command waits for the lock up to two.
 
 
+# The operator's hold on Pi dispatch (./fleet drain-pi and resume-pi), for a restart that loses no task. It
+# stays until resume-pi, across restarts: the running request drains and no Pi request is started.
+PI_HOLD = "pi-hold"
+
+
+def pi_held():
+    return (POOL / PI_HOLD).exists()
+
+
+def drain_pi(sleep=time.sleep):
+    """Hold Pi dispatch and return once no dispatch has the workload lock."""
+    atomic(POOL / PI_HOLD, json.dumps(dict(utc=time.time())))
+    print("Pi dispatch is held. Waiting for the running tasks.", file=sys.stderr, flush=True)
+    while True:
+        try:
+            with exclusive("workload"):
+                return dict(pi_dispatch="drained", resume="./fleet resume-pi")
+        except BlockingIOError:
+            sleep(2)
+
+
+def resume_pi():
+    (POOL / PI_HOLD).unlink(missing_ok=True)
+    return dict(pi_dispatch="resumed")
+
+
 def lock_wanted():
     try:
         return time.time() - (POOL / LOCK_WANTED).stat().st_mtime < LOCK_WANTED_FRESH
@@ -488,6 +517,9 @@ class PiFlow:
 
     def lock_wanted(self):
         return lock_wanted()
+
+    def held(self):
+        return pi_held()
 
     def chores(self, busy, claim, unclaim):
         if policy_released():
@@ -537,9 +569,11 @@ def lane_pass(lane):
             if result.get("configured") or result.get("failed"):
                 print(json.dumps(result), flush=True)
             delay = 90 if result.get("failed") else 15
-            if (POOL / "admin.json").is_file() and policy_released():
+            if (POOL / "admin.json").is_file() and policy_released() and not pi_held():
                 import swap_recovery    # Between two requests' dispatches: one step; the reboot is its own thread.
                 swap_recovery.step()
+        if lane == spool.ARM64 and pi_held():
+            return delay
         if lane == spool.ARM64 and lock_wanted():
             return 5    # A command is waiting for the lock: leave it free.
         if (spool.next_job(lane) or spool.soak_due(policy(), lane)) and policy_released():
@@ -592,7 +626,8 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("status", "inventory", "enqueue", "jobs", "result", "stop", "activate", "apply", "verify", "pilot",
-                                           "watch", "reconcile", "submit", "recovery"))
+                                           "watch", "reconcile", "submit", "recovery",
+                                           "drain-pi", "resume-pi"))
     parser.add_argument("--lane", choices=spool.LANES, help="watch: run one hardware class's lane only (default both)")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--job", help="Queued campaign ID")
@@ -620,6 +655,10 @@ def main():
             parser.error("Use --job with a general-runner request ID")
         import stow  # Writes the stop marker only; the manager ends the request at its next wave boundary.
         result = stow.request_stop(args.job)
+    elif args.action == "drain-pi":
+        result = drain_pi()
+    elif args.action == "resume-pi":
+        result = resume_pi()
     elif args.action == "inventory":
         result = export_inventory()
     elif args.action == "activate":

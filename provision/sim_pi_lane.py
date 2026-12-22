@@ -45,7 +45,8 @@ class Sim(flow.Flow):
         self.now, self.events, self.count = 0.0, [], 0
         names = ["b%02d" % i for i in range(boards)]
         state = {n: ("ready", {}) for n in names}
-        hooks = type("Hooks", (), dict(state=lambda _: state))()
+        hooks = type("Hooks", (), dict(state=lambda _: state, tolerated=lambda _: frozenset(),
+                                    stale=lambda _: None))()
         (root / "accepted").mkdir()
         super().__init__("sim", "pin", spec, root, None, [], hooks, None, None, clock=lambda: self.now)
         # Start past the ramp, as the measured waves did: the smoke task passed and 22 receipts accepted.
@@ -99,16 +100,22 @@ def main():
     parser.add_argument("--boards", type=int, default=76)
     parser.add_argument("--tasks", type=int, default=3000)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--uniform", type=float, nargs=2, metavar=("LOW", "HIGH"),
+                        help="draw task seconds evenly between LOW and HIGH instead of from WALLS.json")
+    parser.add_argument("--max-open", type=int, default=flow.MAX_OPEN, help="waves in flight at most")
     args = parser.parse_args()
     data = json.loads(args.walls.read_bytes())
     rng = random.Random(args.seed)
-    if data.get("waves"):
+    flow.MAX_OPEN = args.max_open
+    if data.get("waves") and not args.uniform:
         batches = list(data["waves"].values())
         walls = [w for batch in batches for w in batch]
         report("the measured waves, %d tasks" % len(walls), walls, batches, args.boards)
-    walls = [rng.choice(data["all"]) for _ in range(args.tasks)]
+    draw = (lambda: rng.uniform(*args.uniform)) if args.uniform else (lambda: rng.choice(data["all"]))
+    walls = [draw() for _ in range(args.tasks)]
     batches = [walls[i:i + args.boards] for i in range(0, len(walls), args.boards)]
-    report("%d tasks drawn from %d times" % (len(walls), len(data["all"])), walls, batches, args.boards)
+    source = "%.0f to %.0f s" % tuple(args.uniform) if args.uniform else "%d times" % len(data["all"])
+    report("%d tasks drawn from %s" % (len(walls), source), walls, batches, args.boards)
 
 
 if __name__ == "__main__":

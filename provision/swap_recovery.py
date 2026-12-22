@@ -175,19 +175,28 @@ def step(claim=lambda name: True, unclaim=lambda name: None, held=False):
         return
     try:
         run, failed = None, None
+        # The record is saved before the drain is written: a process killed in between leaves a pending
+        # recovery, which ends in "handed over" or "given up", never a drain nobody knows about.
+        before = list(data["boards"].get(name, []))
+        data["boards"][name] = [t for t in before if now - t < DAY] + [now]
+        data["pending"] = dict(board=name, boot=row.get("boot"), utc=now, tries=0)
+        save(data)
         try:
             run = operation(name, "clear-swap", held, detach=True)
         except BlockingIOError:
+            data["boards"][name], data["pending"] = before, None
+            if not before:
+                del data["boards"][name]
+            save(data)
             return                  # Busy: nothing was done or counted.
         except (SystemExit, Exception) as error:    # noqa: BLE001
             failed = why_not(error)
-        data["boards"][name] = [t for t in data["boards"].get(name, []) if now - t < DAY] + [now]
         log("clear-swap", board=name, reason="held for swap alone on an idle board", swap_kib=swap,
             available_kib=row.get("available"), boot=row.get("boot"), recovery_today=recent + 1,
             limit=DAILY_LIMIT, refused=failed)
         drain = POOL / "drain" / name
-        if drain.is_file() and drain.read_text() == maintenance_cli.SWAP:
-            data["pending"] = dict(board=name, boot=row.get("boot"), utc=now, tries=0)
+        if not (drain.is_file() and drain.read_text() == maintenance_cli.SWAP):
+            data["pending"] = None
         save(data)                  # The attempt counts against the limit whatever happens next.
         if run is not None:
             REBOOT = threading.Thread(target=reboot, args=(name, run), name="swap-reboot", daemon=True)

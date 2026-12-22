@@ -669,14 +669,15 @@ def hands_over(item):
     return item.get("runner") == "general" and not item.get("soak") and item.get("lane") == X86
 
 
-def apply_stops(lane=None, but=None):
+def apply_stops(lane=None, but=None, untouched=False):
     """End every request the operator stopped. Runs at the start of each pass, under the lane's lock.
     Returns the IDs of x86 requests that are stopped but still draining: no new task starts for them,
     and they end at the pass that finds nothing of theirs running. but: a request that is dispatching now
-    (PiSession): it ends once its waves in flight are in."""
+    (PiSession): it ends once its waves in flight are in. untouched: end only the requests that never
+    reached a board; the others need a cleanup play, which must not run beside a dispatch."""
     held = set()
     for item in unfinished(lane):
-        if item["id"] == but:
+        if item["id"] == but or (untouched and item.get("attempts")):
             continue
         marker = path(item["id"]) / "stop"
         if not marker.is_file():
@@ -731,25 +732,32 @@ class PiSession:
             head = next_job(ARM64)
             if head and head["id"] != identifier:
                 return "another primary is now first"
+        if self.live.held():
+            return "the operator holds Pi dispatch"
         if self.live.lock_wanted():
             return "a command wants the controller lock"
         if self.clock() >= self.next_build:
-            self.next_build = self.clock() + SESSION_CHECK
-            try:
-                changed = general_job.fingerprint(self.policy, self.job["workload"]) != self.job["build"]
-            except general_job.RegistryError:
-                return "the registry file is invalid"
-            except (OSError, ValueError, KeyError):
-                changed = True
-            if changed or not self.live.released(self.policy):
-                return "reviewed build changed"
+            return self.stale()
+        return None
+
+    def stale(self):
+        """Why this build may start nothing more, or None. Read before every wave."""
+        self.next_build = self.clock() + SESSION_CHECK
+        try:
+            changed = general_job.fingerprint(self.policy, self.job["workload"]) != self.job["build"]
+        except general_job.RegistryError:
+            return "the registry file is invalid"
+        except (OSError, ValueError, KeyError):
+            changed = True
+        if changed or not self.live.released(self.policy):
+            return "reviewed build changed"
         return None
 
     def chores(self, busy, claim, unclaim):
-        """What the manager did between waves: stops of other requests, a yielded soak's cleanup, the Pi
-        reconciliation and swap recovery. Runs beside the dispatch; a fault waits for the next round."""
-        for work in (lambda: apply_stops(ARM64, but=self.job["id"]),
-                     lambda: None if self.job.get("soak") else pause_soaks(self.job),
+        """What may run beside the dispatch: stops of requests that never reached a board, the Pi
+        reconciliation and swap recovery. A stop or a pause that cleans boards waits for the pass between
+        dispatches, when no board is running a task. A fault waits for the next round."""
+        for work in (lambda: apply_stops(ARM64, but=self.job["id"], untouched=True),
                      lambda: self.live.chores(busy, claim, unclaim)):
             try:
                 work()

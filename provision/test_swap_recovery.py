@@ -136,6 +136,23 @@ class Recovery(unittest.TestCase):
         self.step()
         self.assertEqual(self.run.call_count, before + 1)
 
+    def test_a_kill_between_the_drain_and_the_record_leaves_no_unknown_drain(self):
+        class Dead(BaseException):
+            pass
+        real = recovery.operation
+
+        def operation(*args, **kwargs):
+            real(*args, **kwargs)           # the drain is written
+            raise Dead()
+        with patch.object(recovery, "operation", operation), self.assertRaises(Dead):
+            self.step()
+        self.assertTrue(self.drain.is_file())
+        self.assertEqual(self.data()["pending"]["board"], "board")
+        self.age_pending(recovery.RETURN_SECONDS)
+        self.step()
+        self.assertIn("given up", self.names())
+        self.assertTrue(self.drain.is_file())
+
     def untouched(self, **kwargs):
         self.step(**kwargs)
         self.run.assert_not_called()

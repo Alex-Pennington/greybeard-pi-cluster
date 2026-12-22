@@ -3,6 +3,8 @@ each writes its receipt when its task's time is up, so waves really overlap."""
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import threading
 import time
 import unittest
@@ -37,6 +39,9 @@ class Hooks:
 
     def yield_reason(self):
         return self.reason
+
+    def stale(self):
+        return None
 
     def chores(self, busy, claim, unclaim):
         self.chore.append(busy())
@@ -316,7 +321,7 @@ class Session(Case):
 
     def setUp(self):
         super().setUp()
-        self.wanted = False
+        self.wanted = self.held = False
         case = self
 
         class Live:
@@ -331,6 +336,9 @@ class Session(Case):
 
             def lock_wanted(self):
                 return case.wanted
+
+            def held(self):
+                return case.held
 
             def chores(self, busy, claim, unclaim):
                 pass
@@ -402,6 +410,238 @@ class Waiting(unittest.TestCase):
                 manage.when_free(lambda: (_ for _ in ()).throw(BlockingIOError()), sleep=lambda s: None,
                                  clock=lambda: next(ticks), wait=10)
             self.assertFalse(manage.lock_wanted())
+
+
+class Faults(Case):
+    def test_one_failed_read_of_the_state_or_the_stop_check_ends_nothing(self):
+        for name in ("state", "yield_reason"):
+            with self.subTest(name):
+                self.tearDown_request()
+                real, calls = getattr(self.hooks, name), []
+
+                def flaky():
+                    calls.append(1)
+                    if len(calls) == 3:
+                        raise FileNotFoundError("snapshot replaced")
+                    return real()
+                with patch.object(self.hooks, name, flaky):
+                    self.assertEqual(self.submit()["accepted"], self.tasks)
+                self.assertGreater(len(calls), 3)
+
+    def tearDown_request(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def test_a_fault_that_persists_drains_and_resumes(self):
+        def broken():
+            if len(self.runs) >= 4:
+                raise FileNotFoundError("gone")
+        with patch.object(self.hooks, "yield_reason", broken), patch.object(flow, "FAULT_PATIENCE", .1):
+            self.assertIsNone(self.submit())
+        self.assertFalse(self.running)
+        self.assertTrue(all((w / "checked").exists() for w in self.waves()))
+        self.assertEqual(self.submit()["accepted"], self.tasks)
+
+    def test_one_play_timeout_is_that_waves_failure_only(self):
+        real, fired = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and not fired and len(self.runs) >= 4 and len(names) >= 4:
+                fired.append(sorted(names))
+                raise subprocess.TimeoutExpired("ansible", 1)
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play), patch.object(flow, "REFUSAL_COOLDOWN", .3):
+            out = self.submit()
+        self.assertEqual((len(fired), out["accepted"]), (1, self.tasks))
+
+    def test_play_timeouts_that_repeat_end_the_request(self):
+        real, timeouts = self.play, []
+
+        def play(what, names, folder, extra, halt=None):
+            if what == "general" and len(self.runs) >= 4:
+                timeouts.append(1)
+                raise subprocess.TimeoutExpired("ansible", 1)
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play), patch.object(flow, "FAULT_PATIENCE", .1), \
+                patch.object(flow, "REFUSAL_COOLDOWN", .05), self.assertRaises(subprocess.TimeoutExpired):
+            self.submit()
+        self.assertGreaterEqual(len(timeouts), flow.WAVE_FAULTS)
+
+    def test_one_audit_error_turns_the_boards_away_and_empty_waves_use_no_number(self):
+        real, calls = self.audit, []
+
+        def audit(names):
+            calls.append(sorted(names))
+            if len(calls) in (3, 4):
+                if len(calls) == 3:
+                    raise subprocess.TimeoutExpired("audit", 1)
+                return self.root, []            # every board turned away
+            return real(names)
+        with patch.object(self, "audit", audit), patch.object(flow, "AUDIT_COOLDOWN", .05):
+            self.assertEqual(self.submit()["accepted"], self.tasks)
+        folders = sorted(self.folder.glob("wave-*"))
+        self.assertEqual([f.name for f in folders], ["wave-%04d" % i for i in range(len(folders))])
+        self.assertTrue(all((f / "plan").is_file() for f in folders))
+
+    def test_no_more_than_the_limit_of_waves_is_in_flight(self):
+        self.seconds = {t: .2 + .03 * i for i, t in enumerate(self.ids[1:])}
+        peak, real = [], flow.Flow.start
+
+        def start(engine, tasks, facts):
+            out = real(engine, tasks, facts)
+            peak.append(len(engine.open))
+            return out
+        with patch.object(flow.Flow, "start", start), patch.object(flow, "MAX_OPEN", 2), \
+                patch.object(flow, "MIN_BATCH", 1):
+            self.submit()
+        self.assertEqual(max(peak), 2)
+
+    def test_a_storage_shortage_waits_for_the_waves_in_flight(self):
+        real, short = job.reserved, []
+
+        def reserved(root, nbytes):
+            if job._held and len(short) < 20:
+                short.append(1)
+                raise ValueError("Controller storage low")
+            return real(root, nbytes)
+        with patch.object(job, "reserved", reserved):
+            self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertTrue(short)
+
+    def test_landed_receipts_give_their_storage_budget_back(self):
+        self.seconds = {self.ids[10]: 1.0}
+        low = []
+        real = flow.Flow.land
+
+        def land(engine):
+            out = real(engine)
+            for wave in engine.open:
+                if wave.plan and wave.judged and wave.busy():
+                    token_sizes = sorted(job._held.values())
+                    low.append((job.write_budget({n: wave.tasks[n] for n in wave.busy()}, self.spec), token_sizes))
+            return out
+        with patch.object(flow.Flow, "land", land):
+            self.submit()
+        self.assertTrue(low)
+        for left, held in low:
+            self.assertIn(left, held)
+
+    def test_a_changed_build_is_seen_before_the_next_wave(self):
+        with patch.object(self.hooks, "stale",
+                          lambda: "reviewed build changed" if len(self.waves()) >= 3 else None):
+            self.assertIsNone(self.submit())
+        self.assertEqual(len(self.waves()), 3)
+
+    def test_a_claim_cannot_slip_between_the_filter_and_the_wave(self):
+        real, got = job.reserved, []
+
+        def reserved(root, nbytes):
+            engine = self.engine
+            thread = threading.Thread(target=lambda: got.append((engine.claim("b00"), "b00" in engine.busy())))
+            if not got:
+                thread.start()
+                thread.join(.3)
+                self.claimer = thread
+            return real(root, nbytes)
+        init = flow.Flow.__init__
+
+        def keep(engine, *args, **kwargs):
+            init(engine, *args, **kwargs)
+            self.engine = engine
+        with patch.object(flow.Flow, "__init__", keep), patch.object(job, "reserved", reserved):
+            self.submit()
+        self.claimer.join(5)
+        self.assertEqual(got[0], (False, True))     # the claim waited, and found the board taken
+
+    def test_a_hung_loopback_probe_holds_up_no_other_task_and_is_ended(self):
+        ended = []
+
+        def probe(names, facts, play):
+            play("general", names, self.root, ())
+
+        real = self.play
+
+        def play(what, names, folder, extra, halt=None):
+            if folder == self.root:
+                ended.append(halt.wait(20) if halt else time.sleep(20))
+                return []
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play), patch.object(job, "probe_loopback", probe), \
+                patch.object(job, "network", side_effect=lambda spec, t: "loopback" if t["id"] == self.ids[-1]
+                             else "none"), \
+                patch.object(job, "loopback_verdict", return_value="due"), patch.object(flow, "PROBE_TIMEOUT", 1):
+            started = time.monotonic()
+            self.hooks.yield_reason = lambda: "a command wants the controller lock" if len(self.runs) >= 8 else None
+            self.assertIsNone(self.submit())
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(ended, [True])
+        self.assertGreaterEqual(len(self.runs), 8)
+
+
+class Ssh(unittest.TestCase):
+    def test_every_play_drops_a_silent_board_within_a_minute(self):
+        import tempfile
+        seen = {}
+
+        def run(cmd, **kwargs):
+            seen.update(kwargs["env"])
+            raise OSError("stop here")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(manage, "roster", return_value={"a": {}}), \
+                patch("subprocess.run", run), self.assertRaises(OSError):
+            manage.play("general", ["a"], Path(tmp))
+        self.assertIn("ServerAliveInterval=15", seen["ANSIBLE_SSH_EXTRA_ARGS"])
+        self.assertIn("ServerAliveCountMax=4", seen["ANSIBLE_SSH_EXTRA_ARGS"])
+
+
+class Hold(Session):
+    def test_the_hold_drains_and_keeps_the_next_pass_from_starting(self):
+        real = self.play
+
+        def play(what, names, folder, extra, halt=None):
+            if len(self.runs) >= 6:
+                self.held = True
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play):
+            self.assertEqual(self.consume()["status"], "running")
+        self.assertFalse(self.running)
+        self.assertLess(len(self.runs), self.tasks)
+
+    def test_the_command_waits_for_the_lock_and_the_marker_stays(self):
+        import io
+        from contextlib import redirect_stderr
+        with patch.object(manage, "POOL", self.root), redirect_stderr(io.StringIO()):
+            with manage.exclusive("workload"):
+                waits = []
+
+                def sleep(seconds):
+                    waits.append(manage.pi_held())
+                    raise KeyboardInterrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    manage.drain_pi(sleep=sleep)
+            self.assertEqual(waits, [True])
+            self.assertEqual(manage.drain_pi()["pi_dispatch"], "drained")
+            with patch.object(manage, "reconcile", return_value={}), \
+                    patch.object(spool, "consume", side_effect=AssertionError("held")):
+                manage.lane_pass(spool.ARM64)
+            manage.resume_pi()
+            self.assertFalse(manage.pi_held())
+
+
+class Chores(Session):
+    def test_chores_clean_no_board_while_a_request_dispatches(self):
+        calls = []
+        other = spool.enqueue("policy", workload=NAME)
+        other = spool.get(other["id"])
+        session = spool.PiSession(self.live, "policy", spool.get(self.key))
+        with patch.object(job, "release", side_effect=lambda *a, **k: calls.append(a) or 0), \
+                patch.object(job, "pause", side_effect=lambda *a, **k: calls.append(a) or 0):
+            other.update(status="running", attempts=1, soak=True)
+            spool.save(other)
+            (spool.path(other["id"]) / "stop").touch()
+            session.chores(lambda: set(), lambda n: True, lambda n: None)
+            self.assertEqual((calls, spool.get(other["id"])["status"]), ([], "running"))
+            spool.apply_stops(job.ARM64)            # the pass between dispatches
+        self.assertEqual(spool.get(other["id"])["status"], "interrupted")
+        self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":
