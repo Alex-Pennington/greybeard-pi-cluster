@@ -207,6 +207,8 @@ GENERAL_ISSUES = {
     "mars-suite/m110a-study-arm64": 31,
     "mars-suite/m110a-study-ref-arm64": 31,
     "mars-suite/m110a-study-ref-x86": 31,
+    "marscom-modem/wid0-endpoint-arm64": 37,
+    "marscom-modem/wid0-endpoint-x86": 37,
     "marscom-modem/wid0-integrity-arm64": 34,
     "marscom-modem/wid0-integrity-x86": 34,
 }

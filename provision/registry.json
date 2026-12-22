@@ -8,6 +8,8 @@
   "mars-suite/modem-110-full-x86": "b4a503d2a1e8610daa25a680c4904e38bebe4d661d595b4edc4383bfa1a78171",
   "mars-suite/modem-110-peak": "30c46388b075482839072b26d92b8519872161311e6dc233db84b069cc7a6e81",
   "mars-suite/modem-110-short": "3d12e63afcbbe3d3cd8d2905189937e0bba7d2060c0620f5f71cbb52ba8c1411",
+  "marscom-modem/wid0-endpoint-arm64": "cc80b077dff4d550d6e826bcdea1521976b223a6ac53804935cbd9b36547117d",
+  "marscom-modem/wid0-endpoint-x86": "016b24beb7b8cb11e62480a5c66847b5a5cd0afb132ff6fa0cdfd018ab10227b",
   "marscom-modem/wid0-integrity-arm64": "03060f685af8576b8832b9f7975ef0e18acb58e1f3f2e778411fbff43ba2ad3a",
   "marscom-modem/wid0-integrity-x86": "f96bf132506b71ef38de8e37816316230ed99a01c009cfb1b2d889d930e78f4a",
   "rhizomatica/mercury-rung-peak": "8bcdbff2d18c20605d6f513b479d311d4bc5c6b4fd4b1370277b9680f75e2f04",
