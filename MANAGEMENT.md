@@ -276,6 +276,83 @@ Primary requests always run first, by [priority](#priority) and then FIFO order.
 
 x86 hosts are a second hardware class beside the 80 Pi 4 boards. They are not enrolled, have no image, invitation or check-in client and never appear in `enrolled/` or `manage.state()`. So the `./fleet status` Pi counts, `./fleet pilot`, the [issue 5](REPLAY.md) and [issue 6](MATRIX.md) adapters and power tolerance cannot select them. Power tolerance applies only to `gb-` board labels. Issues 5 and 6 stay on the Pi4 class. The synthetic campaign and the [general runner's x86 route](#general-runner-on-x86-slots) read the x86 records themselves; an arm64 general workload and its soaks never do.
 
+### Gangleri cooling trial (OptiPlex 5070)
+
+[Dell's 5070 power management guide](https://www.dell.com/support/manuals/en-us/optiplex-5070-sff/opti5070_sff_setup_specs/power-management?guid=guid-ead7b30e-2bf2-4cfd-8a1a-0afe8edf3884&lang=en-us)
+describes Fan Control Override as full system fan speed whenever enabled,
+including idle. Expect a sustained loud rush of air, extra fan wear and
+some extra power draw. RPM, sound level and CPU cooling benefit are unmeasured.
+Linux 6.14's [Dell SMM driver](https://github.com/torvalds/linux/blob/v6.14/drivers/hwmon/dell-smm-hwmon.c)
+lists the 5070 in neither `i8k_dmi_table` nor `i8k_whitelist_fan_control`.
+A WMI probe may still find sensors. `ignore_dmi` bypasses the legacy model
+check and `force` also bypasses signature failure. Neither establishes safe
+manual control. Unsupported SMM calls risk stalls or erratic fan behavior.
+Leave that module alone.
+
+Tyr runs these locally from the reviewed checkout as a host administrator
+outside the slot account. Check the model and initial status first. Expect
+FanCtrlOvrd Disabled, TurboMode Enabled and possibly no RPM. Record the UTC
+time of each transition and keep the rollback file on the host.
+
+```sh
+sudo python3 -I -B provision/gangleri_cooling.py status
+sudo python3 -I -B provision/gangleri_cooling.py apply
+sudo python3 -I -B provision/gangleri_cooling.py status
+```
+
+Expect Enabled with turbo unchanged. Only the override is written. The first
+apply saves its old setting in `/var/lib/gangleri-cooling/previous` across
+reboots and repeat applies. No daemon, slot process or sensor feedback is
+involved. Even if interrupted, the available modes are BIOS automatic and
+full speed. On errors check status and preserve the file for recovery.
+
+For rollback (normally back to BIOS automatic) run
+
+```sh
+sudo python3 -I -B provision/gangleri_cooling.py revert
+sudo python3 -I -B provision/gangleri_cooling.py status
+```
+
+After either change check airflow, sound and RPM if available. The Linux
+[sysman flag](https://github.com/torvalds/linux/blob/v6.14/drivers/platform/x86/dell/dell-wmi-sysman/sysman.c)
+is global. The [write path](https://github.com/torvalds/linux/blob/v6.14/drivers/platform/x86/dell/dell-wmi-sysman/biosattr-interface.c)
+sets it even without per-setting reboot evidence. Dell gives no activation
+timing here. Plan for a reboot if pending_reboot is 1, unknown or the
+effect is unclear. Coordinate a gap with other users and cluster work first.
+The script never reboots. Repeat status and physical checks after boot.
+
+On the controller compare equal settled windows before and after confirmed
+activation, excluding transition and reboot periods. Use similar workloads
+and room temperatures. Set START and END to UTC epoch seconds for each window
+and run from the controller checkout.
+
+```sh
+python3 - "$START" "$END" <<'PY'
+import json, statistics, sys
+start, end = map(float, sys.argv[1:])
+bins = [[] for _ in range(4)]
+with open("local/controller/x86/history/x86-gangleri.jsonl") as history:
+    for line in history:
+        row = json.loads(line)
+        if not (start <= row["probed"] < end and row.get("temp") and row.get("load")):
+            continue
+        load = float(row["load"][0])
+        if 0 <= load < 4:
+            bins[int(load)].append(int(row["temp"]) / 1000)
+for low, values in enumerate(bins):
+    if values:
+        print(low, "to", low+1, "samples", len(values),
+              "median C", statistics.median(values), "max C", max(values))
+PY
+```
+
+History reports the hottest thermal zone in millidegrees. Check its agreement
+with package temperature before comparing to the supplied package medians
+of 79 and 80 °C at one-minute loads 2–3 and 3–4. Look for lower medians and
+peaks in populated matching bins. If still hot, arrange a shutdown, unplug
+and check dust in vents and fins, fan operation, case clearance and airflow,
+heatsink seating and thermal paste.
+
 ### Which commands use x86 slots
 
 | Command | Pi boards | x86 slots |

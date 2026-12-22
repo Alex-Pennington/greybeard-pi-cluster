@@ -2,6 +2,18 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Gangleri cooling trial prepared for Tyr
+
+The supplied CPU package medians reached 79–80 °C at one-minute loads
+of 2–4. Added a [local BIOS override and rollback procedure](MANAGEMENT.md#gangleri-cooling-trial-optiplex-5070).
+Dell documents full system fan speed. Linux 6.14 lists no supported SMM
+curve control for the 5070. The tool saves the prior override and leaves
+turbo, thermald, slot accounts and services alone.
+
+Six offline fixture tests passed, including repeat apply, stale readback
+and failed rollback. No host access or activation. Tyr still needs to check
+fan response, reboot timing, noise and matched-load temperatures.
+
 ## 2026-12-22 · Local page: waiting requests and x86 host usage (`fix/viewer-waiting`)
 
 - Observed: three x86 requests read "running" while all 18 slots belonged to one of them.
