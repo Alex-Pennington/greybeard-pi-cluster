@@ -31,6 +31,7 @@ target:
   - CPython 3.13
   - bundled NumPy 2.2.6 and static native tools
   - local DTE over loopback only for ML
+network: loopback
 tasks:
   - {id: qualification, group: probe, seed: 990001}
   - {id: h0000, group: probe, seed: 60000}
@@ -13214,7 +13215,7 @@ resources:
   timeout_seconds: 3600
   output_mib: 8
   min_available_mib: 704
-  expected_seconds: 420
+  expected_seconds: 1000
 outputs:
 - input.json (recipe, hashes and runtime)
 - observations.jsonl (delivery, timing and scores)
