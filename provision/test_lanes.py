@@ -243,8 +243,21 @@ class Soaks(Lanes):
         self.completed(self.x86, self.pin)
         self.approve()
         x_primary = spool.enqueue("policy", workload=self.x86)["id"]
-        self.x86_pass()                      # the x86 primary is running
+        self.x86_pass()                      # the x86 primary is running, and its own soak backfills beside it
         self.arm()                           # the Pi lane has no primary: it starts its soak
+        soaks = [spool.get(k) for k in spool.ids() if spool.get(k).get("soak")]
+        self.assertEqual([(s["workload"], s["status"]) for s in soaks], [(self.x86, "running"), (PI, "running")])
+        self.assertEqual(spool.get(x_primary)["status"], "running")
+
+    def test_with_backfill_off_an_x86_soak_waits_for_its_primary_and_the_pi_soak_still_runs(self):
+        self.completed(PI, self.pi_pin)
+        self.completed(self.x86, self.pin)
+        self.approve()
+        source = self.root / "soaks.json"
+        source.write_text(json.dumps(dict(json.loads(source.read_text()), x86_backfill=False)))
+        x_primary = spool.enqueue("policy", workload=self.x86)["id"]
+        self.x86_pass()
+        self.arm()
         soaks = [spool.get(k) for k in spool.ids() if spool.get(k).get("soak")]
         self.assertEqual([(s["workload"], s["status"]) for s in soaks], [(PI, "running")])
         self.assertEqual(spool.get(x_primary)["status"], "running")

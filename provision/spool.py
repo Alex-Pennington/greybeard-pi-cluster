@@ -336,6 +336,23 @@ def next_job(lane=None):
 
 SOAKS = "soaks.json"
 STOPS = {"until-removed"}
+# The one knob of x86 backfill (Alex, 2026-12-21): a top-level `"x86_backfill": false` in soaks.json turns it
+# off, and the x86 lane's soaks wait for its primaries again as the Pi lane's do. Absent, or any other value,
+# means on. It lives in the operator's file, not in code, so turning it off or on moves no request's pin.
+X86_BACKFILL = "x86_backfill"
+
+
+def x86_backfill():
+    """True unless soaks.json says `"x86_backfill": false` at its top level. A file that is missing or bad
+    also approves no soak at all, so it reads as on."""
+    source = POOL / SOAKS
+    if not source.is_file() or source.is_symlink():
+        return True
+    try:
+        data = json.loads(source.read_bytes())
+    except ValueError:
+        return True
+    return not (isinstance(data, dict) and data.get(X86_BACKFILL) is False)
 
 
 def nomination(entry):
@@ -457,14 +474,16 @@ def soak_rank(rows, jobs):
             for lane, queue in lanes.items()}
 
 
-def soak_due(policy, lane=None):
+def soak_due(policy, lane=None, beside=False):
     """Pick the soak whose turn it is in a lane. Log every skipped entry's reason on change.
 
     Within a lane, priority orders each entry's first pass and then the lane goes round robin (soak_turn).
     A soak waits only for a primary in its own lane, and an entry in the other lane never takes its turn.
     The status file reads the same whichever lane writes it: each entry is ranked among its own lane's.
+    beside: the x86 backfill asks for the soak to run beside the lane's primary, so a primary does not
+    make it wait; the pick is the same round-robin turn.
     """
-    if any(not i.get("soak") for i in unfinished(lane)):
+    if not beside and any(not i.get("soak") for i in unfinished(lane)):
         return None
     entries, problem = soak_entries()
     jobs = [get(k) for k in ids()]
@@ -499,9 +518,9 @@ def soak_due(policy, lane=None):
     return next(iter(sorted(chosen.values(), key=lambda f: f["priority"])), None)
 
 
-def start_soak(policy, lane=None):
+def start_soak(policy, lane=None, beside=False):
     """Each pass is a new request ID. A completed ticket is never run again."""
-    fields = soak_due(policy, lane)
+    fields = soak_due(policy, lane, beside)
     if not fields:
         return None
     (POOL / "requests").mkdir(mode=0o700, exist_ok=True)
@@ -616,14 +635,66 @@ def apply_stops(lane=None):
 
 def consume(policy, state, audit, run, lane=None):
     """Called under the lane's lock (the workload lock for arm64). No request can choose code or a target.
-    With a lane, only that lane's requests are considered."""
+    With a lane, only that lane's requests are considered.
+
+    On the x86 lane the head primary steps first and sees all the free capacity; then one soak backfills
+    what it left (backfill). The Pi lane is unchanged: a primary pauses its soaks."""
     held = apply_stops(lane)
     recover_requeues(policy, lane)
     job = next_job(lane) or start_soak(policy, lane)
-    if not job or job["id"] in held:
+    if not job:
         return
+    beside = backfills(job, lane)
+    wants = [] if beside else None
+    # A head that is stopped and draining launches nothing of its own, so the room it leaves is backfilled.
+    stepped = job["id"] in held or advance(policy, state, audit, run, job, wants=wants)
+    if beside and stepped:
+        backfill(policy, held, wants)
+
+
+def backfills(job, lane):
+    """True when a soak runs beside this head this pass: an x86 general primary, with the knob on."""
+    if job.get("soak") or job.get("runner") != "general" or lane not in (None, X86):
+        return False
+    try:
+        if lane_of(job) != X86:
+            return False
+    except LaneUnknown:
+        return False
+    return x86_backfill()
+
+
+def backfill(policy, held, wants):
+    """Start or continue one x86 soak beside the head primary, after the primary's step, in the same pass.
+
+    The soak is the lane's unfinished soak request if there is one (a pass already queued, running or
+    paused), else the entry whose round-robin turn it is (soak_due, beside the primary). It is the same
+    request a soak is today: an operator stop drains it (held: no new task), a pin change drains it, and
+    it is never requeued. Its step plans only into the capacity the primary's step left, never a host one
+    of the primary's unplaced tasks (wants) could use but for the soak (x86_lane.LaneRoute.holds_back),
+    shortest task first. A fault in the soak's step is recorded on the soak by advance and logged here; it
+    never costs the primary its pass."""
+    soak = (next((i for i in unfinished(X86) if i.get("soak")), None)
+            or start_soak(policy, X86, beside=True))
+    if not soak or soak["id"] in held:
+        return
+    try:
+        advance(policy, {}, None, None, soak, beside=wants)
+    except Exception as exc:    # noqa: BLE001  the soak's own ledger already says what ended it
+        import traceback
+        print("Backfill deferred", soak["id"], type(exc).__name__, flush=True)
+        print("".join(traceback.format_exception(exc)), end="", flush=True)
+
+
+def advance(policy, state, audit, run, job, wants=None, beside=None):
+    """One pass of one request: what consume did for the head before x86 backfill. True when the request
+    took a step and goes on (its step returned None); False when it did not step this pass (it was
+    published, ended, handed over, or is still crediting stowed receipts). wants and beside go to an x86
+    step (x86_lane.submit): wants from the head primary, beside for the soak that backfills after it.
+    A head with wants does not pause the lane's soaks: they run beside it."""
     if not job.get("soak"):
-        pause_soaks(job)
+        if wants is None:
+            pause_soaks(job)
     elif job.get("paused"):
         job.update(paused=False)  # Resumes at its next wave; general_job.submit drops the marker.
         save(job)
@@ -685,8 +756,10 @@ def consume(policy, state, audit, run, lane=None):
         tolerance.note(state, "dispatch")  # The only scheduler path that uses tolerated boards.
         run = functools.partial(general_job.submit, name=job["workload"], tolerated=tolerance.marked())
     elif general:
-        # x86: one step of continuous dispatch (x86_lane), not a wave to the end.
-        run = functools.partial(general_job.x86_class().submit, name=job["workload"])
+        # x86: one step of continuous dispatch (x86_lane), not a wave to the end. The backfill arguments
+        # are passed only when set, so the step is called exactly as before without them.
+        extra = {k: v for k, v in (("wants", wants), ("beside", beside)) if v is not None}
+        run = functools.partial(general_job.x86_class().submit, name=job["workload"], **extra)
     waves = matrix or general
     if not waves or job["status"] != "running":
         job.update(status="running", attempts=job["attempts"]+1, started=time.time())
@@ -697,7 +770,7 @@ def consume(policy, state, audit, run, lane=None):
             return  # Still re-verifying stowed receipts; continue at the next call.
         result = run(state, audit, folder_name=folder.name)
         if waves and result is None:
-            return  # Resume at the next wave with the same private ledger.
+            return True  # Resume at the next wave with the same private ledger.
         publish(job, folder)
     except general_job.RegistryError:
         raise  # A bad registry file refuses work but does not fail the request; it resumes once fixed.
