@@ -24,7 +24,7 @@ RUN --network=none python3 -I "$STUDY/compile.py" x86_64 && python3 -I "$STUDY/c
 
 FROM toolchain AS package
 RUN --network=none --mount=type=bind,source=workloads/mars-suite,target=/work/intake/workloads/mars-suite \
-    python3 -I "$STUDY/package.py" /out
+    python3 -I "$STUDY/public_jobs.py" /out
 
 FROM scratch
 COPY --from=package /out/ /

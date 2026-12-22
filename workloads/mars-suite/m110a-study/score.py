@@ -3,7 +3,7 @@
 import math
 import re
 
-from plan import KAT, require, sha
+from plan import KAT, VARIANTS, require, sha
 
 LIVE = ("ML", "KL")
 
@@ -108,6 +108,46 @@ def order_ok(m):
     )
 
 
+def activation(p, v, d):
+    """Validate detected modes. A whole-record fallback is not a live MMSE block."""
+    require(v in VARIANTS and (v == "stock" or p in ("MF", "ML")), "unknown technique")
+    markers = d["markers"]
+    require(
+        isinstance(markers, dict) and all(count(k, 1) for k in markers.values()),
+        "activation counters",
+    )
+    require(v != "stock" or not markers, "stock activation")
+    if p == "ML":
+        require(count(d["fallbacks"]) and count(d["forced"]), "fallback counters")
+    file_calls = 0
+    active = False
+    for key, n in markers.items():
+        match = re.fullmatch("(file|block|norm|slow) (150|300|600|1200|2400) (30|36|240|288)", key)
+        require(match is not None, "unknown activation")
+        name, rate, bf = match.groups()
+        # stream_fallback calls the recording decoder once. It can emit a
+        # file marker for a short mode, even on the live station interface.
+        fallback_file = p == "ML" and name == "file"
+        if fallback_file:
+            file_calls += n
+        path = "file" if p == "MF" or fallback_file else "block"
+        expected_name = v if v in ("norm", "slow") else path
+        if v == "repeat":
+            geometry = rate in ("150", "300") and (bf == "36" or (name == "block" and bf == "288"))
+        else:
+            geometry = rate in ("600", "1200", "2400") and bf == ("30" if rate == "2400" else "36")
+        require(
+            name == expected_name and geometry and (not fallback_file or file_calls <= d["fallbacks"]),
+            f"inconsistent activation {p}/{v} {key}",
+        )
+        # Preserve the original activation signal for every previously
+        # admitted marker. A fallback file marker adds no live activation.
+        # The clock check separately disqualifies fallback for timely_exact.
+        if not fallback_file:
+            active = True
+    return active
+
+
 def evaluate(p, v, d, expected, row, frames):
     cost = d["cost"]
     require(
@@ -120,34 +160,9 @@ def evaluate(p, v, d, expected, row, frames):
         "resource evidence",
     )
     require(count(d["acquired"]) and isinstance(d["messages"], list), "acquisition count")
-    require(
-        isinstance(d["markers"], dict) and all(count(k, 1) for k in d["markers"].values()),
-        "activation counters",
-    )
-    require(v != "stock" or not d["markers"], "stock activation")
     require(p in ("MF", "ML", "KF", "KL"), "unexpected public profile")
+    candidate_active = activation(p, v, d)
     if p in ("MF", "ML"):
-        for key in d["markers"]:
-            match = re.fullmatch("(file|block|norm|slow) (150|300|600|1200|2400) (30|36|240|288)", key)
-            require(match is not None, "unknown activation")
-            name, rate, bf = match.groups()
-            normal = "file" if p == "MF" else "block"
-            require(
-                name == (v if v in ("norm", "slow") else normal)
-                and (
-                    (
-                        v == "repeat"
-                        and rate in ("150", "300")
-                        and (bf == "36" or (p == "ML" and bf == "288"))
-                    )
-                    or (
-                        v != "repeat"
-                        and rate in ("600", "1200", "2400")
-                        and bf == ("30" if rate == "2400" else "36")
-                    )
-                ),
-                "inconsistent activation",
-            )
         for samples, support, dropped, failed, singular, symbols, variance in d["fits"]:
             require(
                 all(count(x) for x in (samples, support, dropped, failed, singular, symbols))
@@ -252,7 +267,7 @@ def evaluate(p, v, d, expected, row, frames):
         bytes=len(raw),
         delivered_sha256=sha(raw),
         messages=len(delivered),
-        candidate_active=bool(d["markers"]),
+        candidate_active=candidate_active,
         accepted=accepted,
         ordered=valid_order,
         mode=single["mode"] if single else None,

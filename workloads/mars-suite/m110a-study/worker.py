@@ -15,7 +15,8 @@ sys.path[:0] = [str(HERE), str(HERE / "pylib"), str(HERE / "conformance")]
 for name in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
     os.environ[name] = "1"
 
-from plan import KAT, PINS, encode, get_row, observations, payload, require, sha
+from plan import KAT, PINS, encode, payload, require, sha
+from parts import public_task
 from score import evaluate, executable
 
 
@@ -111,19 +112,18 @@ def task(task_id, seed, attempt, scratch):
     lock_bytes = (HERE / "lock.json").read_bytes()
     lock = json.loads(lock_bytes)
     env = environment(lock)
-    r = get_row(task_id, seed)
+    r, pairs = public_task(task_id, seed, HERE)
     if "frozen" in lock and task_id != KAT:
-        require(task_id in lock["frozen"], "undeclared fixed input")
+        require(r["id"] in lock["frozen"], "undeclared fixed input")
     msg = payload(r)
     lane = lock["lane"]
-    pairs = observations(r, lane)
-    require(pairs, "wrong lane")
+    require(lane == "public" and "provider" not in lock, "wrong lane")
     work = Path(scratch).resolve() / "case"
     work.mkdir()
-    os.environ["TMPDIR"] = os.environ["HOME"] = str(work)
+    # Keep the runner's isolated environment intact. All case paths are explicit.
     import render
 
-    file, pcm, meta = render.master(r, msg, work, lock.get("frozen", {}).get(task_id))
+    file, pcm, meta = render.master(r, msg, work, lock.get("frozen", {}).get(r["id"]))
     inputs = render.adapters(file, pcm, {p for p, _ in pairs}, work)
     # Commit the case input digests before launching a receiver. The controller
     # compares independent receipts across architectures and reference lanes.
