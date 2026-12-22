@@ -18237,11 +18237,11 @@ verifier:
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 1024
+  peak_ram_mib: 512
   scratch_mib: 320
   timeout_seconds: 3600
   output_mib: 8
-  min_available_mib: 704
+  min_available_mib: 640
   expected_seconds: 240
 outputs:
 - input.json (recipe, hashes and runtime)
