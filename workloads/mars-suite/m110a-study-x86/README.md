@@ -16,6 +16,6 @@ Use `qualification` with seed `990001` and the common 2400S fixture. All four st
 
 ## Scale and recover
 
-13,145 primary tasks plus qualification, giving 216,170 study observations. One CPU, 1,024 MiB peak RAM allowance, 320 MiB scratch, approximately 900 seconds per task, 3,600 second ceiling and at most 8 MiB returned. These are planning estimates and limits. Local DTE needs isolated loopback. No RF, remote service or worker download is needed.
+13,145 primary tasks plus qualification, giving 216,170 study observations. One CPU, 640 MiB minimum available memory, 512 MiB process-tree RSS ceiling, 320 MiB scratch, approximately 900 seconds per task, 3,600 second ceiling and at most 8 MiB returned. These are planning estimates and limits. Local DTE needs isolated loopback. No RF, remote service or worker download is needed.
 
 A task ID is the lower-case panel letter and its four-digit zero-based index in [the common ledger](../m110a-study/plan.py). The seed comes from that row. Panel indices can have gaps in the public subset. A retry preserves the task, input digests, seeds and bundle in a fresh directory. [Review](../m110a-study/PROTOCOL.md#analysis) counts identical outcomes once, separates invalid and absent attempts, and holds conflicting decisions for review. Use the [canonical outcome digest](../m110a-study/PROTOCOL.md#comparing-repeat-passes) to compare verified passes of the same package. The cluster team owns distribution and recovery.
