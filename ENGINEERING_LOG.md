@@ -2,6 +2,13 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Local page: waiting requests and x86 host usage (`fix/viewer-waiting`)
+
+- Observed: three x86 requests read "running" while all 18 slots belonged to one of them.
+- Change (viewer only): a running request shows its tasks in flight, that it waits for a slot or board, or that it is re-checking saved results. Each x86 tile shows current usage and health and 24 h median, p90, p95 and max from the stored probe history, on a new `/api/hosts`. Ledger, `status` and public feed are unchanged.
+- Limits: waiting shows after 60 s with nothing out. A Pi wave left unchecked by a stopped controller still counts as in flight. Load is load average, not CPU use. A request that cannot start for another reason (bundle not staged, hosts held) also reads as waiting for a slot.
+- Tested: offline, and rendered from the live controller's files with a stub DOM. Not seen in a browser; the viewer was not restarted.
+
 ## 2026-12-22 · Second review of continuous dispatch (`fix/pi-throughput`)
 
 - Change: keepalives of about 5 minutes for SSH and SFTP; a board lost mid-play costs no attempt and is stopped before reuse; no loopback verdict while a probe runs; 3 fault drains in a row end a request; the Pi hold shows in status and on the local page; a thread that cannot start or a plan that cannot be written leaves nothing held; a failing audit is retried on halves.

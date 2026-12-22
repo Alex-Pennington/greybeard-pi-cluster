@@ -260,7 +260,7 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
   #refresh:disabled .icon { animation: none; }
 }
 
-.x86-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 14px 0; }
+.x86-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; margin: 14px 0; }
 .x86-host { border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 6px; padding: 10px 12px; }
 .x86-host.ready { border-left-color: var(--mint); }
 .x86-host.pending, .x86-host.stale { border-left-color: var(--blue); }
@@ -270,6 +270,11 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
 .x86-state { color: var(--muted); font-size: 14px; }
 .x86-host dl > div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
 .x86-host dd { font-size: 14px; text-align: right; }
+.x86-usage { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
+.x86-usage h4 { font-size: 13px; font-weight: 600; margin: 6px 0 2px; }
+.x86-usage table { width: 100%; font-size: 12.5px; border-collapse: collapse; }
+.x86-usage th, .x86-usage td { padding: 2px 0 2px 6px; text-align: right; }
+.x86-usage th:first-child, .x86-usage td:first-child { padding-left: 0; text-align: left; }
 
 .soak-lane h3 { font-size: 15px; font-weight: 600; margin: 14px 0 4px; }
 .soak-lane tr.running td:first-child { color: var(--accent, inherit); font-weight: 600; }

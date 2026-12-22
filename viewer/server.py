@@ -1700,6 +1700,13 @@ def feed7_snapshot():
     return feed7_view.snapshot(sys.modules[__name__])
 
 
+def hosts_snapshot():
+    """The /api/hosts body: usage and health of each x86 host (viewer/host_usage.py). Served on its own
+    endpoint, never inside /api/status, so the public feed cannot carry it."""
+    import host_usage
+    return host_usage.snapshot(sys.modules[__name__])
+
+
 SLOW_BUILD_S = 5  # a snapshot build slower than this is logged
 
 
@@ -1748,6 +1755,7 @@ class Viewer(ThreadingHTTPServer):
         self.runs = Cache(runs_snapshot, "runs")  # its own endpoint; never part of /api/status
         self.workloads = Cache(workloads_snapshot, "workloads")  # its own endpoint; never part of /api/status
         self.intake = Cache(intake_view, "intake")  # its own endpoint; never part of /api/status
+        self.hosts_usage = Cache(hosts_snapshot, "hosts")  # its own endpoint; never part of /api/status
         self.feed7 = Cache(feed7_snapshot, "feed7")  # read by the version 7 exporter only
         super().__init__((bind, port), Handler)
         port = self.server_port
@@ -1843,6 +1851,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(404)
         if self.path == "/api/status":
             return self.reply(*self.server.cache.status())
+        if self.path == "/api/hosts":
+            return self.reply(*self.server.hosts_usage.status())
         if self.path == "/api/dispatch":
             return self.reply(*self.server.dispatch.status())
         if self.path == "/api/runs":
