@@ -97,10 +97,7 @@ class Loader(unittest.TestCase):
             job.load(dump(bad))
 
     def test_the_submitted_arm64_study_loads_with_loopback(self):
-        raw = yaml.safe_load(ARM_JOB.read_bytes())
-        self.assertNotIn("network", raw)          # The submitter's file, as registered on main, does not ask yet.
-        raw["network"] = "loopback"
-        spec = job.load(yaml.safe_dump(raw).encode())
+        spec = job.load(ARM_JOB.read_bytes())     # As registered: it declares network: loopback itself.
         self.assertEqual(job.arch(spec), job.ARM64)
         self.assertTrue(all(job.network(spec, t) == "loopback" for t in spec["tasks"]))
 
