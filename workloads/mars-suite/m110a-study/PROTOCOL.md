@@ -119,7 +119,7 @@ Review false deliveries, clock validity, missing markers, fallback and all holds
 
 The [intake review](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/30#pullrequestreview-6452651241) measured 558 s for `h4751` and 1,049 s for `n0779` on public x86. Paced ML accounted for about 80% of those wall times. Public estimates are 900 s on x86 and 1,000 s on ARM64. The latter remains a planning assumption. Both have a 3,600 s ceiling.
 
-The public ARM64 manifest requires support for `network: loopback` and `build.static_only: true` on the Pi. Its admission is pending the cluster team's containment work. The two separate reference declarations keep their original pins pending review. All lanes require isolated loopback evidence for analysis. Hold any lane whose containment or review is incomplete.
+All four declarations require `network: loopback`. Only x86_64 declares `build.static_only: true`. The native tools are static on both architectures. The cluster validates the loopback network namespace before accepting receipts. ARM64 admission depends on a successful Pi containment probe. Hold any lane whose containment or review is incomplete.
 
 ## Comparing repeat passes
 

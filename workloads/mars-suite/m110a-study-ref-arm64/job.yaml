@@ -33,6 +33,7 @@ target:
   - CPython 3.13
   - bundled NumPy 2.2.6 and static native tools
   - local DTE over loopback only for ML
+network: loopback
 tasks:
   - {id: qualification, group: probe, seed: 990001}
   - {id: h0000, group: probe, seed: 60000}

@@ -220,7 +220,7 @@ def manifest(name, arch, digest, binaries, rows, private, fixed):
     if fixed:
         build += " --frozen FROZEN"
     # #30 measured 558 and 1,049 s on heavy public x86 tasks.
-    # The separate reference declarations retain their existing pins pending private review.
+    # Preserve the reference time estimates for this registration.
     estimate = (240 if x86 else 420) if private else (900 if x86 else 1000)
     before = dict(
         schema_version=2,
@@ -243,8 +243,8 @@ def manifest(name, arch, digest, binaries, rows, private, fixed):
             ],
         ),
     )
-    if x86 or not private:
-        before["network"] = "loopback"
+    before["network"] = "loopback"
+    if x86:
         before["build"]["static_only"] = True
     args = ["/usr/bin/python3", "-I"]
     tokens = ["{task_id}", "{seed}", "{attempt_dir}"]
