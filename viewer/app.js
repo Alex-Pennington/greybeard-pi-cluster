@@ -19,6 +19,21 @@ const shortDate = new Intl.DateTimeFormat("en-GB", {
 
 let snapshot, receivedAt, pollTimer, online = false;
 let metric = "accepted", selectedWave = null;
+// What a running request is doing now (server.py activity()). runs.js and workloads.js use this too.
+// Returns {text, css}; css is the status class it is drawn with.
+function activityText(activity, lane) {
+  const n = value => value.toLocaleString("en-US");
+  if (activity && activity.state === "waiting") {
+    return {text: "Waiting for a free " + (lane === "x86_64" ? "slot" : "board"), css: "waiting"};
+  }
+  if (activity && activity.state === "rechecking") {
+    const known = Number.isFinite(activity.completed) && Number.isFinite(activity.total);
+    return {text: "Re-checking saved results" +
+      (known ? ", " + n(activity.completed) + " of " + n(activity.total) + " so far" : ""), css: "rechecking"};
+  }
+  const tasks = activity && activity.tasks;
+  return {text: "Running" + (tasks > 0 ? ", " + n(tasks) + (tasks === 1 ? " task" : " tasks") : ""), css: "running"};
+}
 const narrow = matchMedia("(max-width: 575px)");
 
 function element(tag, text, css) {
@@ -63,8 +78,9 @@ function renderWork(job) {
   }
 
   const status = state(job);
-  byId("job-state").className = "badge " + status;
-  show("job-state", label(status));
+  const doing = status === "running" ? activityText(job.activity, job.lane) : null;
+  byId("job-state").className = "badge " + (doing ? doing.css : status);
+  show("job-state", doing ? doing.text : label(status));
   show("time-label", status === "running" ? "Elapsed" : "Duration");
   updateClock();
 
@@ -116,6 +132,71 @@ function sampleAge(seconds) {
   return Math.floor(seconds / 3600) + " h " + Math.floor(seconds / 60 % 60) + " m";
 }
 
+const gib = mib => Number.isFinite(mib) ? (mib / 1024).toFixed(1) : "\u2014";
+const fixed = (value, digits) => Number.isFinite(value) ? value.toFixed(digits) : "\u2014";
+let hostUsage = null;  // /api/hosts, optional: without it the tiles show no usage
+
+function usageSpan(seconds) {
+  return seconds >= 86400 ? "24 h" : seconds >= 3600 ? (seconds / 3600).toFixed(1) + " h" :
+    Math.floor(seconds / 60) + " min";
+}
+
+function renderUsage(usage) {
+  const box = element("div", null, "x86-usage");
+  if (usage.state === "disabled") {
+    box.append(element("p", "Disabled: no usage shown.", "muted"));
+    return box;
+  }
+  if (usage.error) {
+    box.append(element("p", "Usage unreadable: " + usage.error, "muted"));
+    return box;
+  }
+  const facts = element("dl");
+  const fact = (term, value) => {
+    const row = element("div");
+    row.append(element("dt", term), element("dd", value));
+    facts.append(row);
+  };
+  const n = usage.now || {};
+  box.append(element("h4", usage.now ? "At last probe, " + sampleAge(usage.age_s) + " ago" :
+    "No current reading" + (Number.isFinite(usage.age_s) ? ", last probe " + sampleAge(usage.age_s) + " ago" : "")));
+  if (usage.reason) fact("Why " + usage.state, usage.reason);
+  fact("Cores", number(n.cpus));
+  fact("Load 1 / 5 / 15 min", Array.isArray(n.load) ? n.load.map(v => v.toFixed(2)).join(" / ") : "\u2014");
+  fact("1 min load per core", Number.isFinite(n.load_pct) ? Math.round(n.load_pct) + "%" : "\u2014");
+  fact("Temperature", temp(n.temp_c));
+  fact("Memory used", gib(n.used_mib) + " of " + gib(n.total_mib) + " GiB");
+  fact("Scratch disk free", gib(n.scratch_free_mib) + " of " + gib(n.scratch_total_mib) + " GiB");
+  fact("Swap in use", memory(n.swap_mib));
+  fact("Cluster tasks now", number(usage.tasks) + " of " + number(usage.max_tasks));
+  fact("Clock", usage.clock_synced === true ? "synced" : usage.clock_synced === false ? "NOT synced" : "\u2014");
+  fact("Network link", Number.isFinite(usage.link_mbps) ? number(usage.link_mbps) + " Mb/s" +
+    (usage.duplex ? " " + usage.duplex + " duplex" : "") : "\u2014");
+  box.append(facts);
+  const day = usage.day;
+  if (!day) {
+    box.append(element("p", "No samples in the last 24 h.", "muted"));
+    return box;
+  }
+  box.append(element("h4", "Last " + usageSpan(day.span_s) + ", " + number(day.samples) + " samples"));
+  const table = element("table");
+  const line = (cells, tag) => {
+    const row = element("tr");
+    cells.forEach(text => row.append(element(tag, text)));
+    table.append(row);
+  };
+  line(["", "median", "p90", "p95", "max"], "th");
+  const measure = (name, values, show) =>
+    line([name].concat(["p50", "p90", "p95", "max"].map(k => values ? show(values[k]) : "\u2014")), "td");
+  measure("Load per core %", day.load_pct, v => fixed(v, 0));
+  measure("Temp \u00B0C", day.temp_c, v => fixed(v, 0));
+  measure("Memory GiB", day.used_mib, gib);
+  box.append(table);
+  box.append(element("p", "Median, p90 and p95 are of 5-minute averages (" + number(day.bins) +
+    " with samples); max is the highest sample. Load average, not CPU use.", "hint"));
+  return box;
+}
+
 const x86States = ["ready", "pending", "held", "stale", "offline", "disabled"];
 const x86Checks = {power: "Power", gpio: "GPIO", led: "LED", sd_card: "SD card"};
 
@@ -148,8 +229,7 @@ function renderX86(group) {
         (Number.isFinite(host.max_tasks) ? " · up to " + number(host.max_tasks) + " tasks" : ""));
     }
     if (Number.isFinite(host.tasks_mib)) {
-      fact("Memory in use by cluster tasks", number(host.tasks_mib) + " MiB declared" +
-        (Number.isFinite(host.tasks_running) ? " · " + number(host.tasks_running) + " running at last probe" : ""));
+      fact("Memory in use by cluster tasks", number(host.tasks_mib) + " MiB declared");
     }
     if (Number.isFinite(host.available_mib)) {
       fact("Host free memory", number(host.available_mib) + " MiB at last probe");
@@ -160,6 +240,8 @@ function renderX86(group) {
     }
     fact("Not applicable", (host.not_applicable || []).map(key => x86Checks[key] || key).join(", ") || "—");
     tile.append(head, facts);
+    const usage = hostUsage?.hosts?.[host.name];
+    if (usage) tile.append(renderUsage(usage));
     return tile;
   });
   byId("x86-hosts").replaceChildren(...tiles);
@@ -208,7 +290,8 @@ function renderJobs() {
     if (Number.isInteger(job.issue)) title.append(element("span", "#" + job.issue, "mono"));
     title.append(job.soak === true ? job.title + " (soak)" : job.title);
     const badge = element("td");
-    badge.append(element("span", label(state(job)), "badge " + state(job)));
+    const doing = state(job) === "running" ? activityText(job.activity, job.lane) : null;
+    badge.append(element("span", doing ? doing.text : label(state(job)), "badge " + (doing ? doing.css : state(job))));
     const progress = number(job.completed) + " / " + number(job.total) + " " + units(job);
     const started = Number.isFinite(job.started) ? shortDate.format(job.started * 1000) : "—";
     row.append(title, badge, element("td", progress), element("td", started),
@@ -508,6 +591,7 @@ async function refresh() {
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
     const pending = view === "dispatch" ? getJson("/api/dispatch", controller.signal).catch(() => null) : null;
+    const hosts = view === "cluster" ? getJson("/api/hosts", controller.signal).catch(() => null) : null;
     const data = await getJson("/api/status", controller.signal);
     if (data.version !== 1 || !Number.isFinite(data.generated_at) || typeof data.stale !== "boolean" ||
         !data.fleet || !data.queue || !Array.isArray(data.recent) || !Array.isArray(data.waves)) {
@@ -529,6 +613,7 @@ async function refresh() {
       show("pi-hold", `Pi dispatch is held for ${((data.generated_at - data.pi_hold.since) / 3600).toFixed(1)} h: ` +
         "no Pi job starts until ./fleet resume-pi.");
     }
+    if (hosts) hostUsage = await hosts;
     try { renderX86(data.x86); } catch { byId("x86").hidden = true; }
     renderJobs();
     try { renderSoak(data.soak_queue); } catch { byId("soak").hidden = true; }

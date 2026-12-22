@@ -89,7 +89,8 @@ main {
 }
 .running, .ready { --accent: var(--mint); }
 .completed { --accent: var(--blue); }
-.queued, .held { --accent: var(--amber); }
+.queued, .held, .waiting { --accent: var(--amber); }
+.rechecking { --accent: #b19ce7; }
 .interrupted { --accent: #a9b8c8; }  /* neutral slate: a stop the work resumes from, not a fault */
 .failed, .offline { --accent: var(--red); }
 .pending { --accent: #94b7f3; }
@@ -259,7 +260,7 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
   #refresh:disabled .icon { animation: none; }
 }
 
-.x86-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 14px 0; }
+.x86-hosts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px; margin: 14px 0; }
 .x86-host { border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 6px; padding: 10px 12px; }
 .x86-host.ready { border-left-color: var(--mint); }
 .x86-host.pending, .x86-host.stale { border-left-color: var(--blue); }
@@ -269,6 +270,11 @@ footer { padding: 22px 0 28px; font-size: 13px; flex-wrap: wrap; }
 .x86-state { color: var(--muted); font-size: 14px; }
 .x86-host dl > div { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; }
 .x86-host dd { font-size: 14px; text-align: right; }
+.x86-usage { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
+.x86-usage h4 { font-size: 13px; font-weight: 600; margin: 6px 0 2px; }
+.x86-usage table { width: 100%; font-size: 12.5px; border-collapse: collapse; }
+.x86-usage th, .x86-usage td { padding: 2px 0 2px 6px; text-align: right; }
+.x86-usage th:first-child, .x86-usage td:first-child { padding-left: 0; text-align: left; }
 
 .soak-lane h3 { font-size: 15px; font-weight: 600; margin: 14px 0 4px; }
 .soak-lane tr.running td:first-child { color: var(--accent, inherit); font-weight: 600; }
@@ -361,6 +367,8 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
 .st.interrupted { color: #b6c4d4; border-color: #46586c; background: #18232f; }
 .st.failed { color: #ff888b; border-color: #8a3d42; background: #33181d; }
 .st.queued { color: #ffc072; border-color: #7b5a2e; background: #2e2416; }
+.st.waiting { color: #ffc072; border: 1px dashed #7b5a2e; background: transparent; }
+.st.rechecking { color: #d9c9ff; border-color: #4b3f6e; background: #221d33; }
 .st.unreadable { color: #d9c9ff; border-color: #4b3f6e; background: #221d33; }
 .rv-wide { overflow-x: auto; }
 .rv-wide table { font-size: 14px; }

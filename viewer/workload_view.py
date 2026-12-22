@@ -252,6 +252,9 @@ def progress(server, item):
                created=stamp(item.get("created")),
                manifest=item.get("manifest") if isinstance(item.get("manifest"), str) else None,
                changed=server.last_changed(item))
+    doing = server.activity(item) if status == "running" else None
+    if doing:
+        out["activity"] = doing
     if key is not None:
         _shown[item["id"]] = (key, out)
     return out

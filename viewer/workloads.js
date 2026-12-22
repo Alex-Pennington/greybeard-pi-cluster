@@ -49,7 +49,11 @@
     return a;
   }
   function badge(d) { return el("span", LABEL[d] || d, "dsp " + (LABEL[d] ? d : "blocked")); }
-  function status(s) { return el("span", s ? s.charAt(0).toUpperCase() + s.slice(1) : "\u2014", "st " + (s || "unreadable")); }
+  function status(s, activity, lane) {
+    const doing = s === "running" && activity && typeof activityText === "function" ? activityText(activity, lane) : null;
+    if (doing) return el("span", doing.text, "st " + doing.css);
+    return el("span", s ? s.charAt(0).toUpperCase() + s.slice(1) : "\u2014", "st " + (s || "unreadable"));
+  }
   function count(r) {
     if (!r) return "";
     if (finite(r.completed) && finite(r.total) && r.total > 0) return r.completed + " of " + r.total;
@@ -132,7 +136,7 @@
     const r = w.latest;
     if (!r) { td.appendChild(el("span", "never requested", "sub")); return td; }
     const top = el("div");
-    top.appendChild(status(r.status));
+    top.appendChild(status(r.status, r.activity, r.lane));
     top.appendChild(el("span", " " + (r.soak ? "soak pass" + (finite(r.soak_pass) ? " " + r.soak_pass : "") : "primary") +
       (count(r) ? " \u00B7 " + count(r) : ""), "sub"));
     td.appendChild(top);
