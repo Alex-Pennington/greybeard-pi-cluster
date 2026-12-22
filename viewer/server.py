@@ -36,6 +36,7 @@ JOBS = {
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/runs.js": ("runs.js", "text/javascript")}
+ASSETS["/chat.js"] = ("chat.js", "text/javascript")  # the Dispatch tab's chat panel; it works on the signed-in route only
 ASSETS["/launch.js"] = ("launch.js", "text/javascript")  # the Dispatch tab's form; it works on the signed-in route only
 ASSETS["/workloads.js"] = ("workloads.js", "text/javascript")  # the Workloads tab (workload_view.py)
 

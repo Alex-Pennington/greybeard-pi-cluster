@@ -304,7 +304,7 @@ class Files(unittest.TestCase):
     def test_no_address_in_the_page_starts_at_the_root(self):
         page = (HERE / "index.html").read_text()
         self.assertEqual(re.findall(r'(?:src|href|action)="(/[^"]*)"', page), [])
-        for name in ("app.js", "launch.js", "runs.js", "workloads.js"):
+        for name in ("app.js", "chat.js", "launch.js", "runs.js", "workloads.js"):
             self.assertNotRegex((HERE / name).read_text(), r"""["'`]/(?:api|dispatch)""", name)
 
     def test_every_script_the_page_loads_is_served(self):
@@ -316,9 +316,6 @@ class Files(unittest.TestCase):
     def test_no_script_writes_html(self):
         for path in HERE.glob("*.js"):
             self.assertNotRegex(path.read_text(), r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(", path.name)
-
-    def test_the_place_for_the_chat_panel_is_empty_and_hidden(self):
-        self.assertRegex((HERE / "index.html").read_text(), r'<section id="chat" [^>]*hidden></section>')
 
 
 if __name__ == "__main__":
