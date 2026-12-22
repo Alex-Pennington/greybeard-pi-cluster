@@ -396,6 +396,46 @@ class StopAndResume(Resume):
         self.assertEqual(sorted(self.verified[:5]), sorted(set(self.verified[:5])))  # five distinct receipts
         self.assertEqual(spool.report(second)["result"]["carried"], 5)
 
+    def test_restart_after_each_credit_write_or_link(self):
+        class Crash(BaseException):
+            pass
+
+        origin = self.stopped_after(3)
+        request = spool.get(self.enqueue())
+        atomic, link = stow.atomic, stow.link_verified
+
+        def interrupt(call):
+            def write(*args):
+                nonlocal writes
+                call(*args)
+                writes += 1
+                if writes == stop:
+                    raise Crash
+            return write
+
+        for stop in range(1, 30):
+            root = self.root / str(stop)
+            writes = 0
+            try:
+                with patch.object(stow, "atomic", interrupt(atomic)), patch.object(stow, "link_verified", interrupt(link)):
+                    self.assertFalse(stow.credit(request, root, clock=iter(range(10)).__next__, budget=1))
+                    self.assertTrue(stow.credit(request, root))
+            except Crash:
+                stow.SOURCES.clear()
+                self.assertTrue(stow.credit(request, root))
+            carried = stow.credited(root)
+            self.assertEqual(len(carried), 5, (stop, writes))
+            self.assertEqual(set(carried.values()), {origin})
+            self.assertEqual(set(carried), {p.stem for p in (root / "accepted").glob("*.zip")})
+            self.assertFalse(stow.awaiting(root))
+            if writes < stop:
+                break
+        else:
+            self.fail("did not reach the last write")
+        (root / "credit").unlink()
+        with patch.object(job, "approved", side_effect=AssertionError):
+            self.assertTrue(stow.credit(request, root))  # Completed legacy attempt.
+
     def test_a_request_that_dispatched_before_crediting_stays_fresh(self):
         self.stopped_after(3)
         second = self.enqueue()

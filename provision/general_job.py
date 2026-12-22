@@ -881,8 +881,8 @@ def loss_record(plan, checked):
             [(plan["assignments"][n]["task"], n) for n in mid])
 
 
-def lost_tasks(records):
-    """The tasks that TASK_LOSSES different boards were lost with, counting no loss that is part of an
+def lost_boards(records):
+    """Boards lost with each task, counting no loss that is part of an
     outage (OUTAGE_BOARDS). records: the loss_record of each wave that has one."""
     boards = collections.defaultdict(set)
     for when, _, pairs in records:
@@ -890,7 +890,11 @@ def lost_tasks(records):
         if len(near) < OUTAGE_BOARDS:
             for task, board in pairs:
                 boards[task].add(board)
-    return {task for task, took in boards.items() if len(took) >= TASK_LOSSES}
+    return boards
+
+
+def lost_tasks(records):
+    return {task for task, took in lost_boards(records).items() if len(took) >= TASK_LOSSES}
 
 
 def exhausted(spec, attempts, accepted, lost=frozenset()):
@@ -1073,27 +1077,41 @@ def reserved(root, nbytes):
             _held.pop(token, None)
 
 
-def tally(waves):
+SILENT_LIMIT = 3
+
+
+def tally(waves, include_losses=True, board_state=None):
     """(attempts, previous, used, refusals, timed_out) from every checked wave. A wave still unchecked is
     in flight and counts nothing."""
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
     refusals, timed_out = collections.Counter(), set()
+    losses = []
     for folder in waves:
         if not (folder / "checked").exists():
             continue
         plan, checked = read(folder / "plan"), read(folder / "checked")
+        record = loss_record(plan, checked)
+        if include_losses and record:
+            losses.append(record)
         lost, turned = set(checked.get("lost", ())), set(checked.get("refused", ()))
         for worker, row in plan["assignments"].items():
             used.add(worker)
+            if board_state is not None:
+                silent, dirty = board_state
+                if worker in checked.get("unreachable", ()):
+                    silent[worker] += 1
+                    dirty.add(worker)
+                elif worker in checked.get("absent", ()):
+                    silent[worker] += 1
+                elif worker not in lost:
+                    silent[worker] = 0
+                    dirty.discard(worker)
             if worker in turned:
                 # Refused before staging: not an attempt, but do not hand the same board the task again.
                 refusals[row["task"]] += 1
                 previous[row["task"]].add(worker)
                 continue
             if worker in lost:
-                # Lost: neither an attempt nor a refusal. A board lost mid-play is not handed the task again.
-                if worker in checked.get("unreachable", ()):
-                    previous[row["task"]].add(worker)
                 continue
             attempts[row["task"]] += 1
             previous[row["task"]].add(worker)
@@ -1101,6 +1119,8 @@ def tally(waves):
             if (checked["failed"].get(worker, [""])[0] == TimedOut.__name__
                     and row["limits"]["timeout_seconds"] > NO_RETRY_SECONDS):
                 timed_out.add(row["task"])
+    for task, boards in lost_boards(losses).items():
+        previous[task].update(boards)
     return attempts, previous, used, refusals, timed_out
 
 
@@ -1144,7 +1164,8 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
             if target == X86:   # Detached slots a dead run left: collect what they published.
                 route.recover(folder, plan["assignments"])
             reconcile_wave(root, folder, spec, bundle, interrupted=plan.get("run") != RUN_ID)
-    attempts, previous, used, refusals, timed_out = tally(waves)
+    silent, dirty = collections.Counter(), set()
+    attempts, previous, used, refusals, timed_out = tally(waves, board_state=(silent, dirty))
     accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
     carried = set(read(root / "carried")["tasks"]) if (root / "carried").is_file() else set()
     stuck = sorted(t for t in timed_out if key(t) not in accepted)
@@ -1189,7 +1210,20 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
         import general_flow  # Imports this module, so not at the top.
         return general_flow.Flow(name, pin, spec, root, bundle, waves, flow, audit, play, preempt).run()
     facts = {n: f for n, (s, f) in state.items() if s == "ready"}
+    dropped = {n for n in facts if silent[n] >= SILENT_LIMIT}
+    if facts and dropped == set(facts):
+        raise BoardRefusals("Every ready board was unreachable for %d tasks in a row" % SILENT_LIMIT)
+    for n in dropped:
+        del facts[n]
     loop = {t["id"] for t in spec["tasks"] if network(spec, t) == "loopback"}
+    if no_unused_board(facts, previous, pending if smoke_done else [smoke], loop):
+        raise BoardRefusals("No unused ready board for remaining work")
+    waiting = dirty & facts.keys()
+    if waiting:
+        answered = stop_tasks(root, sorted(waiting), play)
+        waiting -= set(answered)
+        for n in waiting:
+            del facts[n]
     admit = loopback_admission(facts, play, loop, pending) if loop & set(pending) else None
 
     def dispatch(folder, plan):
@@ -1200,6 +1234,15 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
                              root, folder, sorted(plan), preempt, play)
     return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
                 tolerated, target, skip=frozenset(failed), carried=carried, admit=admit)
+
+
+def no_unused_board(facts, previous, required, loop):
+    """Only permanent exclusions count. A due probe, cooldown or pending cleanup may still free a board."""
+    for task in required:
+        eligible = {n for n in facts if task not in loop or loopback_verdict(n, facts[n]) != "fail"}
+        if eligible and eligible <= previous[task]:
+            return True
+    return False
 
 
 def loopback_passing(row):

@@ -301,6 +301,8 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None):
     candidates = record.get("candidates")
     if candidates is None:      # The smoke task always runs fresh.
         candidates = [k for k in keys if k != smoke and (k in decided or any(k in tasks for _, _, tasks in found))]
+        # Publish the pending set before any link or partial carried file can survive a crash.
+        atomic(root / "credit", json.dumps(dict(candidates=candidates, decided=decided)))
     deadline = clock() + (BUDGET if budget is None else budget)
 
     def save(finished):
