@@ -12,6 +12,10 @@ for spec in "$@"; do
   (cd "$bundle" && taskset -c 0 python3 -I timing_task.py --task-id "$id" --row "$row" --channel "$channel" --seconds "$seconds" \
      --seed "$seed" --guard-mib "$guard" --attempt-dir "$dir/attempt" --work-dir "$dir/work") > "$dir/log" 2>&1
   code=$?; rm -rf "$dir/work"
+  if [ $code -eq 0 ]; then
+    (cd "$bundle" && python3 -I verify_timing.py --task-id "$id" --row "$row" --channel "$channel" --seconds "$seconds" \
+       --seed "$seed" --guard-mib "$guard" --attempt-dir "$dir/attempt" --exit 0) >> "$dir/log" 2>&1; code=$?
+  fi
   if [ $code -ne 0 ]; then failed=1; echo "::error title=$id::exit $code $(tail -c 1500 "$dir/log" | tr '\n' '|')"; else tail -1 "$dir/log"; fi
 done
 exit $failed

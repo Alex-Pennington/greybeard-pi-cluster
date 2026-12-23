@@ -42,7 +42,9 @@ jobs:
         host:
           - {job: receiver-timing-x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
           - {job: receiver-timing-arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
-        family: [serial, appc, appd]
+        row: [110D-4800Z-2f-2ms-0p5hz, 110D-2400L-2f-2ms-1hz, 110D-300L-2f-5ms-5hz, 110D-75L-2f-5ms-5hz,
+              110D-C-9600VL-poor, 110D-C-6400VL-poor, 110D-C-3200VL-poor,
+              110D-D-wid0L-poor, 110D-D-wid7L-poor, 110D-D-wid10L-poor, 110D-D-wid13L-poor]
     runs-on: ${{ matrix.host.runs-on }}
     timeout-minutes: 60
     steps:
@@ -56,15 +58,9 @@ jobs:
       - name: Measure
         run: |
           python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
-          specs=()
-          case "${{ matrix.family }}" in
-            serial) rows="110D-4800Z-2f-2ms-0p5hz 110D-2400L-2f-2ms-1hz 110D-300L-2f-5ms-5hz 110D-75L-2f-5ms-5hz" ;;
-            appc) rows="110D-C-9600VL-poor 110D-C-6400VL-poor 110D-C-3200VL-poor" ;;
-            appd) rows="110D-D-wid0L-poor 110D-D-wid7L-poor 110D-D-wid10L-poor 110D-D-wid13L-poor" ;;
-          esac
-          for s in 120 240; do for r in $rows; do specs+=("$r:clean:$s:1" "$r:poor:$s:1"); done; done
+          r=${{ matrix.row }}
           docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" \
-            bash workloads/mars-suite/receiver-timing/ci_measure.sh bundle out 4000 "${specs[@]}"
+            bash workloads/mars-suite/receiver-timing/ci_measure.sh bundle out 4000 "$r:clean:120:1" "$r:poor:120:1" "$r:clean:240:1" "$r:poor:240:1"
       - name: Collect
         if: always()
         run: |
@@ -75,6 +71,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: measure-${{ matrix.host.job }}-${{ matrix.family }}
+          name: measure-${{ matrix.host.job }}-${{ matrix.row }}
           path: out
           retention-days: 90
