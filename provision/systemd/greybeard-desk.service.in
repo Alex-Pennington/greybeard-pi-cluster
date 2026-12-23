@@ -1,0 +1,18 @@
+# Template. Not installed. Replace @ROOT@ with the checkout. Nothing runs until a person installs the
+# unit and enables the timer. It reads GitHub (GET only) through the account's existing gh login and,
+# when the owner's "Question for Tyr:" has gone unanswered 10 minutes, queues ONE Tyr session through
+# ccd_own.sh spawn (a ticket only). It writes ~/.local/state/greybeard/desk.json and desk-prompts/.
+# A GitHub outage exits 0. PATH matches ccd-cnc.service so ccd_own.sh finds claude.
+[Unit]
+Description=Greybeard cloud desk: queue a Tyr session for an unanswered question
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+UMask=0077
+NoNewPrivileges=true
+Environment=PATH=/home/rayven/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=en_US.UTF-8
+# Two gh calls at 60 s, one agents listing at 60 s, one spawn call at 120 s.
+TimeoutStartSec=290
+ExecStart=/usr/bin/python3 -B @ROOT@/provision/desk.py poll
