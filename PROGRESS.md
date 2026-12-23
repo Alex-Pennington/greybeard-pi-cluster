@@ -2,6 +2,18 @@
 
 ## 2026-12-23
 
+Pool job `receiver-timing-1223-4597` on Munin, worker for `tyr-lead-ale-public-orchestrator-1222-1119`. **Unfinished: withdrawn by the coordinator before any file was written.** The task goes to a cloud worker.
+
+**Found, for the next worker**
+
+- No CI bundle exists for modem commit 60b761e. The only run at that commit is the air preflight, and the cluster-bundle callers are on other modem branches. A CI-built bundle needs a caller workflow at the pinned commit (`workloads/CI.md`, Requirements on the caller).
+- `conformance/stream_rx.py` at 60b761e drives the three stream receivers. In the stream stage the receiver is the only child process. A measurement can therefore fork before the receive stage and read `getrusage(RUSAGE_CHILDREN)` in the forked child: that gives receiver-only CPU and peak resident memory, and works where a confined slot shows only `/proc/self`.
+- Munin has `aarch64-linux-gnu-g++` and `qemu-aarch64` for a static arm64 build and a correctness check. Timing under qemu is not a Pi 4 figure.
+
+**Changed:** this entry only. **Tested:** nothing.
+
+## 2026-12-23
+
 Session `tyr-pi-cluster-saga-1222-0928` (coordinator). Handed off to `tyr-pi-cluster-saga-1223-0943`, which acknowledged `docs/briefs/2026-12-23-tyr-pi-cluster-saga-1222-0928-handoff.md` and confirmed that it reads the live controller on Saga.
 
 **Changed today**
