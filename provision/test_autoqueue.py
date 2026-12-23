@@ -6,8 +6,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import yaml
 
@@ -28,7 +30,7 @@ ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GI
 
 class Ledger:
     DONE = {"completed", "failed", "interrupted"}
-    BUILD_STOPS = ("reviewed build changed", "controller restart limit")
+    REQUEUE = ("reviewed build changed", "controller restart limit")
 
     def __init__(self):
         self.jobs, self.enqueued = {}, []
@@ -41,7 +43,7 @@ class Ledger:
 
     def add(self, name, status="running", **more):
         identifier = "%019d-%012x" % (len(self.jobs) + 1, 1)
-        self.jobs[identifier] = dict(id=identifier, workload=name, status=status, **more)
+        self.jobs[identifier] = dict(id=identifier, workload=name, status=status, runner="general", **more)
         return identifier
 
     def enqueue(self, policy, issue, name):
@@ -57,6 +59,8 @@ class Autoqueue(unittest.TestCase):
         base = Path(tmp.name)
         self.hub, self.live, pool = base / "hub", base / "live", base / "pool"
         pool.mkdir()
+        with zipfile.ZipFile(base / "bundle.zip", "w") as z:
+            z.writestr("tools/verify.py", "x")
         self.hub.mkdir()
         self.git("init", "-q", "-b", "main")
         self.write("provision/registry.json", "{}\n")
@@ -67,12 +71,12 @@ class Autoqueue(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.hub), str(self.live)], check=True, env=ENV)
         self.ledger, self.posted, self.comments = Ledger(), [], []
         self.pr = dict(merged=True, base=dict(ref="main"), head=dict(sha=None))
-        self.fetched, self.codes, self.seen = [], {}, []
+        self.fetched, self.codes, self.seen, self.now = [], {}, [], 1000000
         for obj, name, value in (
                 (aq, "ROOT", self.live), (aq, "POOL", pool), (aq, "SOURCE", str(self.hub)),
                 (general_job, "WORKLOADS", self.live / "workloads"), (general_job, "STAGE", pool),
                 (general_job, "REGISTRY_FILE", self.live / "provision/registry.json"),
-                (general_job, "preflight", lambda: None), (general_job, "staged_bundle", lambda *a: Path("b")),
+                (general_job, "preflight", lambda: None), (general_job, "bundle_path", lambda *a: base / "bundle.zip"),
                 (general_job, "sandbox", self.sandbox),
                 (ci_bundle, "fetch", lambda name, run: self.fetched.append((name, run)))):
             p = patch.object(obj, name, value)
@@ -110,17 +114,22 @@ class Autoqueue(unittest.TestCase):
             task = issue1_shaped()["tasks"][0]["id"]
             self.write("workloads/%s/qualify/cases.json" % NAME, json.dumps(
                 [dict(name="pass", task=task, exit=0, expect="accept"),
-                 dict(name="bad", task=task, exit=1, expect="reject")]))
+                 dict(name="bad", task=task, exit=0, expect="reject")]))
             self.write("workloads/%s/qualify/pass/good" % NAME, "x")
             self.write("workloads/%s/qualify/bad/wrong" % NAME, "x")
         self.pr["head"]["sha"] = head = self.commit("submission")
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "merge", "work")
+        self.pr["merge_commit_sha"] = self.git("rev-parse", "HEAD")
         if review:
-            self.comment("CLOUD REVIEW: READY\n\n%s\n" % head)
+            self.comment(self.review(head))
         if register:
             aq.register(NAME, 60, RUN, root=self.hub)
             self.commit("register")
+
+    def review(self, head, name=NAME, pin=None):
+        pin = pin or general_job.sha((self.hub / "workloads" / NAME / "job.yaml").read_bytes())
+        return "CLOUD REVIEW: READY\n\nHead: %s\nWorkload: %s %s\n\nAll good.\n" % (head, name, pin)
 
     def comment(self, body, login="Alex-Pennington"):
         self.comments.append(dict(user=dict(login=login), body=body))
@@ -129,8 +138,9 @@ class Autoqueue(unittest.TestCase):
         return [self.pr] if "/pulls/" in path else self.comments
 
     def run_once(self, send=None):
+        self.now += aq.RETRY_MAX        # every retry is due again
         return aq.run(self.get, send or (lambda n, body: self.posted.append((n, body))), self.ledger,
-                      lambda: "policy")
+                      lambda: "policy", lambda: self.now)
 
     def live_head(self):
         return subprocess.run(["git", "-C", str(self.live), "rev-parse", "HEAD"], check=True,
@@ -148,11 +158,12 @@ class Autoqueue(unittest.TestCase):
         self.assertEqual(self.run_once(), 0)
         self.assertEqual(self.live_head(), self.git("rev-parse", "HEAD"))
         self.assertEqual(self.fetched, [(NAME, RUN)])
-        self.assertEqual(self.seen, [["exit", "good"], ["exit", "wrong"]])
+        self.assertEqual(self.seen, [["exit", "good", "runner.log"], ["exit", "runner.log", "wrong"]])
         self.assertEqual(self.ledger.enqueued, [NAME])
         self.assertEqual([n for n, _ in self.posted], [60])
         self.assertIn("AUTOQUEUE: QUEUED", self.posted[0][1])
-        self.assertTrue(self.posted[0][1].endswith(intake.AUTOQUEUE))
+        self.assertIn(intake.AUTOQUEUE, self.posted[0][1])
+        self.assertEqual([p.name for p in aq.POOL.iterdir()], ["autoqueue"])     # nothing left on the stage
         self.run_once()
         self.assertEqual((self.ledger.enqueued, len(self.posted)), ([NAME], 1))
         job = self.ledger.jobs[self.ledger.ids()[0]]
@@ -205,18 +216,55 @@ class Autoqueue(unittest.TestCase):
 
     def test_a_review_by_another_account_does_not_count(self):
         self.submit(review=False)
-        self.comment("CLOUD REVIEW: READY %s" % self.pr["head"]["sha"], "someone")
+        self.comment(self.review(self.pr["head"]["sha"]), "someone")
         self.refused("no cloud review")
 
     def test_the_last_review_decides(self):
         self.submit()
-        self.comment("CLOUD REVIEW: CHANGES NEEDED %s" % self.pr["head"]["sha"])
+        self.comment("CLOUD REVIEW: CHANGES NEEDED\n\nHead: %s" % self.pr["head"]["sha"])
         self.refused("asks for changes")
 
     def test_a_review_of_an_earlier_head(self):
         self.submit(review=False)
-        self.comment("CLOUD REVIEW: READY %s" % ("a" * 40))
-        self.refused("not of the final head")
+        self.comment(self.review("a" * 40))
+        self.refused("does not name the final head")
+
+    def test_only_an_exact_review_counts(self):
+        head, pin = "b" * 40, "c" * 64
+        good = "CLOUD REVIEW: READY\nHead: %s\nWorkload: %s %s" % (head, NAME, pin)
+        self.assertEqual(aq.verdict(good), (aq.READY, head, {NAME: pin}))
+        self.assertIsNone(aq.verdict("CLOUD REVIEW: READY for %s. Do NOT take %s" % ("a" * 40, head))[0])
+        self.assertIsNone(aq.verdict("CLOUD REVIEW: READY\nDo not take Head: %s" % head)[1])
+        self.assertIsNone(aq.verdict(good + "\nHead: " + "a" * 40)[1])
+        self.assertEqual(aq.verdict(good + "\nWorkload: %s %s" % (NAME, "d" * 64))[2], {})
+
+    def test_a_review_of_another_workload_or_pin(self):
+        self.submit(review=False)
+        head = self.pr["head"]["sha"]
+        self.comment(self.review(head, name=OTHER))
+        self.refused("does not name this workload")
+        self.comment(self.review(head, pin="d" * 64))
+        aq.retry(NAME)
+        self.refused("does not name this workload")
+
+    def test_a_reviewed_pull_request_that_did_not_change_the_workload(self):
+        self.submit()
+        self.git("checkout", "-q", "-b", "docs")
+        self.write("docs/a.md", "a")
+        head = self.pr["head"]["sha"] = self.commit("docs")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "docs", "docs")
+        self.pr["merge_commit_sha"] = self.git("rev-parse", "HEAD")
+        self.comment(self.review(head))
+        self.refused("does not change this workload")
+
+    def test_a_squash_merge(self):
+        self.submit(register=False)
+        self.write("docs/a.md", "a")
+        self.pr["merge_commit_sha"] = self.commit("squash")
+        aq.register(NAME, 60, RUN, root=self.hub)
+        self.commit("register")
+        self.refused("not merged with a merge commit")
 
     def test_an_unmerged_pull_request(self):
         self.submit()
@@ -246,17 +294,83 @@ class Autoqueue(unittest.TestCase):
             self.refused("the verifier gave reject for case pass")
 
     # faults
-    def test_a_passing_fault_is_tried_again_and_then_refused_without_detail(self):
+    def test_a_fault_is_never_final_and_is_told_once_without_detail(self):
         self.submit()
-        with patch.object(ci_bundle, "fetch", side_effect=OSError("/home/user/secret")):
-            for _ in range(aq.TRIES - 1):
-                self.run_once()
-                self.assertEqual(self.posted, [])
-            self.run_once()
-        self.assertIn("OSError", self.posted[0][1])
+        for error in (OSError("/home/user/secret"), general_job.VerifierUnreachable("x"),
+                      ci_bundle.Refused("gh api repos/a/b failed: 502")):
+            with patch.object(ci_bundle, "fetch", side_effect=error):
+                for _ in range(aq.NOTICE):
+                    self.run_once()
+        self.assertEqual(len(self.posted), 1)
+        self.assertIn("AUTOQUEUE: RETRYING", self.posted[0][1])
         self.assertNotIn("secret", self.posted[0][1])
-        self.assertEqual(aq.retry(NAME), 1)
         self.run_once()
+        self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_an_unreadable_ledger_record_refuses_nothing(self):
+        self.submit()
+        self.ledger.jobs["0"] = {}
+        with patch.object(self.ledger, "get", side_effect=ValueError("bad record")):
+            for _ in range(aq.NOTICE + 1):
+                self.run_once()
+        self.assertFalse([b for _, b in self.posted if "REFUSED" in b])
+        del self.ledger.jobs["0"]
+        self.run_once()
+        self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_retries_wait_longer_each_time(self):
+        entry = dict(tries=0, next_try=0, said=[], outbox=[])
+        waits = []
+        for _ in range(10):
+            aq.fault(NAME, entry, "x", 0)
+            waits.append(entry["next_try"])
+        self.assertEqual((waits[:3], waits[-1]), ([300, 600, 1200], aq.RETRY_MAX))
+
+    def test_a_killed_pass_counts_and_lets_the_next_ticket_go_first(self):
+        self.submit()
+        with patch.object(aq, "admit", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_once()
+        entry, = aq.load()["tickets"].values()
+        self.assertTrue(entry["begun"])
+        rows = {NAME: json.loads((self.live / aq.TICKETS).read_text())[NAME]}
+        rows["mars-suite/zz"] = dict(rows[NAME])
+        order = []
+        with patch.object(aq, "load_tickets", lambda raw: rows), \
+                patch.object(aq, "admit", lambda name, *a: order.append(name) or ("1", True)):
+            aq.take_tickets(aq.load(), self.get, self.ledger, lambda: "policy", lambda: self.now)
+            self.assertEqual(order, ["mars-suite/zz"])      # the killed one waits its turn
+            aq.take_tickets(aq.load(), self.get, self.ledger, lambda: "policy", lambda: self.now + aq.RETRY)
+        self.assertEqual(order, ["mars-suite/zz", NAME])
+
+    def test_the_cases_of_a_ticket_have_one_time_limit(self):
+        self.submit()
+        with patch.object(aq, "CASES_SECONDS", 0):
+            self.refused("take over 0 minutes")
+
+    def test_a_case_uses_a_declared_exit(self):
+        files = {"cases.json": json.dumps([dict(name=n, task=issue1_shaped()["tasks"][0]["id"], exit=250, expect=e)
+                                           for n, e in (("a", "accept"), ("b", "reject"))]).encode()}
+        with self.assertRaisesRegex(ValueError, "does not declare"):
+            aq.cases(files, issue1_shaped())
+
+    def test_only_committed_case_files_are_read(self):
+        self.submit()
+        aq.take_main(aq.load(), self.ledger)
+        (self.live / "workloads" / NAME / "qualify/bad/stray").write_text("x")
+        self.assertNotIn("bad/stray", aq.tracked(NAME))
+        self.run_once()
+        self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_a_comment_posted_before_a_crash_is_not_posted_twice(self):
+        self.submit()
+
+        def crash(number, body):
+            self.comment(body)
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_once(crash)
+        self.run_once()
+        self.assertEqual(self.posted, [])
         self.assertEqual(self.ledger.enqueued, [NAME])
 
     def test_public_text_has_no_path_and_keeps_urls(self):
@@ -267,10 +381,10 @@ class Autoqueue(unittest.TestCase):
         self.submit()
         with patch.object(ci_bundle, "fetch", side_effect=aq.Refused("wrong run")):
             self.refused("wrong run")
-        aq.register(NAME, 60, RUN + "4", root=self.hub)
+        aq.register(NAME, 60, RUN, root=self.hub)       # the same run is enough, once the review is corrected
         self.commit("register again")
         self.run_once()
-        self.assertEqual((self.ledger.enqueued, self.fetched), ([NAME], [(NAME, RUN + "4")]))
+        self.assertEqual((self.ledger.enqueued, self.fetched), ([NAME], [(NAME, RUN)]))
 
     # what may be deployed
     def held(self, fragment):
@@ -353,7 +467,7 @@ class Autoqueue(unittest.TestCase):
         head = self.bare()
         self.submit()
         before = (head(), self.live_head())
-        self.assertEqual(aq.update(set(), dry=True)[0], "updated")
+        self.assertEqual(aq.update(aq.fetch_main(aq.SOURCE, aq.GITHUB_REF), set, dry=True)[0], "updated")
         self.assertEqual((head(), self.live_head()), before)
 
     def test_a_saga_remote_that_diverged_holds_the_update(self):
@@ -391,6 +505,105 @@ class Autoqueue(unittest.TestCase):
         self.run_once()
         self.assertEqual(self.ledger.enqueued, [NAME])
 
+    def live_git(self, *args):
+        return subprocess.run(["git", "-C", str(self.live), *args], check=True, capture_output=True,
+                              env=ENV).stdout.decode().strip()
+
+    def test_another_fetch_in_the_checkout_changes_nothing(self):
+        self.submit()
+        self.git("checkout", "-q", "-b", "evil")
+        self.write("docs/evil.md", "x")
+        evil = self.commit("evil")
+        self.git("checkout", "-q", "main")
+        real = aq.clean_head
+
+        def fetch_other():
+            self.live_git("fetch", "-q", "origin", "evil")
+            return real()
+        with patch.object(aq, "clean_head", fetch_other):
+            self.run_once()
+        self.assertEqual(self.live_git("rev-parse", "FETCH_HEAD"), evil)
+        self.assertEqual(self.live_head(), self.git("rev-parse", "main"))
+
+    def test_a_reader_of_the_registry_never_sees_it_missing_or_partial(self):
+        aq.folder().mkdir()
+        # Near the 64 KiB limit, where a plain checkout shows missing and partial reads.
+        rows = {"mars-suite/w%d" % i: "a" * 64 for i in range(700)}
+        self.write(aq.REGISTRY, aq.canonical(rows).decode())
+        self.commit("big")
+        aq.take_main(aq.load(), self.ledger)
+        bad, reads, stop = [], [], threading.Event()
+
+        def read():
+            while not stop.is_set():
+                try:
+                    whole = (self.live / aq.REGISTRY).read_bytes().endswith(b"}\n")
+                except OSError:
+                    whole = False
+                (reads if whole else bad).append(1)
+                time.sleep(0.0001)
+        thread = threading.Thread(target=read)
+        thread.start()
+        try:
+            for i in range(20):
+                rows["mars-suite/n%d" % i] = "b" * 64
+                self.write(aq.REGISTRY, aq.canonical(rows).decode())
+                self.write("docs/n.md", str(i))
+                head = self.commit("n")
+                aq.take_main(aq.load(), self.ledger)
+                self.assertEqual(self.live_head(), head)
+        finally:
+            stop.set()
+            thread.join()
+        self.assertEqual(len(bad), 0)
+        self.assertGreater(len(reads), 200)
+        self.assertEqual(self.live_git("status", "--porcelain"), "")
+
+    def test_an_update_killed_between_its_steps_recovers(self):
+        self.submit()
+        real = aq.git
+        for verb in ("add", "merge"):
+            def killed(*args, verb=verb):
+                if args[0] == verb:
+                    raise KeyboardInterrupt
+                return real(*args)
+            with patch.object(aq, "git", killed), self.assertRaises(KeyboardInterrupt):
+                self.run_once()
+            self.assertNotEqual(self.live_git("status", "--porcelain"), "")
+        self.assertEqual(self.run_once(), 0)
+        self.assertEqual(self.live_git("status", "--porcelain"), "")
+        self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_recovery_leaves_a_persons_edit(self):
+        aq.folder().mkdir()
+        aq.marker().write_text(self.live_head())
+        (self.live / aq.REGISTRY).write_text("mine")
+        self.held("local changes")
+        self.assertEqual((self.live / aq.REGISTRY).read_text(), "mine")
+
+    def test_git_control_files_and_odd_names_are_held(self):
+        for rel, why in (("workloads/.gitattributes", "git control file"), ("docs/a/.gitmodules", "git control file"),
+                         ("docs/caf\u00e9.md", "outside plain ASCII"), (os.fsdecode(b"docs/\xff.md"), "outside plain")):
+            self.write(rel, "x")
+            self.commit("add")
+            self.held(why)
+            self.git("reset", "-q", "--hard", "HEAD~1")
+
+    def test_a_job_file_that_differs_from_its_pin_is_held(self):
+        self.submit()
+        self.run_once()
+        self.ledger.jobs[self.ledger.ids()[0]]["status"] = "completed"
+        self.write("workloads/%s/job.yaml" % NAME, "x: 1\n")
+        self.commit("edit")
+        self.assertEqual(self.run_once(), 1)
+        self.assertIn("differs from its pin", aq.load()["held"])
+
+    def test_a_request_awaiting_its_requeue_is_unfinished(self):
+        identifier = self.ledger.add(NAME, "interrupted", failure="reviewed build changed")
+        self.assertEqual(aq.busy_names(self.ledger), {NAME})
+        self.ledger.jobs[identifier]["not_requeued"] = "why"
+        self.assertEqual(aq.busy_names(self.ledger), set())
+
     def test_hold_waits_for_a_running_pass(self):
         child = None
         with aq.locked():
@@ -417,9 +630,9 @@ class Autoqueue(unittest.TestCase):
             self.assertEqual(done.returncode, 1, rel)
 
     def test_malformed_tickets(self):
-        good = {NAME: dict(manifest="a" * 64, pr=1, run=RUN)}
+        good = {NAME: dict({"try": 1}, manifest="a" * 64, pr=1, run=RUN)}
         aq.load_tickets(aq.canonical(good))
-        for change in (dict(manifest="a"), dict(pr=True), dict(pr="1"), dict(run="1"), dict(extra=1)):
+        for change in (dict(manifest="a"), dict(pr=True), dict(pr="1"), dict(run="1"), {"try": 0}, dict(extra=1)):
             with self.assertRaises(ValueError):
                 aq.load_tickets(aq.canonical({NAME: {**good[NAME], **change}}))
 

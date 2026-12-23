@@ -24,7 +24,7 @@ For unattended intake ([Autoqueue](../MANAGEMENT.md#autoqueue)) a workload bring
 ]
 ```
 
-`task` is a task ID of the job file and `exit` the exit status the worker would report. The folder `qualify/NAME/` holds the files of that attempt directory, 4 MiB at most, with no links and no file named `exit`: the controller writes that one. Use small public fixtures. Make each rejected case differ from the good one in a single way. A workload without cases needs the cluster agent.
+`task` is a task ID of the job file and `exit` the exit status the worker would report, one that the task's command declares. The folder `qualify/NAME/` holds the files of that attempt directory, 4 MiB at most, with no links and no file named `exit`: the controller writes that one. Every real attempt also holds `runner.log`; the controller adds an empty one when a case has none, so bring your own if the verifier reads it. Only committed files count. All cases of a workload together may take 25 minutes. Use small public fixtures. Make each rejected case differ from the good one in a single way. A workload without cases needs the cluster agent.
 
 ## Primary runs and soak nominations
 

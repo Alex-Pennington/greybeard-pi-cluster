@@ -194,7 +194,8 @@ class Comments(Scratch):
         self.hub.files[50] = ["provision/x.py"]   # not a workload PR: its comments are ignored
         self.hub.comments = [
             comment(1, 31, at),                                   # open issue: counts
-            comment(2, 32, at, body="Verified." + OWN_FOOTER),    # the cluster's own: excluded
+            comment(2, 32, at, body="Verified." + OWN_FOOTER, login="Alex-Pennington"),    # own: excluded
+            comment(7, 31, at, body="Quoted." + OWN_FOOTER),      # anyone else with the footer: counts
             comment(3, 50, at),                                   # non-workload PR: excluded
             comment(4, 99, at),                                   # closed or unknown: excluded
             comment(5, 31, T0 - 3600),                            # older than the window: excluded
@@ -203,7 +204,7 @@ class Comments(Scratch):
         self.poll(T0 + 300)
         self.poll(T0 + 600)  # the overlap re-reads id 1 and 6; they are not new again
         got = [(p["kind"], p["number"], p.get("comment_id")) for p in self.state()["pending"]]
-        self.assertEqual(got, [("pr", 32, None), ("comment", 31, 1), ("comment", 32, 6)])
+        self.assertEqual(got, [("pr", 32, None), ("comment", 31, 1), ("comment", 31, 7), ("comment", 32, 6)])
         self.assertIn("by reviewer", self.out.getvalue())
 
     def test_an_edited_old_comment_is_not_new(self):

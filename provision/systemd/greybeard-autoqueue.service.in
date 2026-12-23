@@ -10,6 +10,7 @@ WorkingDirectory=@ROOT@
 UMask=0077
 # NoNewPrivileges must stay unset: the verifier cases run through sudo and the root-owned wrapper, as in
 # greybeard-manage.
-TimeoutStartSec=3600
+# No ticket starts after 1,800 s of a pass, and its downloads and verifier cases are bounded.
+TimeoutStartSec=9000
 SuccessExitStatus=1
 ExecStart=/usr/bin/python3 -B @ROOT@/provision/autoqueue.py run
