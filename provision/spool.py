@@ -597,6 +597,7 @@ def pause_soaks(current):
 
 def publish(job, folder):
     """A terminal result is the immutable winner for this request."""
+    stow.halt(folder)   # The last slice can save the last verdict and the step complete before beside() sees it end.
     result = path(job["id"]) / "result"
     source = folder / "summary"
     summary = json.loads(source.read_bytes())
