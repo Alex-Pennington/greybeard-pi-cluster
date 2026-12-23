@@ -911,14 +911,18 @@ def fail_limit(proven):
     """How many tasks in a row may fail on their first try, with nothing verified between, before the build
     counts as broken: FAIL_WINDOW, or FAIL_RATIO of the proven results (verified by this build, carried ones
     too) if that is more, at most FAIL_WINDOW_MAX. A job file can hold a long block of tasks that never pass
-    (48 in a row in m110a-study-ref-arm64, 2026-12-22), and a requeue tries every known bad task first."""
+    (48 in a row in m110a-study-ref-arm64, 2026-12-22). Tasks that failed in an earlier request (stow.known)
+    are not counted."""
     return max(FAIL_WINDOW, min(FAIL_WINDOW_MAX, FAIL_RATIO * proven))
 
 
-def systemic(outcomes, failed, proven=0):
+def systemic(outcomes, failed, proven=0, known=frozenset()):
     """True when the failures look like the build, not one task: more than FAIL_RATIO of the tasks tried are
     closed failed and none of the last FAIL_WINDOW judged attempts verified. proven: the request's verified
-    results, carried ones too; they and the failed tasks count as tried."""
+    results, carried ones too; they and the failed tasks count as tried. known (stow.known): tasks that had
+    failed before this request. Their failures are left out, as if not tried; a verified one still counts."""
+    outcomes = [(task, why) for task, why in outcomes if why is None or task not in known]
+    failed = [task for task in failed if task not in known]
     tried = {task for task, _ in outcomes}
     window = outcomes[-FAIL_WINDOW:]
     return (bool(failed) and len(failed) > FAIL_RATIO * max(len(tried), proven + len(failed))
@@ -977,7 +981,7 @@ def ramp_size(done, available):
 
 
 def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=None, skip=(), carried=frozenset(),
-              admit=None, settled=0, size=None):
+              admit=None, settled=0, size=None, last=frozenset()):
     """Smoke qualification first, one board per wave; then ramp 1, 4, 16, all. A pack with a ramp
     (the x86 route) sets the wave size itself.
 
@@ -988,6 +992,7 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     does not hold the request at one board; a broken build is still stopped by the whole-wave and systemic
     rules. `size`, when given, replaces the ramp (continuous dispatch asks for the room left in it).
     On an x86 pack only receipts this request ran count.
+    last: tasks planned after all others (stow.known), so a requeue does not begin with those that failed before.
     pack is the x86 route's packing rule (x86_general.Route): available then arrives in its own
     order (the host with the most free budget first), pack.rank orders the pending tasks and
     pack.admit(worker, task_id, chosen) says whether a worker may take a task given the tasks
@@ -1002,6 +1007,7 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     pending = [t["id"] for t in spec["tasks"] if key(t["id"]) not in accepted and t["id"] not in skip]
     if pack:
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
+    pending.sort(key=lambda task: task in last)
     ramp = getattr(pack, "ramp", None)
     if size is None:
         done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
@@ -1193,9 +1199,10 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise TaskTimeout(stuck, [task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
     outcomes = judged(waves)
+    import stow  # Imports this module, so not at the top.
     if (smoke in runnable and attempts[smoke] >= ATTEMPTS) or (
             not smoke_done and attempts[smoke] - qualified >= ATTEMPTS) or systemic(
-                outcomes, [t for t in failed if attempts[t] >= ATTEMPTS]):
+                outcomes, [t for t in failed if attempts[t] >= ATTEMPTS], known=stow.known(root)):
         raise InvalidEvidence("Repeated invalid evidence, retained for review")  # spool releases the cache
     if smoke in lost and not smoke_done:
         raise BoardRefusals(SMOKE_LOST)

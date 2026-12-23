@@ -1090,3 +1090,12 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 
 - Measured on Saga over 30 s at 23:55Z: `greybeard-manage` 4.09 cores, of which 14 `ansible-playbook` main processes 2.92 and the manager itself 0.41. They wait for tasks and poll every 1 ms.
 - General waves now use `dispatch.cfg` with a 20 ms poll. On one local 15 s task the play's CPU fell from 1.56 s to 0.92 s, start-up included. The effect on the fleet is not measured yet.
+
+## 2026-12-23 · Failures known from an earlier request no longer stop a requeue (`fix/known-failures`)
+
+- Reported: the requeued `m110a-study-ref-arm64` (about 10,280 good results) stopped with "Whole wave failed" after more than 128 first failures in a row. All 145 failed tasks had failed in earlier requests of the workload. Everything around them was credited, so they came first in the plan.
+- Change, both lanes: `stow.credit` writes the tasks with a judged failure in its sources (same manifest pin, bundle, worker digest and architecture) to `known` in the attempt folder, once, before the first dispatch. They are planned after all other pending tasks, and their failures count in neither the streak, the Pi whole-wave rule nor the systemic stop. They still get three attempts and then close as failed. New tasks that all fail stop a request as before.
+- Not counted as judged: a timeout, an attempt that left no receipt, and a failure on an x86 host dropped as unsuited. A wave that cannot be read makes nothing known.
+- Limits: a request that ended `InvalidEvidence` is no source, so failures seen only there count as new. Soak passes have no known tasks. The single-wave Pi path without the manager's live view keeps its order and its whole-wave rule.
+- Pin effects: `general_job.py`, `general_flow.py`, `stow.py` and `x86_lane.py` are pin inputs, so general requests are requeued once at activation. The worker digests do not move; saved results stay creditable.
+- Tested: offline. Not run on the live controller.

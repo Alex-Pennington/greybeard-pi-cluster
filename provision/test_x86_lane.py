@@ -1747,6 +1747,29 @@ class Review(Lane):
         self.assertFalse(x86_lane.whole_failed([ten, more], (), 5000))
         self.assertEqual([job.fail_limit(n) for n in (0, 32, 62, 512, 5000)], [8, 8, 15.5, 128, 128])
 
+    def test_failures_known_from_an_earlier_request_neither_count_nor_break_the_streak(self):
+        old = self.failure_batch("old", 130)
+        known = {f"old-{i}" for i in range(130)}
+        self.assertTrue(x86_lane.whole_failed([old], (), 5000))
+        self.assertFalse(x86_lane.whole_failed([old], (), 0, known))
+        new = self.failure_batch("new", job.FAIL_WINDOW - 1)
+        self.assertFalse(x86_lane.whole_failed([new, old], (), 0, known))
+        self.assertTrue(x86_lane.whole_failed([new, old, self.failure_batch("last", 1)], (), 0, known))
+
+    def test_known_failures_leave_out_timeouts_missing_receipts_and_unsuited_hosts(self):
+        origin = self.root / "origin"
+        origin.mkdir()
+        for name, reason, host in (("wave-0000", "ValueError", "worker"), ("wave-0001", "TimedOut", "worker"),
+                                   ("wave-0002", "FileNotFoundError", "worker"), ("wave-0003", "ValueError", "other"),
+                                   ("wave-0004", "verified", "worker")):
+            self.failure_batch("origin/" + name, 2, reason, host)
+        for plan in origin.glob("wave-*/plan"):         # failure_batch names the tasks after its folder's path
+            plan.write_text(plan.read_text().replace("origin/", ""))
+        (origin / "unsuited").write_text(json.dumps(dict(other=dict(failed=2))))
+        spec = dict(target=dict(architecture="x86_64"), smoke=dict(task="wave-0000-0"),
+                    tasks=[dict(id=f"wave-000{n}-{i}") for n in range(5) for i in range(2)])
+        self.assertEqual(spool.stow.failures([("id", origin, {})], spec), ["wave-0000-1"])      # not the smoke task
+
     def check_skipped(self, skipped, unsuited=()):
         waves = [self.failure_batch("before", job.FAIL_WINDOW - 2), skipped, self.failure_batch("after", 1)]
         self.assertFalse(x86_lane.whole_failed(waves, unsuited))

@@ -300,6 +300,70 @@ class StopAndResume(Resume):
         self.assertEqual((report["carried"], report.get("failed_tasks")), (result["accepted"] - 1, None))  # all but smoke
         self.assertEqual(sorted(self.tasks_of(second)), sorted([self.spec["smoke"]["task"], failing["id"]]))
 
+    def failed_before(self):
+        """A request completed with one failed task. (its folder, the task, the wave folders it failed in)"""
+        first = self.enqueue()
+        for _ in range(2):
+            self.consume()
+        failing = self.spec["tasks"][2]
+        self.reject.add(failing["params"]["row"])
+        self.drive(first)
+        self.assertEqual(spool.get(first)["failed_tasks"], 1)
+        old = self.folder(first)
+        return old, failing["id"], [w.parent for w in sorted(old.glob("wave-*/checked"))
+                                    if json.loads(w.read_bytes())["failed"]]
+
+    def known_next(self):
+        key = self.enqueue()
+        root = self.folder(key)
+        stow.SOURCES.clear()
+        self.assertTrue(stow.credit(spool.get(key), root))
+        return stow.known(root)
+
+    def test_a_task_that_failed_before_is_known_and_the_set_stays_for_the_attempt(self):
+        old, failing, _ = self.failed_before()
+        key = self.enqueue()
+        root = self.folder(key)
+        self.assertEqual(stow.known(root), frozenset())
+        self.assertFalse(stow.credit(spool.get(key), root, clock=iter(range(99)).__next__, budget=0))
+        self.assertEqual(stow.known(root), {failing})
+        shutil.rmtree(old)                      # A restart does not read the earlier folder again.
+        stow.SOURCES.clear()
+        stow.credit(spool.get(key), root)
+        self.assertEqual(stow.known(root), {failing})
+
+    def test_another_manifest_bundle_or_worker_is_no_source_of_known_failures(self):
+        old, failing, _ = self.failed_before()
+        context = json.loads((old / "context").read_bytes())
+        for name in ("manifest", "bundle", "worker"):
+            with self.subTest(name):
+                (old / "context").write_text(json.dumps(dict(context, **{name: "f" * 64})))
+                self.assertEqual(self.known_next(), frozenset())
+        (old / "context").write_text(json.dumps(context))
+        self.assertEqual(self.known_next(), {failing})
+
+    def test_a_damaged_wave_or_folder_makes_its_failures_unknown_and_stops_nothing(self):
+        old, failing, waves = self.failed_before()
+        self.assertEqual(len(waves), job.ATTEMPTS)
+        (waves[0] / "checked").write_text("{")
+        self.assertEqual(self.known_next(), {failing})          # the other waves still say it
+        for wave, text in zip(waves, ("{", "[]", '{"failed": 3}')):
+            (wave / "checked").write_text(text)
+        self.assertEqual(self.known_next(), frozenset())
+        found = [("gone", self.root / "jobs" / "gone-1", {})]
+        self.assertEqual(stow.failures(found, self.spec), [])
+        (old / "context").write_text("{")
+        self.assertEqual(self.known_next(), frozenset())
+
+    def test_an_attempt_that_judged_no_evidence_makes_no_task_known(self):
+        _, _, waves = self.failed_before()
+        for wave in waves:
+            checked = json.loads((wave / "checked").read_bytes())
+            for reason in checked["failed"].values():
+                reason[0] = "FileNotFoundError"
+            (wave / "checked").write_text(json.dumps(checked))
+        self.assertEqual(self.known_next(), frozenset())
+
     def test_invalid_evidence_carries_nothing(self):
         self.assertFalse(stow.eligible(dict(id="a", runner="general", workload=NAME, status="failed",
                                             failure="InvalidEvidence"), "b", NAME))

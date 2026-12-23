@@ -50,3 +50,26 @@ Session `viewer-host-tab-1222-a17d` (worker), branch `pool/viewer-host-tab-1222-
 
 - `viewer/test_public_feed_v6.py:296` should use the default temporary folder; it needs a `.tmp/` at the repository root.
 - Host health is drawn by both `app.js` (fleet, x86, waves, health) and `runs.js` (throughput, hardware); `runs.js` keeps polling on Host health for those two panels.
+
+## 2026-12-23
+
+Session `known-fail-1223` (worker), branch `fix/known-failures` (also pushed as `pool/known-fail-1223`).
+
+**Changed**
+
+- `provision/stow.py`: `credit` writes the tasks that failed in the request's sources to `known` in the attempt folder, once, before the first dispatch (`failures`, `known`).
+- `provision/general_job.py`, `general_flow.py`, `x86_lane.py`: known tasks are planned last, and their failures count in neither the streak, the whole-wave rule nor the systemic stop. They keep their three attempts.
+- Tests in `test_stow.py`, `test_general_flow.py`, `test_task_failures.py`, `test_x86_lane.py`, `test_x86_unsuited.py`. `MANAGEMENT.md` and `ENGINEERING_LOG.md` describe the rule.
+
+**Verified**
+
+- `nice python3 -B -m unittest discover -s provision`: 1,621 tests, OK, 7 skipped, exit 0.
+- 29 mutations of the new conditions, each caught by a named test.
+- Both worker digests equal those of `main`.
+
+**Not verified**: the live controller, a board or an x86 host.
+
+**Next** (no issue numbers: `gh` is not installed on this host)
+
+- `general_job.submit` calls `systemic` before the Pi flow starts without the count of verified results, which the flow itself passes. A restart can therefore stop a request on new failures that the flow tolerated.
+- The single-wave Pi path (`general_job.wave`, used only without the manager's live view) keeps the old order and whole-wave rule.

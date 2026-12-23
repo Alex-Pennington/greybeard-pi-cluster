@@ -49,6 +49,8 @@ SLICE = 10.0    # The same, for a runner that dispatches between slices: units a
 SOURCES = {}    # str(attempt folder) -> its sources() while crediting is unfinished: one read, not one a slice.
 CHECKS = (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
           subprocess.SubprocessError)  # As reconcile_wave: VerifierUnreachable is not among them.
+# Failures that judged no evidence: a task's own time limit, or no receipt at all (a play that timed out).
+UNJUDGED = frozenset({general_job.TimedOut.__name__, FileNotFoundError.__name__})
 
 
 def read(path):
@@ -185,6 +187,36 @@ def sources(current, name, manifest, bundle, arch, worker):
     return out
 
 
+def failures(found, spec):
+    """Sorted IDs of the tasks with a judged failure in found, the sources() of a request.
+
+    A source with nothing stowed never passed its smoke task, so it judged no other task: leaving it out
+    loses none. The smoke task qualifies the build and is never listed. A wave that cannot be read lists
+    nothing, and the others still count.
+    """
+    x86 = general_job.arch(spec) == general_job.X86
+    lane = general_job.x86_class(lane=True) if x86 else None
+    out = set()
+    for identifier, origin, _ in found:
+        for plan in sorted(origin.glob("wave-*/plan")):
+            try:
+                # On x86 a failure on a host the source dropped as unsuited says nothing about the task.
+                judged = (lane.judged([plan.parent], lane.without_unsuited(lane.unsuited_hosts(origin))) if x86
+                          else general_job.judged([plan.parent]))
+                out.update({task for task, why in judged if why is not None and why[0] not in UNJUDGED})
+            except Exception as exc:  # As in sources: a malformed origin is never fatal to the new request.
+                print("Stow skipped failures", identifier, plan.parent.name, type(exc).__name__,
+                      file=sys.stderr, flush=True)
+    return sorted(out & {t["id"] for t in spec["tasks"]} - {spec["smoke"]["task"]})
+
+
+def known(root):
+    """The tasks that had already failed when this attempt began (credit). Their failures say nothing new
+    about the build. Empty for a soak pass, which takes nothing from earlier requests."""
+    path = root / "known"
+    return frozenset(read(path)) if path.is_file() else frozenset()
+
+
 class CarriedConflict(RuntimeError):
     """The new request already holds a different receipt for a task. Stops the request for review."""
 
@@ -301,6 +333,9 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None):
     candidates = record.get("candidates")
     if candidates is None:      # The smoke task always runs fresh.
         candidates = [k for k in keys if k != smoke and (k in decided or any(k in tasks for _, _, tasks in found))]
+        # Fixed here, before the first dispatch: hundreds of waves are read once, and a restart that resumes
+        # this attempt has the same set. Before the candidates, whose presence says this step is done.
+        atomic(root / "known", json.dumps(failures(found, spec)))
         # Publish the pending set before any link or partial carried file can survive a crash.
         atomic(root / "credit", json.dumps(dict(candidates=candidates, decided=decided)))
     deadline = clock() + (BUDGET if budget is None else budget)
