@@ -1,13 +1,18 @@
-"""Cloud desk: start one Tyr session to answer a "Question for Tyr:" the repository owner left on GitHub.
+"""Cloud desk: serve the repository owner's cloud sessions, which reach this machine only through GitHub.
 
-A cloud Claude session reaches this machine only through GitHub. The owner's account comments
-"Question for Tyr:" on a pull request or issue. When no running Tyr has answered in 10 minutes, `poll`
-(from greybeard-desk.timer every 5 minutes) queues ONE coordinator session through
-ccd_own.sh spawn. Comments are read with `gh api --method GET` only; nothing is written to GitHub here.
+Questions: the owner's account comments "Question for Tyr:" on a pull request or issue. When no
+running Tyr has answered in 10 minutes, `poll` (from greybeard-desk.timer every 5 minutes) queues ONE
+coordinator session through ccd_own.sh spawn.
 
-Trust: a question is a comment whose author login is exactly the repository owner and whose body starts
-with "Question for Tyr:". The repository is public, so every other author is ignored. The session prompt
-carries no comment text: only integers and URLs this script builds, the checkout path and fixed words.
+Relays: a cloud session is woken only by comments on the desk pull request (`home_pr`). `poll` posts one
+there for each "CLOUD REVIEW: CHANGES NEEDED" the owner's account leaves on another of its open pull
+requests. That comment, built from a number and a URL this script validates, is the only thing this
+script writes to GitHub; everything else is read with `gh api --method GET`.
+
+Trust: a question or a review is a comment whose author login is exactly the repository owner and whose
+body starts with its phrase. The repository is public, so every other author is ignored. Neither the
+session prompt nor the relay carries comment text: only integers,
+validated URLs, the checkout path and fixed words.
 
 It is outside every pin: no general_job.CODE, x86 PIN_FILES or WORKER_FILES entry names it. A GitHub
 outage is logged and the run exits 0; state is replaced atomically, so nothing seen is lost.
@@ -49,11 +54,17 @@ SINCE = 14 * 86400          # comments are read for this long back
 ACK_WAIT = 7200             # an owner "Tyr ack:" holds a question this long
 STALE = 7200                # a blocked or idle-working session stops counting this long after its spawn
 KEEP_SPAWNS = 200
+RELAY_FOOTER = "Posted by the Greybeard desk timer"
+RELAYS_PER_POLL = 5         # relay comments posted in one poll
+RELAY_READS = 10            # threads read in one poll to see whether they are the owner's open pull requests
+RELAY_TRIES = 5             # posts tried per review
+POST_TIMEOUT = 60
 
 LEAD = r"^[\s*_`>#-]*"      # leading whitespace or markdown emphasis
 QUESTION = re.compile(LEAD + r"Question for Tyr:", re.I)
 ANSWER = re.compile(LEAD + r"Tyr:", re.I)
 ACK = re.compile(LEAD + r"Tyr ack:", re.I)
+CHANGES = re.compile(LEAD + r"CLOUD REVIEW: CHANGES NEEDED", re.I)
 URL = re.compile(r"https://github\.com/" + re.escape(REPO) + r"/(?:issues|pull)/\d+#(?:issuecomment-|discussion_r)\d+")
 
 
@@ -81,7 +92,9 @@ def collect(get, now):
             body = comment.get("body") or ""
             rows.append(dict(key="%s-%d" % (kind, ident), thread=int(tail), at=created, ident=ident, url=url,
                              question=bool(QUESTION.match(body)), answer=bool(ANSWER.match(body)),
-                             ack=bool(ACK.match(body))))
+                             ack=bool(ACK.match(body)),
+                             review=kind == "issue" and bool(CHANGES.match(body)),
+                             relayed=set(URL.findall(body)) if RELAY_FOOTER in body else set()))
     return rows
 
 
@@ -108,10 +121,97 @@ def open_questions(rows, now, baseline_at):
     return sorted(found, key=lambda row: (row["at"], row["ident"]))
 
 
+# ---- relaying cloud reviews ----------------------------------------------------------------------------
+def relay_body(number, url):
+    """The whole relay comment. No line starts "Cloud review" and "CHANGES NEEDED" is absent: autoqueue.py
+    would read either as a review."""
+    return "Desk relay of a cloud review: changes requested on #%d\n%s\n\n%s" % (number, url, RELAY_FOOTER)
+
+
+def post(number, body):
+    """One comment on a pull request through gh's own login."""
+    done = subprocess.run(["gh", "api", "--method", "POST", "repos/%s/issues/%d/comments" % (REPO, number),
+                           "--input", "-"], input=json.dumps(dict(body=body)).encode(), capture_output=True,
+                          timeout=POST_TIMEOUT, check=False, env=dict(os.environ, GH_PROMPT_DISABLED="1"))
+    if done.returncode:
+        raise intake.Unavailable("gh exit %d" % done.returncode)
+
+
+def owners_open_pull(get, number):
+    """True when the thread is an open pull request by the owner's account. The issues endpoint answers
+    for an issue too, so an issue is told apart from an outage."""
+    info = get("repos/%s/issues/%d" % (REPO, number))
+    info = info[0] if isinstance(info, list) else info      # gh --slurp wraps a single object
+    return "pull_request" in info and info["state"] == "open" and intake.owner(info)
+
+
+def relay(state, rows, now, get, send, path):
+    """Post to home_pr one comment per new review. "sending" is on disk before each post, so a post whose
+    outcome was never saved is looked for on home_pr before it is made again."""
+    if state["relay_baseline_at"] is None:
+        state["relay_baseline_at"] = now        # every older review is baseline
+    home, relays = state["home_pr"], state["relays"]
+    for key in [k for k, v in relays.items() if v["created"] < now - SINCE]:
+        del relays[key]
+    save(state, path)
+    on_home = set().union(*(row["relayed"] for row in rows if row["thread"] == home))
+    pulls, reads, posts = {}, 0, 0
+    for row in sorted(rows, key=lambda row: (row["at"], row["ident"])):
+        number = row["thread"]
+        if not row["review"] or number == home or row["at"] < max(state["relay_baseline_at"], now - SINCE):
+            continue
+        entry = relays.get(row["key"])
+        if entry and entry["status"] in ("sent", "skipped"):
+            continue
+        if entry and row["url"] in on_home:
+            entry.update(status="sent", at=intake.iso(now))
+            save(state, path)
+            continue
+        if entry and entry["status"] == "failed":
+            continue
+        if entry and entry["tries"] >= RELAY_TRIES:
+            entry.update(status="failed", at=intake.iso(now))
+            save(state, path)
+            log("relay given up after %d tries: %s" % (RELAY_TRIES, row["url"]))
+            continue
+        if posts >= RELAYS_PER_POLL:
+            continue
+        if number not in pulls:
+            if reads >= RELAY_READS:
+                continue
+            reads += 1
+            try:
+                pulls[number] = owners_open_pull(get, number)
+            except (intake.Unavailable, KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
+                pulls[number] = None
+                log("relay waits, #%d not read: %s" % (number, type(error).__name__))
+        if pulls[number] is None:
+            continue
+        record = dict(status="sending", at=intake.iso(now), created=row["at"], thread=number, url=row["url"],
+                      tries=entry["tries"] if entry else 0)
+        relays[row["key"]] = record
+        if not pulls[number]:
+            record["status"] = "skipped"
+            save(state, path)
+            continue
+        record["tries"] += 1
+        save(state, path)
+        posts += 1
+        try:
+            send(home, relay_body(number, row["url"]))
+        except (intake.Unavailable, OSError, subprocess.SubprocessError) as error:
+            log("relay of #%d not posted, try %d: %s" % (number, record["tries"], type(error).__name__))
+            continue
+        record["status"] = "sent"
+        save(state, path)
+        log("relayed the review on #%d to #%d" % (number, home))
+
+
 # ---- state --------------------------------------------------------------------------------------------
 def empty():
     return dict(version=VERSION, repo=REPO, baseline_at=None, hold=False, last_poll=None, last_ok=None,
-                last_error=None, home_pr=HOME_PR, spawns=[], last_open=[], last_limit=None)
+                last_error=None, home_pr=HOME_PR, spawns=[], last_open=[], last_limit=None, relays={},
+                relay_baseline_at=None)
 
 
 def load(path=STATE):
@@ -257,7 +357,7 @@ def used(state, key):
     return sum(key in s.get("questions", []) for s in state["spawns"])
 
 
-def poll(path=STATE, get=intake.gh, spawn=run_spawn, live=live_names, now=None):
+def poll(path=STATE, get=intake.gh, spawn=run_spawn, live=live_names, now=None, send=post):
     now = int(time.time() if now is None else now)
     with locked(path):
         try:
@@ -281,6 +381,11 @@ def poll(path=STATE, get=intake.gh, spawn=run_spawn, live=live_names, now=None):
             state["baseline_at"] = now
             log("baseline: unanswered questions from the last 24 h still count")
         state["last_poll"], state["last_ok"], state["last_error"] = intake.iso(now), intake.iso(now), None
+        # Before the questions, and regardless of `hold`: relays start no session. Neither stops the other.
+        try:
+            relay(state, rows, now, get, send, path)
+        except Exception as error:      # noqa: BLE001
+            log("relay fault: %s" % type(error).__name__)
         everything = open_questions(rows, now, state["baseline_at"])
         state["last_open"] = [dict(thread=q["thread"], url=q["url"], since=intake.iso(q["at"]))
                               for q in everything]
@@ -339,7 +444,10 @@ def status(path=STATE, now=None, live=live_names):
     spawns = [dict(s) for s in state["spawns"]]
     busy = outstanding(spawns, now, live())
     recent = sum(now - s["at"] < RECENT for s in state["spawns"])
-    return dict(hold=state["hold"], home_pr=state["home_pr"], last_poll=state["last_poll"], last_ok=state["last_ok"],
+    relays = sorted(state["relays"].values(), key=lambda entry: entry["created"])
+    return dict(relays_pending=[e["url"] for e in relays if e["status"] == "sending"],
+                relays_failed=[e["url"] for e in relays if e["status"] == "failed"],
+                hold=state["hold"], home_pr=state["home_pr"], last_poll=state["last_poll"], last_ok=state["last_ok"],
                 last_error=state["last_error"], open_questions=state["last_open"],
                 outstanding=busy["name"] if busy else None, spawns_24h=recent, cap_24h=PER_DAY,
                 cap_per_question=PER_QUESTION, limit=state["last_limit"], at_limit=recent >= PER_DAY)
@@ -366,13 +474,13 @@ def positive(text):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="fleet desk", description="Cloud desk: answer questions left for Tyr.")
+    parser = argparse.ArgumentParser(prog="fleet desk", description="Cloud desk: answer questions left for Tyr and relay cloud reviews.")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("poll", help="check GitHub once and queue a session if needed (the timer runs this)")
-    sub.add_parser("status", help="print open questions, the outstanding session and the caps as JSON")
+    sub.add_parser("poll", help="check GitHub once, relay new reviews and queue a session if needed (the timer runs this)")
+    sub.add_parser("status", help="print open questions, unsent relays, the outstanding session and the caps as JSON")
     sub.add_parser("hold", help="queue no sessions until `resume`")
     sub.add_parser("resume", help="queue sessions again")
-    home = sub.add_parser("home", help="set the thread that also gets each answer")
+    home = sub.add_parser("home", help="set the thread that gets relays and also each answer")
     home.add_argument("number", type=positive)
     args = parser.parse_args(argv)
     if args.command == "poll":
