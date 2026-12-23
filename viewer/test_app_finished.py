@@ -109,6 +109,11 @@ class FinishedList(unittest.TestCase):
         self.assertEqual(bad["cells"][4], "Problem did not finish")
         self.assertNotIn("Problem", good["cells"][4])
 
+    def test_a_closed_job_that_did_not_finish_says_so(self):
+        rows = self.rows(job(state="unfinished", url=None, closed=True), job(state="unfinished", url=None, closed="yes"),
+                         job(state="merged", url=None, closed=True))["rows"]
+        self.assertEqual([row["cells"][4] for row in rows], ["did not finish, closed", "did not finish", "merged"])
+
     def test_total_shows_only_when_more_exist(self):
         self.assertEqual(self.rows(*[job()] * 20, total=30)["count"], "Newest 20 of 30")
         self.assertEqual(self.rows(job())["count"], "")
