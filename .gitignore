@@ -17,3 +17,6 @@ network-config
 known_hosts
 *.ext4
 /.tmp/
+# Autoqueue tickets, and the small public verifier fixtures of a submission (workloads/README.md).
+!/provision/tickets.json
+!/workloads/*/*/qualify/**

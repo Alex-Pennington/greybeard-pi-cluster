@@ -5,8 +5,8 @@ the account's existing `gh` login, and reads the request ledger through spool.id
 
 - open pull requests that touch workloads/, new or with a new head commit;
 - new issues;
-- new comments on those pull requests and on open issues, except the cluster's own ("Generated with
-  [Claude Code]");
+- new comments on those pull requests and on open issues, except the cluster's own (by the owner's
+  account, with "Generated with [Claude Code]" or "Posted by the Greybeard autoqueue");
 - requests that reached `failed`, each recorded once.
 
 What it finds is kept in one owner-only state file (~/.local/state/greybeard/intake.json) as pending items
@@ -35,6 +35,7 @@ import time
 REPO = "Alex-Pennington/greybeard-pi-cluster"
 STATE = Path.home() / ".local" / "state" / "greybeard" / "intake.json"
 OWN = "Generated with [Claude Code]"   # the cluster's own comments carry this footer
+AUTOQUEUE = "Posted by the Greybeard autoqueue"   # and so do the unattended intake script's (autoqueue.py)
 WORKLOADS = "workloads/"
 VERSION = 1
 GH_TIMEOUT = 60          # seconds per gh call
@@ -70,6 +71,11 @@ def clean(text, limit=TITLE_MAX):
 
 def link(url):
     return url if isinstance(url, str) and URL.fullmatch(url) else None
+
+
+def owner(comment):
+    """True for a comment by the repository owner's account. Anyone can quote a footer; only it can own one."""
+    return ((comment.get("user") or {}).get("login") or "").lower() == REPO.split("/")[0].lower()
 
 
 def log(line):
@@ -238,7 +244,8 @@ def merge(state, got, baseline=False):
         created = epoch(comment.get("created_at")) or 0
         seen["comments"][str(ident)] = created
         number = int(tail)
-        if created < window or number not in watched or OWN in (comment.get("body") or ""):
+        if created < window or number not in watched or (owner(comment) and any(
+                mark in (comment.get("body") or "") for mark in (OWN, AUTOQUEUE))):
             continue
         entry = item("comment", number, watched[number], comment.get("html_url"), now, comment_id=ident,
                      author=clean(comment.get("user", {}).get("login"), 40))

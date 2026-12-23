@@ -22,6 +22,10 @@ if [ "${1-}" = intake ]; then
     shift
     exec /usr/bin/python3 -B provision/intake.py "$@"
 fi
+if [ "${1-}" = autoqueue ]; then
+    shift
+    exec /usr/bin/python3 -B provision/autoqueue.py "$@"
+fi
 if [ "${1-}" = x86 ]; then
     shift
     case "${1-}" in
