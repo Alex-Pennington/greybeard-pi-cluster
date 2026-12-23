@@ -3,6 +3,7 @@
 
 Usage: python3 -I combine.py [--job JOB_DIR] DIR [DIR ...]
 JOB_DIR holds the plan (limits.tsv) and, for a replacement job, verified.tsv (default: this directory, the first job).
+A job with its own modem_commit.txt is scored against that commit and its row table (limits.pin_dir).
 To combine the first job's receipts with its replacement's, give the replacement's JOB_DIR and both jobs' DIRs.
 Each DIR holds accepted receipts (*.zip, as in the controller's jobs/*/accepted) or runner records (*.json).
 Nothing is written; the report goes to stdout. Exit 0: every row has a verdict on both paths and no input is
@@ -86,6 +87,7 @@ def identity(r):
 
 def combine(folders, job=HERE):
     """-> (results, refused). results: one dict per row and path; refused: inputs that belong to no row."""
+    V.HERE = L.pin_dir(job)                 # verify_full.py reads the pinned commit and row table beside itself, as in a bundle
     want, table, verified = plan(job), V.load_table(), L.read_verified(job)
     got, bad, refused, copies = {}, {}, [], {}
     for source, text in records(folders):

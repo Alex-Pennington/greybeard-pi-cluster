@@ -5,7 +5,8 @@ Usage: python3 -I gen_job.py [--job JOB_DIR] PINS.json [OUT]     (default: JOB_D
 The job's name is JOB_DIR's. A task listed in JOB_DIR/verified.tsv already has an accepted receipt and is left out,
 except the smoke task, which the runner always runs first.
 PINS.json is the output of make_bundle.py: bundle.sha256, static_only and the SHA-256 of each x86-64 binary.
-Needs PyYAML (python3-yaml). The modem commit is modem_commit.txt, the one place it is written.
+Needs PyYAML (python3-yaml). The modem commit is the job's modem_commit.txt, or this directory's for a job
+without one (limits.pin_dir).
 One task per line of limits.py's plan: each runnable row on each receive path (`<row>`: file decoders, `<row>__stream`:
 live stream receivers), whole or as its segments, plus the unbroken full-length tasks. A task's single seed is its data seed and its channel seed.
 Per-task limits are limits.py's: each task carries them as resources.peak_ram_mib, timeout_seconds and
@@ -20,7 +21,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import limits as L
 
-COMMIT = (HERE / "modem_commit.txt").read_text().strip()
 SMOKE_ROW = "110D-D-wid10L-doppler-shift-p75"
 HEADER = """# Review manifest, never a shell script (schema_version 2, provision/general_job.py in greybeard-pi-cluster).
 # Written by gen_job.py from rows.txt, limits.tsv, modem_commit.txt and the pins make_bundle.py prints; do not edit by hand.
@@ -52,7 +52,7 @@ def spec(pins, job=HERE):
                     expected_seconds=int(statistics.median(r["est_wall_s"] for r in lim)))
     return dict(
         schema_version=2, project="mars-suite", job_name=Path(job).resolve().name,
-        source=dict(repository="https://github.com/Alex-Pennington/mARScom-modem", git_commit=COMMIT,
+        source=dict(repository="https://github.com/Alex-Pennington/mARScom-modem", git_commit=L.commit(job),
                     working_directory="."),
         bundle=dict(sha256=pins["bundle"]["sha256"]),
         build=dict(architecture="x86_64", command=BUILD_COMMAND, binaries=pins["binaries"],

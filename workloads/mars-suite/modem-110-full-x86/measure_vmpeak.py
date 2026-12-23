@@ -2,7 +2,8 @@
 """Measure every class and receive path at the length its tasks run, and print evidence_vmpeak.tsv lines.
 Standard library only; Linux.
 
-Usage: python3 -I measure_vmpeak.py BUNDLE_DIR SCRATCH CPUS [CLASS:PATH ...]
+Usage: python3 -I measure_vmpeak.py [--job JOB_DIR] BUNDLE_DIR SCRATCH CPUS [CLASS:PATH ...]
+JOB_DIR     the job whose row table and unbroken rows are used (default: this directory)
 BUNDLE_DIR  the extracted bundle (conformance/, build/, pylib/, modem_commit.txt)
 SCRATCH     output and work directory, under the worktree
 CPUS        the taskset list the runs are pinned to, for example 2,3
@@ -48,9 +49,9 @@ def processes(root):
     return todo
 
 
-def measure(bundle, scratch, cpus, cls, path, row, unbroken_s=0):
+def measure(bundle, scratch, cpus, cls, path, row, unbroken_s=0, job=HERE):
     """One run -> its evidence line, as a dict keyed by limits.EVIDENCE."""
-    fam, dur = next((f, d) for r, f, d, _ in L.read_table() if r == row)
+    fam, dur = next((f, d) for r, f, d, _ in L.read_table(job) if r == row)
     assert L.row_class(row, fam) == cls
     secs, n = L.segment_plan(row, fam, dur)
     seed = L.SEGMENT_SEED_BASE + 1 if n else L.WHOLE_SEED
@@ -98,6 +99,7 @@ def line(cls, row, path, secs, seed, peaks, wall, load, record):
 
 
 def main(argv):
+    job, argv = L.job_argument(argv)
     if len(argv) < 3:
         print(__doc__, file=sys.stderr)
         return 64
@@ -105,13 +107,13 @@ def main(argv):
     want = [a.split(":") for a in argv[3:]] or [(c, p) for p in ("file", "stream") for c in ROWS]
     for cls, path in want:
         if cls == "unbroken":
-            for row, rx in L.UNBROKEN:
-                fam = next(f for r, f, _, _ in L.read_table() if r == row)
-                got = measure(bundle, scratch, cpus, L.row_class(row, fam), rx, row, int(path))
+            for row, rx in L.unbroken(job):
+                fam = next(f for r, f, _, _ in L.read_table(job) if r == row)
+                got = measure(bundle, scratch, cpus, L.row_class(row, fam), rx, row, int(path), job)
                 print("\t".join(str(v) for v in got.values()), flush=True)
             continue
         for row in [ROWS[cls], *ALSO.get((cls, path), [])]:
-            print("\t".join(str(v) for v in measure(bundle, scratch, cpus, cls, path, row).values()), flush=True)
+            print("\t".join(str(v) for v in measure(bundle, scratch, cpus, cls, path, row, job=job).values()), flush=True)
     return 0
 
 

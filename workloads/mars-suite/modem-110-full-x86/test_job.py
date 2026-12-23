@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """job.yaml against this workload's own files, and (when the repository's loader knows x86) the runner contract.
 Usage: python3 -I test_job.py   (needs PyYAML)"""
-import sys, unittest
+import os, sys, tempfile, unittest
 from pathlib import Path
 
 import yaml
@@ -12,7 +12,8 @@ sys.path.insert(0, str(HERE.parents[2] / "provision"))
 import limits as L
 
 
-NEW = HERE.parent / "modem-110-full-x86-2"
+FIRST_REPLACEMENT = HERE.parent / "modem-110-full-x86-2"
+PIN_62 = HERE.parent / "modem-110-full-x86-3"
 SMOKE = "conformance/110D-D-wid10L-doppler-shift-p75/d1c1"
 
 
@@ -23,12 +24,12 @@ class Job(unittest.TestCase):
     def setUpClass(cls):
         cls.raw = (cls.JOB / "job.yaml").read_bytes()
         cls.spec = yaml.safe_load(cls.raw)
-        cls.rows = (HERE / "rows.txt").read_text().split()
+        cls.rows = (L.pin_dir(cls.JOB) / "rows.txt").read_text().split()
         cls.lim = L.read_limits(cls.JOB / "limits.tsv")
         cls.verified = L.read_verified(cls.JOB)
         cls.ids = ["conformance/" + k for k in cls.lim]                   # the tasks job.yaml lists, in plan order
         cls.ids = [i for i in cls.ids if i == SMOKE or i not in cls.verified]
-        cls.table = {r: dict(family=f, duration=d, rate=rate) for r, f, d, rate in L.read_table()}
+        cls.table = {r: dict(family=f, duration=d, rate=rate) for r, f, d, rate in L.read_table(cls.JOB)}
         cls.plan, cls.unbroken = {}, {}
         for l in cls.lim.values():
             if "unbroken" in l["flags"].split(","):
@@ -102,13 +103,13 @@ class Job(unittest.TestCase):
             self.assertEqual((l["task"], l["segment"], l["segments"], l["seed"]), (key[0] + "/d1c1", "0", "0", "1"))
             self.assertEqual((int(l["segment_s"]), int(l["duration_s"])), (self.table[key[0]]["duration"],) * 2)
             self.assertGreater(int(self.plan[key][0]["segments"]), 0)       # the segments are there as well
-            e = L.UNBROKEN[key]
+            e = L.unbroken(self.JOB)[key]
             self.assertEqual(int(l["peak_ram_mib"]), L.peak_ram_mib(e["vmpeak_mib"], e["rss_mib"]))
             self.assertGreater(e["vmpeak_mib"], 0)
             self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.TIME_MARGIN * e["wall_s"], L.CAP_S))
             self.assertGreater(int(l["timeout_seconds"]), e["wall_s"])
         # the one task the 2x time margin does not hold for: the 18,000 s run is at the cap
-        self.assertEqual([k for k, e in L.UNBROKEN.items() if L.TIME_MARGIN * e["wall_s"] > L.CAP_S], [("110B-C-3200VL-poor", "file")])
+        self.assertEqual([k for k, e in L.unbroken(self.JOB).items() if L.TIME_MARGIN * e["wall_s"] > L.CAP_S], [("110B-C-3200VL-poor", "file")])
 
     def test_task_resources_are_limits_tsv_and_the_envelope_covers_them(self):
         s = self.spec
@@ -120,7 +121,7 @@ class Job(unittest.TestCase):
             self.assertEqual(s["resources"][k], max(t["resources"][k] for t in s["tasks"]))
 
     def test_limits_follow_the_measurements(self):
-        ev = L.read_evidence()
+        ev = L.read_evidence(self.JOB)
         planned = [l for parts in self.plan.values() for l in parts]
         self.assertEqual(set(ev), {(l["class"], l["rx_path"]) for l in planned})   # no unused, none missing
         for l in planned:
@@ -144,15 +145,15 @@ class Job(unittest.TestCase):
 
     def test_memory_target(self):
         """Every task asks 1,500 MiB or less but the ones whose measurement needs more."""
-        ev = L.read_evidence()
+        ev = L.read_evidence(self.JOB)
         for l in self.lim.values():
             if int(l["peak_ram_mib"]) > L.TARGET_MEM_MIB:
-                e = L.UNBROKEN.get((l["row"], l["rx_path"])) if "unbroken" in l["flags"] else ev[l["class"], l["rx_path"]]
+                e = L.unbroken(self.JOB).get((l["row"], l["rx_path"])) if "unbroken" in l["flags"] else ev[l["class"], l["rx_path"]]
                 self.assertGreater(L.peak_ram_mib(e["vmpeak_mib"], e["rss_mib"]), L.TARGET_MEM_MIB - 64, l["task"])
 
     def test_one_commit_one_command_x86(self):
         s = self.spec
-        commit = (HERE / "modem_commit.txt").read_text().strip()
+        commit = L.commit(self.JOB)
         self.assertRegex(commit, "^[0-9a-f]{40}$")
         self.assertEqual(s["source"]["git_commit"], commit)
         self.assertNotIn(commit, s["commands"]["conformance"]["argv"])      # the task carries no commit; the bundle does
@@ -192,7 +193,7 @@ class Job(unittest.TestCase):
 class ReplacementJob(Job):
     """modem-110-full-x86-2: every task of the plan the first job has not verified, serial file limits from the
     cluster."""
-    JOB, COUNT = NEW, 1375
+    JOB, COUNT = FIRST_REPLACEMENT, 1375
 
     def test_verified_tasks_are_left_out_except_the_smoke(self):
         ids = {t["id"] for t in self.spec["tasks"]}
@@ -224,6 +225,52 @@ class ReplacementJob(Job):
         old = yaml.safe_load((HERE / "job.yaml").read_bytes())
         self.assertEqual(self.spec["source"], old["source"])
         self.assertEqual(self.spec["build"], old["build"])
+
+
+@unittest.skipUnless((PIN_62 / "job.yaml").is_file(), "modem-110-full-x86-3 has no job.yaml yet")
+class Pin62Job(Job):
+    """modem-110-full-x86-3: the whole plan at its own modem pin, nothing taken over."""
+    JOB, COUNT = PIN_62, 1436
+
+    def test_nothing_is_taken_over_and_the_pin_is_its_own(self):
+        self.assertEqual(self.verified, {})
+        self.assertEqual(L.pin_dir(PIN_62), PIN_62)
+        self.assertNotEqual(L.commit(PIN_62), L.commit(HERE))
+        self.assertEqual({t["id"] for t in self.spec["tasks"]}, {"conformance/" + k for k in L.read_limits(HERE / "limits.tsv")})
+
+    def test_serial_file_tasks_take_the_cluster_peak(self):
+        got = {l["peak_ram_mib"] for l in self.lim.values() if l["family"] == "serial" and l["rx_path"] == "file"}
+        self.assertEqual(got, {"1408"})
+
+
+class PinFiles(unittest.TestCase):
+    """A job with its own modem_commit.txt has its own pin files; the two finished jobs use this directory's."""
+
+    def test_the_finished_jobs_use_this_directory(self):
+        for job in (HERE, FIRST_REPLACEMENT):
+            self.assertEqual(L.pin_dir(job), HERE)
+            self.assertEqual(L.commit(job), "b9ffb652bd8b4da0e5d90db304fcd5d8874667a1")
+            self.assertEqual(L.unbroken(job), L.UNBROKEN)
+            self.assertEqual(yaml.safe_load((job / "job.yaml").read_bytes())["source"]["git_commit"], L.commit(job))
+
+    def test_their_files_are_written_byte_for_byte_again(self):
+        import gen_job as G
+        for job in (HERE, FIRST_REPLACEMENT):
+            text = (job / "job.yaml").read_text()
+            old = yaml.safe_load(text)
+            pins = dict(bundle=old["bundle"], static_only=old["build"]["static_only"], binaries=old["build"]["binaries"])
+            header = "".join(l + "\n" for l in text.splitlines() if l.startswith("#"))
+            self.assertEqual(header + yaml.safe_dump(G.spec(pins, job), sort_keys=False, width=100), text)
+            self.assertEqual((job / "limits.tsv").read_text(), L.render(job))
+
+    def test_a_job_with_its_own_commit_file_uses_its_own_tables(self):
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as d:
+            job = Path(d).resolve() / "job"
+            job.mkdir()
+            self.assertEqual(L.pin_dir(job), HERE)
+            (job / "modem_commit.txt").write_text("a" * 40 + "\n")
+            self.assertEqual((L.pin_dir(job), L.commit(job)), (job, "a" * 40))
+            self.assertRaises(FileNotFoundError, L.read_table, job)          # never another pin's table
 
 
 if __name__ == "__main__":

@@ -33,6 +33,26 @@ def with_limit(records, mib):
     return records
 
 
+class OwnPin(unittest.TestCase):
+    """A job with its own modem_commit.txt is scored against that commit, and the finished jobs against theirs."""
+
+    def test_each_job_accepts_only_its_own_commit(self):
+        d = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+        job, commits = d / "job", {}
+        job.mkdir()
+        for name in ("rows.txt", "row_table.tsv", "limits.tsv"):
+            (job / name).write_bytes((HERE / name).read_bytes())
+        (job / "modem_commit.txt").write_text("a" * 40 + "\n")
+        for name, commit in (("old", C.L.commit()), ("new", "a" * 40)):
+            (d / name).mkdir()
+            for i, r in enumerate(segments()):
+                r["modem"]["commit"] = commit
+                (d / name / f"{i}.json").write_text(json.dumps(r))
+        for where, folder, verdict in ((job, "new", "pass"), (HERE, "old", "pass"), (job, "old", "invalid"), (HERE, "new", "invalid")):
+            results, _ = C.combine([d / folder], where)
+            self.assertEqual(next(r for r in results if (r["row"], r["path"]) == (ROW, "file"))["verdict"], verdict, (where, folder))
+
+
 class Replacement(unittest.TestCase):
     def run_on(self, records, listed=()):
         """combine() over `records` with the replacement's plan and a verified.tsv listing (seed, sha) of ROW."""
