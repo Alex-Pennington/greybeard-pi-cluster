@@ -1,1 +1,8 @@
-{}
+{
+  "mars-suite/receiver-timing-arm64": {
+    "manifest": "fd13ffd1f569d5dae13713cdc0b30be403ae9e6e12e324abb5944cab83658c61",
+    "pr": 67,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51451561560",
+    "try": 1
+  }
+}

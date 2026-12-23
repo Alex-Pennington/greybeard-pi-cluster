@@ -21,6 +21,7 @@
   "mars-suite/modem-110-peak": "30c46388b075482839072b26d92b8519872161311e6dc233db84b069cc7a6e81",
   "mars-suite/modem-110-short": "3d12e63afcbbe3d3cd8d2905189937e0bba7d2060c0620f5f71cbb52ba8c1411",
   "mars-suite/modem-turbo-compare-x86": "56983c68b72dea93aa4191b671314e09e71f15efbff361566e48a9fb7a8ee79c",
+  "mars-suite/receiver-timing-arm64": "fd13ffd1f569d5dae13713cdc0b30be403ae9e6e12e324abb5944cab83658c61",
   "marscom-modem/wid0-endpoint-arm64": "cc80b077dff4d550d6e826bcdea1521976b223a6ac53804935cbd9b36547117d",
   "marscom-modem/wid0-endpoint-x86": "016b24beb7b8cb11e62480a5c66847b5a5cd0afb132ff6fa0cdfd018ab10227b",
   "marscom-modem/wid0-integrity-arm64": "03060f685af8576b8832b9f7975ef0e18acb58e1f3f2e778411fbff43ba2ad3a",
