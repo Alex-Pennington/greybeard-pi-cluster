@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-23 · First live autoqueue ticket (`mars-suite/receiver-timing-arm64`, #67)
+
+- The submission passed the hourly cloud review and a second read by the cloud session, and was merged with a merge commit. Its ticket went to main alone (#64).
+- The checkout was held, as designed, because #67 adds a CI workflow. The cluster's Tyr updated it by hand. Running requests went on while the registry changed.
+- Reported by Tyr from the controller: at the first try the bundle download and its attestation passed, the three verifier cases gave the expected results in the sandbox, and the request was queued. `AUTOQUEUE: QUEUED` was posted on #67.
+- Smoke task on one Pi 4: 79.4 s, accepted, 0 errors in 384,000 bits, receiver peak 57 MiB. That is 6.6 times the hosted runner's time; the submission assumed 8. One mode only.
+- Not yet seen live: a data-only update that the autoqueue makes by itself (the x86 ticket, #68, is the first), the `ENDED` comment, a refusal or retry, and an end report.
+
 ## 2026-12-23 · One lock for a request's `carried` and `progress` (`fix/carried-lock`)
 
 - 2026-12-23: a crediting slice and the lane's thread could each read `carried` or `progress` and write it back over the other's change, so a carried receipt could go uncounted (found in review, not seen live). Each now holds a lock per attempt folder (`stow.recording`) from its read to its write; the write order `carried`, `credit`, `progress` is unchanged. `stow.py`, `x86_lane.py` and `general_flow.py` are request pin inputs, so a running or queued general request is interrupted at rollout and resumes by crediting; worker digests do not move. Tested offline only.
