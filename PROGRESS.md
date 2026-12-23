@@ -1,5 +1,48 @@
 # Progress
 
+## 2026-12-23
+
+Session `tyr-pi-cluster-saga-1222-0928` (coordinator). Handed off to `tyr-pi-cluster-saga-1223-0943`, which acknowledged `docs/briefs/2026-12-23-tyr-pi-cluster-saga-1222-0928-handoff.md` and confirmed that it reads the live controller on Saga.
+
+**Changed today**
+
+- `provision/dispatch.cfg`: a shorter Ansible poll for general waves.
+- Known failures: tasks that failed in an earlier request do not count towards the stop rule and are planned last.
+- Pi lane: one ssh connection per board and wave, and receipts count sooner.
+- `provision/registry.json`, `provision/ci_bundle.py`, `viewer/server.py`: the reference redo jobs of PR #48 and PR #52.
+- Live settings, not in Git: HF phase 2 soaks for both architectures, priorities of the short jobs, x86 slots at Munin 8, Gangleri 6, thridi 4, jafnhar 2.
+- 57 clean, merged worktrees and their branches removed.
+
+**Verified**
+
+- `python3 -B -m unittest discover -s provision` on a pool host at the deployed controller code: 1640 tests OK, 11 skipped.
+- PR #48 and #52: both ZIPs and manifests of each rebuilt, `cmp` and `sha256sum` equal to the declared pins.
+- HF phase 2 (#49): 512 of 512 results byte-identical between ARM64 and x86_64.
+- `./fleet status` at 09:44Z: 72 boards ready, 8 held, 0 offline; Munin, Gangleri, thridi and jafnhar ready. `./fleet intake list`: nothing pending, no failures.
+- No test suite ran for the registrations of PR #52.
+
+**Next**
+
+- Results of the M110A study jobs on #31; soak comparisons on #49; `wid0-endpoint-x86` on #39.
+- `fix/credit-beside`: its worker lands it, then it goes live at the next controller restart.
+- Pi boards left free by a ramping job: no issue filed, described in section 3 of the brief.
+- Worktrees `final-review`, `pi-throughput` and `x86-requeue-credit`: removal stopped on `Permission denied`, partly deleted. Their commits are on main.
+
+**Sessions started, from the ownership ledger** (stop a running one with `claude stop <job-id>` on its host)
+
+| Session | Job | Host | State |
+|---|---|---|---|
+| `tyr-pi-cluster-saga-1223-0943` | f3e2a558 | munin | running, successor |
+| `credit-beside-1223` | fcb7954e | munin | running, reports to the successor |
+| `suite-gap-1223` | c36f8d24 | gangleri | finished |
+| `pi-gap-1223` | f34c5073 | gangleri | finished |
+| `suite-known-1223` | 30f73172 | gangleri | finished |
+| `known-fail-1223` | 2e796c32 | gangleri | finished |
+
+Thirteen more from 2026-12-22 are finished: `codex-gangleri-cooling`, `codex-booking-renew`, `codex-review-restart`, `codex-restart-fixes`, `codex-whole-failed`, `codex-wave-rule`, `suite-restart`, `suite-wave`, `suite-wave2`, `suite-viewer`, `suite-pi`, `suite-chat`, `suite-poll`, each with the suffix `-1222`.
+
+**Tokens** (`weekly-tokens.py` from 2026-12-22T09:28Z): coordinator 789 requests, 179,480,439 tokens, peak context 366,836, 7 compactions. Its 17 listed workers: 670 requests, 116,082,486 tokens, highest peak 366,487, 3 compactions.
+
 ## 2026-12-22
 
 Session `pi-gap-1223` (worker), branch `pool/pi-gap-1223`, also pushed as `fix/pi-gap`.
