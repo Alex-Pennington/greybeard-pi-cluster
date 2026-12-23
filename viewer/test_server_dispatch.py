@@ -241,7 +241,8 @@ class Finished(Scratch):
     def test_an_entry_shows_only_the_listed_fields(self):
         out = self.finished({})
         self.assertEqual(out["finished"], [dict(name="web-pc-ale-2-main-1222-2389", host="munin", repo="pc-ale-2",
-                                                finished=self.now - 60, age_s=60, state="pr", url=PR, problem=False)])
+                                                finished=self.now - 60, age_s=60, state="pr", url=PR, problem=False,
+                                                closed=False)])
         self.assertEqual((out["finished_total"], out["dropped"]), (1, 0))
 
     def test_each_state_and_problem(self):
@@ -303,6 +304,12 @@ class Finished(Scratch):
         out = self.finished(*[dict(name="job-%d" % age, age=age) for age in ages])
         self.assertEqual([j["name"] for j in out["finished"]], ["job-%d" % age for age in range(1, 21)])
         self.assertEqual((out["finished_total"], out["dropped"]), (30, 0))
+
+    def test_closed_is_a_bool_and_only_true_closes(self):
+        for value, want in ((True, True), (False, False), (None, False), ("true", False), (1, False), ([], False)):
+            with self.subTest(value=value):
+                job, = self.finished(dict(state="unfinished", closed=value))["finished"]
+                self.assertIs(job["closed"], want)
 
     def test_a_job_can_be_live_and_finished(self):
         out = self.finished(dict(name=JOB, state="unfinished", problem=True))

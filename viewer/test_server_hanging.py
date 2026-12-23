@@ -65,6 +65,15 @@ class Hanging(Scratch):
         self.assertEqual((row["kind"], row["name"], row["url"]), ("unfinished", JOB, None))
         self.assertEqual(self.rows(finished=[done(now, state="unfinished", age=DAY + 60)]), [])
 
+    def test_a_closed_job_does_not_hang_unless_the_pool_reports_a_problem(self):
+        now = time.time()
+        self.assertEqual(self.rows(finished=[done(now, state="unfinished", url=None, closed=True)]), [])
+        row, = self.rows(finished=[done(now, state="unfinished", closed=True, problem=True)])
+        self.assertEqual(row["kind"], "stuck")
+        for value in (False, None, "yes", 1):
+            row, = self.rows(finished=[done(now, state="unfinished", closed=value)])
+            self.assertEqual(row["kind"], "unfinished", value)
+
     def test_an_old_pr_hangs_past_the_twenty_finished_rows_shown(self):
         now = time.time()
         newer = [done(now, age=60 + i, name="new-%d" % i, state="merged") for i in range(20)]
