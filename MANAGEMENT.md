@@ -765,6 +765,44 @@ systemctl --user enable --now greybeard-desk.timer
 
 Check with `journalctl --user -u greybeard-desk -n 20`. Disable with `systemctl --user disable --now greybeard-desk.timer`, or pause with `./fleet desk hold`.
 
+## End reports
+
+`greybeard-endreport.timer` runs `provision/endreport.py poll` every 5 minutes (templates in `provision/systemd/`), so a finished request is reported when no agent session is open (Alex, 2026-12-23: "make the reporting survive this session closing too").
+
+- **Which requests.** Every general request that is not a soak pass and ended after the timer's first run. Requests that had already ended at the first run are baseline and are never reported. `completed`, `failed` and `interrupted` count as ended. A request that the controller queued again, or is about to, does not: the request that replaces it gets the report. Each request is reported once.
+- **End comment.** One comment on the workload's issue from `GENERAL_ISSUES`, open or closed: workload, request, final state, start and end in UTC, accepted tasks, accepted tasks per exit code, and compute hours (the summed run time of the accepted tasks). A stop for a changed build or the restart limit records no end time; the comment then gives the time the timer noticed it.
+- **Counts.** They come from `accepted/` in the folder of the request's last attempt, which also holds the results carried over from earlier requests. The comment says how many were carried over. Do not add the counts or hours of the requests of one requeue or resume chain: carried results are in each of them. An unreadable result is counted as unreadable. When nothing can be read, or counting takes over 4 minutes, the comment says that counts are unavailable.
+- **Question.** One comment on the desk's home thread that starts `Question for Tyr:` and lists the requests that ended since the last question, at most one an hour. The [cloud desk](#cloud-desk) starts a Tyr for it when no live one answers. It waits while the home thread is not an open pull request by the owner. A workload without a `GENERAL_ISSUES` entry gets no end comment, and the question says so.
+- **Retries.** Each comment is tried at 5 polls, then once an hour, and never given up. After a crash or a failed post the timer looks for its marker on the thread before it posts again. A GitHub outage exits 0.
+- **State** in `~/.local/state/greybeard/endreport.json` (owner-only, atomic, locked). The timer never writes to the ledger or a job folder, and `endreport.py` is in no pin list (tests check both).
+- **Commands:** `./fleet reports status`, `./fleet reports poll`, `./fleet reports hold` / `resume`. While held it posts nothing and still notes what ended; `resume` posts it.
+- **Intake watch.** `intake.py` does not know this footer, so an end comment on an open thread that it watches shows as a new comment under "Needs a look".
+
+Install from the trusted checkout. The first run sets the baseline:
+
+```
+sed "s|@ROOT@|$PWD|g" provision/systemd/greybeard-endreport.service.in > ~/.config/systemd/user/greybeard-endreport.service
+cp provision/systemd/greybeard-endreport.timer ~/.config/systemd/user/greybeard-endreport.timer
+systemd-analyze --user verify ~/.config/systemd/user/greybeard-endreport.service ~/.config/systemd/user/greybeard-endreport.timer
+systemctl --user daemon-reload
+systemctl --user enable --now greybeard-endreport.timer
+```
+
+Check with `journalctl --user -u greybeard-endreport -n 20`. Disable with `systemctl --user disable --now greybeard-endreport.timer`, or pause with `./fleet reports hold`.
+
+### Writing the detailed end report
+
+For the Tyr that answers the question. Do this for each request it lists:
+
+1. Read the request with `./fleet result --job REQUEST_ID`. Read its receipts, and change nothing, in `local/controller/jobs/REQUEST_ID-ATTEMPT/accepted/` for the last attempt. Each ZIP holds `metrics.json` (task, exit, run time) and the task's output under `attempt/`.
+2. Use the workload's own README and analysis script when it has one. Write the script's output outside the checkout and the ledger.
+3. List the tasks that ended with exit 1 and the result each recorded. Exit 1 can be a valid scientific failure: call it "exit 1", and "failed" only where the workload's README does.
+4. State what is counted and what is not: accepted tasks, tasks closed as failed or never run, results carried over from earlier requests, and unreadable results.
+5. A study split over lanes gets its combined result only when every lane has ended. Until then, report the lane alone and name the lane that is still out. For `mars-suite/hf-phase4`, run `analyse.py` after both `hf-phase4-arm64` and `hf-phase4-x86` have ended.
+6. Leave out board names, addresses, paths to private data and raw results.
+7. Post the report on the workload's issue. When the question gives no issue number, find the thread the workload was submitted on, and say in the answer that `GENERAL_ISSUES` lacks the entry.
+8. When every listed request is done, answer the question in its thread with a comment that starts `Tyr:` and links each report. If it takes more than a few minutes, post `Tyr ack:` first, as the [cloud desk](#cloud-desk) describes.
+
 ## Public feed
 
 The Cluster watch feed is made and sent once a minute by `cluster-watch-publish.timer` (templates in `viewer/systemd/`): `viewer/public_feed.py` exports the viewer's `/api/status` to `local/cluster-watch/`, then `viewer/publish_feed.py` sends it. The contract (versions 1 to 6) is unchanged by the guards below.
