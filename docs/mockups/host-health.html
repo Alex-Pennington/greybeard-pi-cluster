@@ -20,7 +20,7 @@ button, select, input { color: inherit; font: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; }
 :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; border-radius: 4px; }
 .wrap { width: min(1200px, 92%); margin-inline: auto; }
-.sample { background: #34291e; color: var(--amber); padding: 8px 0; font-size: 14px; }
+.sample { position: relative; background: #34291e; color: var(--amber); padding: 8px 0; font-size: 14px; }
 header { border-bottom: 1px solid var(--line); }
 .mast { display: flex; justify-content: space-between; align-items: center; min-height: 64px; gap: 12px; }
 .mast strong { font-size: 20px; letter-spacing: -.03em; }
@@ -45,11 +45,6 @@ tr:hover td { background: #142334; }
 th.n button { width: 100%; text-align: right; }
 .host { font-family: ui-monospace, "Ubuntu Mono", monospace; color: var(--blue); white-space: nowrap; text-align: left; }
 .host:hover { text-decoration: underline; }
-.state { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
-.state::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--c, var(--muted)); }
-.ready { --c: var(--mint); } .held, .stale { --c: var(--amber); } .offline { --c: var(--red); }
-.pending { --c: var(--blue); } .drained { --c: var(--violet); }
-.disabled::before { background: none; border: 2px solid var(--muted); }
 .old { color: var(--muted); }
 .warn { color: var(--amber); font-weight: 600; }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -58,12 +53,8 @@ select, input { background: var(--bg); border: 1px solid var(--line); border-rad
 .spark { display: block; width: 120px; height: 26px; margin-left: auto; }
 .line { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .spark .line { stroke-width: 1.5; }
-dialog { color: var(--ink); background: var(--surface); border: 0; border-left: 1px solid var(--line);
-  margin: 0 0 0 auto; width: min(560px, 100%); height: 100dvh; max-height: none; max-width: none; padding: 22px 24px; }
-dialog::backdrop { background: #050a11a8; }
-dialog h2 { font-family: ui-monospace, "Ubuntu Mono", monospace; font-size: 20px; }
 .close { border: 1px solid var(--line); border-radius: 7px; padding: 5px 12px; }
-.why { margin: 14px 0; padding: 12px 14px; border-radius: 8px; background: var(--bg); }
+.note { margin: 14px 0; padding: 12px 14px; border-radius: 8px; background: var(--bg); }
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin: 14px 0 22px; }
 .facts div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid #1c2b3b; padding-bottom: 5px; }
 .facts dt { color: var(--muted); font-size: 14px; }
@@ -74,40 +65,82 @@ dialog h2 { font-family: ui-monospace, "Ubuntu Mono", monospace; font-size: 20px
 .plot { position: relative; margin: 6px 0 0 44px; height: 90px; border-bottom: 1px solid #3a4d61; touch-action: pan-y; }
 .plot svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .plot .y { position: absolute; right: calc(100% + 8px); transform: translateY(-50%); color: var(--muted); font-size: 12px; white-space: nowrap; }
-.limit { stroke: var(--amber); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
 .cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--muted); pointer-events: none; }
 .x { display: flex; justify-content: space-between; margin-left: 44px; color: var(--muted); font-size: 12px; padding-top: 4px; }
 .events { list-style: none; margin: 8px 0 0; padding: 0; }
 .events li { display: flex; gap: 16px; padding: 6px 0; border-top: 1px solid #1c2b3b; }
 .events span { color: var(--muted); min-width: 88px; }
+.state { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.state svg { width: 13px; height: 13px; flex: none; color: var(--c); fill: none; stroke: currentColor; stroke-width: 2; }
+.ready { --c: var(--mint); } .held, .stale { --c: var(--amber); } .offline { --c: var(--red); }
+.pending { --c: var(--blue); } .drained { --c: var(--violet); } .disabled { --c: var(--muted); }
+.sample .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
+.fresh { color: var(--muted); font-size: 14px; }
+.lost { background: #34291e; color: var(--amber); border: 1px solid #704825; border-radius: 10px; padding: 12px 16px; margin-bottom: 18px; }
+.host, th button, .more { min-height: 32px; }
+.fine { display: flex; align-items: center; gap: 10px; font-size: 16px; padding: 6px 0; }
+.quiet { border-top: 1px solid #1c2b3b; padding-top: 12px; margin-top: 4px; display: grid; gap: 4px; }
+.quiet p { color: var(--muted); font-size: 14px; }
+.strip { position: relative; display: block; width: 150px; height: 12px; border-radius: 3px; overflow: hidden; background: #2b4a52; }
+.strip i { position: absolute; top: 0; bottom: 0; min-width: 3px; background: var(--c); }
+.track { margin-left: 44px; }
+.track .strip { width: 100%; height: 16px; }
+.member td { background: #0d1825; }
+.member td:first-child { padding-left: 18px; }
+.picked td { background: #1a2d41; }
+aside { position: fixed; inset: 0 0 0 auto; width: min(480px, 100%); overflow-y: auto; background: var(--surface);
+  border-left: 1px solid var(--line); padding: 20px 22px 40px; z-index: 2; }
+aside h2 { font-family: ui-monospace, "Ubuntu Mono", monospace; font-size: 20px; overflow-wrap: anywhere; }
+.close { min-height: 40px; }
+.limit { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--muted); }
+.limit span { position: absolute; right: 0; top: 2px; font-size: 12px; color: var(--muted); }
+.phone { display: none; }
+@media (min-width: 1100px) {
+  body.open { padding-right: 480px; }
+  body.open .extra { display: none; }
+}
 @media (max-width: 805px) {
-  .wide { display: none; }
+  .phone { display: block; }
   .panel { padding: 14px; }
-  .facts { grid-template-columns: 1fr; }
   .summary { gap: 12px 28px; }
+  .facts { grid-template-columns: 1fr; }
+  select, input { font-size: 16px; min-height: 44px; }
+  .host, .more, .close { min-height: 44px; }
+  thead { display: none; }
+  tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 8px 0; border-top: 1px solid #1c2b3b; }
+  td, td.n { border: 0; padding: 2px 0; grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: right; white-space: normal; }
+  td[data-l]::before { content: attr(data-l); color: var(--muted); font-size: 13px; text-align: left; }
+  td:nth-child(1), td:nth-child(2) { grid-column: auto; }
+  td.why { justify-content: flex-start; text-align: left; }
+  .member td:first-child { padding-left: 0; }
 }
 </style>
 </head>
 <body>
-<div class="sample"><div class="wrap">Mockup with made-up hosts and readings. Nothing here is live.</div></div>
-<header><div class="wrap mast"><strong>Greybeard</strong><span>Cluster watch</span></div></header>
+<div class="sample"><div class="wrap"><span>Mockup with made-up hosts and readings. Nothing here is live.</span>
+  <label>Show <select id="scene"><option value="today">an ordinary day</option><option value="healthy">all healthy</option>
+    <option value="switch">a switch failure</option><option value="lost">the controller feed stopped</option></select></label></div></div>
+<header><div class="wrap mast"><strong>Greybeard</strong><span class="fresh" id="fresh"></span></div></header>
 <main class="wrap">
   <div class="tabs" aria-hidden="true"><span>Cluster watch</span><span class="on">Host health</span><span>Dispatch</span><span>Workloads</span></div>
+  <p class="lost" id="lost" role="alert" hidden></p>
   <dl class="summary" id="summary"></dl>
 
   <section class="panel" aria-labelledby="attention-h">
     <div class="head"><h2 id="attention-h">Needs attention</h2><span class="hint" id="attention-count"></span></div>
-    <div class="scroll"><table>
-      <thead><tr><th>Host</th><th>State</th><th>Reason</th><th class="n">Since</th><th class="n wide">Last seen</th></tr></thead>
+    <p class="fine" id="fine" hidden></p>
+    <div class="scroll" id="attention-box"><table>
+      <thead><tr><th>Host</th><th>State</th><th>Reason</th><th class="n">For</th><th class="extra">Last 24 h</th></tr></thead>
       <tbody id="attention"></tbody>
     </table></div>
+    <div class="quiet" id="quiet"></div>
   </section>
 
   <section class="panel" aria-labelledby="x86-h">
     <div class="head"><h2 id="x86-h">x86 hosts</h2></div>
     <div class="scroll"><table>
-      <thead><tr><th>Host</th><th>State</th><th class="n">Tasks</th><th class="n">Load per core</th><th class="n wide">Temp</th>
-        <th class="n">Memory used</th><th class="n wide">Memory booked</th><th class="n wide">Disk free</th><th class="n wide">Load, 24 h</th></tr></thead>
+      <thead><tr><th>Host</th><th>State</th><th class="n">Tasks</th><th class="n">Load per core</th><th class="n">Temp</th>
+        <th class="n">Memory used</th><th class="n extra">Memory booked</th><th class="n extra">Disk free</th><th class="n extra">Load, 24 h</th></tr></thead>
       <tbody id="x86"></tbody>
     </table></div>
   </section>
@@ -115,8 +148,10 @@ dialog h2 { font-family: ui-monospace, "Ubuntu Mono", monospace; font-size: 20px
   <section class="panel" aria-labelledby="pi-h">
     <div class="head"><h2 id="pi-h">Pi boards</h2>
       <div class="controls">
-        <input id="find" type="search" placeholder="Find a board" aria-label="Find a board">
+        <input id="find" type="search" placeholder="Find any board" aria-label="Find any board">
         <select id="filter" aria-label="Filter by state"></select>
+        <select id="order" class="phone" aria-label="Sort by"><option value="temp">Hottest first</option><option value="free">Least free memory first</option>
+          <option value="seen">Longest unseen first</option><option value="name">Name</option></select>
       </div>
     </div>
     <div class="scroll"><table>
@@ -127,13 +162,12 @@ dialog h2 { font-family: ui-monospace, "Ubuntu Mono", monospace; font-size: 20px
     <button class="more" id="more" type="button"></button>
   </section>
 </main>
-
-<dialog id="detail" aria-labelledby="detail-name"></dialog>
+<aside id="detail" aria-labelledby="detail-name" hidden></aside>
 
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const BINS = 288, LIMIT_C = 75, LIMIT_MIB = 128;   // 5-minute bins over 24 h; the controller's own hold limits
+const BINS = 288, DAY = 86400, LIMIT_C = 75, LIMIT_MIB = 128;   // 5-minute bins over 24 h; the controller's own hold limits
 let seed = 7;
 const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
 const HTML = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"};
@@ -150,42 +184,56 @@ function day(base, swing, noise, lost = 0) {
 }
 const last = values => values.filter(v => v !== null).at(-1);
 
-const ODD = {
-  5: {state: "held", why: "Under-voltage now", since: 1260, seen: 38, power: "Under-voltage now",
-      next: "The controller retests it after five minutes of good power.",
-      events: [["21 min ago", "Under-voltage started"], ["6 h ago", "Readmitted"], ["6 h ago", "Under-voltage for 4 min"]]},
-  18: {state: "offline", why: "No check-in", since: 11520, seen: 11970, next: "Check its power and network cable.",
-       events: [["3 h ago", "Last check-in"]]},
-  33: {state: "drained", why: "Drained by the operator", since: 187200, seen: 61, next: "It stays out until the drain is lifted."},
-  41: {state: "offline", why: "No check-in", since: 1500, seen: 1950, next: "Check its power and network cable.",
-       power: "Under-voltage earlier", events: [["32 min ago", "Last check-in"], ["40 min ago", "Under-voltage for 2 min"]]},
-  52: {state: "offline", why: "No check-in", since: 270000, seen: 270450, next: "Check its power and network cable."},
-  60: {state: "pending", why: "Restarted; checks not finished", since: 180, seen: 22, next: "The controller is applying its checks.",
-       events: [["4 min ago", "Restarted"]]},
-  71: {state: "held", why: "Under-voltage 3 min ago", since: 540, seen: 45, power: "Under-voltage earlier",
-       next: "The controller retests it after five minutes of good power.", events: [["9 min ago", "Under-voltage for 6 min"]]},
-};
-const pis = Array.from({length: 80}, (_, i) => {
-  const odd = ODD[i + 1] || {}, lost = odd.state === "offline" ? odd.seen : 0;
-  const temps = day(50 + rnd() * 5, 6, 1.6, lost), ram = day(690 + rnd() * 40, -70, 14, lost);
-  return Object.assign({name: "gb-" + (i + 1).toString(16).padStart(12, "0"), kind: "pi", state: "ready", why: "", since: null,
-    seen: 5 + Math.floor(rnd() * 60), power: "OK", events: [], temps, ram, temp: last(temps) ?? null, free: last(ram) ?? null}, odd);
-});
-const X86 = [
-  {name: "gangleri", state: "ready", tasks: 6, max: 8, cores: 16, total: 62, booked: 0, disk: 412, seen: 31, base: 48, heat: 58},
-  {name: "munin", state: "held", why: "Free memory below its budget", since: 2700, tasks: 4, max: 8, cores: 16, total: 31, booked: 3, disk: 187,
-   seen: 25, base: 71, heat: 66, next: "It takes tasks again when memory frees up."},
-  {name: "saga", state: "disabled", why: "Not in service"},
-].map(h => {
-  const on = h.state !== "disabled";
-  const load = on ? day(h.base, 14, 9) : [], temps = on ? day(h.heat, 7, 2) : [], used = on ? day(h.total * .62, h.total * .2, .6) : [];
-  return Object.assign({kind: "x86", why: "", since: null, power: "", events: [], load, temps, used}, h);
-});
-const all = X86.concat(pis);
 
-const badge = h => `<span class="state ${h.state}">${label(h.state)}</span>`;
+// hist: [state, began, ended] in seconds ago, newest first. Everything else in the 24 h was ready.
+const GOOD = "The controller retests it after five minutes of good power.", CABLE = "Check its power and network cable.";
+const TODAY = {
+  5: {state: "held", why: "Under-voltage now", since: 1260, seen: 38, power: "Under-voltage now", next: GOOD,
+      hist: [["held", 1260, 0], ["held", 21900, 21600], ["held", 50940, 50400]]},
+  18: {state: "offline", why: "No check-in", since: 11520, seen: 11970, next: CABLE, hist: [["offline", 11520, 0]]},
+  27: {recovered: 1320, was: "Under-voltage for 28 min", power: "Under-voltage earlier", hist: [["held", 3000, 1320]]},
+  33: {state: "drained", why: "Drained by the operator", since: 187200, seen: 61, next: "It stays out until the drain is lifted.", hist: [["drained", 187200, 0]]},
+  41: {state: "offline", why: "No check-in", since: 1500, seen: 1950, next: CABLE, power: "Under-voltage earlier", hist: [["offline", 1500, 0], ["held", 2700, 2400]]},
+  52: {state: "offline", why: "No check-in", since: 270000, seen: 270450, next: CABLE, hist: [["offline", 270000, 0]]},
+  60: {state: "pending", why: "Restarted; checks not finished", since: 180, seen: 22, next: "The controller is applying its checks.", hist: [["pending", 180, 0]]},
+  71: {state: "held", why: "Under-voltage 3 min ago", since: 540, seen: 45, power: "Under-voltage earlier", next: GOOD, hist: [["held", 540, 0]]},
+};
+const FAILED = Object.assign({}, TODAY);
+for (let n = 62; n <= 77; n++) if (n !== 71) FAILED[n] = {state: "offline", why: "No check-in", since: 300 + n % 5 * 30, seen: 750 + n % 5 * 30,
+  next: "15 boards stopped checking in within two minutes. Check what they share first, such as a switch or a power supply.", hist: [["offline", 300 + n % 5 * 30, 0]]};
+const SCENES = {today: TODAY, healthy: {}, switch: FAILED, lost: TODAY};
+
+let pis = [], X86 = [], all = [], scene = "today", picked = "", expanded = false;
+function build() {
+  seed = 7;
+  pis = Array.from({length: 80}, (_, i) => {
+    const odd = SCENES[scene][i + 1] || {}, lost = odd.state === "offline" ? odd.seen : 0, hot = i === 8 ? 14 : 0;
+    const temps = day(50 + rnd() * 5 + hot, hot ? 4 : 6, 1.6, lost), ram = day(690 + rnd() * 40, -70, 14, lost);
+    return Object.assign({name: "gb-" + (i + 1).toString(16).padStart(12, "0"), kind: "pi", state: "ready", why: "", since: null,
+      seen: 5 + Math.floor(rnd() * 60), power: "OK", hist: [], temps, ram, temp: last(temps) ?? null, free: last(ram) ?? null}, odd);
+  });
+  const full = scene !== "healthy";
+  X86 = [
+    {name: "gangleri", state: "ready", tasks: 6, max: 8, cores: 16, total: 62, booked: 0, disk: 412, seen: 31, base: 48, heat: 58},
+    Object.assign({name: "munin", state: "ready", tasks: 4, max: 8, cores: 16, total: 31, booked: 3, disk: 187, seen: 25, base: 71, heat: 66},
+      full ? {state: "held", why: "Free memory below its budget", since: 2700, next: "It takes tasks again when memory frees up.", hist: [["held", 2700, 0]]} : {}),
+    {name: "saga", state: "disabled", why: "Not in service"},
+  ].map(h => {
+    const on = h.state !== "disabled";
+    const load = on ? day(h.base, 14, 9) : [], temps = on ? day(h.heat, 7, 2) : [], used = on ? day(h.total * .62, h.total * .2, .6) : [];
+    return Object.assign({kind: "x86", why: "", since: null, hist: [], load, temps, used}, h);
+  });
+  all = X86.concat(pis);
+}
+
+const SHAPES = {ready: '<path d="M2.5 7l3 3 5-6.5"/>', offline: '<path d="M3 3l7 7M10 3l-7 7"/>', held: '<path d="M6.5 2L11.5 11H1.5Z"/>',
+  stale: '<circle cx="6.5" cy="6.5" r="5"/><path d="M6.5 3.5v3l2 1"/>', pending: '<circle cx="6.5" cy="6.5" r="4.5" stroke-dasharray="3 2"/>',
+  drained: '<path d="M2.5 2.5h8v8h-8z"/>', disabled: '<path d="M2 6.5h9"/>'};
+const badge = h => `<span class="state ${h.state}"><svg viewBox="0 0 13 13" aria-hidden="true">${SHAPES[h.state]}</svg>${label(h.state)}</span>`;
 const link = h => `<button type="button" class="host" data-host="${esc(h.name)}">${esc(h.name)}</button>`;
 const rank = {offline: 0, held: 1, stale: 2, pending: 3, drained: 4, ready: 5, disabled: 6};
+const PROBLEM = ["offline", "held", "stale"];
+const row = h => `<tr class="${h.name === picked ? "picked" : ""}">`;
 
 function path(values, lo, hi, w, h) {
   let pen = false, out = "";
@@ -196,7 +244,19 @@ function path(values, lo, hi, w, h) {
   });
   return out;
 }
-const spark = (values, lo, hi, name) => values.length ? `<svg class="spark" viewBox="0 0 120 26" role="img" aria-label="${name}, last 24 hours"><path class="line" d="${path(values, lo, hi, 120, 26)}"/></svg>` : "";
+const spark = (values, lo, hi, name) => `<svg class="spark" viewBox="0 0 120 26" role="img" aria-label="${name}, last 24 hours"><path class="line" d="${path(values, lo, hi, 120, 26)}"/></svg>`;
+const spell = ([state, from, to]) => label(state) + (to ? " for " + ago(from - to) + ", ended " + ago(to) + " ago" : " for " + ago(from) + ", still so");
+function strip(h) {
+  const day24 = h.hist.filter(x => x[2] < DAY), text = day24.length ? day24.map(spell).join("; ") : "Ready all day";
+  return `<span class="strip" role="img" aria-label="Last 24 hours: ${text}" title="${text}">` + day24.map(([state, from, to]) => {
+    const wide = (Math.min(from, DAY) - to) / DAY * 100;
+    return `<i class="${state}" style="right:${(to / DAY * 100).toFixed(2)}%;width:${wide.toFixed(2)}%"></i>`;
+  }).join("") + "</span>";
+}
+function times(h) {
+  const n = h.hist.filter(x => x[0] === h.state && x[2] < DAY).length;
+  return n > 1 ? `, ${n}${n === 2 ? "nd" : n === 3 ? "rd" : "th"} time in 24 h` : "";
+}
 
 function summary() {
   const live = pis.filter(p => p.state !== "offline"), max = live.reduce((a, b) => b.temp > a.temp ? b : a);
@@ -206,94 +266,158 @@ function summary() {
     item("x86 hosts ready", service.filter(h => h.state === "ready").length, "of " + service.length + " in service") +
     item("Hottest Pi", max.temp.toFixed(1) + " °C", link(max)) +
     item("Least free memory", Math.round(low.free) + " MiB", link(low));
+  const lost = scene === "lost";
+  $("fresh").textContent = lost ? "Last update 12 min ago" : "Updated 4 s ago";
+  $("fresh").className = lost ? "fresh warn" : "fresh";
+  $("lost").hidden = !lost;
+  $("lost").textContent = "No update from the controller for 12 min. Everything below is as it was then.";
+}
+
+// Hosts with the same state and reason that failed within ten minutes of each other: one row from three hosts up.
+function groups(rows) {
+  const out = [];
+  rows.forEach(h => {
+    const near = out.find(g => g[0].kind === h.kind && g[0].state === h.state && g[0].why === h.why && Math.abs(g[0].since - h.since) <= 600);
+    if (near) near.push(h); else out.push([h]);
+  });
+  return out.flatMap(g => g.length >= 3 ? [g] : g.map(h => [h]));
 }
 function attention() {
-  const rows = all.filter(h => !["ready", "disabled"].includes(h.state)).sort((a, b) => rank[a.state] - rank[b.state] || a.since - b.since);
-  $("attention-count").textContent = rows.length + " hosts, worst state first, then newest";
-  $("attention").innerHTML = rows.map(h => `<tr><td>${link(h)}</td><td>${badge(h)}</td><td>${esc(h.why)}</td>` +
-    `<td class="n">${ago(h.since)}</td><td class="n wide">${ago(h.seen)} ago</td></tr>`).join("");
+  const rows = all.filter(h => PROBLEM.includes(h.state)).sort((a, b) => rank[a.state] - rank[b.state] || a.since - b.since);
+  const one = (h, css = "") => `<tr class="${css}${h.name === picked ? " picked" : ""}"><td>${link(h)}</td><td>${badge(h)}</td><td class="why">${esc(h.why)}${times(h)}</td>` +
+    `<td class="n" data-l="For">${ago(h.since)}</td><td class="extra" data-l="Last 24 h">${strip(h)}</td></tr>`;
+  $("attention-count").textContent = rows.length ? rows.length + (rows.length === 1 ? " host" : " hosts") + ", worst first, then newest" : "";
+  $("attention-box").hidden = !rows.length;
+  $("fine").hidden = rows.length > 0;
+  $("fine").innerHTML = badge({state: "ready"}) + ` <span>All ${pis.length} boards and ${X86.filter(h => h.state === "ready").length} x86 hosts in service. Last problem 6 h ago.</span>`;
+  $("attention").innerHTML = groups(rows).map(g => g.length === 1 ? one(g[0]) :
+    `<tr><td><button type="button" class="host" data-group aria-expanded="${expanded}">${g.length} boards ${expanded ? "▾" : "▸"}</button></td><td>${badge(g[0])}</td>` +
+    `<td class="why">${esc(g[0].why)}, all within ${ago(Math.max(...g.map(h => h.since)) - Math.min(...g.map(h => h.since)))}</td>` +
+    `<td class="n" data-l="For">${ago(Math.max(...g.map(h => h.since)))}</td><td class="extra" data-l="Last 24 h">${strip(g[0])}</td></tr>` +
+    (expanded ? g.map(h => one(h, "member")).join("") : "")).join("");
+  const line = (title, list, text) => list.length ? `<p>${title}: ${list.map(h => link(h) + " " + text(h)).join(", ")}</p>` : "";
+  $("quiet").innerHTML = line("Recovered in the last hour", all.filter(h => h.recovered), h => `${h.was}, back ${ago(h.recovered)} ago`) +
+    line("Out on purpose", all.filter(h => h.state === "drained"), h => "drained for " + ago(h.since)) +
+    line("Starting", all.filter(h => h.state === "pending"), h => "restarted, checks running for " + ago(h.since));
+  $("quiet").hidden = !$("quiet").innerHTML;
 }
 function x86() {
   $("x86").innerHTML = X86.map(h => h.state === "disabled" ?
-    `<tr><td>${link(h)}</td><td>${badge(h)}</td><td class="old" colspan="7">${esc(h.why)}</td></tr>` :
-    `<tr><td>${link(h)}</td><td>${badge(h)}</td><td class="n">${h.tasks} of ${h.max}</td><td class="n">${Math.round(last(h.load))}%</td>` +
-    `<td class="n wide">${last(h.temps).toFixed(0)} °C</td><td class="n">${last(h.used).toFixed(1)} of ${h.total} GiB</td>` +
-    `<td class="n wide">${h.booked ? h.booked + " GiB" : "none"}</td><td class="n wide">${h.disk} GiB</td>` +
-    `<td class="wide">${spark(h.load, 0, 120, "Load per core")}</td></tr>`).join("");
+    `${row(h)}<td>${link(h)}</td><td>${badge(h)}</td><td class="old why" colspan="7">${esc(h.why)}</td></tr>` :
+    `${row(h)}<td>${link(h)}</td><td>${badge(h)}</td><td class="n" data-l="Tasks">${h.tasks} of ${h.max}</td><td class="n" data-l="Load per core">${Math.round(last(h.load))}%</td>` +
+    `<td class="n" data-l="Temp">${last(h.temps).toFixed(0)} °C</td><td class="n" data-l="Memory used">${last(h.used).toFixed(1)} of ${h.total} GiB</td>` +
+    `<td class="n extra" data-l="Memory booked">${h.booked ? h.booked + " GiB" : "none"}</td><td class="n extra" data-l="Disk free">${h.disk} GiB</td>` +
+    `<td class="extra" data-l="Load, 24 h">${spark(h.load, 0, 120, "Load per core")}</td></tr>`).join("");
 }
 
 const COLUMNS = [["name", "Board"], ["state", "State"], ["temp", "Temp", "n"], ["free", "Free memory", "n"],
-  ["power", "Power"], ["seen", "Last seen", "n wide"], [null, "Temp, 24 h", "n wide"]];
-let sort = "state", up = true, open = false;
+  ["power", "Power"], ["seen", "Last seen", "n"], [null, "State, 24 h", "extra"]];
+let sort = "temp", up = false, open = false;
 const value = {name: p => p.name, state: p => rank[p.state], temp: p => p.temp ?? -1, free: p => p.free ?? 1e9,
   power: p => p.power === "OK" ? 1 : 0, seen: p => p.seen};
+function filters() {
+  const keep = $("filter").value;
+  $("filter").innerHTML = `<option value="ready">Ready (${pis.filter(p => p.state === "ready").length})</option><option value="">All (${pis.length})</option>` +
+    ["offline", "held", "pending", "drained"].map(s => `<option value="${s}">${label(s)} (${pis.filter(p => p.state === s).length})</option>`).join("");
+  $("filter").value = keep;
+}
 function boards() {
   $("pi-head").innerHTML = COLUMNS.map(([key, text, css]) => key ?
     `<th class="${css || ""}" aria-sort="${sort === key ? up ? "ascending" : "descending" : "none"}"><button type="button" data-sort="${key}">${text}${sort === key ? up ? " ↑" : " ↓" : ""}</button></th>` :
     `<th class="${css}">${text}</th>`).join("");
   const find = $("find").value.trim().toLowerCase(), want = $("filter").value;
-  const rows = pis.filter(p => p.name.includes(find) && (!want || p.state === want)).sort((a, b) => {
+  // A search looks at every board, whatever the state filter says.
+  const rows = pis.filter(p => find ? p.name.includes(find) : !want || p.state === want).sort((a, b) => {
     const x = value[sort](a), y = value[sort](b);
     return (x < y ? -1 : x > y ? 1 : 0) * (up ? 1 : -1) || (a.name < b.name ? -1 : 1);
   });
-  const shown = open ? rows : rows.slice(0, 15);
+  const shown = open ? rows : rows.slice(0, 10);
   $("pi").innerHTML = shown.map(p => {
-    const old = p.state === "offline" ? " old" : "";
-    return `<tr><td>${link(p)}</td><td>${badge(p)}</td><td class="n${old}">${p.temp === null ? "—" : p.temp.toFixed(1) + " °C"}</td>` +
-      `<td class="n${old}">${p.free === null ? "—" : Math.round(p.free) + " MiB"}</td><td class="${p.power === "OK" ? "old" : "warn"}">${p.power}</td>` +
-      `<td class="n wide">${ago(p.seen)} ago</td><td class="wide">${spark(p.temps, 35, 80, "Temperature")}</td></tr>`;
+    const off = p.state === "offline", then = off ? " <small>last known</small>" : "";
+    const css = p.temp >= LIMIT_C - 5 ? " warn" : off ? " old" : "", low = p.free !== null && p.free <= LIMIT_MIB * 2 ? " warn" : off ? " old" : "";
+    return `${row(p)}<td>${link(p)}</td><td>${badge(p)}</td><td class="n${css}" data-l="Temp"><span>${p.temp === null ? "no sample" : p.temp.toFixed(1) + " °C" + then}</span></td>` +
+      `<td class="n${low}" data-l="Free memory"><span>${p.free === null ? "no sample" : Math.round(p.free) + " MiB" + then}</span></td><td class="${p.power === "OK" ? "old" : "warn"}" data-l="Power">${p.power}</td>` +
+      `<td class="n" data-l="Last seen">${ago(p.seen)} ago</td><td class="extra" data-l="State, 24 h">${strip(p)}</td></tr>`;
   }).join("");
   $("none").hidden = rows.length > 0;
-  $("more").hidden = rows.length <= 15;
-  $("more").textContent = open ? "Show the first 15" : "Show all " + rows.length;
+  $("more").hidden = rows.length <= 10;
+  $("more").textContent = open ? "Show the first 10" : "Show all " + rows.length;
 }
 
 let charts = [];
-function chart(title, values, lo, hi, show, limit, note) {
-  const seen = values.filter(v => v !== null), id = charts.push({values, show}) - 1;
+function chart(title, values, lo, hi, show, limit, text) {
+  const seen = values.filter(v => v !== null), id = charts.length;
   if (!seen.length) return `<div class="chart"><h3>${title}</h3><p class="muted">No samples in the last 24 h.</p></div>`;
-  const y = v => 100 - (v - lo) / (hi - lo) * 100, range = show(Math.min(...seen)) + " to " + show(Math.max(...seen));
-  return `<div class="chart"><div class="top"><h3>${title}</h3><span class="hint" data-read="${id}">${range}</span></div>` +
-    `<div class="plot" data-chart="${id}"><svg viewBox="0 0 500 90" preserveAspectRatio="none" role="img" aria-label="${title}, last 24 hours, ${range}">` +
-    (limit == null ? "" : `<line class="limit" x1="0" x2="500" y1="${y(limit) * .9}" y2="${y(limit) * .9}"/>`) +
-    `<path class="line" d="${path(values, lo, hi, 500, 90)}"/></svg><span class="y" style="top:0">${hi}</span>` +
-    (limit == null || y(limit) < 18 || y(limit) > 82 ? "" : `<span class="y" style="top:${y(limit)}%">${limit}</span>`) +
-    `<span class="y" style="top:100%">${lo}</span><i class="cross" hidden></i></div>` +
-    `<div class="x"><span>24 h ago</span><span>12 h ago</span><span>now</span></div>${note ? `<p class="hint">${note}</p>` : ""}</div>`;
+  const now = values.at(-1), rest = `${now === null ? "no current sample" : "now " + show(now)}, ${show(Math.min(...seen))} to ${show(Math.max(...seen))} in 24 h`;
+  charts.push({values, show, at: BINS - 1});
+  const y = limit == null ? 0 : 100 - (limit - lo) / (hi - lo) * 100;
+  return `<div class="chart"><div class="top"><h3>${title}</h3><span class="hint" data-read="${id}">${rest}</span></div>` +
+    `<div class="plot" data-chart="${id}" tabindex="0" role="slider" aria-label="${title}, last 24 hours. Arrow keys read it." aria-valuemin="0" aria-valuemax="${BINS - 1}" aria-valuenow="${BINS - 1}" aria-valuetext="${rest}">` +
+    (limit == null ? "" : `<div class="limit" style="top:${y}%"><span${y > 70 ? ' style="top:auto;bottom:2px"' : ""}>${text}</span></div>`) +
+    `<svg viewBox="0 0 500 90" preserveAspectRatio="none" aria-hidden="true"><path class="line" d="${path(values, lo, hi, 500, 90)}"/></svg>` +
+    `<span class="y" style="top:0">${hi.toLocaleString("en-US")}</span><span class="y" style="top:100%">${lo}</span><i class="cross" hidden></i></div>` +
+    `<div class="x"><span>24 h ago</span><span>12 h ago</span><span>now</span></div></div>`;
+}
+function readAt(plot, i) {
+  const id = plot.dataset.chart, c = charts[id];
+  c.at = i = Math.max(0, Math.min(BINS - 1, i));
+  const v = c.values[i], back = (BINS - 1 - i) * 300, text = (v === null ? "no sample" : c.show(v)) + (back ? ", " + ago(back) + " ago" : ", now");
+  plot.querySelector(".cross").hidden = false;
+  plot.querySelector(".cross").style.left = i / (BINS - 1) * 100 + "%";
+  plot.setAttribute("aria-valuenow", i);
+  plot.setAttribute("aria-valuetext", text);
+  $("detail").querySelector(`[data-read="${id}"]`).textContent = text;
 }
 function detail(name) {
-  const h = all.find(x => x.name === name), pi = h.kind === "pi", c = v => v.toFixed(1) + " °C";
-  charts = [];
+  const h = all.find(x => x.name === name), c = v => v.toFixed(1) + " °C";
   const fact = (term, text) => `<div><dt>${term}</dt><dd>${text}</dd></div>`;
   let facts = "", plots = "";
-  if (pi) {
-    facts = fact("Temperature", h.temp === null ? "—" : c(h.temp)) + fact("Free memory", h.free === null ? "—" : Math.round(h.free) + " MiB") +
+  charts = [];
+  picked = name;
+  if (h.kind === "pi") {
+    facts = fact("Temperature", h.temp === null ? "no sample" : c(h.temp)) + fact("Free memory", h.free === null ? "no sample" : Math.round(h.free) + " MiB") +
       fact("Swap in use", "none") + fact("Power", h.power) + fact("Clock", "synced") + fact("Link", "100 Mb/s full");
-    plots = chart("Temperature, °C", h.temps, 30, 80, c, LIMIT_C, "Dashed: held at 75 °C.") +
-      chart("Free memory, MiB", h.ram, 0, 1000, v => Math.round(v) + " MiB", LIMIT_MIB, "Dashed: held at 128 MiB or less.");
+    plots = chart("Temperature, °C", h.temps, 30, 90, c, LIMIT_C, "Held at 75 °C") +
+      chart("Free memory, MiB", h.ram, 0, 1000, v => Math.round(v) + " MiB", LIMIT_MIB, "Held at 128 MiB");
   } else if (h.state !== "disabled") {
     facts = fact("Cluster tasks", h.tasks + " of " + h.max) + fact("Cores", h.cores) + fact("Temperature", c(last(h.temps))) +
       fact("Memory used", last(h.used).toFixed(1) + " of " + h.total + " GiB") + fact("Memory booked", h.booked ? h.booked + " GiB" : "none") +
       fact("Disk free", h.disk + " GiB") + fact("Clock", "synced") + fact("Link", "1,000 Mb/s full");
-    plots = chart("Load per core, %", h.load, 0, 150, v => Math.round(v) + "%", 100, "Load average, not CPU use. Dashed: as much work as there are cores.") +
+    plots = chart("Load average per core, %", h.load, 0, 150, v => Math.round(v) + "%", 100, "All cores busy at 100%") +
       chart("Temperature, °C", h.temps, 30, 100, c) + chart("Memory used, GiB", h.used, 0, h.total, v => v.toFixed(1) + " GiB");
   }
-  $("detail").innerHTML = `<div class="head"><h2 id="detail-name">${esc(h.name)}</h2><button type="button" class="close" data-close>Close</button></div>` +
+  const past = h.hist.filter(x => x[2] < DAY);
+  $("detail").innerHTML = `<div class="head"><h2 id="detail-name" tabindex="-1">${esc(h.name)}</h2><button type="button" class="close" data-close>Close</button></div>` +
     `<p>${badge(h)}${h.since ? ` <span class="muted">for ${ago(h.since)}</span>` : ""}</p>` +
-    (h.why ? `<div class="why"><strong>${esc(h.why)}</strong>${h.next ? `<p class="muted">${esc(h.next)}</p>` : ""}</div>` : "") +
-    (facts ? `<p class="hint">${h.state === "offline" ? "Last known readings, " : "Read "}${ago(h.seen)} ago</p><dl class="facts">${facts}</dl>` : "") + plots +
-    (h.events.length ? `<h3>Recent events</h3><ul class="events">${h.events.map(e => `<li><span>${e[0]}</span>${esc(e[1])}</li>`).join("")}</ul>` : "");
-  $("detail").showModal();
+    (h.why ? `<div class="note"><strong>${esc(h.why)}${times(h)}</strong>${h.next ? `<p class="muted">${esc(h.next)}</p>` : ""}</div>` : "") +
+    (facts ? `<p class="hint">${h.state === "offline" ? "Last known readings, " : "Read "}${ago(h.seen)} ago</p><dl class="facts">${facts}</dl>` +
+      `<div class="chart"><h3>State</h3><div class="track">${strip(h)}</div>` +
+      (past.length ? `<ul class="events">${past.map(x => `<li>${spell(x)}</li>`).join("")}</ul>` : `<p class="hint track">Ready all day</p>`) + "</div>" : "") + plots;
+  $("detail").hidden = false;
   $("detail").scrollTop = 0;
+  document.body.classList.add("open");
+  attention(); x86(); boards();
+  $("detail-name").focus({preventScroll: true});
 }
+function shut() {
+  const name = picked;
+  picked = "";
+  $("detail").hidden = true;
+  document.body.classList.remove("open");
+  attention(); x86(); boards();
+  document.querySelector(`main [data-host="${name}"]`)?.focus();
+}
+function draw() { build(); summary(); attention(); x86(); filters(); boards(); }
 
 document.addEventListener("click", event => {
   const at = event.target, host = at.closest("[data-host]"), key = at.closest("[data-sort]");
-  // A click on the backdrop reaches the dialog itself, left of its box.
-  const outside = at === $("detail") && event.clientX < $("detail").getBoundingClientRect().left;
   if (host) detail(host.dataset.host);
-  else if (outside || at.closest("[data-close]")) $("detail").close();
-  else if (key) {
+  else if (at.closest("[data-close]")) shut();
+  else if (at.closest("[data-group]")) {
+    expanded = !expanded;
+    attention();
+    document.querySelector("[data-group]").focus();
+  } else if (key) {
     const next = key.dataset.sort;
     up = next === sort ? !up : next !== "temp" && next !== "seen";   // hottest and longest unseen first
     sort = next;
@@ -301,22 +425,25 @@ document.addEventListener("click", event => {
     document.querySelector(`[data-sort="${sort}"]`).focus();
   }
 });
+document.addEventListener("keydown", event => {
+  const plot = event.target.closest("[data-chart]"), step = {ArrowLeft: -1, ArrowRight: 1, PageUp: 12, PageDown: -12}[event.key];
+  if (event.key === "Escape" && picked) shut();
+  else if (plot && step) { event.preventDefault(); readAt(plot, charts[plot.dataset.chart].at + step); }
+});
 $("detail").addEventListener("pointermove", event => {
   const plot = event.target.closest("[data-chart]");
   if (!plot) return;
-  const box = plot.getBoundingClientRect(), id = plot.dataset.chart;
-  const i = Math.max(0, Math.min(BINS - 1, Math.round((event.clientX - box.left) / box.width * (BINS - 1))));
-  const v = charts[id].values[i], back = (BINS - 1 - i) * 300;
-  plot.querySelector(".cross").hidden = false;
-  plot.querySelector(".cross").style.left = i / (BINS - 1) * 100 + "%";
-  $("detail").querySelector(`[data-read="${id}"]`).textContent = (v === null ? "no sample" : charts[id].show(v)) + (back ? ", " + ago(back) + " ago" : ", now");
+  const box = plot.getBoundingClientRect();
+  readAt(plot, Math.round((event.clientX - box.left) / box.width * (BINS - 1)));
 });
 $("find").addEventListener("input", boards);
 $("filter").addEventListener("change", boards);
+$("order").addEventListener("change", () => { sort = $("order").value; up = sort === "free" || sort === "name"; boards(); });
 $("more").addEventListener("click", () => { open = !open; boards(); });
-$("filter").innerHTML = `<option value="">All states</option>` + ["ready", "held", "offline", "pending", "drained"].map(s =>
-  `<option value="${s}">${label(s)} (${pis.filter(p => p.state === s).length})</option>`).join("");
-summary(); attention(); x86(); boards();
+$("scene").addEventListener("change", () => { scene = $("scene").value; expanded = false; if (picked) shut(); draw(); });
+$("filter").innerHTML = '<option value="ready">Ready</option>';
+$("filter").value = "ready";
+draw();
 </script>
 </body>
 </html>
