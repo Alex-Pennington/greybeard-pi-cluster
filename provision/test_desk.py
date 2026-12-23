@@ -7,6 +7,7 @@ import re
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -373,7 +374,8 @@ class Boundaries(unittest.TestCase):
         self.assertIn("Type=oneshot", unit)
         self.assertIn("ExecStart=/usr/bin/python3 -B @ROOT@/provision/desk.py poll", unit)
         self.assertIn("Environment=PATH=/home/rayven/.local/bin:", unit)
-        self.assertLess(int(re.search(r"TimeoutStartSec=(\d+)", unit)[1]), 300)
+        self.assertGreater(int(re.search(r"TimeoutStartSec=(\d+)", unit)[1]),
+                           desk.TICKET_WAIT + 60 + desk.SPAWN_TIMEOUT + desk.AGENTS_TIMEOUT + 2 * intake.GH_TIMEOUT)
         self.assertNotIn("Persistent", timer)
         for line in ("OnBootSec=", "OnUnitActiveSec=5min", "WantedBy=timers.target"):
             self.assertIn(line, timer)
