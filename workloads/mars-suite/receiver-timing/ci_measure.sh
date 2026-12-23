@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run one row's timing tasks from an unpacked bundle under the limits of the job file, and verify each. Used by CI.
 # Usage: ci_measure.sh ARCH ROW BUNDLE_DIR OUT_DIR
-# Prints one evidence.tsv line per task. Before evidence.tsv exists the limits are far above need.
+# Prints one evidence.tsv line per task.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 arch="$1"; bundle="$(realpath "$3")"; mkdir -p "$4"; out="$(realpath "$4")"
@@ -11,7 +11,7 @@ while read -r id row channel seconds seed peak guard; do
   dir="$out/$row-$channel-$seconds"; mkdir -p "$dir/attempt" "$dir/work"
   same=(--task-id "$id" --row "$row" --channel "$channel" --seconds "$seconds" --seed "$seed" --guard-mib "$guard" --attempt-dir "$dir/attempt")
   (cd "$bundle" && ulimit -v $(((peak + 256) * 1024)) &&
-     taskset -c 0 python3 -I timing_task.py "${same[@]}" --work-dir "$dir/work") > "$dir/log" 2>&1
+     taskset -c 0 python3 -I timing_task.py "${same[@]}" --work-dir "$dir/work") < /dev/null > "$dir/log" 2>&1
   code=$?; rm -rf "$dir/work"
   [ $code -ne 0 ] || { (cd "$bundle" && python3 -I verify_timing.py "${same[@]}" --exit 0) >> "$dir/log" 2>&1; code=$?; }
   if [ $code -ne 0 ]; then failed=1; echo "::error title=$id::exit $code $(tail -c 1500 "$dir/log" | tr '\n' '|')"; continue; fi

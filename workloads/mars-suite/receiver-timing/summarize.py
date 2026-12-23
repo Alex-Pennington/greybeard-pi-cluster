@@ -20,13 +20,12 @@ Columns, per mode and channel, over all seeds and lengths:
 import argparse, io, json, re, sys, zipfile
 from pathlib import Path
 
-# A 1 GB board, MiB (../modem-110-peak/README.md): 690 free at admission, less the worker's 128 floor.
-PI_FREE = 690 - 128
+# A 1 GB board, MiB: 675 free at admission (the jobs' min_available_mib), less the worker's health stop at 128.
+PI_FREE = 675 - 128
 FEEDER = 70                       # the Python that feeds the receiver, resident (floor_mib of the measurements: 64 to 66)
-BUNDLE = 61                       # the bundle and its unpacked copy, held in RAM
+BUNDLE = 77                       # the timing bundle (18.7 MiB) and its unpacked copy (58.5), held in RAM
 WAV_MIB_PER_S = 2 * 48000 / (1 << 20)     # a 48 kHz 16-bit mono recording, held in RAM on a board
 PI_MIB = PI_FREE - FEEDER - BUNDLE
-PI_RECEIVER_AS = 640 + 256        # the largest address space an arm64 job file can give one process
 MODES = [("110D-75L", "75 bps serial"), ("110D-300L", "300 bps serial"), ("110D-2400L", "2400 bps serial"),
          ("110D-4800Z", "4800 bps serial"), ("110D-C-3200VL", "App C 3200 VL"), ("110D-C-6400VL", "App C 6400 VL"),
          ("110D-C-9600VL", "App C 9600 VL"), ("110D-D-wid0L", "App D WID 0 L"), ("110D-D-wid7L", "App D WID 7 L"),
@@ -74,8 +73,10 @@ def summary(tasks, margin):
     out["hour"] = 3600 / (out["wall"] * margin)
     if slope is not None:
         fixed = max(0.0, peak[high] - slope * high)
-        fit = (PI_MIB - fixed) / (slope + 2 * WAV_MIB_PER_S)      # the recording and the 48 kHz copy made from it
+        fit = (PI_MIB - fixed) / (slope + 2 * WAV_MIB_PER_S)      # held twice: as sent and as unpacked
         out["pi_memory"] = fit if fit >= 60 else 0
+    elif peak[high] + 2 * WAV_MIB_PER_S * high <= PI_MIB:         # one length only: that length fits
+        out["pi_memory"] = high
     return out
 
 

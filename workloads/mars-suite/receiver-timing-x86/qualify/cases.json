@@ -1,0 +1,20 @@
+[
+ {
+  "name": "good",
+  "task": "timing/110D-C-3200VL-poor/clean/120s/s1",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "other-task",
+  "task": "timing/110D-C-3200VL-poor/clean/120s/s2",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "other-build",
+  "task": "timing/110D-C-3200VL-poor/clean/120s/s1",
+  "exit": 0,
+  "expect": "reject"
+ }
+]

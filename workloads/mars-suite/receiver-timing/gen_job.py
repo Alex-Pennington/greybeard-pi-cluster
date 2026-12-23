@@ -17,7 +17,7 @@ SERIAL = ("110D-75L-2f-5ms-5hz", "110D-300L-2f-5ms-5hz", "110D-2400L-2f-2ms-1hz"
 ROWS = SERIAL + ("110D-C-3200VL-poor", "110D-C-6400VL-poor", "110D-C-9600VL-poor",
                  "110D-D-wid0L-poor", "110D-D-wid7L-poor", "110D-D-wid10L-poor", "110D-D-wid13L-poor")
 LENGTHS = (120, 296)                     # seconds; multiples of 8 give whole bytes at 75 bps. Two, for the growth.
-SHORT = {("arm64", SERIAL[0]): (120, 160)}          # 75 bps at 296 s does not fit a board (README)
+SHORT = {("arm64", SERIAL[0]): (120,)}              # 75 bps does not safely fit a board at 160 s (README)
 SEEDS = {"arm64": (1, 2), "x86": (1, 2, 3, 4)}
 SMOKE = ("110D-C-3200VL-poor", "clean", 120, 1)
 # Wall time of the slowest host over that of the CI runner that measured evidence.tsv. x86: jafnhar is about 5 times
@@ -25,7 +25,8 @@ SMOKE = ("110D-C-3200VL-poor", "clean", 120, 1)
 # arm64: an assumption, no Pi 4 time of these receivers exists yet.
 SLOWER = {"x86": 8, "arm64": 8}
 TARGET_S, PAD_S = 1800, 120
-PI = dict(peak_ram_mib=480, min_available_mib=690)
+PI = dict(peak_ram_mib=448, min_available_mib=675)      # as ../modem-110-short
+FEEDER_MIB = 70           # the Python that feeds the receiver, resident (measured: 64 to 67)
 GUARD_BELOW = 16          # the runner's own guard trips first, so a receiver that grows too large is still a measurement
 
 
@@ -58,11 +59,12 @@ def limits(arch, t, ev):
     e = ev[arch, t["row"], t["channel"], t["seconds"]]
     projected = SLOWER[arch] * e["task_wall_s"]
     assert projected <= TARGET_S, f"{t['id']} projects to {projected:.0f} s"
+    resident = max(e["runner_peak_mib"], e["peak_mib"] + FEEDER_MIB)
     if arch == "arm64":          # an arm64 job file has one limit for all its tasks
-        assert e["runner_peak_mib"] < PI["peak_ram_mib"] - GUARD_BELOW and e["vmpeak_mib"] < PI["peak_ram_mib"] + 256, t["id"]
+        assert 1.1 * resident < PI["peak_ram_mib"] - GUARD_BELOW and 1.2 * e["vmpeak_mib"] < PI["peak_ram_mib"] + 256, t["id"]
         return PI["peak_ram_mib"], None, projected
     # A slot caps the address space of a process at peak_ram_mib + 256 (provision/x86_task.py).
-    peak = max(256, up(max(1.2 * e["runner_peak_mib"], 1.2 * e["vmpeak_mib"] - 256), 64))
+    peak = max(256, up(max(1.2 * resident, 1.2 * e["vmpeak_mib"] - 256), 64))
     return peak, max(300, up(2 * projected + PAD_S, 60)), projected
 
 
