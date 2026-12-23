@@ -4,5 +4,11 @@
     "pr": 67,
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51451561560",
     "try": 1
+  },
+  "mars-suite/receiver-timing-x86": {
+    "manifest": "e6785a1d9f7b937fe5f847f972c5d83cb9d0acfe23dad080cf1e9a4691d3c4f9",
+    "pr": 67,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51451561560",
+    "try": 1
   }
 }
