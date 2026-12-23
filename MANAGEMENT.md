@@ -802,7 +802,7 @@ For the Tyr that answers the question. Do this for each request it lists:
 5. A study split over lanes gets its combined result only when every lane has ended. Until then, report the lane alone and name the lane that is still out. For `mars-suite/hf-phase4`, run `analyse.py` after both `hf-phase4-arm64` and `hf-phase4-x86` have ended.
 6. Leave out board names, addresses, paths to private data and raw results.
 7. Post the report in the thread where the question is: the workload's issue. When the question is on the home thread because the request has no issue number, post it there and say that `GENERAL_ISSUES` lacks the entry.
-8. A comment starting `Tyr:` closes every earlier question in its thread. So in that thread only the finished report, or a comment after it, may start with `Tyr:`. Start every interim comment with `Tyr ack:`; post one first when the report takes more than a few minutes, and repeat it as the [cloud desk](#cloud-desk) describes. When the thread lists several requests, in one question or in several, start with `Tyr:` only once all of them are reported, and link each report.
+8. A comment starting `Tyr:` closes every earlier question in its thread. So in that thread only the finished report, or a comment after it, may start with `Tyr:`. Start every interim comment with `Tyr ack:`; post one first when the report takes more than a few minutes, and repeat it as the [cloud desk](#cloud-desk) describes. When the thread lists several requests, in one question or in several, start with `Tyr:` only once all of them are reported, and link each report. Read the thread again just before you post a `Tyr:`: a request that ended while you wrote may have added a question, which that comment would close.
 
 ## Public feed
 
