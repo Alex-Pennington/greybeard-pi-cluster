@@ -86,7 +86,7 @@ The bundles in the job files, and the figures above, come from [run 51451561560]
 | `receiver-timing-x86.zip` | `31eb9c864712a449e6b7f2a13b38875baa58ddc1471b94762762aa7ba2bcc9fe` | 22,900,984 |
 | `receiver-timing-arm64.zip` | `3058febb3b2458a40b39cebb002ba2670580e49cf61a00a94266ed7ed2512a6e` | 19,627,844 |
 
-The artifacts expire 90 days after the run. [Run 51453316569](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51453316569) built the same two hashes again from a later commit. It ran under the job files' limits and stopped one x86 task, `110D-D-wid0L` on Poor at 296 s, while its signal was being made: the first run had sampled too low a peak there. Its limit, and those of other tasks sized the same way, went from 256 to 320 MiB.
+The artifacts expire 90 days after the run. [Run 51453316569](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51453316569) built the same two hashes again from a later commit. It ran under the job files' limits and stopped one x86 task, `110D-D-wid0L` on Poor at 296 s, while its signal was being made: the first run had sampled too low a peak there. Its limit, and those of other tasks sized the same way, went from 256 to 320 MiB. [Run 51455162627](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51455162627) then passed all 86 tasks of seed 1 under the limits now in the job files.
 
     python3 -I -B test_timing_task.py      # with Python 3.12 and 3.13
     python3 -I -B test_verify_timing.py
