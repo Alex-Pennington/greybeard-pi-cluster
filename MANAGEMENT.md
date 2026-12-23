@@ -260,7 +260,7 @@ A finding about the submission, a failed attestation included, refuses its ticke
 
 **What this trusts.** With cloud merges no person looks at a submission before it runs. What stands between a pull request and the slots is the cloud review, the registry pin, the CI attestation, the verifier cases and the slot confinement. A Pi task has no filesystem confinement. The review verdict is a comment by the owner's account, so any session holding that login can write one: it guards against mistakes, not against a stolen login.
 
-**Before installing** on another controller, check that `./fleet autoqueue check` answers, that the checkout's `saga` remote accepts a push of main from this account, and that nothing pushes to GitHub main by force, which would undo a cloud merge. All three held on Saga on 2026-12-23. While the timer is off, a cloud merge has to be pulled into the `saga` remote by hand. Install from the live checkout:
+**Before installing** on another controller, check that `./fleet autoqueue check` answers, that the checkout's `saga` remote accepts a push of main from this account, and that nothing pushes to GitHub main by force, which would undo a cloud merge. On Saga, on 2026-12-23, the first two held and its mirror hook does not push by force; other writers to GitHub main were not checked. While the timer is off, a cloud merge has to be pulled into the `saga` remote by hand. Install from the live checkout:
 
 ```
 sed "s|@ROOT@|$PWD|g" provision/systemd/greybeard-autoqueue.service.in > ~/.config/systemd/user/greybeard-autoqueue.service
