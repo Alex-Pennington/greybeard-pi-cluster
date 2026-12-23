@@ -69,6 +69,10 @@ RETRY, RETRY_MAX = 300, 6 * 3600     # seconds to the next try of a ticket after
 PASS_SECONDS = 1800      # no ticket starts later than this in a pass (the unit allows 9,000 s)
 CASES_SECONDS = 1500     # all verifier cases of one ticket
 CASE_BYTES = 4 << 20     # all files of one verifier case
+REVIEW = re.compile(r"(?im)^[\W_]*cloud[\W_]+review(?![a-z0-9])(?! for the saga cluster agent)")
+OURS = "autoqueue_"      # after the a or b that the verifier wrapper asks for
+OUTAGE = re.compile(r"(?i)HTTP (?:401|403|408|429|5\d\d)|rate limit|time[d ]*out|deadline|connect|dial |lookup |"
+                    r"\bEOF\b|TLS|network|unavailable|auth login|failed: exit \d+$")
 PLAIN = re.compile(r"[A-Za-z0-9._+@=,/ -]{1,240}")
 PATHS = re.compile(r"(?<![\w:/.])/(?!/)[^\s'\",;)]+")
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -76,6 +80,14 @@ HEX40 = re.compile(r"[0-9a-f]{40}")
 
 class Refused(ValueError):
     """This ticket is not queued. The message is written here, so it is safe to publish."""
+
+
+class Unsure(ValueError):
+    """The ticket could not be judged now, so it is tried again. The message is safe to publish."""
+
+
+class NotPushed(Exception):
+    """The checkout was updated, but its bare repository refused the push."""
 
 
 class Held(Exception):
@@ -176,7 +188,8 @@ def map_only(old, new):
 def unsafe(old, new, busy):
     """Why the change from commit `old` to `new` needs a person, or None."""
     fields = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", old, new).split(b"\0")
-    jobs = set()
+    jobs = set()        # a request outside the registry (issues 5 and 6) reads its whole package as it runs
+    before = general_job.load_registry(git("show", old + ":" + REGISTRY))
     for meta, raw in zip(fields[0::2], fields[1::2]):
         mode, path = meta.split()[1].decode(), os.fsdecode(raw)
         if not PLAIN.fullmatch(path):
@@ -192,9 +205,9 @@ def unsafe(old, new, busy):
             return "%s is not workload data" % path
         elif mode not in MODES:
             return "%s is deleted or is not a regular file" % path
-        elif any(path == "workloads/%s/job.yaml" % name for name in busy):
+        elif any(path == "workloads/%s/job.yaml" % name
+                 or name not in before and path.startswith("workloads/%s/" % name) for name in busy):
             return "%s changes while its workload is unfinished" % path
-    before = general_job.load_registry(git("show", old + ":" + REGISTRY))
     try:
         after = general_job.load_registry(git("show", new + ":" + REGISTRY))
         load_tickets(git("show", new + ":" + TICKETS))
@@ -235,7 +248,10 @@ def give_back(bare, new):
     """Push GitHub main to the bare repository, never by force. Without this a merge made on GitHub
     blocks the bare repository's next push to its mirror."""
     if bare and bare != new and ancestor(bare, new):
-        git("push", "--quiet", BARE, "%s:refs/heads/main" % new)
+        try:
+            git("push", "--quiet", BARE, "%s:refs/heads/main" % new)
+        except (OSError, subprocess.SubprocessError):
+            raise NotPushed from None
         log("%s main %s -> %s" % (BARE, bare[:12], new[:12]))
 
 
@@ -324,7 +340,13 @@ def verdict(body):
     return state, heads[0] if len(heads) == 1 else None, names if len(names) == len(found) else {}
 
 
-def reviewed(name, row, get):
+def like_review(body):
+    """True for a comment that is, or looks meant as, a cloud review: a veto in bold or lower case still
+    stops the ticket, because `verdict` finds no exact line in it."""
+    return bool(REVIEW.search(body)) or "CHANGES NEEDED" in body
+
+
+def reviewed(name, row, get, tip):
     """The final head of the merged pull request, when its last cloud review passes this exact workload."""
     pr = get("repos/%s/pulls/%d" % (REPO, row["pr"]))
     pr = pr[0] if isinstance(pr, list) else pr      # gh --slurp wraps a single object
@@ -334,25 +356,25 @@ def reviewed(name, row, get):
     last = None
     for comment in get("repos/%s/issues/%d/comments?per_page=100" % (REPO, row["pr"])):
         body = (comment.get("body") or "").strip()
-        if intake.owner(comment) and body.startswith("CLOUD REVIEW:"):
+        if intake.owner(comment) and like_review(body):
             last = verdict(body)
     refuse(last is not None, "the pull request has no cloud review")
     refuse(last[0] != CHANGES, "the last cloud review asks for changes")
     refuse(last[0] == READY, "the last cloud review has no exact verdict line")
     refuse(last[1] == head, "the last cloud review does not name the final head commit")
     refuse(last[2].get(name) == row["manifest"], "the last cloud review does not name this workload and its pin")
-    refuse(ancestor(merge, "HEAD"), "the merge commit is not in main")
+    refuse(ancestor(merge, tip), "the merge commit is not in main")
     parents = git("rev-list", "--parents", "-n", "1", merge).decode().split()[1:]
     refuse(len(parents) == 2 and parents[1] == head, "the pull request was not merged with a merge commit")
     path = "workloads/" + name
     refuse(git("diff", "--name-only", parents[0], merge, "--", path).strip(),
            "the pull request does not change this workload")
-    refuse(not git("diff", "--name-only", head, "HEAD", "--", path).strip(),
+    refuse(not git("diff", "--name-only", head, tip, "--", path).strip(),
            "the workload folder changed after the reviewed commit")
     return head
 
 
-def tracked(name, commit="HEAD"):
+def tracked(name, commit):
     """{relative path: bytes} of a workload's qualify/ folder as committed, never as the disk has it."""
     base, out = "workloads/%s/qualify/" % name, {}
     for line in git("ls-tree", "-r", "-z", "--full-tree", commit, "--", base).split(b"\0")[:-1]:
@@ -405,7 +427,7 @@ def cases(files, spec):
 def own_bundle(name, spec):
     """The staged bundle, unpacked for the verifier under a name of this pass alone, so it never meets the
     manager unpacking the same bundle (general_job.staged_bundle renames onto a shared name)."""
-    top = Path(tempfile.mkdtemp(prefix="b", dir=general_job.STAGE))
+    top = Path(tempfile.mkdtemp(prefix="b" + OURS, dir=general_job.STAGE))
     try:
         with zipfile.ZipFile(general_job.bundle_path(name, spec)) as z:
             general_job.check_zip(z, 512 << 20)
@@ -415,39 +437,68 @@ def own_bundle(name, spec):
         top.chmod(0o555)
         yield top
     finally:
-        for path in [top, *top.rglob("*")]:
-            if path.is_dir():
-                path.chmod(stat.S_IRWXU)
-        shutil.rmtree(top, ignore_errors=True)
+        discard(top)
 
 
-def qualify(name, spec):
-    """Run every case through the root-owned verifier sandbox, laid out as general_job.verify does."""
-    rows = cases(tracked(name), spec)
+def discard(top):
+    for path in [top, *top.rglob("*")]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(stat.S_IRWXU)
+    shutil.rmtree(top, ignore_errors=True)
+
+
+def sweep():
+    """Remove what a killed pass left on the verifier stage. The manager's folders have other names."""
+    for kind in "ab":
+        for path in general_job.STAGE.glob(kind + OURS + "*"):
+            discard(path)
+
+
+def judge(spec, bundle, row, task, files):
+    """One case through the root-owned verifier sandbox, laid out as general_job.verify does."""
+    attempt = Path(tempfile.mkdtemp(prefix="a" + OURS, dir=general_job.STAGE))
+    try:
+        argv = general_job.expand(spec["verifier"]["argv"], general_job.values(
+            task, attempt_dir="/verify/attempt", exit=row["exit"]))
+        atomic(attempt / "argv.json", json.dumps(argv))
+        # Every real attempt holds the runner's log and exit file.
+        for rel, raw in {"runner.log": b"", **files, "exit": b"%d\n" % row["exit"]}.items():
+            dest = attempt / "attempt" / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(raw)
+        for path in attempt.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        attempt.chmod(0o755)
+        code = general_job.sandbox(dict(bundle=bundle, attempt=attempt), spec)
+    finally:
+        shutil.rmtree(attempt, ignore_errors=True)
+    return "accept" if code in spec["verifier"]["accept_exit"] else "reject"
+
+
+def qualify(name, spec, tip):
+    """Every case must get its verdict. A sandbox that does not start also ends with a status that is not
+    accepted, so a rejection only counts while a good case (the control) is still accepted after it."""
+    rows = sorted(cases(tracked(name, tip), spec), key=lambda case: case[0]["expect"])     # accept comes first
     general_job.preflight()
-    end = time.monotonic() + CASES_SECONDS
+    end, control = time.monotonic() + CASES_SECONDS, None
     with own_bundle(name, spec) as bundle:
-        for row, task, files in rows:
-            refuse(time.monotonic() < end, "the verifier cases take over %d minutes together" % (CASES_SECONDS // 60))
-            attempt = Path(tempfile.mkdtemp(prefix="a", dir=general_job.STAGE))
-            try:
-                argv = general_job.expand(spec["verifier"]["argv"], general_job.values(
-                    task, attempt_dir="/verify/attempt", exit=row["exit"]))
-                atomic(attempt / "argv.json", json.dumps(argv))
-                # Every real attempt holds the runner's log and exit file.
-                for rel, raw in {"runner.log": b"", **files, "exit": b"%d\n" % row["exit"]}.items():
-                    dest = attempt / "attempt" / rel
-                    dest.parent.mkdir(parents=True, exist_ok=True)
-                    dest.write_bytes(raw)
-                for path in attempt.rglob("*"):
-                    path.chmod(0o755 if path.is_dir() else 0o644)
-                attempt.chmod(0o755)
-                code = general_job.sandbox(dict(bundle=bundle, attempt=attempt), spec)
-            finally:
-                shutil.rmtree(attempt, ignore_errors=True)
-            got = "accept" if code in spec["verifier"]["accept_exit"] else "reject"
-            refuse(got == row["expect"], "the verifier gave %s for case %s, expected %s" % (
-                got, row["name"], row["expect"]))
+        def verdict_of(case):
+            if time.monotonic() >= end:
+                raise Unsure("the verifier cases take over %d minutes together" % (CASES_SECONDS // 60))
+            return judge(spec, bundle, *case)
+
+        def check_control():
+            if control is None or verdict_of(control) != "accept":
+                raise Unsure("the verifier accepts no case, or its sandbox does not start")
+
+        for case in rows:
+            got, expect = verdict_of(case), case[0]["expect"]
+            if got != expect:
+                if got == "reject":
+                    check_control()
+                raise Refused("the verifier gave %s for case %s, expected %s" % (got, case[0]["name"], expect))
+            control = control or case
+        check_control()
     return len(rows)
 
 
@@ -465,13 +516,16 @@ def admit(name, row, get, ledger, policy):
     """Everything between a ticket and the queue. Returns (request ID, whether this pass queued it)."""
     spec, pin = general_job.approved(name)
     refuse(pin == row["manifest"], "the ticket's manifest differs from registry.json")
+    tip = git("rev-parse", "HEAD").decode().strip()     # one commit for the whole ticket
+    if general_job.sha(git("show", "%s:workloads/%s/job.yaml" % (tip, name))) != pin:
+        raise Unsure("the checkout changed during the pass")
     known = queued(name, pin, ledger)
     if known:
         return known, False
     ci_bundle.source_repo(spec, name)       # refuses a restricted or non-GitHub source before any download
-    reviewed(name, row, get)
+    reviewed(name, row, get, tip)
     ci_bundle.fetch(name, row["run"])
-    qualify(name, spec)
+    qualify(name, spec, tip)
     return ledger.enqueue(policy(), None, name)["id"], True
 
 
@@ -494,19 +548,27 @@ def say(entry, stage, text):
 
 
 def flush(state, send, get):
-    """Post what waits. A post whose outcome was never saved is looked for on the thread first."""
+    """Post what waits. One pull request that takes no comments keeps no other report waiting."""
     for entry in state["tickets"].values():
-        while entry["outbox"]:
-            first = entry["outbox"][0]
-            there = first["sent"] and any(
-                intake.owner(c) and first["body"].rsplit("\n", 1)[-1] in (c.get("body") or "")
-                for c in get("repos/%s/issues/%d/comments?per_page=100" % (REPO, entry["pr"])))
-            if not there:
-                first["sent"] = True
-                save(state)
-                send(entry["pr"], first["body"])
-            entry["outbox"].pop(0)
+        try:
+            deliver(state, entry, send, get)
+        except (intake.Unavailable, OSError, ValueError, subprocess.SubprocessError) as error:
+            log("a report for #%d waits: %s" % (entry["pr"], intake.clean(str(error), 160)))
+
+
+def deliver(state, entry, send, get):
+    """The reports of one ticket. A post whose outcome was never saved is looked for on the thread first."""
+    while entry["outbox"]:
+        first = entry["outbox"][0]
+        there = first["sent"] and any(
+            intake.owner(c) and first["body"].rsplit("\n", 1)[-1] in (c.get("body") or "")
+            for c in get("repos/%s/issues/%d/comments?per_page=100" % (REPO, entry["pr"])))
+        if not there:
+            first["sent"] = True
             save(state)
+            send(entry["pr"], first["body"])
+        entry["outbox"].pop(0)
+        save(state)
 
 
 def latest(identifier, ledger):
@@ -549,7 +611,7 @@ def load():
     try:
         return json.loads((folder() / "state.json").read_bytes())
     except FileNotFoundError:
-        return dict(tickets={}, held=None, last_run=None, update_faults=0)
+        return dict(tickets={}, held=None, last_run=None, update_faults=0, push_refused=False)
 
 
 def save(state):
@@ -576,8 +638,11 @@ def busy_names(ledger):
 
 
 def final(error):
-    """True when the submission is at fault. ci_bundle words a gh failure, an outage included, as "gh ..."."""
-    return isinstance(error, Refused) or (isinstance(error, ci_bundle.Refused) and not str(error).startswith("gh "))
+    """True when the submission is at fault. ci_bundle words a gh failure as "gh ...": a failed attestation
+    is a finding unless gh says that it could not ask; any other gh failure is taken for an outage."""
+    text = str(error)
+    return isinstance(error, Refused) or (isinstance(error, ci_bundle.Refused) and (
+        not text.startswith("gh ") or (text.startswith("gh attestation verify failed") and not OUTAGE.search(text))))
 
 
 def fault(name, entry, why, now):
@@ -618,7 +683,10 @@ def take_main(state, ledger):
     try:
         new = fetch_main(SOURCE, GITHUB_REF)
         update(new, lambda: busy_names(ledger))
-        state["update_faults"] = 0
+        state["update_faults"], state["push_refused"] = 0, False
+    except NotPushed:       # the checkout is up to date; only its bare repository is behind
+        state["update_faults"], state["push_refused"] = 0, True
+        log("the %s remote did not take main; its mirror is blocked until it does" % BARE)
     except Held as error:
         why = str(error)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
@@ -671,10 +739,16 @@ def report(state, send, get, ledger):
             except (OSError, ValueError, KeyError) as error:
                 log("%s: request unreadable: %s" % (entry["workload"], type(error).__name__))
     save(state)
-    try:
-        flush(state, send, get)
-    except (intake.Unavailable, OSError, subprocess.SubprocessError) as error:
-        log("reports wait: %s" % intake.clean(str(error), 160))
+    flush(state, send, get)
+
+
+def tidy():
+    """Undo what a killed pass left in the checkout and on the verifier stage."""
+    for job in (recover, sweep):
+        try:
+            job()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            log("%s failed: %s" % (job.__name__, type(error).__name__))
 
 
 def run(get=intake.gh, send=post, ledger=None, policy=None, clock=time.time):
@@ -685,13 +759,14 @@ def run(get=intake.gh, send=post, ledger=None, policy=None, clock=time.time):
     with locked():
         state = load()
         state["last_run"] = intake.iso(clock())
+        tidy()                                  # before a hold or an outage can end the pass
         report(state, send, get, ledger)        # first, so no ticket can keep a report waiting
         if (folder() / "hold").exists():
             return 0
         take_main(state, ledger)
         take_tickets(state, get, ledger, policy, clock)
         report(state, send, get, ledger)
-        return 1 if state["held"] else 0
+        return 1 if state["held"] or state["push_refused"] else 0
 
 
 def retry(name):
@@ -765,8 +840,8 @@ def main(argv=None):
     elif args.verb == "hold":
         folder().mkdir(mode=0o700, parents=True, exist_ok=True)
         (folder() / "hold").touch()
-        with locked():      # returns once no pass is running, so a manual deploy may start
-            pass
+        with locked():      # returns once no pass is running and the checkout is whole
+            recover()
     elif args.verb == "resume":
         (folder() / "hold").unlink(missing_ok=True)
     elif args.verb == "retry":

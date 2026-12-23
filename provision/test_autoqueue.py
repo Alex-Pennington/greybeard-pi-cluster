@@ -158,7 +158,8 @@ class Autoqueue(unittest.TestCase):
         self.assertEqual(self.run_once(), 0)
         self.assertEqual(self.live_head(), self.git("rev-parse", "HEAD"))
         self.assertEqual(self.fetched, [(NAME, RUN)])
-        self.assertEqual(self.seen, [["exit", "good", "runner.log"], ["exit", "runner.log", "wrong"]])
+        self.assertEqual(self.seen, [["exit", "good", "runner.log"], ["exit", "runner.log", "wrong"],
+                                     ["exit", "good", "runner.log"]])     # the last is the control
         self.assertEqual(self.ledger.enqueued, [NAME])
         self.assertEqual([n for n, _ in self.posted], [60])
         self.assertIn("AUTOQUEUE: QUEUED", self.posted[0][1])
@@ -238,6 +239,16 @@ class Autoqueue(unittest.TestCase):
         self.assertIsNone(aq.verdict(good + "\nHead: " + "a" * 40)[1])
         self.assertEqual(aq.verdict(good + "\nWorkload: %s %s" % (NAME, "d" * 64))[2], {})
 
+    def test_a_veto_in_any_layout_stops_a_ready(self):
+        for body in ("**CLOUD REVIEW: CHANGES NEEDED**", "## Cloud review: changes needed", "> _CLOUD  REVIEW_ - no",
+                     "On reflection: CHANGES NEEDED", "Text first.\n\n- **Cloud Review**: wait"):
+            self.assertTrue(aq.like_review(body), body)
+        for body in ("AUTOQUEUE: QUEUED", "Thanks for the review.", "Cloud review for the Saga cluster agent"):
+            self.assertFalse(aq.like_review(body), body)
+        self.submit()
+        self.comment("**CLOUD REVIEW: CHANGES NEEDED**")
+        self.refused("no exact verdict line")
+
     def test_a_review_of_another_workload_or_pin(self):
         self.submit(review=False)
         head = self.pr["head"]["sha"]
@@ -290,8 +301,30 @@ class Autoqueue(unittest.TestCase):
 
     def test_a_verifier_that_rejects_everything(self):
         self.submit()
+        # Not told apart from a sandbox that does not start, so it is no verdict on the submission.
         with patch.object(general_job, "sandbox", lambda *a: 1):
-            self.refused("the verifier gave reject for case pass")
+            for _ in range(aq.NOTICE):
+                self.run_once()
+        self.assertIn("AUTOQUEUE: RETRYING", self.posted[0][1])
+        self.assertIn("accepts no case", self.posted[0][1])
+
+    def three_cases(self):
+        """Good, good, bad: the second good case is one the verifier wrongly rejects unless told otherwise."""
+        task = issue1_shaped()["tasks"][0]["id"]
+        files = {"cases.json": json.dumps([dict(name=n, task=task, exit=0, expect=e) for n, e in (
+            ("bad", "reject"), ("a", "accept"), ("b", "accept"))]).encode(), "a/good": b"x", "b/other": b"x"}
+        return patch.object(aq, "tracked", lambda *a: files)
+
+    def test_a_wrong_rejection_refuses_while_the_control_is_accepted(self):
+        with self.three_cases(), self.assertRaisesRegex(aq.Refused, "gave reject for case b"):
+            aq.qualify(NAME, issue1_shaped(), "HEAD")
+
+    def test_a_sandbox_that_breaks_during_the_cases_is_a_fault(self):
+        for good in (1, 2):
+            codes = iter([0] * good + [1] * 9)
+            with self.three_cases(), patch.object(general_job, "sandbox", lambda *a: next(codes)), \
+                    self.assertRaises(aq.Unsure):
+                aq.qualify(NAME, issue1_shaped(), "HEAD")
 
     # faults
     def test_a_fault_is_never_final_and_is_told_once_without_detail(self):
@@ -306,6 +339,29 @@ class Autoqueue(unittest.TestCase):
         self.assertNotIn("secret", self.posted[0][1])
         self.run_once()
         self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_which_errors_are_findings(self):
+        for text, want in (("bundle hash differs", True),
+                           ("gh attestation verify failed: Error: no attestations found", True),
+                           ("gh attestation verify failed: verifying with issuer failed", True),
+                           ("gh attestation verify failed: HTTP 503", False),
+                           ("gh attestation verify failed: dial tcp: i/o timeout", False),
+                           ("gh attestation verify failed: exit 1", False), ("gh run download failed: x", False)):
+            self.assertEqual(aq.final(ci_bundle.Refused(text)), want, text)
+        self.assertFalse(aq.final(aq.Unsure("x")))
+
+    def test_a_pull_request_that_takes_no_comments_silences_no_other(self):
+        state = dict(tickets={n: dict(pr=n, said=[], outbox=[]) for n in (1, 2)})
+        for entry in state["tickets"].values():
+            aq.say(entry, "ended", "x")
+
+        def send(number, body):
+            if number == 1:
+                raise intake.Unavailable("404")
+            self.posted.append(number)
+        aq.folder().mkdir()
+        aq.flush(state, send, lambda path: [])
+        self.assertEqual((self.posted, len(state["tickets"][1]["outbox"])), ([2], 1))
 
     def test_an_unreadable_ledger_record_refuses_nothing(self):
         self.submit()
@@ -345,7 +401,10 @@ class Autoqueue(unittest.TestCase):
     def test_the_cases_of_a_ticket_have_one_time_limit(self):
         self.submit()
         with patch.object(aq, "CASES_SECONDS", 0):
-            self.refused("take over 0 minutes")
+            for _ in range(aq.NOTICE):
+                self.run_once()
+        self.assertIn("take over 0 minutes", self.posted[0][1])
+        self.assertIn("RETRYING", self.posted[0][1])
 
     def test_a_case_uses_a_declared_exit(self):
         files = {"cases.json": json.dumps([dict(name=n, task=issue1_shaped()["tasks"][0]["id"], exit=250, expect=e)
@@ -357,7 +416,7 @@ class Autoqueue(unittest.TestCase):
         self.submit()
         aq.take_main(aq.load(), self.ledger)
         (self.live / "workloads" / NAME / "qualify/bad/stray").write_text("x")
-        self.assertNotIn("bad/stray", aq.tracked(NAME))
+        self.assertNotIn("bad/stray", aq.tracked(NAME, "HEAD"))
         self.run_once()
         self.assertEqual(self.ledger.enqueued, [NAME])
 
@@ -456,8 +515,14 @@ class Autoqueue(unittest.TestCase):
     def test_a_github_merge_is_given_back_to_the_saga_remote(self):
         head = self.bare()
         self.submit()
-        with patch.object(aq, "give_back", side_effect=OSError):
-            self.run_once()                         # the checkout moved, the push failed
+        hook = self.hub.parent / "bare/hooks/pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        for _ in range(aq.NOTICE + 1):
+            self.assertEqual(self.run_once(), 1)    # the checkout moved, the push failed
+        self.assertEqual((aq.load()["held"], aq.load()["push_refused"]), (None, True))
+        self.assertFalse([b for _, b in self.posted if "WAITING" in b])
+        hook.unlink()
         self.assertNotEqual(head(), self.live_head())
         self.assertEqual(self.run_once(), 0)
         self.assertEqual(head(), self.live_head())
@@ -573,6 +638,49 @@ class Autoqueue(unittest.TestCase):
         self.assertEqual(self.run_once(), 0)
         self.assertEqual(self.live_git("status", "--porcelain"), "")
         self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_a_killed_update_is_undone_during_a_hold_and_an_outage(self):
+        self.submit()
+        real = aq.git
+
+        def killed(*args):
+            if args[0] == "merge":
+                raise KeyboardInterrupt
+            return real(*args)
+        for way in ("hold", "outage", "verb"):
+            with patch.object(aq, "git", killed), self.assertRaises(KeyboardInterrupt):
+                self.run_once()
+            self.assertNotEqual(self.live_git("status", "--porcelain"), "")
+            if way == "verb":
+                aq.main(["hold"])
+            elif way == "hold":
+                (aq.folder() / "hold").touch()
+                self.run_once()
+                (aq.folder() / "hold").unlink()
+            else:
+                with patch.object(aq, "SOURCE", "/nowhere"):
+                    self.run_once()
+            self.assertEqual(self.live_git("status", "--porcelain"), "", way)
+
+    def test_only_its_own_leftovers_are_swept(self):
+        for name in ("aautoqueue_x1", "bautoqueue_x2", "a12345678", "b" + "0" * 31):
+            (general_job.STAGE / name / "d").mkdir(parents=True)
+            (general_job.STAGE / name).chmod(0o555)
+        aq.sweep()
+        self.assertEqual(sorted(p.name for p in general_job.STAGE.iterdir()), ["a12345678", "b" + "0" * 31])
+        for name in ("a12345678", "b" + "0" * 31):
+            (general_job.STAGE / name).chmod(0o755)
+
+    def test_the_stage_names_pass_the_wrapper(self):
+        import verify_sandbox
+        for kind in "ab":
+            self.assertTrue(verify_sandbox.TOKEN.fullmatch(kind + aq.OURS + "abcd1234"))
+
+    def test_a_package_outside_the_registry_is_whole_while_it_runs(self):
+        self.ledger.add("mars-suite/old", "running")
+        self.write("workloads/mars-suite/old/input.txt", "x")
+        self.commit("edit")
+        self.held("while its workload is unfinished")
 
     def test_recovery_leaves_a_persons_edit(self):
         aq.folder().mkdir()
