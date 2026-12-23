@@ -1,0 +1,11 @@
+# Template. Not installed or enabled. A run starts 3 min after boot, then 5 min after the last one ended.
+[Unit]
+Description=Greybeard autoqueue: every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
