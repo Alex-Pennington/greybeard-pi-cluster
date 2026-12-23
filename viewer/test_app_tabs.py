@@ -11,8 +11,8 @@ import unittest
 HERE = Path(__file__).resolve().parent
 NODE = shutil.which("node")
 
-CLUSTER = {"pulse", "attention", "lanes", "soak-runs", "runs", "work", "queue", "soak"}
-HOST = {"tp-heading", "hw-heading", "fleet-heading", "x86", "wave-heading", "health-heading"}
+CLUSTER = {"pulse", "attention", "lanes", "soak-runs", "runs", "work", "queue", "soak", "tp-heading", "wave-heading"}
+HOST = {"hh", "hh-detail", "hh-pi", "hw-heading", "fleet-heading", "x86", "health-heading"}
 
 
 class Tabs(HTMLParser):

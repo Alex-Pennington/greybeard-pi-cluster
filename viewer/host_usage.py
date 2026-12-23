@@ -7,6 +7,7 @@ median, p90 and p95 are of those averages and max is the highest single sample. 
 average, not CPU utilisation."""
 import json
 import math
+import threading
 import time
 
 WINDOW_S = 86400
@@ -14,6 +15,7 @@ BIN_S = 300
 TAIL_BYTES = 4 << 20  # the first read of a history starts here and doubles until it covers the window
 TAIL_LIMIT = 64 << 20
 METRICS = ("load_pct", "temp_c", "used_mib")
+_lock = threading.RLock()  # board_health.py reads the same histories from other threads
 _seen = {}  # history path -> {ino, offset, bins: {bin: {first, samples, metric: [sum, count, max]}}}
 
 
@@ -87,13 +89,13 @@ def _starts_before(stream, start, cutoff):
     stream.readline()
     try:
         row = json.loads(stream.readline())
-        return _number(row.get("probed", row.get("now")), 0, 2**40) < cutoff
+        return _number(row.get("received", row.get("probed", row.get("now"))), 0, 2**40) < cutoff
     except (ValueError, AttributeError, TypeError):
         return False
 
 
-def history(path, now):
-    """The window's bins of one history file. Reads only what was appended since the last call; a last line
+def history(path, now, add=None, tail=None):
+    """The window's bins of one history file, made by `add` (board_health.py has its own for the Pis). Reads only what was appended since the last call; a last line
     still being written is left for the next."""
     cutoff = now - WINDOW_S
     info = path.stat()
@@ -101,7 +103,7 @@ def history(path, now):
     with path.open("rb") as stream:
         if (known is None or known["ino"] != info.st_ino or info.st_size < known["offset"]
                 or info.st_size - known["offset"] > TAIL_LIMIT):
-            length = TAIL_BYTES
+            length = tail or TAIL_BYTES
             while (length < min(info.st_size, TAIL_LIMIT)
                    and not _starts_before(stream, info.st_size - length, cutoff)):
                 length *= 2
@@ -115,7 +117,7 @@ def history(path, now):
             if not line.endswith(b"\n"):
                 break
             known["offset"] += len(line)
-            _add(known["bins"], line, cutoff)
+            (add or _add)(known["bins"], line, cutoff)
     for key in [k for k in known["bins"] if (k + 1) * BIN_S <= cutoff]:
         del known["bins"][key]
     return known["bins"]
@@ -167,7 +169,8 @@ def host(folder, name, state, failed, max_tasks, tasks, now):
         out["link_mbps"] = None if speed is None else int(speed)
         out["duplex"] = row.get("duplex") if row.get("duplex") in ("full", "half") else None
     try:
-        out["day"] = summary(history(folder / "history" / (name + ".jsonl"), now), now)
+        with _lock:
+            out["day"] = summary(history(folder / "history" / (name + ".jsonl"), now), now)
     except OSError:
         pass
     return out
