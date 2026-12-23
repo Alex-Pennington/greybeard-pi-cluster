@@ -1,0 +1,802 @@
+# Review manifest, never a shell script. Written by ../receiver-timing/gen_job.py; do not edit by hand.
+schema_version: 2
+project: mars-suite
+job_name: receiver-timing-arm64
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: 83b544f1cad42f253b8a740bcc03e8b74fde4668
+  working_directory: workloads/mars-suite/receiver-timing
+bundle:
+  sha256: 3058febb3b2458a40b39cebb002ba2670580e49cf61a00a94266ed7ed2512a6e
+build:
+  architecture: arm64
+  binaries:
+    build/bM/bin/modem_tx_wav: 0c58824fab2b236a2c23bee8b8b14c987f3ad6f9c347397d431c6c41e14eb8fc
+    build/bM/bin/m110a_rx: d7750d7017a7110d3b363b8e94867cce685fd1972f18fcad7062bf200052d332
+    build/bM/bin/m110d_tx: 34f6a6c60f74b2dbc91fd56de1fc7511a11fb83b70f6d918d288988fff9523b9
+    build/bM/bin/m110d_rx: b6a0492c0d8e1829e38fe198f73fd37d3f95ade0ae5f53b61ae112051e844c7e
+    build/bM/bin/m110_lan: 9500c4fbba3c58b9fd614c7293af5eeab8ef036c245e2742f31c802f874f470f
+    build/dsp/appc_tx: 531d04a06d6c65090d7cee9f269d647cb31a76fdd56c537c899b8f50d891b36d
+    build/dsp/appc_rx: 44b9ef042f7dc5722783a6cce89c22fd349017acb821cea71e77e4036afe68a0
+    build/conformance/m110d_chan: 03a85130b00199e9b75a0b96bf437202006d52d9a8e66d05794916e4afd5979f
+  command: 'bash workloads/mars-suite/receiver-timing/build.sh receiver-timing-arm64, run by .github/workflows/receiver-timing.yml:
+    Alex-Pennington/mARScom-modem at 60b761e02412290ef3103170ef14234890f1d859, static, g++ 13.3 on Ubuntu 24.04'
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+  - the system's Python 3.13
+  - NumPy 2.1.3, bundled under pylib/
+  - every binary is static
+tasks:
+- id: timing/110D-75L-2f-5ms-5hz/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-75L-2f-5ms-5hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-75L-2f-5ms-5hz/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-75L-2f-5ms-5hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: clean
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: poor
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: clean
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: poor
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: clean
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: poor
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-C-3200VL-poor/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-3200VL-poor/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-3200VL-poor/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-3200VL-poor/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-3200VL-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-6400VL-poor/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-6400VL-poor/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-6400VL-poor/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-6400VL-poor/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-6400VL-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-9600VL-poor/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-9600VL-poor/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-9600VL-poor/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-9600VL-poor/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-C-9600VL-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid0L-poor/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid0L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid0L-poor/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid0L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid0L-poor/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid0L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid0L-poor/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid0L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid7L-poor/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid7L-poor/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid7L-poor/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid7L-poor/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid7L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid10L-poor/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid10L-poor/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid10L-poor/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid10L-poor/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid10L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid13L-poor/clean/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid13L-poor/clean/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid13L-poor/poor/120s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid13L-poor/poor/296s/s1
+  group: timing
+  seed: 1
+  params:
+    row: 110D-D-wid13L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-75L-2f-5ms-5hz/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-75L-2f-5ms-5hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-75L-2f-5ms-5hz/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-75L-2f-5ms-5hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: clean
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-300L-2f-5ms-5hz/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-300L-2f-5ms-5hz
+    channel: poor
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: clean
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-2400L-2f-2ms-1hz/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-2400L-2f-2ms-1hz
+    channel: poor
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: clean
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: clean
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: poor
+    seconds: 120
+    guard: 432
+  network: loopback
+- id: timing/110D-4800Z-2f-2ms-0p5hz/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-4800Z-2f-2ms-0p5hz
+    channel: poor
+    seconds: 296
+    guard: 432
+  network: loopback
+- id: timing/110D-C-3200VL-poor/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-3200VL-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-3200VL-poor/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-3200VL-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-3200VL-poor/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-3200VL-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-3200VL-poor/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-3200VL-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-6400VL-poor/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-6400VL-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-6400VL-poor/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-6400VL-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-6400VL-poor/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-6400VL-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-6400VL-poor/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-6400VL-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-9600VL-poor/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-9600VL-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-9600VL-poor/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-9600VL-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-C-9600VL-poor/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-9600VL-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-C-9600VL-poor/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-C-9600VL-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid0L-poor/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid0L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid0L-poor/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid0L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid0L-poor/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid0L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid0L-poor/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid0L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid7L-poor/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid7L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid7L-poor/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid7L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid7L-poor/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid7L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid7L-poor/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid7L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid10L-poor/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid10L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid10L-poor/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid10L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid10L-poor/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid10L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid10L-poor/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid10L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid13L-poor/clean/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid13L-poor
+    channel: clean
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid13L-poor/clean/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid13L-poor
+    channel: clean
+    seconds: 296
+    guard: 432
+- id: timing/110D-D-wid13L-poor/poor/120s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid13L-poor
+    channel: poor
+    seconds: 120
+    guard: 432
+- id: timing/110D-D-wid13L-poor/poor/296s/s2
+  group: timing
+  seed: 2
+  params:
+    row: 110D-D-wid13L-poor
+    channel: poor
+    seconds: 296
+    guard: 432
+commands:
+  timing:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - timing_task.py
+    - --task-id
+    - '{task_id}'
+    - --row
+    - '{param.row}'
+    - --channel
+    - '{param.channel}'
+    - --seconds
+    - '{param.seconds}'
+    - --seed
+    - '{seed}'
+    - --guard-mib
+    - '{param.guard}'
+    - --attempt-dir
+    - '{attempt_dir}'
+    - --work-dir
+    - '{work_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: timing/110D-C-3200VL-poor/clean/120s/s1
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify_timing.py
+  - --task-id
+  - '{task_id}'
+  - --row
+  - '{param.row}'
+  - --channel
+  - '{param.channel}'
+  - --seconds
+  - '{param.seconds}'
+  - --seed
+  - '{seed}'
+  - --guard-mib
+  - '{param.guard}'
+  - --attempt-dir
+  - '{attempt_dir}'
+  - --exit
+  - '{exit}'
+  - --smoke
+  - timing/110D-C-3200VL-poor/clean/120s/s1
+  accept_exit:
+  - 0
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  scratch_mib: 64
+  output_mib: 1
+  expected_seconds: 243
+  peak_ram_mib: 448
+  min_available_mib: 675
+  timeout_seconds: 2160
+outputs:
+- timing.json  (the measurement)
+- records/*.json  (the modem runner's own record of the decode)
+- console.log  (the modem runner's console output)
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
