@@ -58,7 +58,7 @@ One run per figure, one CPU, no other work. Full lines: [`evidence.tsv`](evidenc
 - **Memory limits a recording on a board at least as much as time does**, at the assumed factor. The receivers' memory grows with the length of the signal: about 160 MiB per minute at 75 bps, 48 at 4800 bps, 27 to 35 for Appendix C on Poor, 11 at 300 and 2400 bps. Appendix D does not grow.
 - **75 bps fits a board for about 2 minutes only.** Longer 75 bps recordings belong on x86, where 296 s took 634 MiB, or need a receiver whose memory does not grow. Why it grows was not looked into.
 - **Appendix D** spends about 12 to 18 s of processor time whatever the length, then little per second, so its figure per second is too high for longer recordings.
-- **All modes decoded bit-exact** except 4800 bps on its fading line: 126 wrong bits of 576,000 and 414 of 1,420,800, the same on both architectures. The mode has no error correction. An earlier run at 240 s ([51450486351](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51450486351)) also had 7 wrong bits in one Appendix C recording on Poor, arm64.
+- **All modes decoded bit-exact** except 4800 bps on its fading line: 126 wrong bits of 576,000 and 414 of 1,420,800, the same on both architectures. The mode has no error correction. An earlier run at 240 s ([51450486351](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51450486351)) decoded Appendix C 6400 bps on Poor with 7 wrong bits on arm64 and none on x86, at the same seed. The two builds do not always decode alike.
 
 ## Limits
 
