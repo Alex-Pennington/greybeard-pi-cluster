@@ -188,7 +188,7 @@ def map_only(old, new):
 def unsafe(old, new, busy):
     """Why the change from commit `old` to `new` needs a person, or None."""
     fields = git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", old, new).split(b"\0")
-    jobs = set()        # a request outside the registry (issues 5 and 6) reads its whole package as it runs
+    jobs = set()        # a request outside the registry (issue 5) reads its whole package as it runs
     before = general_job.load_registry(git("show", old + ":" + REGISTRY))
     for meta, raw in zip(fields[0::2], fields[1::2]):
         mode, path = meta.split()[1].decode(), os.fsdecode(raw)
