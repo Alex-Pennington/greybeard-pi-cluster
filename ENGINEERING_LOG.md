@@ -2,6 +2,10 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-23 · One lock for a request's `carried` and `progress` (`fix/carried-lock`)
+
+- 2026-12-23: a crediting slice and the lane's thread could each read `carried` or `progress` and write it back over the other's change, so a carried receipt could go uncounted (found in review, not seen live). Each now holds a lock per attempt folder (`stow.recording`) from its read to its write; the write order `carried`, `credit`, `progress` is unchanged. `stow.py`, `x86_lane.py` and `general_flow.py` are request pin inputs, so a running or queued general request is interrupted at rollout and resumes by crediting; worker digests do not move. Tested offline only.
+
 ## 2026-12-23 · Crediting beside dispatch in its own thread (`fix/credit-beside`)
 
 - Observed (given figures, live controller): a Pi request resuming 12,640 saved receipts re-checked about 4 a second; the gap between two tasks on a board was 50 to 56 s (19.5 s once crediting was done), boards busy 25 to 33 %. An x86 request with 4,689 left held 8 of 20 slots at one look.

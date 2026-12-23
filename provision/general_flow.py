@@ -323,10 +323,15 @@ class Flow:
             self.open.remove(wave)
 
     def progress(self):
-        atomic(self.root / "progress", json.dumps(dict(
-            completed=len(self.accepted), wave=self.next_index, assigned=len(self.busy()),
-            total=len(self.spec["tasks"]), last_failed=self.last_failed, carried=len(self.carried),
-            **(dict(crediting=True) if self.crediting and not self.busy() else {}))))
+        assigned = len(self.busy())     # Takes the flow's own lock, so before stow.recording.
+        with stow.recording(self.root):
+            # A slice may have saved since self.carried was read: what is on disk now counts.
+            carried = set(stow.credited(self.root)) if self.crediting else self.carried
+            crediting = self.crediting and not assigned and stow.awaiting(self.root)
+            atomic(self.root / "progress", json.dumps(dict(
+                completed=len(self.accepted | carried), wave=self.next_index, assigned=assigned,
+                total=len(self.spec["tasks"]), last_failed=self.last_failed, carried=len(carried),
+                **(dict(crediting=True) if crediting else {}))))
 
     def verdict(self, failed, pending):
         """Why the request must end now, or None. The same tests submit() makes before each wave."""

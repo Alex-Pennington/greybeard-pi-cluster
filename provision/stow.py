@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 import zipfile
 
 from inventory import POOL, atomic
@@ -283,6 +284,19 @@ def credited(root):
     return read(path)["tasks"] if path.is_file() else {}
 
 
+_RECORDS = weakref.WeakValueDictionary()   # str(attempt folder) -> its lock, kept only while someone uses it
+_RECORDING = threading.Lock()               # guards _RECORDS
+
+
+def recording(root):
+    """The lock of one attempt folder's `carried` and `progress`. A crediting slice (credit, in its own
+    thread) and the lane's thread both read, merge and write these files: each holds this lock from its read
+    to its write, or the later write would drop what the other had just added. Held for file reads and writes
+    only. It is always the last lock taken: no code that holds it takes or waits for another."""
+    with _RECORDING:
+        return _RECORDS.setdefault(str(root), threading.Lock())
+
+
 def ledger(root):
     """root/credit: the candidates and the verdicts reached so far, empty before crediting began."""
     path = root / "credit"
@@ -345,19 +359,20 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None, 
     deadline = clock() + (BUDGET if budget is None else budget)
 
     def save(finished):
-        held = read(root / "carried") if (root / "carried").is_file() else {}
-        carried = dict(held.get("tasks", {}), **{k: v["from"] for k, v in decided.items() if v["from"]})
-        # The receipts first: a kill between the two writes re-verifies, never loses one.
-        atomic(root / "carried", json.dumps(dict(
-            tasks=carried, sources=sorted(set(carried.values())),
-            considered=sorted({identifier for identifier, _, _ in found}),
-            refused={k: v["refused"] for k, v in decided.items() if v["refused"]}), sort_keys=True))
-        atomic(root / "credit", json.dumps(dict(candidates=candidates, decided=decided)))
-        progress = read(root / "progress") if (root / "progress").is_file() else dict(wave=0, assigned=0)
-        # "crediting" is for a request that is only re-checking: with work out it reads as running.
-        atomic(root / "progress", json.dumps(dict(
-            progress, completed=sum(1 for _ in (root / "accepted").glob("*.zip")), total=total,
-            carried=len(carried), crediting=not finished and not progress.get("assigned"))))
+        with recording(root):       # The lane's thread writes carried (x86_lane.inherit) and progress too.
+            held = read(root / "carried") if (root / "carried").is_file() else {}
+            carried = dict(held.get("tasks", {}), **{k: v["from"] for k, v in decided.items() if v["from"]})
+            # The receipts first: a kill between the two writes re-verifies, never loses one.
+            atomic(root / "carried", json.dumps(dict(
+                tasks=carried, sources=sorted(set(carried.values())),
+                considered=sorted({identifier for identifier, _, _ in found}),
+                refused={k: v["refused"] for k, v in decided.items() if v["refused"]}), sort_keys=True))
+            atomic(root / "credit", json.dumps(dict(candidates=candidates, decided=decided)))
+            progress = read(root / "progress") if (root / "progress").is_file() else dict(wave=0, assigned=0)
+            # "crediting" is for a request that is only re-checking: with work out it reads as running.
+            atomic(root / "progress", json.dumps(dict(
+                progress, completed=sum(1 for _ in (root / "accepted").glob("*.zip")), total=total,
+                carried=len(carried), crediting=not finished and not progress.get("assigned"))))
         if finished:
             SOURCES.pop(str(root), None)
 
