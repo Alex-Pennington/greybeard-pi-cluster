@@ -57,7 +57,8 @@ KEEP_SPAWNS = 200
 RELAY_FOOTER = "Posted by the Greybeard desk timer"
 RELAYS_PER_POLL = 5         # relay comments posted in one poll
 RELAY_READS = 10            # threads read in one poll to see whether they are the owner's open pull requests
-RELAY_TRIES = 5             # posts tried per review
+RELAY_TRIES = 5             # posts tried per review before the hourly pace
+RELAY_RETRY = 3600          # seconds between tries once RELAY_TRIES have failed
 POST_TIMEOUT = 60
 
 LEAD = r"^[\s*_`>#-]*"      # leading whitespace or markdown emphasis
@@ -156,7 +157,11 @@ def relay(state, rows, now, get, send, path):
     save(state, path)
     on_home = set().union(*(row["relayed"] for row in rows if row["thread"] == home))
     pulls, reads, posts = {}, 0, 0
-    for row in sorted(rows, key=lambda row: (row["at"], row["ident"])):
+    def tries(row):
+        return relays.get(row["key"], {}).get("tries", 0)
+    home_ok = None                  # read at most once per poll, and only when a post is due
+    # Fewer tries first, so reviews that keep failing never take the places of newer ones.
+    for row in sorted(rows, key=lambda row: (tries(row), row["at"], row["ident"])):
         number = row["thread"]
         if not row["review"] or number == home or row["at"] < max(state["relay_baseline_at"], now - SINCE):
             continue
@@ -167,12 +172,7 @@ def relay(state, rows, now, get, send, path):
             entry.update(status="sent", at=intake.iso(now))
             save(state, path)
             continue
-        if entry and entry["status"] == "failed":
-            continue
-        if entry and entry["tries"] >= RELAY_TRIES:
-            entry.update(status="failed", at=intake.iso(now))
-            save(state, path)
-            log("relay given up after %d tries: %s" % (RELAY_TRIES, row["url"]))
+        if entry and entry["tries"] >= RELAY_TRIES and now - entry.get("tried", 0) < RELAY_RETRY:
             continue
         if posts >= RELAYS_PER_POLL:
             continue
@@ -187,14 +187,29 @@ def relay(state, rows, now, get, send, path):
                 log("relay waits, #%d not read: %s" % (number, type(error).__name__))
         if pulls[number] is None:
             continue
+        if pulls[number]:
+            if home_ok is None:
+                try:
+                    home_ok = bool(owners_open_pull(get, home))
+                    state["home_thread"] = "open" if home_ok else "closed"
+                    if not home_ok:
+                        log("relay waits: home thread #%d is closed or not an open pull request" % home)
+                except (intake.Unavailable, KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
+                    home_ok = False
+                    state["home_thread"] = "unreadable"
+                    log("relay waits: home thread #%d not read: %s" % (home, type(error).__name__))
+                save(state, path)
+            if not home_ok:
+                continue
         record = dict(status="sending", at=intake.iso(now), created=row["at"], thread=number, url=row["url"],
-                      tries=entry["tries"] if entry else 0)
+                      tries=entry["tries"] if entry else 0, tried=entry.get("tried", 0) if entry else 0)
         relays[row["key"]] = record
         if not pulls[number]:
             record["status"] = "skipped"
             save(state, path)
             continue
         record["tries"] += 1
+        record["tried"] = now
         save(state, path)
         posts += 1
         try:
@@ -211,7 +226,7 @@ def relay(state, rows, now, get, send, path):
 def empty():
     return dict(version=VERSION, repo=REPO, baseline_at=None, hold=False, last_poll=None, last_ok=None,
                 last_error=None, home_pr=HOME_PR, spawns=[], last_open=[], last_limit=None, relays={},
-                relay_baseline_at=None)
+                relay_baseline_at=None, home_thread=None)
 
 
 def load(path=STATE):
@@ -445,8 +460,9 @@ def status(path=STATE, now=None, live=live_names):
     busy = outstanding(spawns, now, live())
     recent = sum(now - s["at"] < RECENT for s in state["spawns"])
     relays = sorted(state["relays"].values(), key=lambda entry: entry["created"])
-    return dict(relays_pending=[e["url"] for e in relays if e["status"] == "sending"],
-                relays_failed=[e["url"] for e in relays if e["status"] == "failed"],
+    return dict(relays_pending=[e["url"] for e in relays if e["status"] == "sending" and e["tries"] < RELAY_TRIES],
+                home_thread=state["home_thread"],
+                relays_failed=[e["url"] for e in relays if e["status"] == "sending" and e["tries"] >= RELAY_TRIES],
                 hold=state["hold"], home_pr=state["home_pr"], last_poll=state["last_poll"], last_ok=state["last_ok"],
                 last_error=state["last_error"], open_questions=state["last_open"],
                 outstanding=busy["name"] if busy else None, spawns_24h=recent, cap_24h=PER_DAY,
@@ -464,6 +480,7 @@ def set_home(number, path=STATE):
     with locked(path):
         state = load(path) or empty()
         state["home_pr"] = number
+        state["home_thread"] = None
         save(state, path)
 
 

@@ -44,7 +44,8 @@ class Desk(unittest.TestCase):
         self.calls = []
         self.spawn_ok = True
         self.roster = set()
-        self.threads, self.reads, self.posts = {}, [], []
+        self.threads, self.reads, self.posts, self.home_reads = {}, [], [], []
+        self.home = 60
         self.post_error = None
 
     def send(self, number, body):
@@ -59,7 +60,7 @@ class Desk(unittest.TestCase):
         single = re.fullmatch(r".*/issues/(\d+)", path)
         if single:
             number = int(single[1])
-            self.reads.append(number)
+            (self.home_reads if number == self.home else self.reads).append(number)
             info = self.threads[number]
             if isinstance(info, Exception):
                 raise info
@@ -388,6 +389,7 @@ def thread(state="open", login=OWNER, pull=True):
 class Relay(Desk):
     def setUp(self):
         super().setUp()
+        self.threads[60] = thread()
         self.poll(T0)       # the first poll sets the relay baseline
 
     def left(self, ident=1, number=70, at=T0 + 10, body=REVIEW, **more):
@@ -472,19 +474,90 @@ class Relay(Desk):
         self.poll(T0 + 400)
         self.assertEqual(len(self.posts), 1)
 
-    def test_five_tries_then_status(self):
+    def test_failed_posts_go_on_hourly_and_then_succeed(self):
         url = self.left()
         self.post_error = intake.Unavailable("gh exit 1")
         for n in range(1, desk.RELAY_TRIES + 1):
             self.poll(T0 + 300 * n)
             self.assertEqual((self.entry()["status"], self.entry()["tries"]), ("sending", n))
-        self.assertEqual(desk.status(self.path, now=T0, live=set)["relays_pending"], [url])
-        self.assertIn("given up", self.poll(T0 + 3000))
-        self.post_error = None
-        self.poll(T0 + 3300)
-        self.assertEqual(self.posts, [])
-        self.assertEqual(self.entry()["status"], "failed")
         self.assertEqual(desk.status(self.path, now=T0, live=set)["relays_failed"], [url])
+        self.assertEqual(desk.status(self.path, now=T0, live=set)["relays_pending"], [])
+        last = T0 + 300 * desk.RELAY_TRIES
+        self.poll(last + 3599)
+        self.assertEqual(self.entry()["tries"], 5)                      # not yet an hour
+        self.poll(last + 3600)
+        self.assertEqual(self.entry()["tries"], 6)
+        self.poll(last + 3600 + 3000)
+        self.assertEqual(self.entry()["tries"], 6)                      # measured from the last try
+        self.poll(last + 7200)
+        self.assertEqual(self.entry()["tries"], 7)
+        self.post_error = None
+        self.poll(last + 7200 + 3600)
+        self.assertEqual((self.entry()["status"], len(self.posts)), ("sent", 1))
+        self.assertEqual(desk.status(self.path, now=T0, live=set)["relays_failed"], [])
+
+    def test_failing_old_reviews_do_not_hold_back_a_new_one(self):
+        for n in range(desk.RELAYS_PER_POLL):
+            self.left(n + 1, number=70 + n)
+        self.post_error = intake.Unavailable("gh exit 1")
+        at = T0 + 100
+        for n in range(desk.RELAY_TRIES):
+            self.poll(at + 300 * n)
+        at += 300 * desk.RELAY_TRIES + 3600
+        self.post_error = None
+        self.left(9, number=90, at=at - 10)
+        self.poll(at)
+        self.assertEqual(self.posts[0][0], 60)
+        self.assertIn("#90", self.posts[0][1])
+        self.assertEqual(len(self.posts), desk.RELAYS_PER_POLL)         # the new one and four old ones
+        self.assertEqual(self.entry(9)["status"], "sent")
+
+    def test_closed_home_posts_nothing_and_a_new_home_gets_each_review_once(self):
+        self.threads[60] = thread(state="closed")
+        self.left(1)
+        self.left(2, number=71)
+        out = self.poll(T0 + 100)
+        self.assertEqual(out.count("home thread #60 is closed"), 1)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.home_reads, [60])
+        self.assertEqual(self.state()["relays"], {})
+        self.assertEqual(self.state()["home_thread"], "closed")
+        self.assertEqual(desk.status(self.path, now=T0, live=set)["home_thread"], "closed")
+        desk.set_home(61, self.path)
+        self.home = 61
+        self.threads[61] = thread()
+        self.poll(T0 + 400)
+        self.poll(T0 + 700)
+        self.assertEqual(sorted(p[0] for p in self.posts), [61, 61])
+        self.assertEqual(self.state()["home_thread"], "open")
+
+    def test_home_that_is_not_a_pull_request_is_closed_too(self):
+        self.threads[60] = thread(pull=False)
+        self.left()
+        self.poll(T0 + 100)
+        self.assertEqual((self.posts, self.state()["relays"]), ([], {}))
+
+    def test_unreadable_home_posts_nothing_and_is_read_again(self):
+        self.threads[60] = intake.Unavailable("gh exit 1")
+        self.left()
+        self.assertIn("home thread #60 not read", self.poll(T0 + 100))
+        self.assertEqual((self.posts, self.state()["relays"]), ([], {}))
+        self.assertEqual(self.state()["home_thread"], "unreadable")
+        self.threads[60] = thread()
+        self.poll(T0 + 400)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.entry()["tries"], 1)
+
+    def test_home_is_not_read_when_nothing_is_to_post(self):
+        self.poll(T0 + 100)
+        self.left(1, body="CLOUD REVIEW: READY")
+        self.threads[71] = thread(pull=False)
+        self.left(2, number=71)                 # skipped: an issue
+        self.poll(T0 + 200)
+        self.left(3)
+        self.poll(T0 + 300)
+        self.poll(T0 + 400)                     # sent: nothing left
+        self.assertEqual(self.home_reads, [60])
 
     def test_five_per_poll(self):
         for n in range(7):
@@ -505,6 +578,8 @@ class Relay(Desk):
         old = self.state()
         del old["relays"], old["relay_baseline_at"]
         old.update(home_pr=77, hold=True)
+        self.home = 77
+        self.threads[77] = thread()
         self.path.write_text(json.dumps(old))
         self.left(1, at=T0 + 10)
         self.left(2, at=T0 + 600)
