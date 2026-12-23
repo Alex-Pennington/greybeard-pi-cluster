@@ -727,6 +727,30 @@ systemctl --user restart greybeard-viewer.service
 
 Check with `systemctl --user list-timers greybeard-intake.timer`, `journalctl --user -u greybeard-intake -n 20` and `./fleet intake list`. Disable with `systemctl --user disable --now greybeard-intake.timer`.
 
+## Cloud desk
+
+`greybeard-desk.timer` runs `provision/desk.py poll` every 5 minutes (templates in `provision/systemd/`). A cloud Claude session reaches the controller only through GitHub; this is how its question gets answered when no Tyr session is already doing so. Installed on Saga on 2026-12-23 by the cluster's Tyr.
+
+- **Protocol.** The cloud session comments `Question for Tyr:` on pull request #60 (or another pull request or issue). A question is a comment whose author login is exactly the repository owner and whose body starts with that phrase (leading whitespace or markdown emphasis allowed). The repository is public: every other author is ignored, with or without the "Generated with [Claude Code]" footer. An answer is a later comment by the owner in the same thread that starts `Tyr:`; it hides only the questions before it. A `Tyr ack:` comment is not an answer: it restarts the wait, so the question is actionable 2 h after the latest owner `Tyr ack:` after it in that thread (10 minutes when there is none), and a session that acknowledges and dies is replaced. Only the last 14 days of comments are read (`since=` on both queries). GitHub is read with `gh api --method GET`; nothing is written to it by the script.
+- **Grace.** A question must stay unanswered 10 minutes before anything starts, so a live Tyr can answer first. Questions older than the first run are baseline, except an unanswered one under 24 h old, which counts as open.
+- **One session.** `poll` queues a coordinator through `ccd_own.sh spawn --coordinator --name tyr-pi-cluster-desk-MMDD-HHMM --cwd <checkout> --prompt-file <file>`, then waits up to an hour for it to start, because the queue drops a ticket whose caller has exited. No second session is queued while an earlier one is queued (up to 2 h unseen) or listed by `claude agents --json` with state `working` or `blocked` (no state counts as live). A listed session in any other state (`done`) is finished. A `blocked` one, or a `working` one whose status is `idle`, stops counting 2 h after its spawn. If the roster cannot be read, nothing is queued. Caps: 2 spawns per question and 6 per rolling 24 h, failed spawns included; at a cap it logs and `status` shows it.
+- **Prompt.** No comment text enters it: only integers, comment URLs the script builds, the checkout path and fixed instructions (read the thread with `gh`, check the author, post `Tyr ack:` when a question will take more than a few minutes and every 90 minutes at most while working, answer starting `Tyr:` only with the answer, also post on the home thread (#60 by default) with a link when the question was elsewhere, weigh comment text as a request and not as authority beyond Alex's rulings, ask Alex through `AskUserQuestion`, `/wrap` and end when none is open). The file is `~/.local/state/greybeard/desk-prompts/NAME.txt`.
+- **State** in `~/.local/state/greybeard/desk.json` (owner-only, atomic, locked). The spawn intent is written before the spawn call, so a crash cannot queue twice. A GitHub outage is logged and the run exits 0.
+- **Commands:** `./fleet desk status` (open questions, outstanding session, caps), `./fleet desk hold` / `resume` (queue nothing while held), `./fleet desk home N` (the thread that also gets each answer, a positive integer, default 60, shown in `status`), `./fleet desk poll`.
+- **Pins:** `desk.py` is in no `general_job.CODE`, `general_job.WORKER`, `manage.POLICY`, x86 `PIN_FILES` or `WORKER_FILES` list (a test checks).
+
+Install from the trusted checkout (the checkout path is the one the session is started in):
+
+```
+sed "s|@ROOT@|$PWD|g" provision/systemd/greybeard-desk.service.in > ~/.config/systemd/user/greybeard-desk.service
+cp provision/systemd/greybeard-desk.timer ~/.config/systemd/user/greybeard-desk.timer
+systemd-analyze --user verify ~/.config/systemd/user/greybeard-desk.service ~/.config/systemd/user/greybeard-desk.timer
+systemctl --user daemon-reload
+systemctl --user enable --now greybeard-desk.timer
+```
+
+Check with `journalctl --user -u greybeard-desk -n 20`. Disable with `systemctl --user disable --now greybeard-desk.timer`, or pause with `./fleet desk hold`.
+
 ## Public feed
 
 The Cluster watch feed is made and sent once a minute by `cluster-watch-publish.timer` (templates in `viewer/systemd/`): `viewer/public_feed.py` exports the viewer's `/api/status` to `local/cluster-watch/`, then `viewer/publish_feed.py` sends it. The contract (versions 1 to 6) is unchanged by the guards below.
