@@ -47,20 +47,22 @@
     button.addEventListener("click", () => open(h.name));
     return button;
   }
-  function spell([name, from, to]) {
+  function spell([name, from, to], h) {
     const now = state.data.generated_at;
+    if (from === null) return title(name) + " now, since when is not known";
+    if (to === null && !finite(h.since)) return title(name) + " for at least " + ago(now - from) + ", still so";
     return title(name) + " for " + ago((to === null ? now : to) - from) + (to === null ? ", still so" : ", ended " + ago(now - to) + " ago");
   }
   function strip(h) {
     const now = state.data.generated_at, box = element("span", null, "hh-strip");
-    const text = h.spells.length ? h.spells.map(spell).join("; ") : "Ready all day";
+    const text = h.spells.length ? h.spells.map(s => spell(s, h)).join("; ") : "Ready all day";
     box.setAttribute("role", "img");
     box.setAttribute("aria-label", "Last 24 hours: " + text);
     box.title = text;
     h.spells.forEach(([name, from, to]) => {
-      const part = element("i", null, name), end = to === null ? now : to;
+      const part = element("i", null, name), end = to === null ? now : to, start = from === null ? now : from;
       part.style.right = (Math.max(0, now - end) / DAY * 100).toFixed(2) + "%";
-      part.style.width = (Math.max(0, end - Math.max(from, now - DAY)) / DAY * 100).toFixed(2) + "%";
+      part.style.width = (Math.max(0, end - Math.max(start, now - DAY)) / DAY * 100).toFixed(2) + "%";
       box.append(part);
     });
     return box;
@@ -290,7 +292,7 @@
       track.append(strip(h));
       day.append(element("h3", "State, last 24 h"), track);
       const past = element("ul", null, "hh-events");
-      h.spells.slice().reverse().slice(0, 8).forEach(s => past.append(element("li", spell(s))));
+      h.spells.slice().reverse().slice(0, 8).forEach(s => past.append(element("li", spell(s, h))));
       if (!h.spells.length) past.append(element("li", "Ready all day"));
       if (h.spells.length > 8) past.append(element("li", h.spells.length - 8 + " earlier"));
       day.append(past);
@@ -358,13 +360,13 @@
   function renderCharts() {
     const s = state.series, h = hosts().find(x => x.name === state.open);
     if (!s || !h || h.state === "disabled") { $("hh-charts").replaceChildren(); return; }
-    const whole = unit => v => Math.round(v).toLocaleString("en-US") + unit, gb = v => gib(v) + " GiB";
+    const whole = unit => v => Math.round(v).toLocaleString("en-US") + unit, gb = v => v.toFixed(1) + " GiB";
     $("hh-charts").replaceChildren(...(h.kind === "pi" ? [
       chart("Temperature, \u00B0C", s.temp_c, 30, 85, temp, 75, "Held at 75 \u00B0C"),
       chart("Available memory, MiB", s.free_mib, 0, 1000, whole(" MiB"), 128, "Held at 128 MiB")] : [
       chart("Load average per core, %", s.load_pct, 0, 120, whole("%"), 100, "All cores busy at 100%"),
       chart("Temperature, \u00B0C", s.temp_c, 30, 90, temp),
-      chart("Memory used, MiB", s.used_mib, 0, 0, gb)]), element("p", "Each point is the worst reading of its five minutes.", "hint"));
+      chart("Memory used, GiB", s.used_mib.map(v => finite(v) ? v / 1024 : v), 0, 0, gb)]), element("p", "Each point is the worst reading of its five minutes.", "hint"));
   }
   // getJson, given up after WAIT_MS.
   function ask(path) {

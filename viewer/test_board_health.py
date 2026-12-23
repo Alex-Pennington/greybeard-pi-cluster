@@ -218,7 +218,12 @@ class Current(Pool):
             host_usage._seen.clear()
             self.put(A, "held", day((90000, 0, change)))
             self.assertIsNone(self.get()["since"], change)
-            self.assertEqual(self.get()["spells"][-1][1:], [NOW, None], change)
+            start, end = self.get()["spells"][-1][1:]
+            self.assertIsNone(end, change)
+            if "synced" in change:      # no reading of the day shows this one
+                self.assertIsNone(start)
+            else:                       # held all day: the strip is full, not a sliver
+                self.assertLess(start, NOW - 86000, change)
 
     def test_an_automatic_drain_says_so_and_never_its_text(self):
         import maintenance_cli
@@ -504,6 +509,14 @@ class Page(unittest.TestCase):
         out = self.go(body(pi(A)), [dict(click=A)])[1]
         self.assertEqual(out["charts"], "The last 24 h cannot be read. Trying again.")
         self.assertIn("Ready all day", out["detail"])
+
+    def test_an_unknown_start_is_never_shown_as_0_s(self):
+        out, = self.go(body(pi(A, "held", why="Swap in use", spells=[["held", NOW - 86000, None]]),
+                            pi(B, "held", why="Clock not synced", spells=[["held", None, None]])))
+        strips = " ".join(out["strips"])
+        self.assertIn("Held for at least 23 h", strips)
+        self.assertIn("Held now, since when is not known", strips)
+        self.assertNotIn("for 0 s", strips)
 
     def test_an_x86_host_shows_its_usage(self):
         host = dict(name="x86-munin", kind="x86", state="held", why="Too hot", next=None, since=None, seen=NOW, read=NOW - 30, spells=[], times=0, recovered=None)

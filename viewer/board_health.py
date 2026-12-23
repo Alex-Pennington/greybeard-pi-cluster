@@ -121,12 +121,13 @@ def spells(bins, silent, now):
 
 
 def with_current(past, state, since, now):
-    """The day's spells with the current state at the end, open (to is None), in place of what it overlaps."""
+    """The day's spells with the current state at the end, open (to is None), in place of what it overlaps.
+    With no known start its `from` is None too."""
     if state == "ready":
         return past
     start = now if since is None else since
     kept = [[s, a, min(b, start)] for s, a, b in past if a < start]
-    return kept + [[state, start, None]]
+    return kept + [[state, since, None]]
 
 
 def mtime(path):
@@ -201,6 +202,7 @@ def board(server, pool, name, state, row, bins, silent, now):
     # The start of a held run that the last row still belongs to.
     last = max((t for b in bins.values() for t, _ in b["rows"]), default=None)
     run = past[-1][1] if past and past[-1][0] == "held" and past[-1][2] == last else None
+    shown = run
     if run is not None and run == min(t for b in bins.values() for t, _ in b["rows"] if t > now - DAY):
         run = None      # it was already held at the start of the window: when it began is not known
     if state == "offline":
@@ -228,7 +230,9 @@ def board(server, pool, name, state, row, bins, silent, now):
     elif state in ("pending", "awaiting_admin"):
         out.update(why="Waiting for its LED control to confirm" if state == "awaiting_admin" else "Waiting for the controller's checks",
                    next="The controller does this by itself.")
-    out["spells"] = with_current(past, out["state"], out["since"], now)
+    # A hold of unknown start still fills the part of the day it was seen in.
+    seen_from = shown if state == "held" and out["since"] is None else out["since"]
+    out["spells"] = with_current(past, out["state"], seen_from, now)
     return finish(out, now)
 
 
