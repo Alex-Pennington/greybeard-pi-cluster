@@ -76,6 +76,20 @@ class Popen(_Popen):
             RUNS.append(run)
             threading.Thread(target=sample, args=(self.pid, run, run["stop"]), daemon=True).start()
 
+    def _internal_poll(self, _deadstate=None):
+        """subprocess's own poll() step, through _waitpid. Python 3.12 binds the original call at import."""
+        if self.returncode is None and self._waitpid_lock.acquire(False):
+            try:
+                if self.returncode is None:
+                    pid, status = _waitpid(self.pid, os.WNOHANG)
+                    if pid == self.pid:
+                        self._handle_exitstatus(status)
+            except ChildProcessError:
+                self.returncode = 0 if _deadstate is None else _deadstate
+            finally:
+                self._waitpid_lock.release()
+        return self.returncode
+
 
 def finished(run):
     """One receiver run as plain numbers, or None when it was never reaped."""
@@ -125,8 +139,7 @@ def main(argv):
     for d in (attempt / "records", work / "work", work / "scratch"):
         d.mkdir(parents=True, exist_ok=True)
     commit = text(ROOT / "modem_commit.txt").strip()
-    os.waitpid = subprocess._del_safe.waitpid = _waitpid        # before the runner is imported
-    subprocess.Popen = Popen
+    os.waitpid, subprocess.Popen = _waitpid, Popen              # before the runner is imported
     sys.path[:0] = [str(ROOT / "conformance"), str(ROOT / "pylib")]
     import run_line
     args = [a.row, "--build", str(ROOT / "build"), "--out", str(attempt / "records"), "--work", str(work / "work"),
