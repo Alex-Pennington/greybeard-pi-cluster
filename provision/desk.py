@@ -446,6 +446,7 @@ def poll(path=STATE, get=intake.gh, spawn=run_spawn, live=live_names, now=None, 
         for spawned in state["spawns"]:
             if spawned["name"] == name and spawned["status"] == "intent":
                 spawned["status"] = "queued" if started else "failed"
+                spawned["seen_live"] = started      # it did start: once the roster lacks it, it has ended
         save(state, path)
     log("started %s for %d question(s)" % (name, len(waiting)) if started else
         "%s did not start; it still counts against the caps" % name)

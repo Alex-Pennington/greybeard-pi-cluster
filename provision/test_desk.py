@@ -147,7 +147,6 @@ class Spawning(Desk):
         self.assertEqual(len(self.calls), 1)
         name = self.state()["spawns"][0]["name"]
         self.ask(2, thread=61, at=T0 + 100)
-        self.poll(T0 + 1000, roster=set())          # queued, not yet live: outstanding
         self.poll(T0 + 1300, roster=agent(name))  # live: outstanding
         self.assertEqual(len(self.calls), 1)
         self.poll(T0 + 1600, roster=None)           # roster unreadable: fail closed
@@ -253,6 +252,12 @@ class Sessions(Desk):
         name = self.spawned()["name"]
         self.ask(2, thread=61, at=T0 + 100)
         self.poll(T0 + 1000, roster=agent(name, "done", "idle"))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_started_session_gone_from_the_roster_does_not_block(self):
+        self.spawned()
+        self.ask(2, thread=61, at=T0 + 100)
+        self.poll(T0 + 1000, roster={})
         self.assertEqual(len(self.calls), 2)
 
     def test_missing_state_counts_live(self):
