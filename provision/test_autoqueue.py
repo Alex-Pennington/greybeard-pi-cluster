@@ -70,7 +70,7 @@ class Autoqueue(unittest.TestCase):
         self.commit("base")
         subprocess.run(["git", "clone", "-q", str(self.hub), str(self.live)], check=True, env=ENV)
         self.ledger, self.posted, self.comments = Ledger(), [], []
-        self.pr = dict(merged=True, base=dict(ref="main"), head=dict(sha=None))
+        self.pr = dict(user=dict(login="Alex-Pennington"), merged=True, base=dict(ref="main"), head=dict(sha=None))
         self.fetched, self.codes, self.seen, self.now = [], {}, [], 1000000
         for obj, name, value in (
                 (aq, "ROOT", self.live), (aq, "POOL", pool), (aq, "SOURCE", str(self.hub)),
@@ -276,6 +276,14 @@ class Autoqueue(unittest.TestCase):
         aq.register(NAME, 60, RUN, root=self.hub)
         self.commit("register")
         self.refused("not merged with a merge commit")
+
+    def test_a_submission_by_another_account(self):
+        for user in (dict(login="someone"), None):
+            self.pr["user"] = user
+            with self.assertRaisesRegex(aq.Refused, "not by the repository owner"):
+                aq.reviewed(NAME, dict(pr=60), self.get, "HEAD")
+        self.submit()
+        self.refused("not by the repository owner")
 
     def test_an_unmerged_pull_request(self):
         self.submit()
