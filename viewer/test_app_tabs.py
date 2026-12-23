@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 NODE = shutil.which("node")
 
 CLUSTER = {"pulse", "attention", "lanes", "soak-runs", "runs", "work", "queue", "soak"}
-HOST = {"tp-heading", "hw-heading", "fleet-heading", "x86", "wave-heading", "health-heading"}
+HOST = {"hh", "hh-detail", "tp-heading", "hw-heading", "fleet-heading", "x86", "wave-heading", "health-heading"}
 
 
 class Tabs(HTMLParser):

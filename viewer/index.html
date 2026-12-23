@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
   <script src="chat.js" defer></script>
+  <script src="health.js" defer></script>
   <script src="launch.js" defer></script>
   <script src="runs.js" defer></script>
   <script src="workloads.js" defer></script>
@@ -96,6 +97,27 @@
       <p id="runs-empty" class="muted" hidden></p>
       <p id="runs-ledger" class="hint"></p>
     </section>
+    <!-- The top of Host health (health.js, /api/boards): which host is wrong, why and since when. Hidden until it answers. -->
+    <section data-view="host" id="hh" class="panel hh-wide" aria-labelledby="hh-heading" hidden>
+      <dl class="hh-summary" id="hh-summary"></dl>
+      <div class="head">
+        <h2 id="hh-heading">Needs attention</h2>
+        <span class="hint" id="hh-count"></span>
+      </div>
+      <p class="hint lag" id="hh-problem" role="status" hidden></p>
+      <p id="hh-fine" class="hh-fine" hidden></p>
+      <table class="hh-table" id="hh-table">
+        <thead><tr><th>Host</th><th>State</th><th>Reason</th><th class="hh-n">For</th><th class="hh-extra">Last 24 h</th></tr></thead>
+        <tbody id="hh-rows"></tbody>
+      </table>
+      <div id="hh-quiet" class="hh-quiet"></div>
+      <label class="hh-find">Open any host <select id="hh-pick"></select></label>
+    </section>
+    <aside data-view="host" id="hh-detail" class="hh-detail" aria-labelledby="hh-name" hidden>
+      <div class="head"><h2 id="hh-name" tabindex="-1"></h2><button type="button" id="hh-close" class="plain-button">Close</button></div>
+      <div id="hh-facts"></div>
+      <div id="hh-charts"></div>
+    </aside>
     <div data-view="host" class="new-only rv-pair">
       <section class="panel" aria-labelledby="tp-heading">
         <div class="head">

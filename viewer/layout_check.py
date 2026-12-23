@@ -12,6 +12,7 @@ import argparse
 import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -21,6 +22,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import board_health
 import server
 import x86_hosts
 
@@ -158,6 +160,42 @@ def cluster_status(data):
     return data
 
 
+def board_name(number):
+    return "gb-%012x" % number
+
+
+def cluster_boards(pool, now):
+    """80 made-up boards in the controller's own layout, so /api/boards is the real build. Returns manage.state()."""
+    good, bad = dict(flags="throttled=0x0", power=dict(uptime=90000)), dict(flags="throttled=0x50005", power=dict(uptime=90000, lost=89000))
+    for folder in ("history", "seen", "drain", "power-hold"):
+        (pool / folder).mkdir(exist_ok=True)
+    held = {5: [(1260, 0), (21900, 21600), (50940, 50400)], 27: [(3000, 1320)], 71: [(540, 0)]}
+    silent, members = {18: 11520, 41: 1500, 52: 270000}, {}
+    for n in range(1, 81):
+        name, rows = board_name(n), []
+        for back in range(DAY - 60, 0, -300):
+            if back < silent.get(n, 0):
+                break
+            low = any(start >= back > end for start, end in held.get(n, ()))
+            rows.append(dict(bad if low else good, now=now - back, received=now - back, boot="b%d" % n, swap=0, synced="yes", speed="100",
+                             duplex="full", carrier="1", available=(620 + (n * 7 + back // 900) % 90) << 10, free=20 << 30,
+                             temp=str(48000 + (n * 131) % 6000 + (back // 600 * 977 + n * 401) % 5000 + (16000 if n == 9 else 0))))
+        (pool / "history" / (name + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        (pool / "enrolled" / (name + ".json")).write_text("{}")
+        (pool / "seen" / (name + ".json")).write_text(json.dumps(dict(checked_in=now - silent.get(n, 20 + n % 60), boot="b%d" % n)))
+        state = "offline" if n in silent else "held" if n in (5, 71) else "drained" if n == 33 else "pending" if n == 60 else "ready"
+        members[name] = (state, rows[-1] if rows else {})
+    (pool / "drain" / board_name(33)).write_text("maintenance\n")
+    os.utime(pool / "drain" / board_name(33), (now - 187200,) * 2)
+    return members
+
+
+def cluster_x86(now):
+    rows = [board_health.x86_host(name, dict(state=state, failed=failed), dict(now=now - 31), {int(now // 300) - n: {} for n in range(288)}, now)
+            for name, state, failed in (("x86-gangleri", "ready", []), ("x86-munin", "held", ["memory"]), ("x86-saga", "disabled", []))]
+    return rows, None
+
+
 class SampleChat:
     """Stands in for greybeard-dispatch window_chat.py: the same calls and answers, made-up content, no Tyr."""
     def __init__(self, kind="conversation"):
@@ -250,9 +288,11 @@ def signed_in(port, local, chat):
                 return self.reply(code, json.dumps(found).encode())
             path = self.path[len("/dispatch/watch"):] if self.path.startswith("/dispatch/watch/") else ""
             caches = {"/api/status": local.cache, "/api/dispatch": local.dispatch, "/api/runs": local.runs, "/api/hosts": local.hosts_usage,
-                      "/api/workloads": local.workloads, "/api/intake": local.intake}
+                      "/api/workloads": local.workloads, "/api/intake": local.intake, "/api/boards": local.boards}
             if path in caches:
                 return self.reply(*caches[path].status())
+            if server.BOARD_PATH.fullmatch(path):
+                return self.reply(*server.board_series(server.BOARD_PATH.fullmatch(path).group(1)))
             if path not in server.ASSETS:
                 return self.reply(404, b"{}")
             name, mime = server.ASSETS[path]
@@ -279,7 +319,8 @@ def main():
         patch.object(server, "INTAKE_STATE", Path(folder) / "intake.json").start()
         patch.object(server.spool, "POOL", pool).start()
         patch.object(x86_hosts, "POOL", pool).start()
-        patch.object(server.manage, "state", return_value={}).start()
+        patch.object(server.manage, "state", return_value=cluster_boards(pool, time.time())).start()
+        patch.object(board_health, "x86_part", cluster_x86).start()
         cluster_pool(pool, time.time())
         patch.object(server, "snapshot", lambda real=server.snapshot: cluster_status(real())).start()
         with server.Viewer(port) as local, signed_in(port + 1, local, SampleChat(options.chat)) as look:
