@@ -12,10 +12,11 @@ verify sandbox. Only receipts that pass count. The smoke task is never carried: 
 its boards, and the request completes only after it qualifies the current build. A soak pass never
 credits, and a primary never credits from a soak pass.
 
-A runner that dispatches between slices of crediting (x86 continuous dispatch, the Pi flow) does not
-wait for it: the tasks that had a stowed receipt when crediting began are its candidates, listed in
-root/credit, and none of them is planned until its receipt is judged (awaiting). Every other task runs
-meanwhile. A candidate whose receipts are all refused runs after all.
+A runner that dispatches while crediting (x86 continuous dispatch, the Pi flow) does not wait for it:
+the tasks that had a stowed receipt when crediting began are its candidates, listed in root/credit, and
+none of them is planned until its receipt is judged (awaiting). Every other task runs meanwhile. A
+candidate whose receipts are all refused runs after all. Such a runner credits through beside(): the
+slices run in a thread of their own, so a free board or slot never waits for one (2026-12-23).
 
 The index is a convenience for the operator. Crediting never trusts it: every candidate is derived
 again from the origin's own wave plans and hard links, then verified again.
@@ -28,6 +29,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 import zipfile
 
@@ -47,6 +49,7 @@ MACHINE = general_job.MACHINE  # job file architecture -> receipt platform.machi
 BUDGET = 240.0  # Seconds of re-verification per manager call; the request yields and continues after.
 SLICE = 10.0    # The same, for a runner that dispatches between slices: units are not looked at meanwhile.
 SOURCES = {}    # str(attempt folder) -> its sources() while crediting is unfinished: one read, not one a slice.
+RETRY = 2.0     # Seconds before a slice that raised is started again (beside); its error is raised meanwhile.
 CHECKS = (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
           subprocess.SubprocessError)  # As reconcile_wave: VerifierUnreachable is not among them.
 # Failures that judged no evidence: a task's own time limit, or no receipt at all (a play that timed out).
@@ -299,10 +302,11 @@ def rejected(root):
     return {k: {tuple(i) for i in v.get("bad", ())} for k, v in ledger(root).get("decided", {}).items()}
 
 
-def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None):
+def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None, pause=None):
     """Carry stowed receipts into a new primary. True when crediting is done.
 
-    False means the time budget (BUDGET unless given) ran out: the next call goes on. Each task's
+    False means the time budget (BUDGET unless given) ran out, or pause() returned True before a receipt:
+    the next call goes on. Each task's
     verdict is kept in root/credit, so no receipt is verified twice. The candidates are fixed at the
     first call: a receipt that arrives later is judged by the controller that collects it.
     """
@@ -360,7 +364,7 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None):
     for task_key in candidates:
         if task_key in decided:
             continue
-        if clock() > deadline:
+        if clock() > deadline or (pause is not None and pause()):
             save(False)
             return False
         task = keys[task_key]
@@ -382,6 +386,122 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None):
         decided[task_key] = verdict
     save(True)
     return True
+
+
+BESIDE = {}                     # str(attempt folder) -> its Slices, while it credits beside dispatch
+_BESIDE = threading.Lock()      # guards BESIDE
+_ONE = threading.Lock()         # One slice at a time in this process, whatever the lane: one crediting verifier.
+_LANDED = threading.Condition()
+_LANDING = [0]                  # Runners judging receipts that landed just now (landing()).
+
+
+@contextlib.contextmanager
+def landing():
+    """Around a runner's own judging of receipts that landed. Landing comes before crediting, always: no
+    crediting receipt is started while one is under way, in either lane."""
+    with _LANDED:
+        _LANDING[0] += 1
+    try:
+        yield
+    finally:
+        with _LANDED:
+            _LANDING[0] -= 1
+            _LANDED.notify_all()
+
+
+class Slices:
+    """One request's crediting beside its dispatch. Each slice is one credit() call with budget SLICE, in a
+    thread that ends with it, so nothing outlives a slice unless the runner looks again. The runner never
+    waits for a slice: it reads the verdicts from root/credit and root/carried, which credit() writes in the
+    same crash-safe order as before."""
+
+    def __init__(self, job, root, tolerated, still):
+        self.job, self.root, self.tolerated, self.still = job, root, tolerated, still
+        self.halt = threading.Event()
+        self.thread = self.error = self.raised = self.wake = None
+        self.failed_at, self.done = 0.0, False
+
+    def stopped(self):
+        return self.halt.is_set() or not self.still()
+
+    def pause(self):
+        """Before each receipt: wait while a runner lands receipts. True ends the slice now (halt, a stop)."""
+        with _LANDED:
+            while _LANDING[0] and not self.stopped():
+                _LANDED.wait(.5)
+        return self.stopped()
+
+    def run(self):
+        try:
+            while not _ONE.acquire(timeout=.5):
+                if self.stopped():
+                    return
+            try:
+                if not self.stopped():
+                    self.done = credit(self.job, self.root, tolerated=self.tolerated(), budget=SLICE,
+                                       pause=self.pause)
+            finally:
+                _ONE.release()
+        except BaseException as error:      # noqa: BLE001  raised to the runner by its next beside()
+            self.error = error
+        finally:
+            if self.wake is not None:
+                self.wake()
+
+
+def beside(job, root, tolerated=frozenset, wake=None, still=lambda: True, clock=time.monotonic):
+    """Credit stowed receipts beside dispatch. True when crediting is done; False while it goes on.
+
+    The first call in a process runs credit() itself with no time for receipts: the candidates are fixed,
+    and `known` written, before the runner reads awaiting(). Every later call starts the next slice in its
+    own thread when the last one has ended, and returns at once. tolerated: called for each slice (today's
+    marks). wake: called when a slice ends. still: False ends a slice before its next receipt (a stop).
+
+    The error a slice raised (VerifierUnreachable, CarriedConflict, any other) is raised by every call until
+    a slice ends without one, and the slice is tried again RETRY seconds on: the runner handles it as when
+    credit() raised in its own thread, a fault that persists included."""
+    with _BESIDE:
+        slot = BESIDE.get(str(root))
+    if slot is None:
+        if credit(job, root, tolerated=tolerated(), budget=0):
+            return True
+        # Extracted here, once: a slice and a landing that both found it missing would race to rename it.
+        spec, _ = general_job.approved(job["workload"])
+        general_job.staged_bundle(str(general_job.bundle_path(job["workload"], spec)), spec["bundle"]["sha256"])
+        with _BESIDE:
+            slot = BESIDE.setdefault(str(root), Slices(job, root, tolerated, still))
+    slot.wake = wake
+    if slot.thread is not None and not slot.thread.is_alive():
+        slot.thread.join()
+        slot.thread = None
+        if slot.done:
+            with _BESIDE:
+                if BESIDE.get(str(root)) is slot:
+                    del BESIDE[str(root)]
+            return True
+        slot.raised, slot.error = slot.error, None
+        if slot.raised is not None:
+            slot.failed_at = clock()
+    if slot.thread is None and not slot.stopped() and (slot.raised is None or clock() - slot.failed_at >= RETRY):
+        slot.thread = threading.Thread(target=slot.run, name="credit-" + root.name, daemon=True)
+        slot.thread.start()
+    if slot.raised is not None:
+        raise slot.raised
+    return False
+
+
+def halt(root):
+    """End the crediting beside this attempt folder and wait for it: at most the receipt being judged. No
+    thread or verifier of it runs after this returns. A later beside() resumes from the ledger."""
+    with _BESIDE:
+        slot = BESIDE.pop(str(root), None)
+    if slot is None:
+        return
+    slot.halt.set()
+    with _LANDED:
+        _LANDED.notify_all()
+    if slot.thread is not None:
+        slot.thread.join()
 
 
 def summary(root, tasks):

@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-23 · Crediting beside dispatch in its own thread (`fix/credit-beside`)
+
+- Observed (given figures, live controller): a Pi request resuming 12,640 saved receipts re-checked about 4 a second; the gap between two tasks on a board was 50 to 56 s (19.5 s once crediting was done), boards busy 25 to 33 %. An x86 request with 4,689 left held 8 of 20 slots at one look.
+- Cause, from the code: the runner's own thread did one `stow.credit` slice of 10 s per pass. On the Pi flow, a pass was land (about 0.17 s per receipt through sudo and systemd-run), then the slice, then planning: a free board waited out the slice. On x86, every pass did each crediting request's slice in turn before its step.
+- Change: `stow.beside` runs each slice in a thread of its own; the runner reads the verdicts from `credit` and `carried` as before and never waits. The first look still fixes the candidates and `known` before anything is planned. One slice runs at a time in the manager, so at most one crediting verifier, and none starts while a lane judges landed receipts (`stow.landing`). A stop ends a slice before its next receipt; a drain, an error, a build change and the end of a request halt it and wait for it. `stow.credit` itself, its checks and its write order are unchanged.
+- Measured offline only, with the test harness at one tenth of Saga's times (verify 0.017 s, slice 1 s, task 1.3 s), not on the cluster: Pi flow, 221 saved receipts on 12 boards, boards busy while crediting 2.6 % before, 62.5 % after, last fresh task done 11.7 s before, 8.9 s after; x86, 209 saved receipts, a pass while crediting 1.1 s before, 0.08 to 0.24 s after.
+- Limits: a verifier that never answers still holds a halt until its own timeout, as it held the pass before. A slice's progress write can briefly overwrite the flow's newer one (display only).
+- Pin effects: `stow.py`, `spool.py`, `general_flow.py` and `x86_lane.py` are request pin inputs, so a running or queued general request is interrupted at rollout and resumes by crediting. Worker digests and the policy files do not move.
+- Tested: offline, full provision suite. Not run on the controller or a board.
+
 ## 2026-12-22 · Shorter gap between two Pi tasks (`fix/pi-gap`)
 
 - Observed (given figures, live controller, 30 min, 70 boards): 31.5 s median from one task's end to the next one's start, 45.1 s at the 90th percentile; every SSH session made its own handshake.
