@@ -230,6 +230,58 @@ class Overlap(Case):
         self.assert_each_board_runs_one_task_at_a_time()
 
 
+class Settled(Case):
+    LOG = """
+PLAY [Dispatch one wave] ****
+TASK [Return the attempt directory, log and resource evidence] ***
+changed: [gb-0]
+changed: [gb-1]
+TASK [Require a completed worker process] ***
+ok: [gb-0] => {"changed": false}
+TASK [Return the attempt directory, log and resource evidence] ***
+changed: [gb-2]
+fatal: [gb-3]: FAILED! => {}
+TASK [Require a completed worker process] ***
+fatal: [gb-4]: FAILED! => {"censored": "hidden"}
+PLAY RECAP ***
+ok: [gb-5]
+"""
+
+    def test_a_board_is_done_only_after_the_plays_last_step(self):
+        log = self.root / "log"
+        self.assertEqual(flow.ended(log), set())
+        log.write_text(self.LOG)
+        self.assertEqual(flow.ended(log), {"gb-0", "gb-4"})
+        import yaml
+        tasks = yaml.safe_load((Path(flow.__file__).parent / "general.yml").read_text())[0]["tasks"]
+        names = [t["name"] for t in tasks[-1]["block"]]
+        self.assertEqual(names[-2:], ["Remove only the fetched copy from RAM", flow.LAST_STEP])
+
+    def early(self, told):
+        """Whether the mates of a slow task got a new one while it ran, with an age limit nobody reaches."""
+        slow = self.ids[5]
+        self.seconds = {slow: 2}
+        real = self.receipt
+
+        def receipt(plan, folder, name, row):
+            real(plan, folder, name, row)
+            if told:
+                with self.lock, (folder / "log").open("a") as log:
+                    log.write("TASK [%s] ***\nok: [%s]\n" % (flow.LAST_STEP, name))
+        with patch.object(self, "receipt", receipt), patch.object(flow, "GRACE", 60):
+            self.assertEqual(self.submit()["accepted"], self.tasks)
+        run = next(r for r in self.runs if r[1] == slow)
+        mates = {r[0] for r in self.runs if r[2] == run[2] and r[1] != slow}
+        self.assertTrue(mates)
+        return any(r[0] in mates and run[3] < r[3] < run[4] for r in self.runs)
+
+    def test_a_receipt_counts_at_once_when_the_play_is_through_with_the_board(self):
+        self.assertTrue(self.early(True))
+
+    def test_a_receipt_waits_for_its_age_when_the_log_does_not_say_so(self):
+        self.assertFalse(self.early(False))
+
+
 class LongRampTask(Case):
     def test_a_long_ramp_task_stops_counting_against_the_ramp(self):
         long = self.ids[1]

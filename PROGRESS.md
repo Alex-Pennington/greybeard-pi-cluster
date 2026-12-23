@@ -2,6 +2,30 @@
 
 ## 2026-12-22
 
+Session `pi-gap-1223` (worker), branch `pool/pi-gap-1223`, also pushed as `fix/pi-gap`.
+
+**Changed**
+
+- `provision/manage.py`: the SSH sessions of one general play share one connection per board, in a private folder per play that is emptied however the play ends. `audit` splits one saved file into the per-board files.
+- `provision/general_flow.py`: a receipt counts once the play's log shows its last step done for that board; the 10 s age is the fallback.
+- `provision/verify.yml`: one local write per wave instead of one per board.
+- `provision/test_ssh_share.py` (new, 16 tests), `provision/test_general_flow.py` (3 new tests), `MANAGEMENT.md`, `ENGINEERING_LOG.md`.
+
+**Verified**
+
+- `nice python3 -B -m unittest discover -s provision`, with `GREYBEARD_ANSIBLE` set to ansible-core 2.20.12: `Ran 1640 tests in 319.691s / OK (skipped=7)`.
+- 24 mutations of the new conditions: each fails at least one test.
+- Loopback timing, 12 boards: general play 12.6 to 4.8 CPU s, audit 8.1 to 2.7 CPU s.
+
+**Not verified**: the gain on real boards and on the controller.
+
+**Next** (no issue numbers: `gh` is not installed on this host)
+
+- Check how often 16 waves are open on the controller, then consider a higher `MAX_OPEN` (`provision/general_flow.py`).
+- At rollout, account for running and queued requests: their pin inputs change.
+
+## 2026-12-22
+
 Session `window-chat-panel-1222-b696` (worker), branch `pool/window-chat-panel-1222-b696`.
 
 **Changed**
