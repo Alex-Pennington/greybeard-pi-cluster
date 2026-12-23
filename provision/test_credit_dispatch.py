@@ -7,6 +7,7 @@ import itertools
 import json
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -453,6 +454,113 @@ class X86(Lane):
             self.assertEqual(len(self.judged), judged)          # Waits while a receipt lands.
         settle()
         self.assertEqual(len(self.judged), judged + 1)
+
+
+    # ---- the slice and the lane write the same files (stow.recording) ----
+
+    def overlap(self, first, second, name):
+        """Run first in a thread up to its write of `name`, with what it merged already read. Then run second
+        in another, until it is done or waits for first's lock. Only then does first write."""
+        reached, met, errors = threading.Event(), threading.Event(), []
+        recording = stow.recording
+
+        @contextlib.contextmanager
+        def watched(root):
+            lock = recording(root)
+            if not lock.acquire(blocking=False):
+                met.set()
+                lock.acquire()
+            try:
+                yield
+            finally:
+                lock.release()
+
+        def gated(real):
+            def atomic(path, payload):
+                if threading.current_thread() is threads[0] and path.name == name:
+                    reached.set()
+                    if not met.wait(30):
+                        errors.append("the second writer neither ended nor waited")
+                real(path, payload)
+            return atomic
+
+        def run(call, ended):
+            try:
+                call()
+            except BaseException as error:      # noqa: BLE001  shown by the assertion below
+                errors.append(error)
+            finally:
+                ended.set()
+        threads = [threading.Thread(target=run, args=(first, reached), daemon=True),
+                   threading.Thread(target=run, args=(second, met), daemon=True)]
+        with patch.object(stow, "recording", watched), patch.object(stow, "atomic", gated(stow.atomic)), \
+                patch.object(job, "atomic", gated(job.atomic)), patch.object(flow, "atomic", gated(flow.atomic)):
+            threads[0].start()
+            self.assertTrue(reached.wait(30))
+            threads[1].start()
+            for thread in threads:
+                thread.join(60)
+        self.assertEqual(errors, [])
+        self.assertFalse(any(t.is_alive() for t in threads))
+
+    def two_writers_of_carried(self, slice_first):
+        key = self.second()
+        self.consume()                                          # One receipt carried, the others to judge.
+        before = self.carried()
+        self.assertEqual(len(before), 1)
+        # A unit of the chain that landed after the candidates were fixed: inherit links it, no slice does.
+        late = job.key(self.fresh()[-1])
+        origin = self.root / "jobs" / "1000000000000000000-00000000000a-1"
+        (origin / "accepted").mkdir(parents=True)
+        (origin / "context").write_bytes((self.attempt() / "context").read_bytes())
+        (origin / "accepted" / (late + ".zip")).write_bytes(b"receipt")
+        item = spool.get(key)
+        writers = [lambda: stow.credit(item, self.attempt()), lambda: x86_lane.inherit(self.attempt(), self.spec)]
+        with patch.object(x86_lane, "chain_folders", return_value=[origin]):
+            self.overlap(*(writers if slice_first else reversed(writers)), "carried")
+        self.assertEqual(len(self.judged), 2)
+        self.assertEqual(self.carried(), {**before, job.key(self.judged[1]): self.first, late: origin.name[:-2]})
+        record = json.loads((self.attempt() / "carried").read_bytes())
+        self.assertEqual(record["sources"], sorted([self.first, origin.name[:-2]]))
+
+    def test_inherit_during_a_save_loses_neither_entry(self):
+        self.two_writers_of_carried(True)
+
+    def test_a_save_during_inherit_loses_neither_entry(self):
+        self.two_writers_of_carried(False)
+
+    def two_writers_of_progress(self, lane, slice_first):
+        """The slice judges every receipt left, so its save is the last one: nothing would correct it."""
+        key = self.second()
+        self.consume()
+        root, item, out = self.attempt(), spool.get(key), 2 if slice_first else 0
+        accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
+        self.assertEqual(len(accepted), 1)
+        stow.atomic(root / "progress", json.dumps(dict(wave=1, assigned=0)))
+        # What the flow holds in memory from before this slice.
+        engine = SimpleNamespace(root=root, spec=self.spec, accepted=accepted, carried=set(self.carried()),
+                                 crediting=stow.awaiting(root), next_index=3, last_failed=0,
+                                 busy=lambda: set(range(out)))
+        writers = [lambda: REAL_CREDIT(item, root, budget=60),
+                   (lambda: x86_lane.progress(root, self.spec, accepted, out, 3)) if lane == "x86" else
+                   (lambda: flow.Flow.progress(engine))]
+        self.overlap(*(writers if slice_first else reversed(writers)), "progress")
+        self.assertFalse(stow.awaiting(root))
+        got = json.loads((root / "progress").read_bytes())
+        self.assertEqual((got["assigned"], got["wave"], got["carried"], got["completed"], got.get("crediting", False)),
+                         (out, 3, len(self.stowed), len(self.stowed), False))
+
+    def test_x86_progress_during_a_save(self):
+        self.two_writers_of_progress("x86", True)
+
+    def test_a_save_during_x86_progress(self):
+        self.two_writers_of_progress("x86", False)
+
+    def test_flow_progress_during_a_save(self):
+        self.two_writers_of_progress("flow", True)
+
+    def test_a_save_during_flow_progress(self):
+        self.two_writers_of_progress("flow", False)
 
 
 class OneAtATime(unittest.TestCase):

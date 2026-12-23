@@ -684,14 +684,22 @@ class Faults(Case):
         self.assertEqual(max(peak), 2)
 
     def test_a_storage_shortage_waits_for_the_waves_in_flight(self):
-        real, short = job.reserved, []
+        real, short, real_play, refused = job.reserved, [], self.play, threading.Event()
 
         def reserved(root, nbytes):
             if job._held and len(short) < 20:
                 short.append(1)
+                refused.set()
                 raise ValueError("Controller storage low")
             return real(root, nbytes)
-        with patch.object(job, "reserved", reserved):
+
+        def play(what, names, folder, extra, halt=None):
+            # The first wave after the smoke task stays out until a second one has asked for storage, so the
+            # two overlap whatever the host's load (#56). The smoke wave runs alone: nothing would ask.
+            if what == "general" and any(task == self.smoke for _, task, _, _, _ in self.runs):
+                refused.wait(30)
+            return real_play(what, names, folder, extra, halt)
+        with patch.object(job, "reserved", reserved), patch.object(manage, "play", play):
             self.assertEqual(self.submit()["accepted"], self.tasks)
         self.assertTrue(short)
 

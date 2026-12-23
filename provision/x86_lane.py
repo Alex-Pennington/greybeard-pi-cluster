@@ -1298,7 +1298,7 @@ def inherit(root, spec):
     here = general_job.read(root / "context") if (root / "context").is_file() else None
     if here is not None:
         have = {p.stem for p in (root / "accepted").glob("*.zip")}
-        carried = None
+        linked = {}     # task -> the request it came from
         for folder in chain_folders(root):
             try:
                 origin = general_job.read(folder / "context")
@@ -1317,16 +1317,17 @@ def inherit(root, spec):
                         if (seen.st_dev, seen.st_ino) in bad[task]:
                             continue
                     if general_job.accept(root, file, task):
-                        if carried is None:
-                            carried = dict(general_job.read(root / "carried")) if (
-                                root / "carried").is_file() else dict(tasks={}, sources=[], refused={})
-                        carried["tasks"][task] = folder.name.rsplit("-", 1)[0]
+                        linked[task] = folder.name.rsplit("-", 1)[0]
                         have.add(task)
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 deferred("credit " + folder.name, exc)      # Not credited: the task runs here.
-        if carried is not None:
-            carried["sources"] = sorted(set(carried["tasks"].values()))
-            general_job.atomic(root / "carried", json.dumps(carried, sort_keys=True))
+        if linked:
+            with stow.recording(root):      # A crediting slice merges its verdicts into the same file.
+                carried = general_job.read(root / "carried") if (
+                    root / "carried").is_file() else dict(tasks={}, sources=[], refused={})
+                carried["tasks"].update(linked)
+                carried["sources"] = sorted(set(carried["tasks"].values()))
+                general_job.atomic(root / "carried", json.dumps(carried, sort_keys=True))
     return {k for k in chain_units(root, spec) if k != smoke}
 
 
@@ -1402,7 +1403,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
         if wants is not None:
             wants[:] = wants_of(route, spec, [t for t in runnable if t not in flying
                                               and key(t) not in awaiting and t not in placed], smoke_done, previous)
-    progress(root, spec, accepted, carried, len(flying), len(waves))
+    progress(root, spec, accepted, len(flying), len(waves))
     if stuck and (not runnable or smoke in stuck):
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise general_job.TaskTimeout(stuck, [general_job.task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
@@ -1466,7 +1467,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
         if tasks:
             _, admitted = route.audit(sorted(tasks), tasks)
             tasks = {n: t for n, t in tasks.items() if n in admitted}
-        placed = launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, carried) if tasks else True
+        placed = launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted) if tasks else True
     except Exception as exc:    # noqa: BLE001  units are out: a launch error defers to the next step
         if not (flying or running):
             raise
@@ -1532,20 +1533,23 @@ def whole_failed(waves, unsuited=(), proven=0, known=frozenset()):
     return failures >= general_job.fail_limit(proven)
 
 
-def progress(root, spec, accepted, carried, flying, count):
+def progress(root, spec, accepted, flying, count):
     """What ./fleet jobs and result show for the request; `unsuited` only when a host was dropped."""
-    out = dict(completed=len(accepted), wave=count, assigned=flying, total=len(spec["tasks"]),
-               carried=len(carried))
-    unsuited = unsuited_hosts(root)
-    if unsuited:
-        out["unsuited"] = unsuited
     import stow
-    if not flying and stow.awaiting(root):
-        out["crediting"] = True
-    general_job.atomic(root / "progress", json.dumps(out))
+    unsuited = unsuited_hosts(root)
+    with stow.recording(root):
+        # Read here: a crediting slice may have saved more since this step began.
+        carried = set(stow.credited(root))
+        out = dict(completed=len(accepted | carried), wave=count, assigned=flying, total=len(spec["tasks"]),
+                   carried=len(carried))
+        if unsuited:
+            out["unsuited"] = unsuited
+        if not flying and stow.awaiting(root):
+            out["crediting"] = True
+        general_job.atomic(root / "progress", json.dumps(out))
 
 
-def launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, carried):
+def launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted):
     by_id = {t["id"]: t for t in spec["tasks"]}
     folder = root / ("wave-%04d" % len(waves))
     plan = {n: general_job.assignment(n, by_id[t], spec, facts[n], False) for n, t in tasks.items()}
@@ -1567,8 +1571,7 @@ def launch(route, spec, bundle, root, waves, tasks, facts, flying, accepted, car
             finish(root, folder, spec, bundle, worker, plan[worker], "lost", False, lost=True)
         elif outcome != "started":
             finish(root, folder, spec, bundle, worker, plan[worker], outcome, outcome == "refused")
-    progress(root, spec, accepted, carried, len(flying) + sum(o == "started" for o in outcomes.values()),
-             len(waves) + 1)
+    progress(root, spec, accepted, len(flying) + sum(o == "started" for o in outcomes.values()), len(waves) + 1)
     close_if_whole(folder, general_job.read(folder / "plan"))
     return True
 

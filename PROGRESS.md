@@ -239,3 +239,22 @@ Session `credit-beside-1223` (pool worker). Saved receipts are re-checked beside
 
 - Goes live at the next controller restart. The changed files are request pin inputs, so running general requests requeue then and resume by crediting.
 - `Faults.test_a_storage_shortage_waits_for_the_waves_in_flight` fails under host load on `main` as well: #56.
+
+## 2026-12-23
+
+Session `carried-lock-1223` (pool worker), branch `fix/carried-lock`.
+
+- `provision/stow.py`: `stow.recording(root)` is one lock per attempt folder. `stow.credit`'s save, `x86_lane.inherit`, `x86_lane.progress` and `general_flow.Flow.progress` each hold it from their read of `carried` or `progress` to their write, and merge what is on disk under it. The write order `carried`, `credit`, `progress` is unchanged.
+- `provision/test_credit_dispatch.py`: six interleaving tests, both orders, driven by events. With the lock mutated out all six fail.
+- `provision/test_general_flow.py`: the storage shortage test holds its first wave until a second one has asked for storage (#56).
+
+Verified on a pool host, offline:
+
+- `nice python3 -B -m unittest discover -s provision`, run as five disjoint `-p` patterns covering all 51 modules: 1,671 tests, no failure, 11 skipped.
+- `nice python3 -B -m unittest discover -s viewer`: 739 tests, no failure, 49 skipped.
+- `test_a_storage_shortage_waits_for_the_waves_in_flight` alone, 20 times under `nice`: 20 passes.
+
+Next:
+
+- The coordinator merges the branch, then closes #56. Not run on the controller.
+- Open, not filed as an issue because `gh` is not on this host: `stow.recheck` links a receipt into `accepted/` at once, and `carried` lists it only when the slice saves (up to 10 s later). An x86 step in between counts it as run by this build in `general_job.plan_wave` (`len(set(accepted) - set(carried))`), so the ramp can briefly be too large. Leaving the keys in `stow.awaiting` out of that count would fix it.
