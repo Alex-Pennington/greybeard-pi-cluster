@@ -1,13 +1,10 @@
-# Template. Not installed or enabled. A run starts 2 min after boot, then 5 min after the last one
-# began. Persistent=true is kept as asked; systemd applies it to OnCalendar= timers only, so here it is
-# inert, and OnBootSec= covers the first run after a stop.
+# Template. Not installed or enabled. A run starts 2 min after boot, then 5 min after the last one began.
 [Unit]
 Description=Greybeard cloud desk: every 5 minutes
 
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=5min
-Persistent=true
 AccuracySec=10s
 
 [Install]
