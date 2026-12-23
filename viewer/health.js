@@ -12,7 +12,7 @@
   const SHAPE = {ready: "M2.5 7l3 3 5-6.5", offline: "M3 3l7 7M10 3l-7 7", held: "M6.5 2L11.5 11H1.5Z", stale: "M6.5 2v5l3 2",
     pending: "M2 6.5a4.5 4.5 0 1 1 4.5 4.5", drained: "M2.5 2.5h8v8h-8z", disabled: "M2 6.5h9"};
   const POWER = {ok: "OK", now: "Under-voltage now", earlier: "Under-voltage earlier this boot", unknown: "no reading"};
-  const SERIES_MS = 60000;
+  const SERIES_MS = 60000, WAIT_MS = 8000;      // a request not answered in 8 s is given up, as in app.js
   const TABLES = ["hh-summary", "hh-rows", "hh-quiet", "hh-x86-rows", "hh-pi-rows"];  // where a host can be opened from
   const SHOWN = 10, NEAR_C = 70, NEAR_MIB = 256;     // warn close to the limits, 75 C and 128 MiB
   const state = {sort: "temp_c", up: false, all: false, data: null, open: "", back: null, series: null, asked: 0, charts: [], expanded: false, timer: null};
@@ -88,11 +88,13 @@
     $("hh-summary").replaceChildren(...items);
   }
 
-  // Three or more hosts with one state and reason that began within ten minutes of each other share a row.
+  // Three or more hosts with one state and reason that began within ten minutes of each other share a row. A board's
+  // own figures (how long its power has been good) are left out of the reason they share (why_group).
+  const common = h => h.why_group || h.why;
   function groups(rows) {
     const found = [];
     rows.forEach(h => {
-      const near = finite(h.since) && found.find(g => g[0].kind === h.kind && g[0].state === h.state && g[0].why === h.why &&
+      const near = finite(h.since) && found.find(g => g[0].kind === h.kind && g[0].state === h.state && common(g[0]) === common(h) &&
         finite(g[0].since) && Math.abs(g[0].since - h.since) <= 600);
       if (near) near.push(h); else found.push([h]);
     });
@@ -116,7 +118,7 @@
     button.dataset.host = "group";
     button.setAttribute("aria-expanded", String(state.expanded));
     button.addEventListener("click", () => { state.expanded = !state.expanded; render(); });
-    const rows = [row(button, group[0], group[0].why + ", all within " + ago(Math.max(...starts) - first), first)];
+    const rows = [row(button, group[0], common(group[0]) + ", all within " + ago(Math.max(...starts) - first), first)];
     return state.expanded ? rows.concat(group.map(h => one(h, "hh-member"))) : rows;
   }
   function renderAttention() {
@@ -364,11 +366,17 @@
       chart("Temperature, \u00B0C", s.temp_c, 30, 90, temp),
       chart("Memory used, MiB", s.used_mib, 0, 0, gb)]), element("p", "Each point is the worst reading of its five minutes.", "hint"));
   }
+  // getJson, given up after WAIT_MS.
+  function ask(path) {
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), WAIT_MS);
+    const done = () => clearTimeout(timer);
+    return getJson(path, controller.signal).then(found => { done(); return found; }, error => { done(); throw error; });
+  }
   function loadSeries() {
     const name = state.open, host = hosts().find(h => h.name === name);
     if (!name || !host || host.state === "disabled" || Date.now() - state.asked < SERIES_MS) return;
     state.asked = Date.now();
-    getJson("api/boards/" + name).then(found => {
+    ask("api/boards/" + name).then(found => {
       if (name !== state.open || found.version !== 1 || found.name !== name) return;
       // Someone reading a chart with the keyboard keeps it until they leave it.
       if (state.series && $("hh-charts").contains(document.activeElement)) return;
@@ -426,7 +434,7 @@
     clearTimeout(state.timer);
     const next = () => { clearTimeout(state.timer); state.timer = setTimeout(poll, 5000); };
     if (main.dataset.view !== "host") return next();
-    getJson("api/boards").then(data => {
+    ask("api/boards").then(data => {
       if (data.version !== 1 || !Array.isArray(data.boards)) throw new Error("shape");
       state.data = data;
       state.failed = false;

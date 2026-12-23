@@ -123,7 +123,7 @@
     if (fleet.held > 0) {
       const causes = Object.keys(fleet.holds || {}).filter(c => fleet.holds[c] > 0).map(c => fleet.holds[c] + " " + c);
       items.push(["held", plural(fleet.held, "Pi board") + " held" + (causes.length ? ": " + causes.join(", ") : "") +
-        ". The controller readmits a board after five minutes of good power and verified controls.", null, null, "#host"]);
+        ". Host health says why each is held.", null, null, "#host"]);
     }
     (rv.soak_queue.lanes || []).forEach(lane => lane.rows.forEach(row => {
       const tail = (row.passes || []).filter(p => p.status !== "running" && p.status !== "queued").slice(-4);

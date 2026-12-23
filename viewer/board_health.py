@@ -9,7 +9,8 @@ Earlier drains, unfinished checks and other admission faults leave no trace ther
 An x86 host is probed on the controller's schedule: only gaps between its good probes show.
 
 The current state is manage.state()'s and x86.state()'s own. Its start is, in order: the last check-in (offline),
-the time of the hold or drain file, or the first row of the current run. Otherwise it is None: not known."""
+the time of the hold or drain file, or the first row of the current run. A run that reaches back to the first row of
+the window began at a time the window does not show, so it is None too: not known."""
 import json
 import re
 import time
@@ -24,6 +25,11 @@ RECOVERED_S = 3600
 BOARD = re.compile(r"gb-[0-9a-f]{12}")
 STATES = {"awaiting_admin": "pending"}
 POWER_NEXT = "The controller retests it after five minutes of good power."
+# power_window.power_ok(row, returning=True) needs the time of this boot's last voltage drop. A board that has the
+# firmware's history bit but no drop in this boot's kernel log can never show one while its power stays good.
+STUCK_WHY = "Under-voltage earlier; its power evidence is incomplete"
+STUCK_NEXT = ("No voltage drop is recorded in this boot's kernel log, so it cannot qualify: it will not return by itself, "
+              "however long its power stays good.")
 _lock = host_usage._lock    # the histories are shared by every request, and with /api/hosts
 
 
@@ -135,13 +141,33 @@ def ago(seconds):
 
 
 def power_reason(manage, row):
+    """(why, the same words for every board held this way, next)."""
+    import power_window
     if "active_undervoltage" in manage.alerts(row.get("flags")):
-        return "Under-voltage now"
+        return "Under-voltage now", "Under-voltage now", POWER_NEXT
     detail = row.get("power") if isinstance(row.get("power"), dict) else {}
+    if row.get("flags") in power_window.VOLTAGE_HISTORY and host_usage._number(detail.get("lost"), 0, 2**31) is None:
+        return STUCK_WHY, STUCK_WHY, STUCK_NEXT
     up, back = (host_usage._number(detail.get(k), 0, 2**31) for k in ("uptime", "restored"))
     if up is not None and back is not None and up >= back:
-        return "Under-voltage earlier; power good for %s at its last reading" % ago(up - back)
-    return "Power warning"
+        return ("Under-voltage earlier; power good for %s at its last reading" % ago(up - back),
+                "Under-voltage earlier; power good again", POWER_NEXT)
+    return "Power warning", "Power warning", POWER_NEXT
+
+
+def drain_reason(path):
+    """Who wrote the drain file, from its text; the text itself never leaves here."""
+    import maintenance_cli
+    try:
+        with path.open("rb") as stream:
+            text = stream.read(256).decode("utf-8", "replace")
+    except OSError:
+        text = None
+    if text == maintenance_cli.SWAP:
+        return "Drained automatically for a reboot that clears its swap", "It returns when that work succeeds; a failure keeps it drained."
+    if text == maintenance_cli.SWAPOFF:
+        return "Drained automatically while its swap is turned off", "It returns when that work succeeds; a failure keeps it drained."
+    return "Drained by the operator", "It stays out until the drain is lifted."
 
 
 def fault(row, now):
@@ -165,7 +191,7 @@ def board(server, pool, name, state, row, bins, silent, now):
     past = spells(bins, silent, now)
     temp, free, swap = reading(row)
     alerts = manage.alerts(row.get("flags"))
-    out = dict(name=name, kind="pi", state=STATES.get(state, state), why=None, next=None, since=None, seen=seen,
+    out = dict(name=name, kind="pi", state=STATES.get(state, state), why=None, why_group=None, next=None, since=None, seen=seen,
                read=host_usage._number(row.get("now"), 0, 2**40), temp_c=temp, free_mib=free, swap_mib=swap,
                power="now" if "active_undervoltage" in alerts else "earlier" if "historical_undervoltage" in alerts
                else "unknown" if "unknown_telemetry" in alerts else "ok",
@@ -175,6 +201,8 @@ def board(server, pool, name, state, row, bins, silent, now):
     # The start of a held run that the last row still belongs to.
     last = max((t for b in bins.values() for t, _ in b["rows"]), default=None)
     run = past[-1][1] if past and past[-1][0] == "held" and past[-1][2] == last else None
+    if run is not None and run == min(t for b in bins.values() for t, _ in b["rows"] if t > now - DAY):
+        run = None      # it was already held at the start of the window: when it began is not known
     if state == "offline":
         if seen is not None and now - seen <= GAP_S:
             out.update(why="Checked in, but its readings are not verified", next="The controller reads it again at its next check-in.")
@@ -182,9 +210,10 @@ def board(server, pool, name, state, row, bins, silent, now):
             out.update(why="No check-in", since=seen, next="Check its power and network cable.")
     elif state == "held":
         hold = pool / "power-hold" / name
-        cause = server.hold_reason(hold.exists(), row, alerts, temp, swap, None if free is None else free * 1024)
+        cause = server.hold_reason(name, hold.exists(), row, alerts, temp, swap, None if free is None else free * 1024)
         if cause == "power":
-            out.update(why=power_reason(manage, row), since=min((t for t in (mtime(hold), run) if t), default=None), next=POWER_NEXT)
+            why, group, then = power_reason(manage, row)
+            out.update(why=why, why_group=group, since=min((t for t in (mtime(hold), run) if t), default=None), next=then)
         elif cause == "temperature":
             out.update(why="Too hot: %.0f \u00b0C, limit 75 \u00b0C" % temp, since=run, next="It returns when it cools down.")
         elif cause == "swap":
@@ -194,7 +223,8 @@ def board(server, pool, name, state, row, bins, silent, now):
         else:
             out.update(why=fault(row, now), since=run)
     elif state == "drained":
-        out.update(why="Drained by the operator", since=mtime(pool / "drain" / name), next="It stays out until the drain is lifted.")
+        why, then = drain_reason(pool / "drain" / name)
+        out.update(why=why, since=mtime(pool / "drain" / name), next=then)
     elif state in ("pending", "awaiting_admin"):
         out.update(why="Waiting for its LED control to confirm" if state == "awaiting_admin" else "Waiting for the controller's checks",
                    next="The controller does this by itself.")

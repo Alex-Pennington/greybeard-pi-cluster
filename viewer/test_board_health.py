@@ -150,6 +150,7 @@ class Current(Pool):
         self.put(A, "held", day((500, 0, after)))
         self.mark("power-hold", A, 500)
         self.assertEqual(self.get()["why"], "Under-voltage earlier; power good for 3 min at its last reading")
+        self.assertEqual(self.get()["next"], board_health.POWER_NEXT)
 
     def test_the_other_limits_and_faults_name_themselves(self):
         for change, want in ((dict(temp="78000"), "Too hot: 78 \u00b0C, limit 75 \u00b0C"), (dict(swap=4), "Swap in use"),
@@ -191,6 +192,54 @@ class Current(Pool):
         (self.pool / "power-tolerate").mkdir()
         (self.pool / "power-tolerate" / A).touch()
         self.assertEqual(self.get()["spells"], [])
+
+
+    def test_a_tolerated_board_is_held_for_swap_or_heat_not_power(self):
+        (self.pool / "power-tolerate").mkdir()
+        (self.pool / "power-tolerate" / A).touch()
+        old = dict(flags="throttled=0x50000", power=dict(uptime=9000))
+        for change, want in ((dict(old, swap=13440), "Swap in use"), (dict(old, temp="80000"), "Too hot: 80 \u00b0C, limit 75 \u00b0C")):
+            host_usage._seen.clear()
+            self.put(A, "held", day((900, 0, change)))
+            self.mark("power-hold", A, 500)      # ignored while the board is tolerated, as in manage.state()
+            self.assertEqual(self.get()["why"], want)
+
+    def test_power_evidence_that_cannot_qualify_says_it_will_not_return(self):
+        stuck = dict(flags="throttled=0x50000", power=dict(uptime=90000))     # the flag, but no voltage event this boot
+        self.put(A, "held", day((900, 0, stuck)))
+        self.mark("power-hold", A, 900)
+        got = self.get()
+        self.assertIn("power evidence is incomplete", got["why"] + " " + got["next"])
+        self.assertIn("will not return by itself", got["next"])
+        self.assertNotEqual(got["next"], board_health.POWER_NEXT)
+
+    def test_a_hold_that_began_before_the_window_is_not_dated(self):
+        for change in (dict(temp="78000"), dict(swap=4), dict(available=100 << 10), dict(synced="no"), BAD):
+            host_usage._seen.clear()
+            self.put(A, "held", day((90000, 0, change)))
+            self.assertIsNone(self.get()["since"], change)
+            self.assertEqual(self.get()["spells"][-1][1:], [NOW, None], change)
+
+    def test_an_automatic_drain_says_so_and_never_its_text(self):
+        import maintenance_cli
+        for text in (maintenance_cli.SWAP, maintenance_cli.SWAPOFF):
+            host_usage._seen.clear()
+            self.put(A, "drained", day())
+            (self.pool / "drain" / A).write_text(text)
+            got = self.get()
+            self.assertIn("automatically", got["why"])
+            self.assertNotIn("operator", got["why"])
+            self.assertNotIn(text.strip(), json.dumps(got))
+        (self.pool / "drain" / A).write_text("Private words\n")
+        self.assertEqual(self.get()["why"], "Drained by the operator")
+
+    def test_power_holds_of_one_kind_share_a_group_reason(self):
+        for name, back in ((A, 8820), (B, 8700)):
+            self.put(name, "held", day((500, 0, dict(flags="throttled=0x50000", power=dict(uptime=9000, lost=8000, restored=back)))))
+            self.mark("power-hold", name, 500)
+        a, b = self.get(A), self.get(B)
+        self.assertNotEqual(a["why"], b["why"])
+        self.assertEqual(a["why_group"], b["why_group"])
 
 
 class X86(unittest.TestCase):
@@ -291,7 +340,7 @@ class Node {
   focus() { active = this; }
   fire(type, event) { for (const run of this.on[type] || []) run(event || {}); }
 }
-const ids = {}, asked = [], timers = [];
+const ids = {}, asked = [], timers = [], delays = [], fired = new Set();
 const at = id => ids[id] ||= new Node("div");
 const parts = ["hh-summary", "hh-rows", "hh-quiet", "hh-x86-rows", "hh-pi-rows"];
 at("hh").hidden = at("hh-detail").hidden = true;   // as index.html has them
@@ -305,10 +354,13 @@ const main = new Node("main"); main.dataset.view = plan.view || "host";
 const document = {getElementById: at, querySelector: () => main, createElementNS: (ns, tag) => new Node(tag), get activeElement() { return active; },
   addEventListener(type, run) { at("document").addEventListener(type, run); }};
 const element = (tag, text, css) => { const n = new Node(tag); if (text != null) n.textContent = text; if (css) n.className = css; return n; };
-const context = {document, element, console, Date, setTimeout: (run, ms) => { timers.push(run); return timers.length; }, clearTimeout() {},
+const context = {document, element, console, Date, setTimeout: (run, ms) => { timers.push(run); delays.push(ms); return timers.length; }, clearTimeout() {}, AbortController,
   temp: c => Number.isFinite(c) ? c.toFixed(1) + " C" : "\u2014", memory: m => Number.isFinite(m) ? Math.round(m) + " MiB" : "\u2014",
   hostUsage: plan.usage || null, snapshot: plan.snapshot || null,
-  getJson: path => { asked.push(path); return path in plan.bodies ? Promise.resolve(plan.bodies[path]) : Promise.reject(new Error("down")); }};
+  getJson: (path, signal) => { asked.push(path);
+    // A request that never answers: only its abort ends it.
+    if ((plan.hang || []).includes(path)) return new Promise((_, no) => signal && signal.addEventListener("abort", () => no(new Error("aborted"))));
+    return path in plan.bodies ? Promise.resolve(plan.bodies[path]) : Promise.reject(new Error("down")); }};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
 const settle = () => new Promise(done => setImmediate(() => setImmediate(done)));
@@ -323,7 +375,7 @@ const settle = () => new Promise(done => setImmediate(() => setImmediate(done)))
     strips: at("hh-rows").all().filter(n => n.className === "hh-strip").map(n => n.attrs["aria-label"]), asked: asked.splice(0), on: main.names.has("hh-on"),
     boards: at("hh-pi-rows").children.map(r => r.children.map(c => c.textContent)), boardCss: at("hh-pi-rows").children.map(r => r.children.map(c => c.className)),
     x86: at("hh-x86-rows").children.map(r => r.children.map(c => c.textContent)), spans: at("hh-x86-rows").children.map(r => r.children[2].colSpan || 1), more: at("hh-more").hidden ? null : at("hh-more").textContent,
-    none: !at("hh-none").hidden, filter: at("hh-filter").children.map(c => c.textContent), sorted: at("hh-pi-head").children.map(c => c.attrs["aria-sort"] || null)});
+    none: !at("hh-none").hidden, next: delays[delays.length - 1], filter: at("hh-filter").children.map(c => c.textContent), sorted: at("hh-pi-head").children.map(c => c.attrs["aria-sort"] || null)});
   look();
   for (const step of plan.steps || []) {
     if (step.click) { const b = buttons().find(n => n.dataset.host === step.click); b.focus(); b.fire("click"); }
@@ -333,7 +385,9 @@ const settle = () => new Promise(done => setImmediate(() => setImmediate(done)))
     if (step.more) at("hh-more").fire("click");
     if (step.key) at("document").fire("keydown", {key: step.key});
     if (step.chart) { const p = at("hh-charts").all().find(n => n.className === "hh-plot"); p.focus(); p.fire("keydown", {key: step.chart, preventDefault() {}}); }
+    if ("hang" in step) plan.hang = step.hang;
     if (step.bodies) { plan.bodies = step.bodies; timers[timers.length - 1](); }
+    if (step.abort) delays.forEach((ms, i) => { if (ms === 8000 && !fired.has(i)) { fired.add(i); timers[i](); } });
     await settle();
     look();
   }
@@ -398,6 +452,26 @@ class Page(unittest.TestCase):
         lost = self.go(body(pi(A)), [dict(bodies={})])[1]
         self.assertIsNone(lost["fine"])
         self.assertIn("No new host data", lost["problem"])
+
+    def test_a_hung_request_is_given_up_after_8_s_and_says_the_data_is_old(self):
+        first = body(pi(A))
+        start, hung, given = self.go(first, [dict(bodies=first, hang=["api/boards"]), dict(abort=1)])
+        self.assertIsNone(hung["problem"])
+        self.assertIn("No new host data", given["problem"])
+        self.assertIsNone(given["fine"])
+        self.assertEqual(given["next"], 5000)      # and it keeps polling
+
+    def test_a_hung_details_request_is_given_up_too(self):
+        out = self.go(body(pi(A)), [dict(click=A)], hang=["api/boards/" + A])
+        self.assertEqual(out[1]["charts"], "")
+        out = self.go(body(pi(A)), [dict(click=A), dict(abort=1)], hang=["api/boards/" + A])
+        self.assertEqual(out[2]["charts"], "The last 24 h cannot be read. Trying again.")
+
+    def test_power_holds_of_one_kind_group_though_each_has_its_own_time(self):
+        same = [pi("gb-%d" % n, "held", 300 + 30 * n, why="Under-voltage earlier; power good for %d min at its last reading" % n,
+                   why_group="Under-voltage earlier; power good again") for n in range(3)]
+        out, = self.go(body(*same))
+        self.assertEqual(out["rows"][0][:3], ["3 boards \u25b8", "Held", "Under-voltage earlier; power good again, all within 1 min"])
 
     def test_nothing_shows_before_the_first_answer(self):
         before, after = self.go({})[0], self.go(body(pi(A)))[0]
