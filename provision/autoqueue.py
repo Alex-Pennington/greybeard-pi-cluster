@@ -121,7 +121,7 @@ def ident(name, row):
 def git(*args, root=None):
     done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(root or ROOT), *args],
                           capture_output=True, timeout=180, check=False,
-                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C"))
+                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C"))
     if done.returncode:
         raise subprocess.CalledProcessError(done.returncode, ["git", args[0]], done.stdout, done.stderr)
     return done.stdout
@@ -189,12 +189,18 @@ def unsafe(old, new, busy):
     return None
 
 
-def target():
-    """(HEAD, GitHub main) after fetching main. Raises Held when the checkout is not one to update."""
+def clean_head():
+    """HEAD of the live checkout. Raises Held when it is not a clean main."""
     hold(git("rev-parse", "--abbrev-ref", "HEAD").strip() == b"main", "the live checkout is not on main")
     hold(not git("status", "--porcelain", "--untracked-files=no").strip(), "the live checkout has local changes")
+    return git("rev-parse", "HEAD").decode().strip()
+
+
+def target():
+    """(HEAD, GitHub main) after fetching main."""
+    old = clean_head()
     git("fetch", "--quiet", "--no-tags", SOURCE, "refs/heads/main")
-    return git("rev-parse", "HEAD").decode().strip(), git("rev-parse", "FETCH_HEAD").decode().strip()
+    return old, git("rev-parse", "FETCH_HEAD").decode().strip()
 
 
 def bare_main():
@@ -228,6 +234,9 @@ def update(busy, dry=False):
     if why:
         raise Held(why)
     if not dry:
+        # A person may have deployed here since the check above. A deploy still running holds index.lock,
+        # so the merge fails and the next pass tries again.
+        hold(clean_head() == old, "the live checkout moved during the pass")
         git("merge", "--quiet", "--ff-only", new)
         log("checkout %s -> %s" % (old[:12], new[:12]))
         give_back(bare, new)
@@ -561,6 +570,8 @@ def main(argv=None):
     elif args.verb == "hold":
         folder().mkdir(mode=0o700, parents=True, exist_ok=True)
         (folder() / "hold").touch()
+        with locked():      # returns once no pass is running, so a manual deploy may start
+            pass
     elif args.verb == "resume":
         (folder() / "hold").unlink(missing_ok=True)
     elif args.verb == "retry":

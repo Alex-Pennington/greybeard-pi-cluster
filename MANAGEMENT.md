@@ -252,7 +252,7 @@ Any mismatch refuses with its reason and stages nothing, and the download is rem
 
 A refusal ends a ticket. An unexpected fault, such as an outage, is tried in three passes first. Registering again with a corrected job, pull request or run URL makes a new ticket. `./fleet autoqueue retry PROJECT/JOB` tries the same one again.
 
-`./fleet autoqueue status` prints the state, `check` says whether the checkout would update, and `hold` and `resume` stop and restart new intake; reports go on during a hold. State is in `local/controller/autoqueue/`. `autoqueue.py` and `tickets.json` are in no pin list, so no request fingerprint moves.
+`./fleet autoqueue status` prints the state, `check` says whether the checkout would update, and `hold` and `resume` stop and restart new intake; reports go on during a hold. **Run `./fleet autoqueue hold` before every manual deploy from the live checkout and `./fleet autoqueue resume` after it.** `hold` returns once no pass is running. State is in `local/controller/autoqueue/`. `autoqueue.py` and `tickets.json` are in no pin list, so no request fingerprint moves.
 
 **What this trusts.** With cloud merges no person looks at a submission before it runs. What stands between a pull request and the slots is the cloud review, the registry pin, the CI attestation, the verifier cases and the slot confinement. A Pi task has no filesystem confinement. The review verdict is a comment by the owner's account, so any session holding that login can write one: it guards against mistakes, not against a stolen login.
 

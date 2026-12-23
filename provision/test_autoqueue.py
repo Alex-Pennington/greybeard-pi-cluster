@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-import types
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -367,6 +367,40 @@ class Autoqueue(unittest.TestCase):
         self.commit("remote")
         self.held("the saga remote and GitHub main have diverged")
         self.assertEqual(head(), before)
+
+    def test_a_deploy_during_the_pass_stops_the_update(self):
+        self.submit()
+        real = aq.unsafe
+
+        def deploy(*args):
+            subprocess.run(["git", "-C", str(self.live), "commit", "-q", "--allow-empty", "-m", "deploy"],
+                           check=True, env=ENV)
+            return real(*args)
+        with patch.object(aq, "unsafe", deploy):
+            self.assertEqual(self.run_once(), 1)
+        self.assertIn("moved during the pass", aq.load()["held"])
+        self.assertEqual(self.ledger.enqueued, [])
+
+    def test_an_index_lock_is_tried_again_next_pass(self):
+        self.submit()
+        lock = self.live / ".git/index.lock"
+        lock.touch()
+        self.assertEqual(self.run_once(), 0)
+        self.assertEqual((self.ledger.enqueued, self.posted), ([], []))
+        lock.unlink()
+        self.run_once()
+        self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_hold_waits_for_a_running_pass(self):
+        child = None
+        with aq.locked():
+            child = threading.Thread(target=aq.main, args=(["hold"],))
+            child.start()
+            child.join(0.3)
+            self.assertTrue(child.is_alive())
+        child.join(10)
+        self.assertFalse(child.is_alive())
+        self.assertTrue((aq.folder() / "hold").exists())
 
     # tracked data and pins
     def test_the_tracked_files_are_valid(self):
