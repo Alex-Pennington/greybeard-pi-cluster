@@ -293,6 +293,29 @@ Session `tyr-pi-cluster-saga-1223-0943` (Tyr, pool coordinator on Munin), launch
 - `carried-lock-1223` (pool job 275a1d91, Gangleri): finished, branch merged. Already stopped.
 - Review helpers (subagents of this session, one each for PR #54, #57, #58, #59 and the credit-beside diff): finished.
 
+## 2026-12-23 — pool job end-reports-fix-1223 (worker for tyr-pi-cluster-orchestrator-1223-1405)
+
+**What changed**
+
+- `provision/endreport.py`: the end-report question goes on the workload's own issue, after its end comment. Only requests without an issue number are asked about on the desk's home thread, where the open-pull-request check now applies to that question alone. A round of questions starts at most once an hour over all threads and makes one comment per thread. Each question has its own record (status, tries, marker, ids, thread tried), so a failing thread delays no other. State VERSION 2; `status` lists pending questions.
+- `provision/desk.py`: `prompt_for` step 3 starts the home-thread link notice with `From Tyr:`, with the reason, because `Tyr:` closes every earlier question in a thread.
+- `provision/test_endreport.py`, `provision/test_desk.py`: tests for both-direction answers on a shared thread, the `From Tyr:` notice, two issues in one round, a failing thread, home routing, crash recovery per thread and the hourly round.
+- `MANAGEMENT.md`: "Cloud desk" and "End reports" corrected, including "Writing the detailed end report" steps 7 and 8.
+
+**Verified** (in `provision/`, on munin)
+
+- `python3 -B -m unittest test_endreport`: 49 tests OK
+- `python3 -B -m unittest test_desk`: 58 tests OK
+- `python3 -B -m unittest test_intake`: 27 tests OK
+- `python3 -B -m unittest test_autoqueue`: 62 tests OK
+- With every question forced onto the home thread, the new tests (a) and (b) fail at the open-question check.
+
+**Next**
+
+- Requests without an issue still share the home thread with the cloud session, so the defect remains for them. Fixing it needs `desk.open_questions` to tell askers apart. Not filed: the pool clone has no GitHub remote; the coordinator decides.
+- `provision/systemd/greybeard-endreport.service.in` comments are stale ("13 gh calls", "home thread"); the worst case is now 19 calls and `TimeoutStartSec=2400` still covers it. Outside this job's paths.
+- Nothing is installed and nothing was posted to GitHub.
+
 ## 2026-12-23
 
 Session `tyr-pi-cluster-orchestrator-1223-1405` (Tyr, on Saga), launched 14:05Z. Task from Alex: make contact with the cloud worker and set up a way to help it that does not involve him; later, "make the reporting survive this session closing too".
