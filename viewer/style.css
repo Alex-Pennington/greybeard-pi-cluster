@@ -548,3 +548,92 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
   .rv-filters { justify-content: flex-start; margin-top: 8px; }
   .rv-wide .head { flex-wrap: wrap; }
 }
+
+/* Host health (health.js). hh-old: the panels before it, shown until /api/boards answers. */
+main.hh-on .hh-old, main:not(.hh-on) .hh-new { display: none !important; }
+#x86 { grid-column: 1 / -1; }
+#hh-pi input, #hh-pi select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; color: inherit; font: inherit; }
+.hh-table th button { min-height: 32px; color: inherit; }
+.hh-table th button:hover { color: var(--ink); }
+th[aria-sort=ascending] button::after { content: " \2191"; }
+th[aria-sort=descending] button::after { content: " \2193"; }
+.hh-off { color: var(--muted); }
+.hh-warn { color: var(--amber); font-weight: 600; }
+.hh-spark { display: block; width: 120px; height: 26px; margin-left: auto; }
+.hh-spark path { fill: none; stroke: var(--blue); stroke-width: 1.5; stroke-linejoin: round; }
+.hh-usual { font-size: 13px; }
+.hh-usual th, .hh-usual td { padding: 5px 0 5px 8px; text-align: right; }
+.hh-usual th:first-child, .hh-usual td:first-child { text-align: left; }
+.hh-phone { display: none; }
+#hh-more { margin-top: 14px; }
+.hh-wide { grid-column: 1 / -1; }
+.hh-summary { display: flex; flex-wrap: wrap; gap: 14px 40px; margin-bottom: 22px; }
+.hh-summary dt { font-size: 13px; }
+.hh-summary dd { font-size: 20px; font-weight: 600; }
+.hh-summary small { font-size: 14px; font-weight: 400; color: var(--muted); }
+.hh-table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+.hh-table th { text-align: left; color: var(--muted); font-size: 13px; font-weight: 500; padding: 6px 12px 6px 0; }
+.hh-table td { padding: 7px 12px 7px 0; border-top: 1px solid var(--line); vertical-align: middle; }
+.hh-table .hh-n { text-align: right; white-space: nowrap; }
+.hh-host { font-family: ui-monospace, "Ubuntu Mono", monospace; color: var(--blue); min-height: 32px; text-align: left; }
+.hh-host:hover { text-decoration: underline; }
+.hh-state { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; color: var(--ink); }
+.hh-state svg { width: 13px; height: 13px; fill: none; stroke: var(--accent, var(--muted)); stroke-width: 2; }
+.hh-state.stale, .hh-strip .stale { --accent: var(--amber); }
+.hh-fine { display: flex; align-items: center; gap: 12px; font-size: 16px; padding: 8px 0; }
+.hh-quiet { border-top: 1px solid var(--line); padding-top: 8px; }
+.hh-quiet p { color: var(--muted); font-size: 14px; }
+.hh-strip { position: relative; display: block; width: 150px; margin-left: auto; height: 12px; border-radius: 3px; overflow: hidden; background: #2b4a52; }
+.hh-strip i { position: absolute; top: 0; bottom: 0; min-width: 3px; background: var(--accent, var(--muted)); }
+.hh-strip .unknown { background: var(--bg); }
+.hh-member td:first-child { padding-left: 18px; }
+.hh-picked td { background: #1a2d41; }
+.hh-detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(480px, 100%); overflow-y: auto; z-index: 5;
+  background: var(--surface); border-left: 1px solid var(--line); padding: 20px 22px 40px; }
+.hh-detail h2 { font-family: ui-monospace, "Ubuntu Mono", monospace; font-size: 20px; overflow-wrap: anywhere; }
+.hh-detail h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.hh-note { margin: 14px 0; padding: 12px 14px; border-radius: 8px; background: var(--bg); }
+.hh-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin: 12px 0 22px; }
+.hh-facts div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line); padding-bottom: 5px; }
+.hh-facts dd { text-align: right; }
+.hh-chart { margin-bottom: 20px; }
+.hh-top { display: flex; justify-content: space-between; gap: 10px; }
+.hh-track, .hh-x { margin-left: 44px; }
+.hh-track { margin-top: 6px; }
+.hh-track .hh-strip { width: 100%; height: 16px; }
+.hh-events { list-style: none; margin: 8px 0 0 44px; padding: 0; font-size: 14px; color: var(--muted); }
+.hh-plot { position: relative; margin: 8px 0 0 44px; height: 90px; border-bottom: 1px solid #3a4d61; touch-action: pan-y; }
+.hh-plot:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
+.hh-plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.hh-plot path { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.hh-y { position: absolute; right: 100%; margin-right: 8px; transform: translateY(-50%); color: var(--muted); font-size: 12px; }
+.hh-y.high { top: 0; }
+.hh-y.low { top: 100%; }
+.hh-limit { position: absolute; left: 0; right: 0; border-top: 1.5px dashed var(--muted); }
+.hh-limit span { position: absolute; right: 0; top: 2px; font-size: 12px; color: var(--muted); }
+.hh-limit.above span { top: auto; bottom: 2px; }
+.hh-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--muted); pointer-events: none; }
+.hh-x { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; padding-top: 4px; }
+@media (min-width: 1100px) {
+  main.hh-open[data-view=host] { width: auto; max-width: none; margin-left: 3%; margin-right: 510px; }
+  main.hh-open .hh-extra { display: none; }
+}
+@media (max-width: 805px) {
+  .hh-table thead { display: none; }
+  .hh-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; border-top: 1px solid var(--line); padding: 8px 0; }
+  .hh-table td, .hh-table td.hh-n { display: flex; justify-content: space-between; align-items: center; gap: 12px; grid-column: 1 / -1; border: 0; padding: 2px 0; }
+  .hh-table td:nth-child(1), .hh-table td:nth-child(2) { grid-column: auto; }
+  .hh-table td:not([data-label])::before { content: none; }
+  .hh-table td:nth-child(n+3) { color: inherit; font-size: inherit; }
+  .hh-table td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 13px; }
+  .hh-host { min-height: 44px; }
+    .hh-facts { grid-template-columns: 1fr; }
+  .hh-table td.hh-off { color: var(--muted); }
+  .hh-table td.hh-warn { color: var(--amber); }
+  .hh-phone { display: inline-block; }
+  #hh-pi input, #hh-pi select { min-height: 44px; font-size: 16px; }
+  .hh-usual { display: table; }
+  .hh-usual tr { display: table-row; }
+  .hh-usual th, .hh-usual td { display: table-cell; color: inherit; font-size: 13px; }
+  .hh-usual td::before { content: none !important; }
+}
