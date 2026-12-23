@@ -258,3 +258,37 @@ Next:
 
 - The coordinator merges the branch, then closes #56. Not run on the controller.
 - Open, not filed as an issue because `gh` is not on this host: `stow.recheck` links a receipt into `accepted/` at once, and `carried` lists it only when the slice saves (up to 10 s later). An x86 step in between counts it as run by this build in `general_job.plan_wave` (`len(set(accepted) - set(carried))`), so the ramp can briefly be too large. Leaving the keys in `stow.awaiting` out of that count would fix it.
+
+## 2026-12-23
+
+Session `tyr-pi-cluster-saga-1223-0943` (Tyr, pool coordinator on Munin), launched 09:43Z. Took the cluster queue and soaks from `tyr-pi-cluster-saga-1222-0928`; handed the workload to the cloud session "Greybeard workload PR review" on Alex's word and stood by for it; ended on Alex's `pool-finish`.
+
+**What changed**
+
+- Merged and registered, each with an independent review before registration: PR #54 `hf-phase3-arm64` and `-x86`; PR #57 `modem-turbo-compare-x86` (own rebuild, byte-identical); PR #58 `modem-110-full-x86-3` (own rebuild, byte-identical); PR #59 `hf-phase4-arm64` and `-x86`. Each has its entry in `provision/registry.json` and `GENERAL_ISSUES` in `viewer/server.py`, and is queued (priority 98 for #58, 99 for the others).
+- Merged `fix/credit-beside` (landed by its worker on Alex's "merge") and `fix/carried-lock` (merged here on Alex's "Tyr merges it now"; closes #56). Deployed both to the controller in one restart: `./fleet drain-pi`, fast-forward of the live checkout, restart `greybeard-manage`, `./fleet resume-pi`. Pi gap median 22.8 s after, 50 to 56 s before.
+- Reports posted: #31 for `m110a-study-ref-fix-arm64`, `-six-arm64`, `-six-x86`, `-fix-x86`; PR #54 for Phase 3 (both architectures agree on all 726 records); PR #57 for the turbo compare job; PR #58 for the smoke and the exit-1 conformance failures; PR #59 for registration.
+- Wrote `docs/briefs/2026-12-23-tyr-pi-cluster-saga-1223-0943-handoff.md` for the cloud session.
+
+**Verified**
+
+- `python3 -B -c "...general_job.load_registry(open('provision/registry.json','rb').read())"`: exit 0, 28 entries.
+- `python3 -B provision/general_job.py check workloads/mars-suite/JOB/job.yaml` for `hf-phase3-arm64`, `hf-phase3-x86`, `hf-phase4-arm64`, `hf-phase4-x86`, `modem-turbo-compare-x86`, `modem-110-full-x86-3`: exit 0 each.
+- `python3 -B -c "import ast; ast.parse(open('viewer/server.py').read())"`: exit 0.
+- No test suite run by this session; the two merged fixes ran 1,665 and 1,671 tests on pool hosts (see their entries).
+- Tokens: not recorded. `weekly-tokens.py` exists only on Saga, this session's transcript is on Munin, and the script's output (11 sessions) holds no entry for it.
+
+**Left running on Saga when this session ends**
+
+- `modem-110-full-x86-3`: running, 114 of 1,436 accepted at 13:55Z. The posting loop for its exit-1 failures ran from this clone's job directory and ends with it. jafnhar's booking headroom is 1,048,576 MiB for this job: `./fleet x86 set x86-jafnhar --booking-headroom auto` when it ends. `110B-C-3200VL-poor/d1c1` (14,592 MiB) cannot place until bookings free room on Munin or Gangleri. Keep `1797973313402148538-8c6a3f63f329-1/accepted` and every `17979765383574*` folder.
+- `hf-phase4-arm64`, `hf-phase4-x86`: running; aggregate report after both end (`analyse.py` with the pinned `verify.py`, run privately).
+- `m110a-study-ref-x86`, `m110a-study-arm64`, `m110a-study-x86`: report each on #31 when it ends. `wid0-endpoint-x86` (#39) queued.
+- Follow-up not filed (burn-down rule): the x86 ramp can briefly count a receipt a slice has linked before it is saved in `carried`.
+- `fix/x86-handout` held, not reassessed.
+- Handoff to the cloud session was sent twice and not acknowledged. The brief is on `main`.
+
+**Sessions started today**
+
+- `credit-beside-1223` (pool job fcb7954e, started by the predecessor, coordinated here): finished, branch merged. Already stopped.
+- `carried-lock-1223` (pool job 275a1d91, Gangleri): finished, branch merged. Already stopped.
+- Review helpers (subagents of this session, one each for PR #54, #57, #58, #59 and the credit-beside diff): finished.
