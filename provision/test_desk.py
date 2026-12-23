@@ -352,7 +352,7 @@ class Prompt(Desk):
 
     def test_poll_source_is_get_only_and_never_calls_claude_directly(self):
         text = (HERE / "desk.py").read_text()
-        self.assertEqual(text.count("subprocess.run("), 2)    # claude agents (read) and the spawn call
+        self.assertEqual(text.count("subprocess.run("), 3)    # claude agents (read), the spawn call and its wait
         self.assertNotIn("dangerously", text)
         self.assertNotIn("--method POST", text)
         self.assertEqual(re.findall(r"\[\"claude\", \"(\w+)\"", text), ["agents"])
@@ -378,6 +378,27 @@ class Boundaries(unittest.TestCase):
         for line in ("OnBootSec=", "OnUnitActiveSec=5min", "WantedBy=timers.target"):
             self.assertIn(line, timer)
 
+
+class TicketWait(unittest.TestCase):
+    """run_spawn against a stand-in ccd_own.sh."""
+
+    def call(self, spawn_out, wait_code):
+        with tempfile.TemporaryDirectory() as folder:
+            fake = Path(folder) / "own.sh"
+            fake.write_text('#!/bin/sh\necho "$@" >> %s/calls\n[ "$1" = wait ] && exit %d\necho "%s"\n'
+                            % (folder, wait_code, spawn_out))
+            fake.chmod(0o755)
+            with mock.patch.object(desk, "SPAWN", str(fake)):
+                got = desk.run_spawn([str(fake), "spawn", "x"])
+            return got, (Path(folder) / "calls").read_text().splitlines()
+
+    def test_waits_for_the_ticket(self):
+        self.assertEqual(self.call("queued q12", 0), (True, ["spawn x", "wait q12 --timeout 3600"]))
+        self.assertTrue(self.call("queued q12", 3)[0])
+
+    def test_dropped_or_missing_ticket_is_a_failure(self):
+        self.assertFalse(self.call("queued q12", 5)[0])
+        self.assertEqual(self.call("nothing", 0), (False, ["spawn x"]))
 
 if __name__ == "__main__":
     unittest.main()

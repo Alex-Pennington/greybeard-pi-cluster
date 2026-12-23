@@ -40,6 +40,8 @@ PER_QUESTION = 2            # spawns per question
 PER_DAY = 6                 # spawns per rolling 24 h
 QUEUE_WAIT = 7200           # a spawn not yet seen live counts as outstanding this long
 SPAWN_TIMEOUT = 120
+TICKET_WAIT = 3600          # stay alive this long for the ticket: the queue drops one whose caller has exited
+TICKET = re.compile(rb"^queued (q[0-9]{1,10})$", re.M)
 AGENTS_TIMEOUT = 60
 NAME_PREFIX = "tyr-pi-cluster-desk-"
 HOME_PR = 60                # default thread where an answer to a question raised elsewhere is also posted
@@ -221,7 +223,8 @@ def spawn_command(name, prompt_file):
 
 
 def run_spawn(argv):
-    """Queue the ticket. True when ccd_own.sh exited 0."""
+    """Queue the ticket and wait for the session to start. True only when it started (wait exits 0 or 3).
+    ccd_own.sh keys the ticket on this process, so returning earlier would get it dropped."""
     env = dict(os.environ, PATH=SPAWN_PATH)
     try:
         done = subprocess.run(argv, capture_output=True, timeout=SPAWN_TIMEOUT, env=env, check=False)
@@ -231,6 +234,20 @@ def run_spawn(argv):
     if done.returncode:
         log("spawn refused, exit %d: %s" % (done.returncode,
                                             intake.clean(done.stderr.decode(errors="replace"), 160)))
+        return False
+    ticket = TICKET.search(done.stdout)
+    if not ticket:
+        log("spawn printed no ticket")
+        return False
+    try:
+        done = subprocess.run([SPAWN, "wait", ticket[1].decode(), "--timeout", str(TICKET_WAIT)],
+                              capture_output=True, timeout=TICKET_WAIT + 60, env=env, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        log("waiting for the ticket failed: %s" % type(error).__name__)
+        return False
+    if done.returncode not in (0, 3):
+        log("ticket did not start, exit %d: %s" % (done.returncode,
+                                                   intake.clean(done.stderr.decode(errors="replace"), 160)))
         return False
     return True
 
@@ -302,12 +319,17 @@ def poll(path=STATE, get=intake.gh, spawn=run_spawn, live=live_names, now=None):
         record = dict(name=name, at=now, status="intent", questions=[q["key"] for q in waiting])
         state["spawns"] = (state["spawns"] + [record])[-KEEP_SPAWNS:]
         save(state, path)           # the intent is on disk before the call, so a crash cannot double-spawn
-        queued = spawn(spawn_command(name, pfile))
-        record["status"] = "queued" if queued else "failed"
+    # The lock is free during the wait, so `hold` and `home` answer at once; the intent stops a second spawn.
+    started = spawn(spawn_command(name, pfile))
+    with locked(path):
+        state = load(path)
+        for spawned in state["spawns"]:
+            if spawned["name"] == name and spawned["status"] == "intent":
+                spawned["status"] = "queued" if started else "failed"
         save(state, path)
-        log("queued %s for %d question(s)" % (name, len(waiting)) if queued else
-            "spawn of %s failed; it still counts against the caps" % name)
-        return 0
+    log("started %s for %d question(s)" % (name, len(waiting)) if started else
+        "%s did not start; it still counts against the caps" % name)
+    return 0
 
 
 # ---- status, hold, resume -----------------------------------------------------------------------------
