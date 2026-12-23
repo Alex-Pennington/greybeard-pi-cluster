@@ -1,0 +1,101 @@
+schema_version: 2
+project: mars-suite
+job_name: m110a-study-ref-six-arm64
+source:
+  repository: https://github.com/Alex-Pennington/mARScom-modem
+  git_commit: 5c4f4722a19e0683be2f62ba05fc14476335211d
+  working_directory: .
+bundle:
+  sha256: 5021391470cf9b129e358c7c90dc130759583566fd18f5f995e65c2034ac3295
+build:
+  architecture: arm64
+  command: python3 -I build_recovery.py "$STUDY" "$SUPPLEMENTS" "$OUTPUT"
+  binaries:
+    bin/current_tx: 4c2002d3f5db0141c9c3b45bcb45b3f1739c7c7ecb394a41206204557741b500
+    bin/hfchansim: 3eaf7373719dd9c1d8ecfc63e884511aa8cfc20092eb39c5d0ef8e5126e48d70
+    bin/m110_app_decode: 2f64c8e2dd556c82e4e1d1f4bbbf9b6fec8e29c782bb872bc03b8ef9075632d9
+    bin/m110_tx_to_pcm: 50ce54b0a7b32b15e66a7bb3b6e891b19eb0a8e8e2ad48a6938b6ab4747aef95
+    bin/m110a_rx: 7c82c9d8e500a6bd7d85f10f160617b0999ac841efc3dcb271d19182d00365c2
+    bin/m110d_chan: f2faa8ac9be793a2c3eb75eb1ad0be0c28ea899059df1e2cd568d97e69850719
+    bin/modem_tx_wav: 4c2002d3f5db0141c9c3b45bcb45b3f1739c7c7ecb394a41206204557741b500
+    bin/observed_lan: a1dd860ba2f86df64be0e173541cb27363aaca494e43d9d72ac1adae17798225
+    bin/pathsim_chain: 796de4fad5945eb1ae0fc7f6568407decb20e3b563093f04ddb61263a53da0c3
+    bin/signal_lab_render: f73e0cbf14ab28f0f8a6ef861bfc319d889ec9835ffb6ac61b1ce0eb05847be7
+    bin/study_lan: 1a210c384cbf3b140807e58d96815a1b60014c866dc7bb511507a65a25fd326c
+    bin/study_rx: 85656d878f83f19d288540b4b25fc3432ece0ce55e3beeaa195442ef4e71725c
+    bin/reference: 14c61b3fef3967d44ae23eb46b05e8c4f4e8dfad69231c9d441532755c0eed1f
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+  - CPython 3.13
+  - bundled NumPy 2.2.6 and static native tools
+  - local DTE over loopback only for ML
+network: loopback
+tasks:
+- id: qualification
+  group: probe
+  seed: 990001
+- id: t1601
+  group: probe
+  seed: 60002
+- id: t1635
+  group: probe
+  seed: 60008
+- id: t1648
+  group: probe
+  seed: 60010
+- id: t4233
+  group: probe
+  seed: 70003
+- id: v0998
+  group: probe
+  seed: 260332
+- id: v1661
+  group: probe
+  seed: 260553
+commands:
+  probe:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - worker.py
+    - '{task_id}'
+    - '{seed}'
+    - '{attempt_dir}'
+    - '{work_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: qualification
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify.py
+  - '{task_id}'
+  - '{seed}'
+  - '{attempt_dir}'
+  - '{exit}'
+  accept_exit:
+  - 0
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 512
+  scratch_mib: 320
+  timeout_seconds: 3600
+  output_mib: 8
+  min_available_mib: 640
+  expected_seconds: 1200
+outputs:
+- input.json (recipe, hashes and runtime)
+- observations.jsonl (delivery, timing and scores)
+- receipt.sha256 (input.json concatenated with observations.jsonl)
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
