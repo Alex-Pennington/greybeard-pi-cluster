@@ -4,8 +4,13 @@
 each non-soak general request that ended after the first run it posts, through gh's own login:
 
 1. one comment on the workload's issue (GENERAL_ISSUES in viewer/server.py): state, times and counts;
-2. one "Question for Tyr:" on the desk's home thread for all requests that ended since the last question,
-   at most one an hour. The desk timer (desk.py) starts a session for it when no live one answers.
+2. one "Question for Tyr:" per thread for the requests not yet asked about: on the workload's issue, after
+   its end comment, or on the desk's home thread when the request has no issue. A round of questions starts
+   at most once an hour. The desk timer (desk.py) starts a session for them when no live one answers.
+
+Why the issue and not the home thread: desk.open_questions takes any later owner comment starting "Tyr:" in
+a thread as the answer to every earlier question there, so on a shared thread one asker's answer would
+close another's question.
 
 "sending" is on disk before each post, so a post whose outcome was never saved is looked for by its marker
 before it is made again. A comment carries counts and fixed words only: never a board name, an address, a
@@ -29,7 +34,7 @@ import intake  # noqa: E402
 
 REPO = intake.REPO
 STATE = Path.home() / ".local" / "state" / "greybeard" / "endreport.json"
-VERSION = 1
+VERSION = 2
 FOOTER = "Posted by the Greybeard end-report timer (greybeard-endreport.timer)"
 GUIDE = "https://github.com/%s/blob/main/MANAGEMENT.md#end-reports" % REPO
 WORKLOAD = re.compile(r"[a-z0-9][a-z0-9-]{0,79}/[a-z0-9][a-z0-9-]{0,79}")
@@ -41,8 +46,10 @@ COUNT_SECONDS = 240         # counting one request; past it the counts are calle
 POSTS_PER_POLL = 5          # issue comments tried in one poll
 TRIES = 5                   # tries at every poll, then one an hour
 RETRY = 3600
-QUESTION_EVERY = 3600       # the desk starts at most 6 sessions a day
+QUESTION_EVERY = 3600       # a round of questions at most this often; the desk starts at most 6 sessions a day
 QUESTION_MAX = 50           # requests in one question
+QUESTIONS_PER_POLL = 4      # question comments tried in one poll
+HOME = "home"               # where a question for requests without an issue goes
 
 
 def log(line):
@@ -52,7 +59,7 @@ def log(line):
 # ---- state --------------------------------------------------------------------------------------------
 def empty():
     return dict(version=VERSION, repo=REPO, baseline_at=None, baseline=[], unread=[], hold=False,
-                last_poll=None, reports={}, question=None, last_question=None, home_thread=None)
+                last_poll=None, reports={}, questions={}, last_round=None, last_question=None, home_thread=None)
 
 
 def load(path=STATE):
@@ -233,9 +240,9 @@ def end_body(entry, item, counts):
 
 
 def question_body(rows, marker):
-    """The question on the desk's home thread. Fixed words, checked names, request IDs and issue numbers."""
-    lines = ["Question for Tyr: please write the detailed end report of each request listed here and post it on "
-             "its issue. How to write it: " + GUIDE, ""]
+    """A question on one thread. Fixed words, checked names, request IDs and issue numbers."""
+    lines = ["Question for Tyr: please write the detailed end report of each request listed here and post it in "
+             "this thread. How to write it: " + GUIDE, ""]
     for identifier, entry in rows:
         name = "`%s`" % entry["workload"] if entry["workload"] else "(name not in the expected form)"
         where = "issue #%d" % entry["issue"] if entry["issue"] else (
@@ -249,9 +256,9 @@ def due(record, now):
     return record["tries"] < TRIES or now - record["tried"] >= RETRY
 
 
-def deliver(state, record, thread, body, path, now, get, send, **more):
-    """One try at one comment: True when it is on its thread. `more` is saved with "sending", so the record
-    always describes the last body that may have been posted."""
+def deliver(state, record, thread, body, path, now, get, send):
+    """One try at one comment: True when it is on its thread. "sending" and the thread are saved before the
+    post, so after a crash the marker is looked for on the thread it may have reached."""
     record["tries"] += 1
     record["tried"] = now
     desk.save(state, path)
@@ -260,7 +267,7 @@ def deliver(state, record, thread, body, path, now, get, send, **more):
                 intake.owner(c) and (c.get("body") or "").strip().endswith(record["marker"])
                 for c in get("repos/%s/issues/%d/comments?per_page=100" % (REPO, record["thread"]))):
             return True
-        record.update(more, status="sending", thread=thread, posted=now)
+        record.update(status="sending", thread=thread, posted=now)
         desk.save(state, path)
         send(thread, body)
     except Exception as error:  # noqa: BLE001  one comment's fault never stops another's
@@ -299,33 +306,75 @@ def desk_home(path):
     return home
 
 
+def ready(entry):
+    """Its end comment is on the issue, or there is none to wait for, or it has failed TRIES times: a question
+    never waits for ever on a failing end comment."""
+    record = entry["comment"]
+    return record["status"] in ("sent", "no issue") or record["tries"] >= TRIES
+
+
+def start_round(state, now):
+    """At most once an hour: one new question per thread that has requests not yet asked about and no
+    question of its own still to post. The requests of a question are fixed when it is made."""
+    if state["last_round"] is not None and now - state["last_round"] < QUESTION_EVERY:
+        return
+    busy = {record["where"] for record in state["questions"].values()}
+    claimed = {identifier for record in state["questions"].values() for identifier in record["ids"]}
+    groups = {}
+    for identifier, entry in sorted(state["reports"].items()):
+        if entry["asked"] or "issue" not in entry or identifier in claimed or not ready(entry):
+            continue
+        where = entry["issue"] or HOME
+        if where not in busy:
+            groups.setdefault(where, []).append(identifier)
+    for where, ids in groups.items():
+        ids = ids[:QUESTION_MAX]
+        state["questions"][ids[0]] = dict(comment("question " + ids[0]), where=where, ids=ids, made=now)
+    if groups:
+        state["last_round"] = now
+        log("round: %d question(s) to post" % len(groups))
+
+
 def ask(state, path, desk_path, now, get, send):
-    """At most one question an hour, for every ended request not asked about yet."""
-    rows = [(identifier, entry) for identifier, entry in sorted(state["reports"].items())
-            if not entry["asked"] and "issue" in entry][:QUESTION_MAX]
-    record = state["question"]
-    if not rows or (record and not due(record, now)) or (
-            not record and state["last_question"] and now - state["last_question"] < QUESTION_EVERY):
-        return
-    try:
-        home = desk_home(desk_path)
-        state["home_thread"] = "open" if desk.owners_open_pull(get, home) else "closed"
-    except Exception as error:  # noqa: BLE001
-        state["home_thread"] = "unreadable"
-        log("question waits: home thread not read: %s" % type(error).__name__)
-        return
-    if state["home_thread"] != "open":
-        log("question waits: home thread #%d is closed or not an open pull request" % home)
-        return
-    if not record:
-        record = state["question"] = comment("question " + rows[0][0])
-    if deliver(state, record, home, question_body(rows, record["marker"]), path, now, get, send,
-               ids=[identifier for identifier, _ in rows]):
-        for identifier in record["ids"]:    # those of the comment that is there, not of a later body
-            state["reports"][identifier]["asked"] = True
-        state["last_question"], state["question"] = record["posted"], None
-        desk.save(state, path)
-        log("asked for %d detailed report(s) on #%d" % (len(record["ids"]), record["thread"]))
+    """Post the questions that are due, each on its own thread. Fewer tries first, so a failing or locked
+    thread never takes the place of another; the home thread is read once, only when its question is due."""
+    start_round(state, now)
+    desk.save(state, path)
+    due_now = sorted((record["tries"], key) for key, record in state["questions"].items() if due(record, now))
+    home, tried = None, 0
+    for _, key in due_now:
+        if tried >= QUESTIONS_PER_POLL:
+            break
+        record = state["questions"][key]
+        thread = record["where"]
+        if thread == HOME:
+            if home is None:
+                home = False
+                try:
+                    number = desk_home(desk_path)
+                    state["home_thread"] = "open" if desk.owners_open_pull(get, number) else "closed"
+                except Exception as error:  # noqa: BLE001
+                    state["home_thread"] = "unreadable"
+                    log("question waits: home thread not read: %s" % type(error).__name__)
+                else:
+                    if state["home_thread"] == "open":
+                        home = number
+                    else:
+                        log("question waits: home thread #%d is closed or not an open pull request" % number)
+                desk.save(state, path)
+            if not home:
+                continue            # no try is counted: it is posted once the home thread is open
+            thread = home
+        tried += 1
+        body = question_body([(identifier, state["reports"][identifier]) for identifier in record["ids"]],
+                             record["marker"])
+        if deliver(state, record, thread, body, path, now, get, send):
+            for identifier in record["ids"]:
+                state["reports"][identifier]["asked"] = True
+            state["last_question"] = record["posted"]
+            del state["questions"][key]
+            desk.save(state, path)
+            log("asked for %d detailed report(s) on #%d" % (len(record["ids"]), record["thread"]))
 
 
 # ---- poll, status, hold -------------------------------------------------------------------------------
@@ -364,10 +413,14 @@ def status(path=STATE):
     rows = [dict(request=identifier, workload=entry["workload"], state=entry["state"], issue=entry.get("issue"),
                  comment=entry["comment"]["status"], tries=entry["comment"]["tries"], asked=entry["asked"])
             for identifier, entry in sorted(state["reports"].items())]
+    questions = [dict(thread=record["where"], tried_on=record["thread"], status=record["status"],
+                      tries=record["tries"], requests=record["ids"])
+                 for _, record in sorted(state["questions"].items())]
     return dict(hold=state["hold"], last_poll=state["last_poll"], home_thread=state["home_thread"],
                 reported=sum(row["comment"] == "sent" for row in rows),
+                last_round=intake.iso(state["last_round"]) if state["last_round"] else None,
                 last_question=intake.iso(state["last_question"]) if state["last_question"] else None,
-                question_tries=state["question"]["tries"] if state["question"] else 0,
+                questions=questions,
                 waiting=[row for row in rows if row["comment"] in ("waiting", "sending") or not row["asked"]])
 
 

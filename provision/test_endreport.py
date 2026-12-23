@@ -50,6 +50,7 @@ class Base(unittest.TestCase):
         self.lands = False              # a refused post lands anyway
         self.down = False
         self.now = T0
+        self.ident = 1000
 
     # -- the ledger
     def job(self, number, status="running", name=NAME, **more):
@@ -88,14 +89,29 @@ class Base(unittest.TestCase):
         listed = re.fullmatch(r"repos/%s/issues/(\d+)/comments\?per_page=100" % re.escape(er.REPO), path)
         return list(self.threads.get(int(listed[1]), []))
 
+    def say(self, number, body, login=desk.OWNER):
+        """A comment as GitHub lists it; the timer's own go through gh's login, which is the owner's."""
+        self.ident += 1
+        row = dict(id=self.ident, body=body, user=dict(login=login), created_at=intake.iso(self.now),
+                   html_url="https://github.com/%s/issues/%d#issuecomment-%d" % (er.REPO, number, self.ident),
+                   issue_url="https://api.github.com/repos/%s/issues/%d" % (er.REPO, number))
+        self.threads.setdefault(number, []).append(row)
+        return row["html_url"]
+
     def send(self, number, body):
         self.tried.append(number)
         refused = self.down or number in self.broken
         if not refused or self.lands:
-            self.threads.setdefault(number, []).append(dict(body=body, user=dict(login=desk.OWNER)))
+            self.say(number, body)
             self.posts.append((number, body))
         if refused:
             raise intake.Unavailable("gh exit 1")
+
+    def open_questions(self):
+        """URLs of the questions the real desk sees as open now."""
+        every = [row for rows in self.threads.values() for row in rows]
+        rows = desk.collect(lambda path: [] if "/pulls/" in path else every, self.now)
+        return [row["url"] for row in desk.open_questions(rows, self.now, T0)]
 
     def poll(self, after=300, code=0, **more):
         self.now += after
@@ -111,7 +127,12 @@ class Base(unittest.TestCase):
         return json.loads(self.path.read_text())
 
     def on(self, number):
-        return [body for thread, body in self.posts if thread == number]
+        """End comments on a thread."""
+        return [body for thread, body in self.posts if thread == number and body.startswith("End of job")]
+
+    def asked(self, number):
+        """Questions on a thread."""
+        return [body for thread, body in self.posts if thread == number and body.startswith("Question for Tyr:")]
 
 
 class Owed(Base):
@@ -135,7 +156,8 @@ class Owed(Base):
         self.assertEqual(len(self.on(7)), 3)
         for body, state in zip(self.on(7), ("completed", "failed", "interrupted")):
             self.assertIn("- Final state: %s\n" % state, body)
-        self.assertEqual(len(self.on(HOME)), 1)
+        self.assertEqual((len(self.asked(7)), self.posts[-1][1]), (1, self.asked(7)[0]))
+        self.assertEqual([thread for thread, _ in self.posts], [7] * 4)
 
     def test_appeared_and_ended_between_two_polls(self):
         self.poll()
@@ -163,7 +185,7 @@ class Owed(Base):
         self.poll()
         self.assertEqual(len(self.on(7)), 1)
         self.assertIn(rid(2), self.on(7)[0])
-        self.assertNotIn(rid(1), self.on(7)[0] + self.on(HOME)[0])
+        self.assertNotIn(rid(1), self.on(7)[0] + self.asked(7)[0])
 
     def test_a_requeue_pending_on_the_first_run_is_no_baseline(self):
         self.job(1, "interrupted", failure="controller restart limit")
@@ -281,7 +303,7 @@ class Text(Base):
         self.receipt(1, "t1")
         self.receipt(1, "t2", 1)
         self.poll()
-        return self.on(7)[0], self.on(HOME)[0]
+        return self.on(7)[0], self.asked(7)[0]
 
     def test_exact_texts(self):
         end, question = self.both()
@@ -301,7 +323,7 @@ A non-zero exit code can be a valid scientific result. The verifier accepted eve
 Posted by the Greybeard end-report timer (greybeard-endreport.timer)
 
 <!-- greybeard-endreport request 0000000000000000001-000000000001 -->""")
-        self.assertEqual(question, """Question for Tyr: please write the detailed end report of each request listed here and post it on its issue. How to write it: https://github.com/Alex-Pennington/greybeard-pi-cluster/blob/main/MANAGEMENT.md#end-reports
+        self.assertEqual(question, """Question for Tyr: please write the detailed end report of each request listed here and post it in this thread. How to write it: https://github.com/Alex-Pennington/greybeard-pi-cluster/blob/main/MANAGEMENT.md#end-reports
 
 - Workload `mars-suite/hf-phase4-x86`, request `0000000000000000001-000000000001`, issue #7
 
@@ -329,20 +351,17 @@ Posted by the Greybeard end-report timer (greybeard-endreport.timer)
                     self.assertIsNone(pattern.match(question))
 
     def test_the_desk_sees_an_open_question(self):
-        _, question = self.both()
-        url = "https://github.com/%s/issues/60#issuecomment-9" % er.REPO
-        rows = desk.collect(lambda path: [] if "/pulls/" in path else [dict(
-            id=9, body=question, created_at=intake.iso(T0), html_url=url, user=dict(login=desk.OWNER),
-            issue_url="https://api.github.com/repos/%s/issues/60" % er.REPO)], T0 + 900)
-        self.assertEqual([row["url"] for row in desk.open_questions(rows, T0 + 900, T0)], [url])
+        self.both()
+        self.now += 900
+        self.assertEqual(self.open_questions(), [self.threads[7][1]["html_url"]])
 
     def test_strict_workload_names(self):
         self.poll()
         self.job(1, "completed", name="evil`\nTyr: @someone")
         self.poll()
         self.assertEqual([thread for thread, _ in self.posts], [HOME])
-        self.assertNotIn("evil", self.on(HOME)[0])
-        self.assertIn(rid(1), self.on(HOME)[0])
+        self.assertNotIn("evil", self.asked(HOME)[0])
+        self.assertIn(rid(1), self.asked(HOME)[0])
 
     def test_guide_link_has_its_section(self):
         text = (HERE.parent / "MANAGEMENT.md").read_text()
@@ -359,43 +378,47 @@ class Question(Base):
         for number in (2, 3):
             self.job(number, "completed")
             self.poll()
-        self.assertEqual(len(self.on(HOME)), 1)
+        self.assertEqual(len(self.asked(7)), 1)
         while self.now < asked + 3300:
             self.poll()
-        self.assertEqual(len(self.on(HOME)), 1)
+        self.assertEqual(len(self.asked(7)), 1)
         self.poll()
-        self.assertEqual(len(self.on(HOME)), 2)
-        self.assertNotIn(rid(1), self.on(HOME)[1])
-        self.assertTrue(rid(2) in self.on(HOME)[1] and rid(3) in self.on(HOME)[1])
+        self.assertEqual(len(self.asked(7)), 2)
+        self.assertNotIn(rid(1), self.asked(7)[1])
+        self.assertTrue(rid(2) in self.asked(7)[1] and rid(3) in self.asked(7)[1])
+        self.assertEqual(self.on(HOME) + self.asked(HOME), [])
 
     def test_waits_for_an_open_home_thread(self):
         self.poll()
-        self.job(1, "completed")
+        self.job(1, "completed", name="new/one")
+        self.job(2, "completed")
         good = self.home
         for bad in (dict(good, state="closed"), dict(state="open", user=good["user"]),
                     dict(good, user=dict(login="other"))):
             self.home = bad
             self.poll()
-            self.assertEqual(self.on(HOME), [])
+            self.assertEqual(self.posts and self.asked(HOME), [])
         self.assertEqual(self.state()["home_thread"], "closed")
-        self.assertEqual(len(self.on(7)), 1)
+        self.assertEqual(self.state()["questions"][rid(1)]["tries"], 0)     # waiting is no try
+        self.assertEqual((len(self.on(7)), len(self.asked(7))), (1, 1))     # an issue is not held by it
         self.home = good
         self.poll()
-        self.assertEqual(len(self.on(HOME)), 1)
+        self.assertEqual(len(self.asked(HOME)), 1)
+        self.assertNotIn(rid(2), self.asked(HOME)[0])
 
     def test_home_comes_from_the_desk_state_unchanged(self):
         self.desk_path.parent.mkdir()
         self.desk_path.write_text(json.dumps(dict(version=desk.VERSION, home_pr=77)))
         before = self.desk_path.read_bytes()
         self.poll()
-        self.job(1, "completed")
+        self.job(1, "completed", name="new/one")
         self.poll()
-        self.assertEqual(len(self.on(77)), 1)
+        self.assertEqual(len(self.asked(77)), 1)
         self.assertEqual(self.desk_path.read_bytes(), before)
         self.desk_path.write_text("{")
-        self.job(2, "completed")
+        self.job(2, "completed", name="new/one")
         self.poll(after=4000)
-        self.assertEqual((len(self.on(77)), self.on(HOME)), (1, []))     # damaged: it waits, it does not guess
+        self.assertEqual((len(self.asked(77)), self.asked(HOME)), (1, []))     # damaged: it waits, it does not guess
 
     def test_no_issue_entry(self):
         self.poll()
@@ -403,7 +426,7 @@ class Question(Base):
         self.poll()
         self.assertEqual([thread for thread, _ in self.posts], [HOME])
         self.assertIn("- Workload `new/one`, request `%s`, no issue number: GENERAL_ISSUES has no entry" % rid(1),
-                      self.on(HOME)[0])
+                      self.asked(HOME)[0])
 
     def test_an_unreadable_map_is_not_a_missing_entry(self):
         self.poll()
@@ -411,7 +434,7 @@ class Question(Base):
         self.poll(issues=mock.Mock(side_effect=ValueError("GENERAL_ISSUES")))
         self.assertEqual(self.posts, [])
         self.poll()
-        self.assertEqual([thread for thread, _ in self.posts], [7, HOME])
+        self.assertEqual([thread for thread, _ in self.posts], [7, 7])
 
     def test_the_real_map(self):
         known = er.issue_map()
@@ -427,29 +450,34 @@ class Posting(Base):
 
         def send(number, body):
             state = self.state()
-            record = state["question"] if number == HOME else state["reports"][rid(1)]["comment"]
-            seen.append((number, record["status"], record["thread"]))
+            question = body.startswith("Question")
+            record = state["questions"][rid(1)] if question else state["reports"][rid(1)]["comment"]
+            seen.append((question, number, record["status"], record["thread"]))
         self.poll(send=send)
-        self.assertEqual(seen, [(7, "sending", 7), (HOME, "sending", HOME)])
+        self.assertEqual(seen, [(False, 7, "sending", 7), (True, 7, "sending", 7)])
 
     def test_a_killed_poll_posts_nothing_twice(self):
-        for victim in (7, HOME):
+        """Killed between the post and the save of each of the three comments: none is on its thread twice."""
+        for victim in ("End", "Question 7", "Question 60"):
             for landed in (True, False):
                 with self.subTest(victim=victim, landed=landed):
                     self.setUp()
                     self.poll()
                     self.job(1, "completed")
+                    self.job(2, "completed", name="new/one")
 
                     def send(number, body):
-                        if number != victim or landed:
+                        hit = body.startswith(victim.split()[0]) and (victim == "End" or str(number) in victim)
+                        if not hit or landed:
                             self.send(number, body)
-                        if number == victim:
+                        if hit:
                             raise KeyboardInterrupt
                     with self.assertRaises(KeyboardInterrupt):
                         self.poll(send=send)
                     for _ in range(15):
                         self.poll()
-                    self.assertEqual((len(self.on(7)), len(self.on(HOME))), (1, 1))
+                    self.assertEqual((len(self.on(7)), len(self.asked(7)), len(self.asked(HOME))), (1, 1, 1))
+                    self.assertEqual(self.state()["questions"], {})
 
     def test_a_request_that_ended_after_a_killed_question_is_still_asked(self):
         self.poll()
@@ -457,24 +485,28 @@ class Posting(Base):
 
         def send(number, body):
             self.send(number, body)
-            if number == HOME:
+            if body.startswith("Question"):
                 raise KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             self.poll(send=send)
         self.job(2, "completed")
         self.poll()
         self.assertFalse(self.state()["reports"][rid(2)]["asked"])
+        self.assertTrue(self.state()["reports"][rid(1)]["asked"])
         self.poll(after=3600)
-        self.assertEqual(len(self.on(HOME)), 2)
-        self.assertIn(rid(2), self.on(HOME)[1])
+        self.assertEqual(len(self.asked(7)), 2)
+        self.assertIn(rid(2), self.asked(7)[1])
+        self.assertNotIn(rid(1), self.asked(7)[1])
 
     def test_a_post_that_failed_but_landed_is_not_repeated(self):
         self.poll()
         self.job(1, "completed")
+        self.job(2, "completed", name="new/one")
         self.broken, self.lands = {7, HOME}, True
         for _ in range(20):
             self.poll()
-        self.assertEqual((self.tried.count(7), self.tried.count(HOME)), (1, 1))
+        self.assertEqual((self.tried.count(7), self.tried.count(HOME)), (2, 1))
+        self.assertEqual(self.state()["questions"], {})
 
     def test_a_marker_quoted_by_others_does_not_count(self):
         self.poll()
@@ -491,19 +523,25 @@ class Posting(Base):
     def test_five_quick_tries_then_hourly_for_ever(self):
         self.poll()
         self.job(1, "completed")
-        self.broken = {7}
+        self.job(2, "completed", name="new/one")
+        self.broken = {7, HOME}
+        tried = []
+
+        def send(number, body):
+            tried.append((number, body.split()[0]))
+            self.send(number, body)
         for _ in range(5):
-            self.poll()
-        self.assertEqual(self.tried.count(7), 5)
+            self.poll(send=send)
+        self.assertEqual((tried.count((7, "End")), tried.count((HOME, "Question"))), (5, 5))
         for _ in range(11):
-            self.poll()
-        self.assertEqual(self.tried.count(7), 5)
+            self.poll(send=send)
+        self.assertEqual((tried.count((7, "End")), tried.count((HOME, "Question"))), (5, 5))
         for _ in range(24):
-            self.poll(after=3600)
-        self.assertEqual(self.tried.count(7), 29)
+            self.poll(after=3600, send=send)
+        self.assertEqual((tried.count((7, "End")), tried.count((HOME, "Question"))), (29, 29))
         self.broken = set()
         self.poll(after=3600)
-        self.assertEqual(len(self.on(7)), 1)
+        self.assertEqual((len(self.on(7)), len(self.asked(7)), len(self.asked(HOME))), (1, 1, 1))
 
     def test_an_outage_exits_0_and_loses_nothing(self):
         self.poll()
@@ -514,7 +552,7 @@ class Posting(Base):
         self.assertEqual(self.posts, [])
         self.down = False
         self.poll(after=3600)
-        self.assertEqual((len(self.on(7)), len(self.on(HOME))), (1, 1))
+        self.assertEqual((len(self.on(7)), len(self.asked(7))), (1, 1))
 
     def test_one_fault_never_stops_another(self):
         self.poll()
@@ -552,8 +590,9 @@ class Posting(Base):
         self.assertEqual(len(er.status(self.path)["waiting"]), 2)
         er.set_hold(False, self.path)
         self.poll()
-        self.assertEqual((len(self.on(7)), len(self.on(HOME))), (2, 1))
+        self.assertEqual((len(self.on(7)), len(self.asked(7))), (2, 1))
         self.assertEqual(er.status(self.path)["waiting"], [])
+        self.assertEqual(er.status(self.path)["questions"], [])
 
     def test_state_file(self):
         self.poll()
@@ -561,6 +600,125 @@ class Posting(Base):
         self.path.write_text("{")
         self.poll(code=1)
         self.assertEqual(self.path.read_text(), "{")
+
+
+class Threads(Base):
+    """Each asker's question is closed only by an answer in its own thread, read by the real desk."""
+    def cloud_asks(self):
+        return self.say(HOME, "Question for Tyr: is the soak worth extending?")
+
+    def timer_asks(self):
+        self.job(1, "completed")
+        self.poll()
+        return [row["html_url"] for rows in self.threads.values() for row in rows
+                if row["body"].startswith("Question for Tyr: please")][-1]
+
+    def test_a_cloud_answer_on_home_leaves_the_timer_open(self):
+        self.poll()
+        timer = self.timer_asks()
+        cloud = self.cloud_asks()
+        self.now += 60
+        self.say(HOME, "Tyr: yes, extend it.")
+        self.now += 900
+        self.assertEqual(self.open_questions(), [timer])
+        self.assertNotIn(cloud, self.open_questions())
+        self.assertEqual(len(self.asked(7)), 1)
+
+    def test_a_timer_answer_leaves_the_cloud_open(self):
+        self.poll()
+        cloud = self.cloud_asks()
+        timer = self.timer_asks()
+        self.now += 60
+        self.say(7, "Tyr: the detailed end report of request %s is above." % rid(1))
+        self.now += 900
+        self.assertEqual(self.open_questions(), [cloud])
+        self.assertNotIn(timer, self.open_questions())
+        self.assertEqual(len(self.asked(7)), 1)
+
+    def test_the_link_notice_on_home_answers_nothing(self):
+        self.poll()
+        cloud = self.cloud_asks()
+        self.now += 60
+        elsewhere = self.say(61, "Tyr: answered here.")
+        prompt = desk.prompt_for([dict(thread=61, url=elsewhere)], HOME)
+        self.assertIn('a comment starting "From Tyr:" with a link to the question', prompt)
+        self.say(HOME, "From Tyr: a question was answered at " + elsewhere)
+        self.now += 900
+        self.assertEqual(self.open_questions(), [cloud])
+
+    def test_two_issues_in_one_round_give_two_comments(self):
+        self.poll()
+        for number, name in ((1, NAME), (2, "a/b"), (3, NAME)):
+            self.job(number, "completed", name=name)
+        self.poll()
+        self.assertEqual((len(self.asked(7)), len(self.asked(8)), self.asked(HOME)), (1, 1, []))
+        self.assertTrue(rid(1) in self.asked(7)[0] and rid(3) in self.asked(7)[0])
+        self.assertNotIn(rid(2), self.asked(7)[0])
+        self.assertEqual([rid(2) in self.asked(8)[0], rid(1) in self.asked(8)[0]], [True, False])
+        for _ in range(11):
+            self.poll()
+        self.assertEqual(len(self.posts), 5)
+
+    def test_the_question_follows_the_end_comment(self):
+        self.poll()
+        self.job(1, "completed")
+        self.poll()
+        self.assertEqual([body.split()[0] for _, body in self.posts], ["End", "Question"])
+
+    def test_a_failing_end_comment_holds_its_question_five_tries_only(self):
+        self.poll()
+        self.job(1, "completed")
+        self.broken = {7}
+        tried = []
+
+        def send(number, body):
+            tried.append(body.split()[0])
+            self.send(number, body)
+        for _ in range(5):
+            self.poll(send=send)
+        self.assertEqual(tried, ["End"] * 5 + ["Question"])     # the 5th failure lets it go in the same poll
+
+    def test_a_failing_thread_delays_no_other(self):
+        self.poll()
+        self.job(1, "completed")
+        self.job(2, "completed", name="a/b")
+        self.job(3, "completed", name="new/one")
+        self.broken = {8}
+        self.poll()
+        self.assertEqual((len(self.asked(7)), len(self.asked(HOME))), (1, 1))
+        for _ in range(11):
+            self.poll()
+        self.assertEqual(self.asked(8), [])
+        self.job(4, "completed")
+        self.poll(after=3600)               # the next round: #8's question is tried and fails, #7's is posted
+        self.assertIn(8, self.tried[-3:])
+        self.assertEqual(len(self.asked(7)), 2)
+        self.assertIn(rid(4), self.asked(7)[1])
+        waiting = er.status(self.path)["questions"]
+        self.assertEqual([(row["thread"], row["requests"]) for row in waiting], [(8, [rid(2)])])
+        self.broken = set()
+        self.poll()
+        self.assertEqual(len(self.asked(8)), 1)
+
+    def test_a_request_without_an_issue_goes_home_alone(self):
+        self.poll()
+        self.job(1, "completed")
+        self.job(2, "completed", name="new/one")
+        self.poll()
+        self.assertEqual((len(self.asked(7)), len(self.asked(HOME))), (1, 1))
+        self.assertEqual((rid(1) in self.asked(HOME)[0], rid(2) in self.asked(7)[0]), (False, False))
+
+    def test_the_round_is_hourly_over_all_threads(self):
+        self.poll()
+        self.job(1, "completed")
+        self.poll()
+        self.job(2, "completed", name="a/b")
+        self.job(3, "completed", name="new/one")
+        while self.now < T0 + 600 + 3300:     # the first round was at T0 + 600
+            self.poll()
+        self.assertEqual((len(self.asked(7)), self.asked(8), self.asked(HOME)), (1, [], []))
+        self.poll()
+        self.assertEqual((len(self.asked(8)), len(self.asked(HOME))), (1, 1))
 
 
 class Boundaries(Base):
@@ -592,7 +750,8 @@ class Boundaries(Base):
         self.assertIn("ExecStart=/usr/bin/python3 -B @ROOT@/provision/endreport.py poll", unit)
         self.assertGreater(int(re.search(r"TimeoutStartSec=(\d+)", unit)[1]),
                            er.POSTS_PER_POLL * er.COUNT_SECONDS
-                           + (2 * er.POSTS_PER_POLL + 3) * max(intake.GH_TIMEOUT, desk.POST_TIMEOUT))
+                           + (2 * er.POSTS_PER_POLL + 1 + 2 * er.QUESTIONS_PER_POLL)
+                           * max(intake.GH_TIMEOUT, desk.POST_TIMEOUT))
         for line in ("OnBootSec=", "OnUnitActiveSec=5min", "WantedBy=timers.target"):
             self.assertIn(line, timer)
 
