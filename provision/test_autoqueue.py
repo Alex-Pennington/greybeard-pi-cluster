@@ -374,6 +374,14 @@ class Autoqueue(unittest.TestCase):
         aq.load_tickets((root / aq.TICKETS).read_bytes())
         self.assertIn(NAME, aq.split_map((root / aq.MAP).read_bytes())[1])
 
+    def test_git_does_not_ignore_what_intake_needs(self):
+        if not (Path(aq.HERE).parent / ".git").exists():
+            self.skipTest("not a git checkout")
+        for rel in (aq.TICKETS, "workloads/a/b/qualify/cases.json", "workloads/a/b/qualify/good/records/x.json",
+                    "workloads/a/b/qualify/good/run.log"):
+            done = subprocess.run(["git", "-C", str(Path(aq.HERE).parent), "check-ignore", "-q", "--no-index", rel])
+            self.assertEqual(done.returncode, 1, rel)
+
     def test_malformed_tickets(self):
         good = {NAME: dict(manifest="a" * 64, pr=1, run=RUN)}
         aq.load_tickets(aq.canonical(good))
