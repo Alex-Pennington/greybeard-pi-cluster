@@ -162,3 +162,28 @@ Session `web-1223-f6f3` (worker), branch `pool/web-1223-f6f3`. Not merged and no
 **Next**
 
 - Go live, approved by Alex on 2026-12-23. Merge the branch into `main`, update the checkout that `greybeard-viewer.service` runs from, restart only that service, and check Host health with real data on the open and the signed-in page. This needs a host that can push `main` and run commands on Saga. Gangleri cannot: Alex-Pennington/cc-dispatch-work#63.
+
+## 2026-12-23
+
+Session `host-health-fix-1223` (worker), branch `pool/host-health-fix-1223`. Review fixes for PR #53. Not merged and not live.
+
+**Changed**
+
+- `viewer/server.py`: `hold_reason` takes the board name and follows `manage.state()`. A power-hold file counts only on a board that is not tolerated, and power is judged by `tolerance.admit()`. `/api/status` keys and the public feed schema are unchanged.
+- `viewer/board_health.py`: a power hold with the firmware history bit but no voltage drop in this boot's log says its evidence is incomplete and that it will not return by itself. A held run reaching back to the window's start has no `since`. Swap recovery and `swap-off` drains read as automatic, and the drain text is never shown. Power holds carry `why_group`.
+- `viewer/health.js`: both requests are given up after 8 s, the stale notice shows, polling goes on, and power holds of one kind group together. `viewer/runs.js`: the held item no longer promises readmission after five minutes.
+- `viewer/README.md`, `ENGINEERING_LOG.md` (two added lines on the 2026-12-23 Host health entry), tests in `test_server.py`, `test_board_health.py` and `test_app_tabs.py`.
+
+**Verified**
+
+- `nice python3 -B -m unittest MODULE` in `viewer/` for each of the 32 modules, with `TMPDIR` in the checkout: 738 tests. All exit 0 apart from one timing test, and 48 are skipped (`test_feed_contract`). `test_snapshot_cost` `RunViewCost.test_a_warm_run_view_build_stays_inside_its_budget` failed in 2 of 4 runs (cold `/api/runs` build 43 s against 30 s) with the host load average near 29. It times `runs_snapshot()`, which this branch does not change.
+- `node --check health.js runs.js` and `git diff --check`: exit 0.
+
+**Not verified**: any browser, the live controller, real boards.
+
+**Next** (no issues filed: the brief allowed contact with no other host)
+
+- Merge after review, then take it live with the Host health go-live.
+- Temperature and memory hold reasons embed each board's figure, so those holds still group only on an identical figure.
+- An operator-run `clear-swap` writes the same drain text as swap recovery, so its drain also reads as automatic.
+- `RunViewCost` cold-build budget is flaky under host load.
