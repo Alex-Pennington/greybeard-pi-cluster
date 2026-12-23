@@ -22,7 +22,7 @@ import verify_compare as V
 
 TIME_MARGIN = 4.0            # 2 for a host half as fast as the measuring one, 2 for signals that need more turbo rounds
 MIN_PEAK_MIB = 128           # the serial decoder peaked 25% higher on the cluster than where it was measured; 64 leaves no room for that
-HOST_FACTOR = 2.0            # jafnhar, the slowest host, against the measuring host
+HOST_FACTOR = 2.0            # the slowest host the limits allow for, against the measuring host; jafnhar is slower (README)
 HEADER = """# Review manifest, never a shell script (schema_version 2, provision/general_job.py in greybeard-pi-cluster).
 # Written by gen_job.py from tasks.tsv, evidence.tsv, builds.tsv and the pins of make_compare_bundle.py; do not edit.
 # source.git_commit is the NEW build's commit; the OLD build's commit is in build.command and builds.tsv.
