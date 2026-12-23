@@ -207,6 +207,8 @@ GENERAL_ISSUES = {
     "mars-suite/hf-primer": 21,
     "mars-suite/hf-phase2-arm64": 45,
     "mars-suite/hf-phase2-x86": 45,
+    "mars-suite/hf-phase3-arm64": 54,
+    "mars-suite/hf-phase3-x86": 54,
     "rhizomatica/mercury-rung-sweep": 7,
     "rhizomatica/mercury-rung-peak": 7,
     "mars-suite/kg7hf-110a-x86": 19,
