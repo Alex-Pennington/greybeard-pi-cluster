@@ -113,6 +113,7 @@ class Flow:
         self.carried = (set(job.read(root / "carried")["tasks"]) if (root / "carried").is_file() else set())
         self.known = stow.known(root)           # Failed in an earlier request: no evidence about this build.
         self.crediting = stow.awaiting(root)    # Stowed receipts not judged yet: their tasks are not planned.
+        self.credit_seen = None                 # root/credit as last read: a slice that ended rewrote it.
         self.outcomes = job.judged(self.waves)
         self.qualified = sum(self.keys[self.smoke] in job.read(f / "checked")["verified"]
                              for f in self.waves if (f / "checked").exists())
@@ -148,8 +149,16 @@ class Flow:
         return {t for w in self.open for n, t in w.tasks.items() if n in w.busy()}
 
     def credit(self):
-        """One slice of crediting. True: the counts changed."""
-        self.hooks.credit(self.root)
+        """Keep crediting going in its own thread (stow.beside) and take over the verdicts of the slices that
+        ended. True: the counts changed. The loop never waits for a receipt to be re-checked."""
+        done = self.hooks.credit(self.root, wake=self.wake.set)
+        with contextlib.suppress(FileNotFoundError):
+            seen = os.stat(self.root / "credit")
+            seen = (seen.st_ino, seen.st_mtime_ns, seen.st_size)
+            if seen == self.credit_seen and not done:
+                return False
+            self.credit_seen = seen
+        # credit before carried: stow.credit writes carried first, so each verdict read here is in carried.
         self.crediting = stow.awaiting(self.root)
         self.carried = set(job.read(self.root / "carried")["tasks"])
         self.accepted |= self.carried
@@ -618,10 +627,13 @@ class Flow:
             while True:
                 self.wake.clear()
                 self.faults = []
-                changed = self.guard("landing", self.land, False)
-                changed = self.guard("checking", self.finish, False) or changed
+                with stow.landing():    # New receipts first: crediting waits for them.
+                    changed = self.guard("landing", self.land, False)
+                    changed = self.guard("checking", self.finish, False) or changed
                 if self.crediting and self.error is None and self.drain is None:
                     changed = self.guard("crediting", self.credit, False) or changed
+                elif self.crediting:
+                    stow.halt(self.root)    # A drain or an error: no receipt more is re-checked.
                 if changed:
                     self.guard("progress", self.progress)
                 failed = self.failed_tasks()
@@ -679,6 +691,7 @@ class Flow:
         finally:
             # Nothing is left running behind the lock: every play is waited for on every way out.
             self.aborting = True
+            stow.halt(self.root)
             self.probe_halt.set()
             for thread in (self.probe_thread, self.stop_thread):
                 if thread is not None:

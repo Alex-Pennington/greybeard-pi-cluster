@@ -597,6 +597,7 @@ def pause_soaks(current):
 
 def publish(job, folder):
     """A terminal result is the immutable winner for this request."""
+    stow.halt(folder)   # The last slice can save the last verdict and the step complete before beside() sees it end.
     result = path(job["id"]) / "result"
     source = folder / "summary"
     summary = json.loads(source.read_bytes())
@@ -634,6 +635,7 @@ def release_general(job):
     """Clear a general request's worker RAM cache on a terminal path. Never masks the verdict."""
     if job.get("runner") != "general" or not job.get("attempts"):
         return
+    stow.halt(POOL / "jobs" / (job["id"] + "-" + str(job["attempts"])))   # Crediting beside it ends first.
     try:
         # Every terminal path: any wave still unchecked was cut loose by a restart, so stop its tasks.
         left = general_job.release(job["id"] + "-" + str(job["attempts"]), orphans=True)
@@ -740,9 +742,9 @@ class PiSession:
             return self.stale()
         return None
 
-    def credit(self, root):
-        """One slice of crediting stowed receipts, between the flow's ticks (stow.credit)."""
-        stow.credit(self.job, root, tolerated=tolerance.marked(), budget=stow.SLICE)
+    def credit(self, root, wake=None):
+        """Crediting stowed receipts beside the flow, in its own thread (stow.beside). True when done."""
+        return stow.beside(self.job, root, tolerance.marked, wake=wake)
 
     def fault_drain(self):
         """Count a drain for a fault that persists on the request record; how many in a row."""
@@ -1020,13 +1022,16 @@ def advance(policy, state, audit, run, job, wants=None, beside=None, pause=True,
         save(job)
     folder = POOL / "jobs" / (key + "-" + str(job["attempts"]))
     try:
-        # x86 steps and the Pi flow dispatch between short slices of crediting, leaving out the tasks
-        # not judged yet. A Pi wave without a flow cannot, so it waits for all of it.
+        # x86 steps and the Pi flow dispatch while crediting goes on in its own thread (stow.beside), leaving
+        # out the tasks not judged yet. The Pi flow starts it after its first landing; here budget 0 only fixes
+        # the candidates before anything is planned. A Pi wave without a flow cannot, so it waits for all of it.
         beside_credit = general and (not pis or live is not None)
-        if general and not job.get("soak") and not stow.credit(
-                job, folder, tolerated=tolerance.marked(), **(dict(budget=stow.SLICE) if beside_credit else {})) \
-                and not beside_credit:
-            return False  # Still re-verifying stowed receipts; continue at the next call.
+        if general and not job.get("soak"):
+            if not pis:
+                stow.beside(job, folder, tolerance.marked, still=lambda: not stow.stop_requested(key))
+            elif not stow.credit(job, folder, tolerated=tolerance.marked(),
+                                 **(dict(budget=0) if beside_credit else {})) and not beside_credit:
+                return False  # Still re-verifying stowed receipts; continue at the next call.
         result = run(state, audit, folder_name=folder.name)
         if waves and result is None:
             return True  # Resume at the next wave with the same private ledger.

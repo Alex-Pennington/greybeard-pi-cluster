@@ -619,8 +619,10 @@ def judge(root, folder, spec, bundle, worker, row, refused, lost=False):
     if refused and not (folder / (worker + ".zip")).exists():
         result["refused"].append(worker)
         return result
+    import stow
     try:
-        got = general_job.verify(folder / (worker + ".zip"), row, spec, bundle)
+        with stow.landing():    # New receipts first: crediting beside (stow.beside) waits for them.
+            got = general_job.verify(folder / (worker + ".zip"), row, spec, bundle)
     except (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
             subprocess.SubprocessError) as exc:
         result["failed"][worker] = [type(exc).__name__, str(exc)[:140]]
