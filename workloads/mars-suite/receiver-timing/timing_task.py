@@ -171,9 +171,11 @@ def main(argv):
         al, rx = record["alignment"], record["receiver"]
         exact = bool(rx["acquired"]) and record["bit_errors"] == 0 and al["missing_bits"] == 0 and al["extra_bits"] == 0
         result.update(signal_s=record["duration"]["signal_s"], bits=record["bits_sent"], bit_errors=record["bit_errors"],
-                      acquired=rx["acquired"], bit_exact=exact, received_sha256=record["received_sha256"])
+                      acquired=rx["acquired"], bit_exact=exact, received_sha256=record["received_sha256"],
+                      runner_peak_mib=record["run_time"]["memory"]["peak_mb"])       # all processes of the task together
     else:
-        result.update(signal_s=None, bits=None, bit_errors=None, acquired=False, bit_exact=False, received_sha256=None)
+        result.update(signal_s=None, bits=None, bit_errors=None, acquired=False, bit_exact=False, received_sha256=None,
+                      runner_peak_mib=None)
     (attempt / "timing.json").write_text(json.dumps(result, indent=1, allow_nan=False) + "\n")
     print(json.dumps({k: result[k] for k in ("task_id", "outcome", "signal_s", "cpu_s", "wall_s", "peak_mib", "bit_exact")}))
     return 0

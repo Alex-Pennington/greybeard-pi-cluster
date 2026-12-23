@@ -40,8 +40,8 @@ jobs:
       fail-fast: false
       matrix:
         host:
-          - {job: receiver-timing-x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
-          - {job: receiver-timing-arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
+          - {arch: x86, job: receiver-timing-x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
+          - {arch: arm64, job: receiver-timing-arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
         row: [110D-4800Z-2f-2ms-0p5hz, 110D-2400L-2f-2ms-1hz, 110D-300L-2f-5ms-5hz, 110D-75L-2f-5ms-5hz,
               110D-C-9600VL-poor, 110D-C-6400VL-poor, 110D-C-3200VL-poor,
               110D-D-wid0L-poor, 110D-D-wid7L-poor, 110D-D-wid10L-poor, 110D-D-wid13L-poor]
@@ -58,16 +58,12 @@ jobs:
       - name: Measure
         run: |
           python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
-          r=${{ matrix.row }}
+          echo "bundle $(sha256sum dl/*.zip | cut -d' ' -f1)"
           docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" \
-            bash workloads/mars-suite/receiver-timing/ci_measure.sh bundle out 4000 "$r:clean:120:1" "$r:poor:120:1" "$r:clean:240:1" "$r:poor:240:1"
-      - name: Collect
-        if: always()
-        run: |
-          sudo chown -R "$(id -u)" out || true
-          for f in $(find out -name timing.json); do
-            python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print("::notice title=%s::%s" % (r["task_id"], json.dumps({k: r[k] for k in ("host","cpu_s","wall_s","task_wall_s","signal_s","bit_exact","bit_errors","receiver_runs")})))' "$f"
-          done
+            bash workloads/mars-suite/receiver-timing/ci_measure.sh "${{ matrix.host.arch }}" "${{ matrix.row }}" bundle out
+      - name: Show the smoke task's attempt, the source of the committed verifier cases
+        if: matrix.row == '110D-C-3200VL-poor'
+        run: cd out/110D-C-3200VL-poor-clean-120/attempt && tar cz timing.json records | base64 -w0 | sed 's/^/FIXTURE /'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
