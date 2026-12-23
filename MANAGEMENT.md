@@ -233,7 +233,7 @@ Any mismatch refuses with its reason and stages nothing, and the download is rem
 
 ## Autoqueue
 
-**Decision** (Alex, 2026-12-23): the cloud does the management, merges included, and the controller needs no agent for a public workload. `provision/autoqueue.py run`, from `greybeard-autoqueue.timer` every 5 minutes, takes a reviewed, merged and registered workload from GitHub main to the queue. It is built, reviewed twice and tested offline. Nothing runs until the units are installed on the controller.
+**Decision** (Alex, 2026-12-23): the cloud does the management, merges included, and the controller needs no agent for a public workload. `provision/autoqueue.py run`, from `greybeard-autoqueue.timer` every 5 minutes, takes a reviewed, merged and registered workload from GitHub main to the queue. Installed on Saga on 2026-12-23 by the cluster's Tyr, after two independent reviews; its first passes ended cleanly with no ticket to take. The CI download, the verifier cases, the enqueue and the comments have run only in tests until a first ticket goes through, so watch that one.
 
 **In the cloud**, for each pull request that touches `workloads/`:
 
@@ -258,7 +258,7 @@ A finding about the submission, a failed attestation included, refuses its ticke
 
 **What this trusts.** With cloud merges no person looks at a submission before it runs. What stands between a pull request and the slots is the cloud review, the registry pin, the CI attestation, the verifier cases and the slot confinement. A Pi task has no filesystem confinement. The review verdict is a comment by the owner's account, so any session holding that login can write one: it guards against mistakes, not against a stolen login.
 
-**Before installing**, check on Saga that `./fleet autoqueue check` answers, that the checkout's `saga` remote accepts a push of main from this account, and that nothing pushes to GitHub main by force, which would undo a cloud merge. None of this has been checked there. Until the timer runs, a cloud merge has to be pulled into the `saga` remote by hand. Install from the live checkout:
+**Before installing** on another controller, check that `./fleet autoqueue check` answers, that the checkout's `saga` remote accepts a push of main from this account, and that nothing pushes to GitHub main by force, which would undo a cloud merge. All three held on Saga on 2026-12-23. While the timer is off, a cloud merge has to be pulled into the `saga` remote by hand. Install from the live checkout:
 
 ```
 sed "s|@ROOT@|$PWD|g" provision/systemd/greybeard-autoqueue.service.in > ~/.config/systemd/user/greybeard-autoqueue.service

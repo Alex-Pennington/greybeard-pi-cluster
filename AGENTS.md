@@ -12,7 +12,7 @@ Read [MANAGEMENT.md](MANAGEMENT.md) and run `./fleet status` before fleet work. 
 
 ### Cloud management
 
-Alex moved management to the cloud on 2026-12-23, merges included. The cloud reviewer reviews, merges and registers public workloads on GitHub, and [autoqueue](MANAGEMENT.md#autoqueue) queues them once it is installed on the controller. The cloud never reports live state it has not read. Restricted bundles, controller code and held updates still need the cluster agent.
+Alex moved management to the cloud on 2026-12-23, merges included. The cloud reviewer reviews, merges and registers public workloads on GitHub, and [autoqueue](MANAGEMENT.md#autoqueue) on the controller queues them. **Before any manual deploy, edit or other git write in the live checkout, run `./fleet autoqueue hold`; run `./fleet autoqueue resume` after it.** Without the hold, a pass can overwrite the work. The cloud never reports live state it has not read. Restricted bundles, controller code and held updates still need the cluster agent.
 
 ### Active controller handoff
 
