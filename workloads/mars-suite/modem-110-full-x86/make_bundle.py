@@ -3,6 +3,7 @@
 
 Usage: python3 -I make_bundle.py [--job JOB_DIR] MODEM_SRC BUILD_DIR NUMPY_WHEEL OUT.zip
 JOB_DIR     the job whose limits.tsv the bundle carries (default: this directory)
+            and, if it has its own modem_commit.txt, whose pin files too (limits.PIN_FILES)
 MODEM_SRC   the pinned mARScom-modem tree (modem_commit.txt): a git checkout, or `git archive COMMIT | tar -x`
 BUILD_DIR   the x86_64 build tree: bM/bin/{modem_tx_wav,m110a_rx,m110d_tx,m110d_rx,m110_lan}, dsp/{appc_tx,appc_rx}
             and conformance/m110d_chan (README "Build the bundle"); each must be an x86-64 ELF
@@ -14,7 +15,8 @@ its simulator version, the station tools the stream path imports under tools/ (l
 stream_rx.py imports, and the modules they import: modem_payload.py and content_check.py), the eight binaries under build/,
 the wheel's files under pylib/ (without numpy/**/tests/),
 and this directory's full_task.py, verify_full.py, modem_commit.txt, rows.txt, row_table.tsv and limits.tsv at the
-root; limits.tsv is JOB_DIR's, the others are this directory's. Entries are sorted with a fixed timestamp and modes, so the same inputs give the same ZIP. It prints
+root; limits.tsv is JOB_DIR's, the modem commit and row tables are those of its pin (limits.pin_dir), the scripts this
+directory's. Entries are sorted with a fixed timestamp and modes, so the same inputs give the same ZIP. It prints
 bundle.sha256, the sizes, build.binaries and build.static_only: the values job.yaml pins.
 """
 import hashlib, json, re, subprocess, sys, zipfile
@@ -68,11 +70,11 @@ def wheel_files(wheel):
     return out
 
 
-def source_files(src):
+def source_files(src, job=HERE):
     """conformance/ and the two simulator sources of the pinned tree, as names relative to its root."""
     if (src / ".git").exists():
         head = subprocess.check_output(["git", "-C", str(src), "rev-parse", "HEAD"]).decode().strip()
-        want = (HERE / "modem_commit.txt").read_text().strip()
+        want = L.commit(job)
         assert head == want, f"{src} is at {head}, modem_commit.txt pins {want}"
         names = subprocess.check_output(["git", "-C", str(src), "ls-files", "-z", "conformance", *SOURCES, *TOOLS]).decode().split("\0")
     else:                                                # an extracted `git archive`: every file is tracked
@@ -84,7 +86,7 @@ def source_files(src):
 def main(src, build, wheel, out, job=HERE):
     src, build, out = Path(src).resolve(), Path(build).resolve(), Path(out)
     files = {}                      # name in the ZIP -> (bytes, mode)
-    for name in source_files(src):
+    for name in source_files(src, job):
         files[name] = ((src / name).read_bytes(), 0o644)
     for name in (*SOURCES, *TOOLS):
         assert name in files, name
@@ -95,7 +97,8 @@ def main(src, build, wheel, out, job=HERE):
         files["build/" + b] = (data, 0o755)
         pins["build/" + b] = sha(data)
     for name in ROOT_FILES:
-        files[name] = (((job if name == "limits.tsv" else HERE) / name).read_bytes(), 0o644)
+        where = job if name == "limits.tsv" else L.pin_dir(job) if name in L.PIN_FILES else HERE
+        files[name] = ((where / name).read_bytes(), 0o644)
     for name, data, mode in wheel_files(wheel):
         assert name not in files, name
         files[name] = (data, mode)

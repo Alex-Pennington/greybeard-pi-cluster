@@ -5,7 +5,9 @@ Usage: python3 -I limits.py [--job JOB_DIR] [OUT]     (default: JOB_DIR/limits.t
 A job directory holds one job's generated files (limits.tsv, job.yaml and, for a replacement, verified.tsv). This
 directory is the first job's; the scripts stay here and take another job's directory with --job.
 Inputs: row_table.tsv (family, required signal length) and evidence_vmpeak.tsv (measured runs of every class and
-receive path, at the length the class's tasks run). No other input.
+receive path, at the length the class's tasks run). No other input. Both belong to a modem pin, with modem_commit.txt
+and rows.txt (PIN_FILES): a job directory with its own modem_commit.txt has its own four, any other job uses the four
+of this directory (pin_dir).
 
 Segment plan (README "Segments"): a row of 600 s or less is one task, at seed 1. A longer row is split into equal
 segments that together carry the required time: serial rows SERIAL_SEGMENT_S, Appendix C and D rows SEGMENT_S.
@@ -32,7 +34,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 # {job directory name: largest resident peak of a serial file task on the cluster, MiB}
-SERIAL_FILE_CLUSTER_RSS_MIB = {"modem-110-full-x86-2": 1141.8}
+SERIAL_FILE_CLUSTER_RSS_MIB = {"modem-110-full-x86-2": 1141.8, "modem-110-full-x86-3": 1141.8}
+PIN_FILES = ("modem_commit.txt", "rows.txt", "row_table.tsv", "evidence_vmpeak.tsv")   # what a new modem pin replaces
 VERIFIED = ("task", "received_sha256", "peak_ram_mib")   # verified.tsv: tasks a replacement job does not run again
 SERIAL_SEGMENT_S = 400                 # 9 per 3600 s row; whole bytes at every rate from 75 bps up (a multiple of 8 s)
 SEGMENT_S = 1200                       # Appendix C and D: 3 per 3600 s row, 15 per 18000 s row; 14 sweep periods
@@ -72,15 +75,31 @@ UNBROKEN = {
     ("110D-D-wid0L-awgn", "file"): dict(vmpeak_mib=1325.0, rss_mib=1378.0, wall_s=546.0),
     ("110B-C-3200VL-poor", "file"): dict(vmpeak_mib=11869.0, rss_mib=12144.0, wall_s=3400.0),
 }
+JOB_UNBROKEN = {}                      # {job directory name: {(row, path): figures}}: measured again for that job's pin
+
+
+def pin_dir(job=HERE):
+    """The directory of the job's PIN_FILES: its own if it has a modem_commit.txt, else this one."""
+    job = Path(job).resolve()
+    return job if (job / "modem_commit.txt").is_file() else HERE
+
+
+def commit(job=HERE):
+    return (pin_dir(job) / "modem_commit.txt").read_text().strip()
+
+
+def unbroken(job=HERE):
+    """The job's unbroken tasks: UNBROKEN, with the figures JOB_UNBROKEN gives for this job in their place."""
+    return dict(UNBROKEN, **JOB_UNBROKEN.get(Path(job).resolve().name, {}))
 
 
 def up(x, step):
     return int(math.ceil(x / step - 1e-9)) * step
 
 
-def read_table():
+def read_table(job=HERE):
     out = []
-    for line in (HERE / "row_table.tsv").read_text().splitlines():
+    for line in (pin_dir(job) / "row_table.tsv").read_text().splitlines():
         rid, rate, kind, mb, snr, fam, dur = line.split("\t")
         out.append((rid, fam, int(dur), int(rate)))
     return out
@@ -108,11 +127,11 @@ def segment_plan(rid, fam, dur):
     return seg, math.ceil(dur / seg)
 
 
-def read_evidence():
+def read_evidence(job=HERE):
     """{(class, rx_path): dict} from evidence_vmpeak.tsv: the largest vmpeak_mib, rss_mib and wall_s of the class's
     measured rows, and the one length they all ran."""
     out, seen = {}, set()
-    for line in (HERE / "evidence_vmpeak.tsv").read_text().splitlines():
+    for line in (pin_dir(job) / "evidence_vmpeak.tsv").read_text().splitlines():
         if line and not line.startswith("#"):
             e = dict(zip(EVIDENCE, line.split("\t"), strict=True))
             assert (e["row"], e["rx_path"]) not in seen, f"two measurements of {e['row']} {e['rx_path']}"
@@ -150,10 +169,10 @@ def task(rid, path, fam, cls, dur, seg_s, k, n, e, flags):
 def rows(job=HERE):
     """One dict per task of the job in directory `job`: the file tasks (rows.txt order, segments ascending), the stream
     tasks, then UNBROKEN's."""
-    ev, out = read_evidence(), []
+    ev, out = read_evidence(job), []
     cluster_rss = SERIAL_FILE_CLUSTER_RSS_MIB.get(Path(job).resolve().name, 0.0)
     for path in ("file", "stream"):
-        for rid, fam, dur, _ in read_table():
+        for rid, fam, dur, _ in read_table(job):
             seg_s, n = segment_plan(rid, fam, dur)
             cls = row_class(rid, fam)
             e = ev[cls, path]
@@ -162,8 +181,8 @@ def rows(job=HERE):
                 e = dict(e, rss_mib=max(e["rss_mib"], cluster_rss))
             for k in (range(1, n + 1) if n else (0,)):
                 out.append(task(rid, path, fam, cls, dur, seg_s, k, n, e, ""))
-    table = {rid: (fam, dur) for rid, fam, dur, _ in read_table()}
-    for (rid, path), e in UNBROKEN.items():
+    table = {rid: (fam, dur) for rid, fam, dur, _ in read_table(job)}
+    for (rid, path), e in unbroken(job).items():
         fam, dur = table[rid]
         assert dur > WHOLE_MAX_S, f"{rid} already runs whole"
         out.append(task(rid, path, fam, row_class(rid, fam), dur, dur, 0, 0, e, "unbroken"))
