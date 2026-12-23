@@ -216,3 +216,26 @@ Session `tyr-pi-cluster-orchestrator-1223-1001` (coordinator). Host health (PR #
 - `host-health-final-1223`, aff7d363, Munin.
 
 **Tokens** (`weekly-tokens.py`, before the wrap): 33 requests, 5.56 M cache read, 0.26 M cache write, 28 k output, peak context 237 k, no compaction. One subagent (review): 9 requests, 0.81 M cache read, 0.15 M cache write, 16 k output, peak 153 k. Pool jobs on other hosts are not counted.
+
+## 2026-12-23
+
+Session `credit-beside-1223` (pool worker). Saved receipts are re-checked beside dispatch, in both lanes.
+
+**Changed**
+
+- `stow.beside` runs each 10 s crediting slice (`stow.credit`, unchanged checks and write order) in a thread of its own. The Pi flow and the x86 step read the verdicts from `credit` and `carried` and never wait for a slice. The first look fixes the candidates and `known` before anything is planned.
+- One slice runs at a time in the manager, so at most one crediting verifier. No crediting receipt starts while a lane judges landed receipts (`stow.landing`, around the flow's land and finish and the x86 `judge`).
+- An operator stop ends a slice before its next receipt. A drain, an error, the end of a request (`release_general`) and a publish halt it and wait for it.
+- Files: `provision/stow.py`, `general_flow.py`, `spool.py`, `x86_lane.py`, `test_credit_dispatch.py` (25 new tests), `ENGINEERING_LOG.md`, `MANAGEMENT.md`. Worker digests and policy files unchanged.
+- Merged to `main` at Alex's instruction.
+
+**Verified**
+
+- `nice python3 -B -m unittest discover -s provision` on this host, before merging main: 1665 tests, OK, 4 skipped. After merging main: 1665 tests, 2 failures under load ~30. `test_x86_bundle` passed when rerun alone. `test_general_flow` `Faults.test_a_storage_shortage_waits_for_the_waves_in_flight` is a timing flake already on main: 6 of 20 runs failed on unchanged `main`, 7 of 20 here.
+- 15 single mutations of the new conditions, each caught by a named test in `test_credit_dispatch`; one (error raised only once) only by a hang to the 300 s timeout.
+- Offline harness at a tenth of Saga's times, not the cluster: Pi boards busy while crediting 2.5 % before, 63.5 % after; x86 pass while crediting about 1.3 s before, 0.3 s after. Full figures in `/scratch/credit-1223.txt`.
+
+**Next**
+
+- Goes live at the next controller restart. The changed files are request pin inputs, so running general requests requeue then and resume by crediting.
+- `Faults.test_a_storage_shortage_waits_for_the_waves_in_flight` fails under host load on `main` as well: #56.
