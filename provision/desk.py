@@ -49,7 +49,7 @@ TICKET_WAIT = 3600          # stay alive this long for the ticket: the queue dro
 TICKET = re.compile(rb"^queued (q[0-9]{1,10})$", re.M)
 AGENTS_TIMEOUT = 60
 NAME_PREFIX = "tyr-pi-cluster-desk-"
-HOME_PR = 60                # default thread where an answer to a question raised elsewhere is also posted
+HOME_PR = 60                # default thread that gets a "From Tyr:" link to each answer given elsewhere
 SINCE = 14 * 86400          # comments are read for this long back
 ACK_WAIT = 7200             # an owner "Tyr ack:" holds a question this long
 STALE = 7200                # a blocked or idle-working session stops counting this long after its spawn
@@ -499,7 +499,7 @@ def main(argv=None):
     sub.add_parser("status", help="print open questions, unsent relays, the outstanding session and the caps as JSON")
     sub.add_parser("hold", help="queue no sessions until `resume`")
     sub.add_parser("resume", help="queue sessions again")
-    home = sub.add_parser("home", help="set the thread that gets relays and also each answer")
+    home = sub.add_parser("home", help="set the thread that gets relays and the link to each answer given elsewhere")
     home.add_argument("number", type=positive)
     args = parser.parse_args(argv)
     if args.command == "poll":
