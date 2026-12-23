@@ -48,10 +48,12 @@ def number(value, maximum, minimum=0):
     return None
 
 
-def hold_reason(marked, row, alerts, temp, swap, available):
-    # Follow admission order. Missing or malformed telemetry alone is not a power warning.
-    if (marked or "active_undervoltage" in alerts
-            or ("historical_undervoltage" in alerts and not manage.power_ok(row))):
+def hold_reason(name, marked, row, alerts, temp, swap, available):
+    # Follow admission order (manage.state()): a power-hold file counts only on a board that is not tolerated, and
+    # power is judged by tolerance.admit(). Missing or malformed telemetry alone is not a power warning.
+    import tolerance
+    if ((marked and not tolerance.tolerated(name)) or "active_undervoltage" in alerts
+            or ("historical_undervoltage" in alerts and not tolerance.admit(name, row))):
         return "power"
     if temp is not None and temp >= 75:
         return "temperature"
@@ -93,7 +95,7 @@ def fleet():
         alerts = manage.alerts(row.get("flags"))
         warnings += any(a.startswith("historical_") for a in alerts)
         if state == "held":
-            holds[hold_reason(name in marked, row, alerts, temp, used, available)] += 1
+            holds[hold_reason(name, name in marked, row, alerts, temp, used, available)] += 1
     result = {s: counts[s] for s in ("ready", "held", "offline", "drained", "pending")}
     if sum(result.values()) != len(members):
         raise ValueError

@@ -1117,3 +1117,5 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - Alex chose to show board names on the open LAN page too. A name is a hash of the board's Ethernet address.
 - Cost over a made-up week of readings (80 boards, 251 MiB): 1.0 s for the first build, 0.04 s after it.
 - Tested: offline, with made-up boards. Not run on the live controller or seen in a browser.
+- Corrected after review (branch pool/host-health-fix-1223): a held reason now follows `manage.state()` with power tolerance, so a tolerated board held for swap or heat no longer reads as a power warning, here and in `/api/status` holds. A power hold with no voltage drop in its boot's log says it will not return by itself; the Cluster watch promise of readmission after five minutes is gone.
+- Also: a hung request is given up after 8 s and shown as old data, a hold older than the day shown is "not known", swap drains read as automatic, and power holds of one kind group.
