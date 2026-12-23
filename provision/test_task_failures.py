@@ -30,6 +30,20 @@ class Rules(unittest.TestCase):
         self.assertFalse(job.systemic(bad[:7], ["t1", "t2", "t3"]))               # a window of 7 is too short
         self.assertFalse(job.systemic(tried + bad, []))
 
+    def test_systemic_leaves_out_the_failures_known_from_an_earlier_request(self):
+        old = [("k%d" % i, BAD) for i in range(10)]
+        names = [t for t, _ in old]
+        new = [("t%d" % (i % 3), BAD) for i in range(8)]
+        self.assertTrue(job.systemic(old, names))
+        self.assertFalse(job.systemic(old, names, known=set(names)))
+        self.assertTrue(job.systemic(new + old, names + ["t0", "t1"], known=set(names)))    # as without the old ones
+        # Neither half of the rule is met by known failures: not the ratio, not the window.
+        self.assertFalse(job.systemic([("g%d" % i, None) for i in range(9)] + new + old, names + ["t0"],
+                                      known=set(names)))
+        self.assertFalse(job.systemic(new[:7] + old, names + ["t0", "t1"], known=set(names)))
+        # A known task that verifies now shows that the build works.
+        self.assertFalse(job.systemic(new + [("k0", None)], ["t0", "t1"], known=set(names)))
+
     def test_the_reason_is_each_failed_tasks_last_failure(self):
         outcomes = [("t1", ["ValueError", "first"]), ("t2", None), ("t1", BAD)]
         self.assertEqual(job.failure_reasons(outcomes, ["t1", "t3"]), {"t1": BAD, "t3": ["unknown", ""]})

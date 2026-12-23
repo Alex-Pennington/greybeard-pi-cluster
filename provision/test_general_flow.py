@@ -290,9 +290,14 @@ class Drain(Case):
         engine.used, engine.silent, engine.previous = set(), {}, {"t": set()}
         engine.attempts, engine.outcomes, engine.tried = {"t": 0}, [], set()
         engine.streak = engine.last_failed = 0
+        engine.known = {"old"}
         for board in ("a", "b", "c"):
             engine.account(board, dict(task="t", key="k"), ["ValueError", "bad"])
         self.assertEqual((engine.streak, engine.last_failed, engine.attempts["t"]), (1, 3, 3))
+        # Nor is a task that failed in an earlier request, but it does not end the streak either.
+        engine.attempts["old"], engine.previous["old"] = 0, set()
+        engine.account("d", dict(task="old", key="k"), ["ValueError", "bad"])
+        self.assertEqual((engine.streak, engine.last_failed, engine.attempts["old"]), (1, 4, 1))
 
 
 class Restart(Case):
@@ -422,6 +427,81 @@ class Session(Case):
         session.next_build = 0
         session.job["build"] = "old"
         self.assertIn("build", session.yield_reason())
+
+
+class Replay(Session):
+    """The 2026-12-23 requeue: the good results are credited, and what is left is a block of tasks that failed in
+    the earlier request, first in the plan, then twelve new ones."""
+    tasks, boards_count = 152, 40
+    test_one_call_runs_the_whole_request = test_a_stop_drains_and_the_next_pass_ends_it = None      # Session's own
+    test_a_waiting_command_and_another_primary_drain = None
+
+    def setUp(self):
+        super().setUp()
+        self.old, self.new = set(self.ids[5:140]), set(self.ids[140:])
+        self.bad = set(self.old)
+        with patch.object(job, "fail_limit", return_value=1000), patch.object(job, "systemic", return_value=False):
+            self.assertEqual(self.consume()["status"], "completed")
+        self.origin = self.root / "jobs" / (self.key + "-1")
+        for task in self.new:                   # As if the earlier request had stopped before these.
+            (self.origin / "accepted" / (job.key(task) + ".zip")).unlink()
+        self.key = spool.enqueue("policy", workload=NAME)["id"]
+        self.runs.clear()
+
+    def test_more_than_128_known_failures_in_a_row_do_not_stop_the_request(self):
+        self.assertGreater(len(self.old), job.FAIL_WINDOW_MAX)
+        self.assertEqual(self.consume()["status"], "completed")
+        result = spool.report(self.key)["result"]
+        self.assertEqual(set(result["failed_tasks"]), self.old)
+        self.assertEqual(sum(r[1] in self.old for r in self.runs), len(self.old) * job.ATTEMPTS)
+        # The smoke task, then every new task, then the known ones.
+        order = [r["task"] for w in sorted((self.root / "jobs" / (self.key + "-1")).glob("wave-*/plan"))
+                 for r in sorted(self.read(w)["assignments"].values(), key=lambda r: r["task"] in self.old)]
+        self.assertEqual(order[0], self.smoke)
+        self.assertEqual(set(order[1:13]), self.new)
+
+    def test_a_restart_amid_known_failures_goes_on(self):
+        real = self.play
+
+        def play(what, names, folder, extra, halt=None):
+            self.wanted = len(self.runs) >= 300         # most of the known tasks have used their attempts
+            return real(what, names, folder, extra, halt)
+        with patch.object(manage, "play", play):
+            self.assertEqual(self.consume()["status"], "running")
+        self.wanted = False
+        shutil.rmtree(self.origin)
+        stow.SOURCES.clear()
+        self.assertEqual(self.consume()["status"], "completed")
+
+    def test_new_tasks_that_all_fail_stop_it_as_before(self):
+        self.bad |= self.new
+        with self.assertRaises(ValueError):
+            self.consume()
+        self.assertIn(spool.get(self.key)["failure"], ("ValueError", "InvalidEvidence"))
+        self.assertLess(len(self.runs), 2 * flow.FAIL_STREAK + 48)
+
+    def test_only_new_tasks_count_in_the_whole_wave_rule(self):
+        def stops(new, known, failed):
+            engine = object.__new__(flow.Flow)
+            rows = {"n%d" % i: dict(task="n%d" % i) for i in range(new)}
+            rows.update({"k%d" % i: dict(task="k%d" % i) for i in range(known)})
+            wave = flow.Wave(self.root, {n: n for n in rows})
+            wave.plan, wave.thread = rows, threading.Thread()
+            wave.thread.start()
+            wave.done.set()
+            engine.open, engine.root, engine.error, engine.losses = [wave], self.root, None, []
+            engine.known = {n for n in rows if n[0] == "k"}
+            engine.lock, engine.accepted, engine.crediting, engine.spec, engine.bundle = threading.RLock(), set(), set(), 0, 0
+            engine.account = lambda *a, **kw: None
+            result = dict(accepted=[], refused=[], lost=[], failed={n: ["ValueError", "bad"] for n in failed})
+            with patch.object(job, "reconcile_wave", return_value=result):
+                engine.finish()
+            return engine.error is not None
+        self.assertTrue(stops(4, 0, ["n0", "n1"]))
+        self.assertTrue(stops(4, 2, ["n0", "n1"]))
+        self.assertFalse(stops(0, 6, ["k0", "k1", "k2"]))
+        self.assertFalse(stops(3, 3, ["n0", "n1", "k0"]))       # three new tasks are too few
+        self.assertFalse(stops(4, 2, ["n0", "k0", "k1"]))       # one new failure is not two
 
 
 class Waiting(unittest.TestCase):

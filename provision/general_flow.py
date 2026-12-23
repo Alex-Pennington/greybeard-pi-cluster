@@ -92,6 +92,7 @@ class Flow:
         self.attempts, self.previous, self.used, self.refusals = attempts, previous, used, refusals
         self.accepted = {p.stem for p in (root / "accepted").glob("*.zip")}
         self.carried = (set(job.read(root / "carried")["tasks"]) if (root / "carried").is_file() else set())
+        self.known = stow.known(root)           # Failed in an earlier request: no evidence about this build.
         self.crediting = stow.awaiting(root)    # Stowed receipts not judged yet: their tasks are not planned.
         self.outcomes = job.judged(self.waves)
         self.qualified = sum(self.keys[self.smoke] in job.read(f / "checked")["verified"]
@@ -202,7 +203,8 @@ class Flow:
             if task == self.smoke:
                 self.qualified += 1
         else:
-            if task not in self.tried:      # A retry that fails says nothing new about the build.
+            # A retry that fails, or a task that failed in an earlier request, says nothing new about the build.
+            if task not in self.tried and task not in self.known:
                 self.tried.add(task)
                 self.streak += 1
             self.last_failed += 1
@@ -267,9 +269,10 @@ class Flow:
                     self.account(board, row, None, refused=True)
                 else:
                     self.account(board, row, result["failed"].get(board), streak=not timed_out)
+            fresh = {n for n, row in wave.plan.items() if row["task"] not in self.known}
             if timed_out:
                 self.wave_fault(error)
-            elif (len(wave.plan) >= WHOLE_WAVE and not result["accepted"] and len(result["failed"]) > 1
+            elif (len(fresh) >= WHOLE_WAVE and not result["accepted"] and len(fresh & set(result["failed"])) > 1
                     and job.fail_limit(self.proven()) == FAIL_STREAK and not (wave.folder / "preempted").exists()):
                 self.error = self.error or ValueError("Whole wave failed")
             elif error is None:
@@ -300,7 +303,8 @@ class Flow:
         smoke, runnable = self.smoke, pending
         if (smoke in runnable and self.attempts[smoke] >= job.ATTEMPTS) or (
                 not self.smoke_done() and self.attempts[smoke] - self.qualified >= job.ATTEMPTS) \
-                or job.systemic(self.outcomes, [t for t in failed if self.attempts[t] >= job.ATTEMPTS], self.proven()):
+                or job.systemic(self.outcomes, [t for t in failed if self.attempts[t] >= job.ATTEMPTS], self.proven(),
+                                self.known):
             return job.InvalidEvidence("Repeated invalid evidence, retained for review")
         if not self.smoke_done() and smoke in self.lost_tasks():
             return job.BoardRefusals(job.SMOKE_LOST)
@@ -379,7 +383,7 @@ class Flow:
         for task, boards in job.lost_boards(self.losses).items():
             previous[task] = previous[task] | boards
         tasks = job.plan_wave(self.spec, self.accepted, self.attempts, previous, sorted(facts),
-                              self.smoke_done(), None, skip, admit=admit, size=room)
+                              self.smoke_done(), None, skip, admit=admit, size=room, last=self.known)
         if not tasks:
             required = pending if self.smoke_done() else [self.smoke]
             if not self.open and job.no_unused_board(

@@ -1372,6 +1372,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     route.sync_reservations()       # First: a restarted manager's bookings must see the units already out.
     others(root.name)               # The predecessors' units land in their own folders.
     import stow
+    known = stow.known(root)                # Failed in an earlier request: no evidence about this build.
     crediting = stow.awaiting(root)         # Judged by stow.credit first: not planned until it has.
     awaiting = inherit(root, spec) | crediting
     if crediting:
@@ -1403,9 +1404,9 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     if stuck and (not runnable or smoke in stuck):
         by_id = {t["id"]: t for t in spec["tasks"]}
         raise general_job.TaskTimeout(stuck, [general_job.task_limits(spec, by_id[t])["timeout_seconds"] for t in stuck])
-    broken = whole_failed(waves, route.unsuited, proven)
+    broken = whole_failed(waves, route.unsuited, proven, known)
     if (not pending and smoke_done and not running and not crediting and not broken
-            and not general_job.systemic(outcomes, failed, proven)):
+            and not general_job.systemic(outcomes, failed, proven, known)):
         route.sync_reservations()
         return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86,
                                     failed=general_job.failure_reasons(outcomes, failed))
@@ -1423,7 +1424,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
         pass
     elif (smoke in runnable and attempts[smoke] >= general_job.ATTEMPTS) or (
             not smoke_done and attempts[smoke] - verified[key(smoke)] >= general_job.ATTEMPTS) or (
-            general_job.systemic(outcomes, failed, proven)):
+            general_job.systemic(outcomes, failed, proven, known)):
         fault = general_job.InvalidEvidence("Repeated invalid evidence, retained for review")
     elif any(refusals[t] >= general_job.REFUSALS for t in pending):
         fault = general_job.BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
@@ -1457,7 +1458,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     tasks = general_job.plan_wave(spec, accepted, attempts, previous, ready, smoke_done, route,
                                   frozenset(stuck) | frozenset(failed) | frozenset(flying) | frozenset(
                                       t["id"] for t in spec["tasks"] if general_job.key(t["id"]) in awaiting),
-                                  carried) if ready else {}
+                                  carried, last=known) if ready else {}
     placed = True
     try:
         if tasks:
@@ -1507,12 +1508,13 @@ def restow(request):
         deferred("restow " + request, exc)
 
 
-def whole_failed(waves, unsuited=(), proven=0):
+def whole_failed(waves, unsuited=(), proven=0, known=frozenset()):
     """True when the last tasks tried for the first time all failed, with nothing verified since: the build is
     broken. general_job.fail_limit says how many it takes.
     A retry that fails says nothing new about the build, so it neither counts nor resets: a few tasks that can
-    never pass do not end a request whose other work is done. Timeouts, failures on unsuited hosts and batches
-    with an interrupted unit are passed over too."""
+    never pass do not end a request whose other work is done. The same holds for a task that failed in an
+    earlier request (known, stow.known). Timeouts, failures on unsuited hosts and batches with an interrupted
+    unit are passed over too."""
     failures, tried = 0, set()
     read = without_unsuited(unsuited)
     for folder in waves:
@@ -1522,7 +1524,7 @@ def whole_failed(waves, unsuited=(), proven=0):
         for task, failure in judged([folder], read):
             if failure is None:
                 failures = 0
-            elif failure[0] != general_job.TimedOut.__name__ and task not in tried:
+            elif failure[0] != general_job.TimedOut.__name__ and task not in tried and task not in known:
                 tried.add(task)
                 failures += 1
     return failures >= general_job.fail_limit(proven)

@@ -166,8 +166,8 @@ class FailureWindow(Two):
         doomed = set(self.ids[1:11])                # ten bad tasks, planned first
         summary = None
         real, limit = x86_lane.whole_failed, job.systemic
-        with patch.object(x86_lane, "whole_failed", lambda w, u=(), proven=0: real(w, u, proven + 62)), \
-                patch.object(job, "systemic", lambda out, failed, proven=0: limit(out, failed, proven + 62)):
+        with patch.object(x86_lane, "whole_failed", lambda w, u=(), proven=0, *known: real(w, u, proven + 62)), \
+                patch.object(job, "systemic", lambda out, failed, proven=0, *known: limit(out, failed, proven + 62)):
             for _ in range(200):
                 summary = self.step()
                 if summary:
@@ -175,6 +175,44 @@ class FailureWindow(Two):
                 for unit in self.sim.running():
                     self.bad(unit) if self.sim.task_of(unit) in doomed else self.sim.finish(unit)
         self.assertEqual(set(summary["failed_tasks"]), doomed)
+
+
+    def replay(self, doomed, known):
+        """A request of which the known tasks had failed in an earlier one (stow.known)."""
+        self.free[THRIDI] = 0
+        x86_hosts.update(MUNIN, max_tasks=4)        # a task never gets the same slot twice
+        self.root_().mkdir(parents=True)
+        (self.root_() / "known").write_text(json.dumps(sorted(known)))
+        for _ in range(300):
+            summary = self.step()
+            if summary:
+                return summary
+            for unit in self.sim.running():
+                self.bad(unit) if self.sim.task_of(unit) in doomed else self.sim.finish(unit)
+
+    def test_tasks_that_failed_in_an_earlier_request_run_last_and_do_not_stop_this_one(self):
+        known = set(self.ids[1:21])                 # first in the plan
+        summary = self.replay(known, known)
+        self.assertEqual(set(summary["failed_tasks"]), known)
+        self.assertEqual(summary["accepted"], self.tasks - 20)
+        batches = [{r["task"] for r in json.loads(p.read_bytes())["assignments"].values()} for p in self.batches()]
+        first = next(i for i, tasks in enumerate(batches) if tasks & known)
+        self.assertEqual(set().union(*batches[:first + 1]) - known, set(self.ids) - known)      # all the others first
+        self.assertEqual(len(self.sim.tasks), self.tasks - 20 + 20 * job.ATTEMPTS)      # all their attempts
+
+    def stopped(self, known):
+        with self.assertRaises(ValueError) as raised:
+            self.replay(set(self.ids[1:]), known)
+        return type(raised.exception), len(self.sim.started)
+
+    def test_new_tasks_that_all_fail_stop_a_request_that_has_known_failures(self):
+        kind, started = self.stopped(set(self.ids[1:21]))
+        self.assertLess(started, 1 + 3 * job.FAIL_WINDOW)
+        self.assertFalse(set(self.sim.tasks) & set(self.ids[1:21]))
+        self.tearDown()
+        self.doCleanups()
+        self.setUp()
+        self.assertEqual(self.stopped(set()), (kind, started))      # as soon as without known failures
 
 
 class Unsuited(Two):
