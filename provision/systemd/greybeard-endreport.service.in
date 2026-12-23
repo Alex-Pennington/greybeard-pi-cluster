@@ -1,7 +1,8 @@
 # Template. Not installed. Replace @ROOT@ with the checkout. Nothing runs until a person installs the
 # unit and enables the timer. It reads the request ledger and never writes to it. Through the account's
-# existing gh login it posts one comment on the issue of each general request that ended, and at most one
-# "Question for Tyr:" an hour on the desk's home thread. It writes ~/.local/state/greybeard/endreport.json.
+# existing gh login it posts one comment on the issue of each general request that ended, then one
+# "Question for Tyr:" per issue, in rounds at most an hour apart; a request without an issue is asked about
+# on the desk's home thread. It writes ~/.local/state/greybeard/endreport.json.
 # A GitHub outage exits 0.
 [Unit]
 Description=Greybeard end reports: post the end of each request and ask for its detailed report
@@ -13,6 +14,6 @@ UMask=0077
 NoNewPrivileges=true
 Environment=PATH=/home/rayven/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=en_US.UTF-8
-# Up to 5 requests counted at 240 s each, then 13 gh calls at 60 s each.
+# Up to 5 requests counted at 240 s each, then 19 gh calls at 60 s each.
 TimeoutStartSec=2400
 ExecStart=/usr/bin/python3 -B @ROOT@/provision/endreport.py poll
