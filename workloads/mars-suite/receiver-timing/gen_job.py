@@ -27,6 +27,9 @@ SLOWER = {"x86": 8, "arm64": 8}
 TARGET_S, PAD_S = 1800, 120
 PI = dict(peak_ram_mib=448, min_available_mib=675)      # as ../modem-110-short
 FEEDER_MIB = 70           # the Python that feeds the receiver, resident (measured: 64 to 67)
+# Making the signal needs this much whatever the mode: the largest sample over all rows of that length. Per row the
+# runner's sampling can miss the peak (110D-D-wid0L poor 296 s: 204 in one CI run, over 240 in the next).
+SIGNAL_MIB = {120: 162, 296: 255}
 GUARD_BELOW = 16          # the runner's own guard trips first, so a receiver that grows too large is still a measurement
 
 
@@ -59,7 +62,7 @@ def limits(arch, t, ev):
     e = ev[arch, t["row"], t["channel"], t["seconds"]]
     projected = SLOWER[arch] * e["task_wall_s"]
     assert projected <= TARGET_S, f"{t['id']} projects to {projected:.0f} s"
-    resident = max(e["runner_peak_mib"], e["peak_mib"] + FEEDER_MIB)
+    resident = max(e["runner_peak_mib"], e["peak_mib"] + FEEDER_MIB, SIGNAL_MIB[t["seconds"]])
     if arch == "arm64":          # an arm64 job file has one limit for all its tasks
         assert 1.1 * resident < PI["peak_ram_mib"] - GUARD_BELOW and 1.2 * e["vmpeak_mib"] < PI["peak_ram_mib"] + 256, t["id"]
         return PI["peak_ram_mib"], None, projected

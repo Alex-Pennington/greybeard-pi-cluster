@@ -10,22 +10,22 @@
  "receiver_sha256": "44b9ef042f7dc5722783a6cce89c22fd349017acb821cea71e77e4036afe68a0",
  "outcome": "decoded",
  "runner_exit": 0,
- "guard_mib": 3984,
+ "guard_mib": 432,
  "receiver_runs": [
   {
    "tool": "appc_rx",
    "exit": 0,
-   "cpu_s": 11.85,
-   "wall_s": 12.038,
-   "peak_mib": 55.4,
+   "cpu_s": 11.851,
+   "wall_s": 12.03,
+   "peak_mib": 55.5,
    "peak_source": "vmhwm",
    "floor_mib": 64.1,
    "vmpeak_mib": 65.7
   }
  ],
- "cpu_s": 11.85,
- "wall_s": 12.038,
- "peak_mib": 55.4,
+ "cpu_s": 11.851,
+ "wall_s": 12.03,
+ "peak_mib": 55.5,
  "task_wall_s": 12.3,
  "host": {
   "machine": "aarch64",
@@ -33,13 +33,13 @@
   "cores": 4,
   "python": "3.13.18"
  },
- "load_before": 0.87,
- "load_after": 1.05,
+ "load_before": 0.46,
+ "load_after": 0.54,
  "signal_s": 121.556,
  "bits": 384000,
  "bit_errors": 0,
  "acquired": true,
  "bit_exact": true,
  "received_sha256": "1ce056da0c9835176fce5c10a7db0a8168fe20fc8f016ac13f026f56fc2bcf43",
- "runner_peak_mib": 96.4
+ "runner_peak_mib": 97.1
 }

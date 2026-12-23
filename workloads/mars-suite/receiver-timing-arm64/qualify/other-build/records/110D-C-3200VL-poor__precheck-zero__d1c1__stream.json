@@ -104,8 +104,8 @@
  "result": "pass",
  "run_status": "complete",
  "run_time": {
-  "start": "2026-12-23T22:20:18Z",
-  "end": "2026-12-23T22:20:30Z",
+  "start": "2026-12-23T22:32:11Z",
+  "end": "2026-12-23T22:32:24Z",
   "host_type": {
    "machine": "aarch64",
    "cpu": "",
@@ -114,20 +114,20 @@
    "python": "3.13.18"
   },
   "compute_s": {
-   "tx_s": 0.097,
+   "tx_s": 0.096,
    "chan_s": 0.0,
-   "rx_s": 12.039
+   "rx_s": 12.031
   },
-  "wall_s": 12.293,
+  "wall_s": 12.282,
   "memory": {
-   "peak_mb": 96.4,
-   "limit_mb": 3984.0,
+   "peak_mb": 97.1,
+   "limit_mb": 432.0,
    "runner_python_mb": 64.1,
    "by_stage_mb": {
-    "start": 36.9,
+    "start": 36.8,
     "tx": 61.4,
     "channel": 64.1,
-    "rx": 96.4,
+    "rx": 97.1,
     "score": 40.9
    },
    "method": "sum of resident set sizes of this process and its descendants, sampled from /proc every 50 ms, floored by getrusage ru_maxrss"

@@ -788,7 +788,7 @@ resources:
   cpus: 1
   scratch_mib: 64
   output_mib: 1
-  expected_seconds: 229
+  expected_seconds: 243
   peak_ram_mib: 448
   min_available_mib: 675
   timeout_seconds: 2160
