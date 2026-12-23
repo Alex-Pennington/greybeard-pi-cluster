@@ -18,6 +18,10 @@ if [ "${1-}" = desk ]; then
     shift
     exec /usr/bin/python3 -B provision/desk.py "$@"
 fi
+if [ "${1-}" = reports ]; then
+    shift
+    exec /usr/bin/python3 -B provision/endreport.py "$@"
+fi
 if [ "${1-}" = intake ]; then
     shift
     exec /usr/bin/python3 -B provision/intake.py "$@"

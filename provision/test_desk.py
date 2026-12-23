@@ -364,6 +364,19 @@ class Prompt(Desk):
         self.assertIn("\"Tyr:\"", text)
         self.assertEqual(self.path.parent.joinpath("desk-prompts").stat().st_mode & 0o777, 0o700)
 
+    def test_the_link_notice_on_home_is_no_answer(self):
+        """Step 3's notice starts "From Tyr:", which reads as no question, answer or acknowledgement, so
+        it leaves every question on the home thread open."""
+        text = desk.prompt_for([dict(thread=61, url="https://github.com/%s/issues/61#issuecomment-1" % desk.REPO)])
+        self.assertIn('also post on #60 a comment starting "From Tyr:" with a link to the question.', text)
+        self.assertNotIn('#60 a comment starting "Tyr:"', text)
+        for body in ("From Tyr: answered at https://x", "**From Tyr:** answered", "  From Tyr: x"):
+            for pattern in (desk.QUESTION, desk.ANSWER, desk.ACK, desk.CHANGES):
+                self.assertIsNone(pattern.match(body), (pattern.pattern, body))
+        self.ask()
+        self.issue.append(comment(2, 60, "From Tyr: answered at https://x", T0 + 100))
+        self.assertEqual(self.poll(T0 + 700).count("started"), 1)
+
     def test_spawn_command(self):
         self.ask()
         self.poll(T0 + 700)
