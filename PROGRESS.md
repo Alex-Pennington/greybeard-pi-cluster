@@ -187,3 +187,32 @@ Session `host-health-fix-1223` (worker), branch `pool/host-health-fix-1223`. Rev
 - Temperature and memory hold reasons embed each board's figure, so those holds still group only on an identical figure.
 - An operator-run `clear-swap` writes the same drain text as swap recovery, so its drain also reads as automatic.
 - `RunViewCost` cold-build budget is flaky under host load.
+
+## 2026-12-23
+
+Session `tyr-pi-cluster-orchestrator-1223-1001` (coordinator). Host health (PR #53) is merged and live. This replaces "Not merged and not live" in the `web-1223-f6f3` entry above.
+
+**Changed**
+
+- PR #53 with its review fixes is on `main`. The live checkout is updated and only `greybeard-viewer.service` was restarted; `greybeard-manage` kept its process.
+- Fixed before the merge: hold reasons follow power tolerance, a power hold that cannot end says so, a hung request shows as old data, unknown starts never read "0 s", swap drains read as automatic, the x86 memory chart is in GiB.
+
+**Verified**
+
+- `python3 -B -m unittest MODULE` for each viewer module on Munin, final version: 739 run, 48 skipped, 1 failure, `test_snapshot_cost` (time budget, busy host; it passed on Gangleri before the fixes, which do not touch the code it times).
+- `python3 -B -m unittest discover -s provision` on Gangleri: 1,640 tests, OK, 11 skipped. No `provision/` file changed.
+- Live, Chromium on Munin at 1400 and 390 px, open page: real data, no console error, no sideways overflow. `/api/boards` agrees with `./fleet status`: 72 ready, 8 held.
+- The viewer's signed-in socket answers `/`, `/health.js`, `/api/boards` and `/api/boards/NAME` with 200, and the nginx prefix rule covers them. A real sign-in in a browser was not tried.
+
+**Next**
+
+- Seven boards are held for power and cannot return by themselves: #10.
+- Cosmetic, not fixed: 24 h column headings sit left of their graphics, the wide Throughput chart has empty sides, "Pi boards" wraps on a phone.
+
+**Sessions started** (pool jobs, all finished, bookings released; nothing to stop)
+
+- `host-health-check-1223`, 9640cf78, Gangleri.
+- `host-health-fix-1223`, 10a953fe, Munin.
+- `host-health-final-1223`, aff7d363, Munin.
+
+**Tokens** (`weekly-tokens.py`, before the wrap): 33 requests, 5.56 M cache read, 0.26 M cache write, 28 k output, peak context 237 k, no compaction. One subagent (review): 9 requests, 0.81 M cache read, 0.15 M cache write, 16 k output, peak 153 k. Pool jobs on other hosts are not counted.
