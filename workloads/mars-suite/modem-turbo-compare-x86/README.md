@@ -50,7 +50,7 @@ Measured on Gangleri (i5-9500, 6 cores) with `measure.py` from the extracted bun
 
 - **Memory:** the formula of `../modem-110-full-x86/limits.py`, 1.2 x resident or 1.2 x VmPeak - 256, rounded up to 64 MiB, and at least 128 MiB.
 - **Time** is the larger of wall and CPU seconds, because a slot has one core. `timeout_seconds` is 4 x that plus 120 s: 2 for a host half as fast, 2 for a signal that needs more turbo rounds than the measured one.
-- **The slowest host:** jafnhar is assumed to be half as fast as Gangleri (the coordinator's figure, not measured here). The longest task projects to 574 s there and every limit is far below one hour.
+- **Keep this job off jafnhar.** The limits allow for a host half as fast as Gangleri. `ENGINEERING_LOG.md` (2026-12-22) puts jafnhar at about 5 times slower than Munin. At 5 times the measured time, 9600VL (1,435 s), 8000VL (990 s), 6400VL (740 s) and short 9600S poor (965 s) pass their limits. No task would pass one hour.
 - **Scratch:** 11 MiB measured at most, 64 MiB declared.
 
 Projected at the measured times: **5.7 compute hours** on Gangleri.

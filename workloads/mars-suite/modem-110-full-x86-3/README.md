@@ -50,10 +50,25 @@ The other serial classes were not run at this commit. **Appendix D** keeps its m
 
 **The unbroken 18,000 s run**, `110B-C-3200VL-poor/d1c1`, reserves 14,592 MiB and has the cap of 3,600 s as its limit. At this commit its 600 s cut took 107 s and its 1,200 s cut 200 s, which gives about 3,000 s for the whole run. A host more than 1.2 times slower than Gangleri ends it at the cap, and the row's unbroken line then reads `INCOMPLETE`.
 
-**No task projects over one hour** on a host like Gangleri or Saga. On a host half as fast as Gangleri the unbroken run would. Keep this job off jafnhar.
+**No task projects over one hour** on a host like Gangleri or Saga. On a slower host the unbroken run would. Keep this job off jafnhar, which `ENGINEERING_LOG.md` (2026-12-22) puts at about 5 times slower than Munin.
 
 - **Tasks:** 1,436. **Compute:** 123 hours at the walls in `limits.tsv` (81 file, 42 stream).
 - **Largest limits:** 14,592 MiB and 3,600 s (the unbroken run). Next are 1,664 MiB (`110D-D-wid0L-awgn/d1c1`) and 2,760 s (serial 2400L, file path).
+
+## Against pin 61
+
+Both pins ran back to back on Gangleri at the same load (7.4 to 8.0). Receiver changes cut the CPU time of four classes by more than 20 percent:
+
+| Class | Path | CPU at pin 61 (s) | CPU at pin 62 (s) | Change |
+|---|---|---|---|---|
+| appc-shift | file | 289 | 147 | -49 % |
+| appc-shift | stream | 333 | 171 | -49 % |
+| serial-75L | file | 333 | 236 | -29 % |
+| serial-300L | file | 705 | 521 | -26 % |
+
+`appc-poor` live moved by 6 percent. The other App C classes and the 150L live task moved by 12 percent or less in single pairs of wall time. No memory figure moved by more than 11 percent. The serial classes not named here were not run at pin 62.
+
+The wall time depends on the host's load: the 300L file task takes 322 s at load 3.7 and 547 s at load 7.8.
 
 ## Rebuild
 
