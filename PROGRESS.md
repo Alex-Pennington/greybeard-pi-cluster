@@ -97,3 +97,25 @@ Session `known-fail-1223` (worker), branch `fix/known-failures` (also pushed as 
 
 - `general_job.submit` calls `systemic` before the Pi flow starts without the count of verified results, which the flow itself passes. A restart can therefore stop a request on new failures that the flow tolerated.
 - The single-wave Pi path (`general_job.wave`, used only without the manager's live view) keeps the old order and whole-wave rule.
+
+## 2026-12-23
+
+Session `web-1223-f6f3` (worker), branch `pool/web-1223-f6f3`. Not merged and not live.
+
+**Changed**
+
+- `viewer/board_health.py`, `viewer/server.py`, `viewer/host_usage.py`: `/api/boards` and `/api/boards/NAME` give each host's state, reason, readings and last 24 h.
+- `viewer/health.js`, `index.html`, `style.css`: Host health lists the hosts that need attention, one row per x86 host, a sortable and searchable Pi table, and details of any host. The older panels show only until `/api/boards` answers. Throughput and Wave history are on Cluster watch.
+- `viewer/layout_check.py`, `viewer/README.md`, `ENGINEERING_LOG.md`, tests, and the approved design in `docs/mockups/host-health.html`.
+
+**Verified**
+
+- `python3 -B -m unittest MODULE` in `viewer/` for each of the 32 modules: 728 tests, all exit 0, 49 skipped.
+- `node --check` on `health.js` and `runs.js`, `git diff --check`: exit 0.
+- 40 mutations of the finished page: 38 caught. One survivor is equivalent; the other is caught by a test added since.
+
+**Not verified**: any browser, the live controller, real boards, and whether the signed-in route passes `/api/boards`.
+
+**Next**
+
+- Go live, approved by Alex on 2026-12-23. Merge the branch into `main`, update the checkout that `greybeard-viewer.service` runs from, restart only that service, and check Host health with real data on the open and the signed-in page. This needs a host that can push `main` and run commands on Saga. Gangleri cannot: Alex-Pennington/cc-dispatch-work#63.
