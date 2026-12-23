@@ -14,10 +14,13 @@
       register: snapshot
       no_log: true
 
+    # One local write for the wave: a copy per board took longer than the health check itself, and three
+    # quarters of the audit's CPU time. manage.audit splits it into one file per board.
     - name: Save private evidence for this enrollment
       ansible.builtin.copy:
-        content: "{{ snapshot.stdout }}\n"
-        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.json"
+        content: "{{ dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars, ['snapshot', 'stdout']))) | to_json }}\n"
+        dest: "{{ evidence_dir }}/all.json"
         mode: '0600'
       delegate_to: localhost
+      run_once: true
       no_log: true

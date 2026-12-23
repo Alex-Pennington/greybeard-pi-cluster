@@ -17,6 +17,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import threading
 import time
@@ -27,7 +28,9 @@ from inventory import atomic
 import stow
 
 TICK = 2                # Seconds between two looks at the waves in flight, and at most before a free board is seen.
-GRACE = 10              # A receipt counts once this old: the old play has removed the copy on the board by then.
+GRACE = 10              # A receipt counts once this old, or once the play is through with its board (ended):
+                        # the old play has removed the copy on the board by then.
+LAST_STEP = "Require a completed worker process"    # general.yml's last task, after that removal.
 MIN_BATCH = 12          # Free boards that start a wave at once; fewer wait up to COALESCE for others.
 COALESCE = 30
 AUDIT_COOLDOWN = 60     # A board the preflight turned away is not tried again for this long.
@@ -43,6 +46,22 @@ WAVE_FAULTS = 3         # Preflight errors or play timeouts in a row, with no cl
 PROBE_TIMEOUT = 600     # A loopback probe still running after this is ended; its boards are probed again later.
 SILENT_LIMIT = job.SILENT_LIMIT        # Tasks lost in a row to an unreachable board: this request gives it no more.
 FAULT_DRAINS = 3        # Drains in a row for a fault that persists, with nothing accepted between: interrupted.
+
+
+def ended(log):
+    """The boards a general play is through with: its log has the result of the play's last step for them.
+    The receipt was fetched and its checksum compared by then, and the copy on the board is gone."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return set()
+    done, last = set(), False
+    for line in text.splitlines():
+        if line.startswith("TASK [") or line.startswith("PLAY "):
+            last = line.startswith("TASK [" + LAST_STEP + "]")
+        elif last and (match := re.match(r"(?:ok|fatal): \[([^\]\s]+)\]", line)):
+            done.add(match[1])
+    return done
 
 
 class Wave:
@@ -215,10 +234,12 @@ class Flow:
         for wave in self.open:
             if wave.plan is None or wave.done.is_set() or (wave.folder / "preempted").exists():
                 continue
+            through = ended(wave.folder / "log")
             for board in sorted(wave.busy()):
                 file = wave.folder / (board + ".zip")
                 try:
-                    if time.time() - file.stat().st_mtime < GRACE or not zipfile.is_zipfile(file):
+                    if (board not in through and time.time() - file.stat().st_mtime < GRACE
+                            or not zipfile.is_zipfile(file)):
                         continue
                 except OSError:
                     continue

@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-22 · Shorter gap between two Pi tasks (`fix/pi-gap`)
+
+- Observed (given figures, live controller, 30 min, 70 boards): 31.5 s median from one task's end to the next one's start, 45.1 s at the 90th percentile; every SSH session made its own handshake.
+- Where the gap goes (from the code and loopback timing, the split on a real board is an estimate): 10 s fixed age before a receipt counts, about 1 s to the next look, 0 to 30 s until 12 boards are free or a wave slot is, about 4 s of audit, the rest the general play's start, staging and fetch.
+- Change: the SSH sessions of one general play share [one connection per board](MANAGEMENT.md#pi-continuous); a receipt counts as soon as the play's log shows its last step done for that board, with the 10 s age as the fallback; the audit saves all answers with one local write, not one per board. No check changed.
+- Measured on loopback, 12 boards, sshd and stand-in worker on one x86 host, not on boards: general play 108 connections to 12, 12.6 to 4.8 CPU s; audit 8.1 to 2.7 CPU s and about 3.8 to 2.7 s; last step 0.6 to 0.9 s after the receipt (median).
+- Limits: a board that loses power between two steps of a wave is noticed after about 5 minutes, not 6 s. A modelled run spends most of its time at the limit of 16 open waves (`MAX_OPEN`), which is unchanged.
+- Pin effects: `manage.py`, `general_flow.py` and `verify.yml` are request pin inputs, so a running or queued request must be accounted for at rollout. Worker digests, the x86 role and the policy files do not move.
+- Tested: offline and on loopback, with the real Ansible. Not tested on a board or on the controller.
+
 ## 2026-12-22 · x86 hosts: jafnhar set up, Gangleri cooling and station services
 
 - jafnhar: reinstalled with Ubuntu 24.04, HWE kernel 7.0, new pinned host key (accepted by Alex), `setup-x86-account --loopback`. Role applied, state `ready`. Its fresh user manager lacked the four desktop variables of `x86.MANAGER_ENV`; root-owned `/etc/environment.d/90-greybeard-x86.conf` on the host sets them. An entry in `MANAGER_ENV_DIFFERENCES` would have changed the worker digest and stopped every earlier x86 receipt from crediting.

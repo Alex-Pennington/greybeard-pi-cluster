@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -206,6 +208,51 @@ def halted_run(cmd, env, log, timeout, halt):
 KEEPALIVE = "-o ServerAliveInterval=15 -o ServerAliveCountMax=20"
 
 
+# One ssh connection per board for the length of one general play: Ansible starts about 8 ssh processes for a
+# task, and each made its own handshake. The first opens the connection with every pinned host-key option of
+# inventory.py; the others go through it. A socket belongs to one play, account and board (%r@%k: the login
+# and the HostKeyAlias), so no later wave can meet it. The options go before the inventory's ControlMaster=no
+# (ssh keeps the first value it sees), so they start with the inventory's own ansible_ssh_args, which the
+# extra variable replaces.
+SSH_ARGS = "-F /dev/null -oConnectTimeout=6"
+SOCKET_HOME = "/run/user/%d" % os.geteuid()     # Private, in RAM, and short.
+SOCKET_NAME_MAX = 32 + 1 + 15                   # The longest login, "@", a worker name.
+SOCKET_PATH_MAX = 107 - 17                      # sun_path less its NUL and the suffix ssh binds under first.
+PERSIST = 60                                    # Seconds an unused connection stays, if nobody ends it.
+
+
+def socket_folder():
+    """A new private folder for one play's sockets, or None: the play then shares no connection."""
+    try:
+        info = os.lstat(SOCKET_HOME)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077
+                or len(os.fsencode(SOCKET_HOME)) + len("/gb-ssh-12345678/") + SOCKET_NAME_MAX > SOCKET_PATH_MAX):
+            return None
+        return tempfile.mkdtemp(prefix="gb-ssh-", dir=SOCKET_HOME)
+    except OSError:
+        return None
+
+
+def end_sharing(folder):
+    """End every process that names this play's folder, then remove it. An ssh that shares its connection
+    leaves the play's process group, so killing the group does not reach it. Its title or its arguments
+    hold the socket path. Looks again until none is left: one may have been forking."""
+    marker, deadline = os.fsencode(folder), time.monotonic() + 10
+    while time.monotonic() < deadline:
+        found = False
+        for entry in Path("/proc").iterdir():
+            try:
+                if entry.name.isdigit() and marker in (entry / "cmdline").read_bytes():
+                    found = True
+                    os.kill(int(entry.name), signal.SIGKILL)
+            except OSError:     # Ended meanwhile, or not ours to read.
+                pass
+        if not found:
+            break
+        time.sleep(.02)
+    shutil.rmtree(folder, ignore_errors=True)
+
+
 def play(what, names, folder, extra=(), halt=None):
     if not names or not set(names) <= roster().keys() or len(names) != len(set(names)):
         raise ValueError("Require distinct enrolled workers")
@@ -227,15 +274,26 @@ def play(what, names, folder, extra=(), halt=None):
     # not in ansible.cfg or inventory.py, which are inside the policy digest.
     # About five minutes: a switch that reboots must not end every session.
     env["ANSIBLE_SSH_EXTRA_ARGS"] = env["ANSIBLE_SFTP_EXTRA_ARGS"] = KEEPALIVE
+    sockets = None
+    if what == "general":
+        env["PYTHONUNBUFFERED"] = "1"   # Each line reaches the log at once: general_flow.Flow.land reads it.
+        sockets = socket_folder()
+    if sockets:
+        cmd += ["-e", json.dumps(dict(ansible_ssh_args="%s -oControlMaster=auto -oControlPersist=%d -oControlPath=%s/%%r@%%k"
+                                      % (SSH_ARGS, PERSIST, sockets)))]
     start = time.time()
-    (folder / "start").write_text(str(start))
-    with (folder / "log").open("wb") as log:
-        timeout = (1500 if what == "matrix" else 4500 if what == "general" else 120 if what == "general_stop" else
-                   360 + 20 * len(names) + (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0))
-        if halt is None:
-            child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log, timeout=timeout)
-        else:
-            child = halted_run(cmd, env, log, timeout, halt)
+    try:
+        (folder / "start").write_text(str(start))
+        with (folder / "log").open("wb") as log:
+            timeout = (1500 if what == "matrix" else 4500 if what == "general" else 120 if what == "general_stop" else
+                       360 + 20 * len(names) + (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0))
+            if halt is None:
+                child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log, timeout=timeout)
+            else:
+                child = halted_run(cmd, env, log, timeout, halt)
+    finally:
+        if sockets:
+            end_sharing(sockets)
     (folder / "finish").write_text(str(time.time()))
     result = {}
     for line in (folder / "log").read_text(errors="replace").splitlines():
@@ -382,6 +440,9 @@ def current_preflight(member, probe, latest, now):
 def audit(names):
     folder = new_dir("health")
     ok = play("verify", names, folder)
+    saved = read(folder / "all.json")
+    for name, text in saved.items():        # Only the boards that answered.
+        atomic(folder / (name + ".json"), text + "\n")
     current = roster()
     rows = {n: read(folder / (n + ".json")) for n in ok}
     for key in ("machine", "serial", "boot", "name", "card", "mac"):
