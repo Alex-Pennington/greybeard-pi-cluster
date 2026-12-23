@@ -1,0 +1,787 @@
+schema_version: 2
+project: mars-suite
+job_name: hf-phase3-arm64
+source:
+  repository: https://github.com/Alex-Pennington/mARScom-modem
+  git_commit: 38bf8779190171ce34759ff5e82b3993910cbd04
+  working_directory: .
+bundle:
+  sha256: b567c7abc7d26ecafc380f01e4faef47cd464162be3d4d4916448cd75dfce738
+build:
+  architecture: arm64
+  command: bash experiments/hf-phase3/build.sh
+  binaries:
+    trial: 18a96668803dab1d51fafc67162959bea0e29164d1546fa45daeaca3a7102875
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies: []
+tasks:
+- id: smoke/2400L/clean/100
+  group: paired
+  seed: 100
+  params:
+    mode: 2400L
+    profile: clean
+- id: 4800S/clean/720000
+  group: paired
+  seed: 720000
+  params:
+    mode: 4800S
+    profile: clean
+- id: 4800S/clean/720001
+  group: paired
+  seed: 720001
+  params:
+    mode: 4800S
+    profile: clean
+- id: 4800S/awgn/720100
+  group: paired
+  seed: 720100
+  params:
+    mode: 4800S
+    profile: awgn
+- id: 4800S/awgn/720101
+  group: paired
+  seed: 720101
+  params:
+    mode: 4800S
+    profile: awgn
+- id: 4800S/bad/720200
+  group: paired
+  seed: 720200
+  params:
+    mode: 4800S
+    profile: bad
+- id: 4800S/bad/720201
+  group: paired
+  seed: 720201
+  params:
+    mode: 4800S
+    profile: bad
+- id: 4800S/fade/720300
+  group: paired
+  seed: 720300
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720301
+  group: paired
+  seed: 720301
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720302
+  group: paired
+  seed: 720302
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720303
+  group: paired
+  seed: 720303
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720304
+  group: paired
+  seed: 720304
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720305
+  group: paired
+  seed: 720305
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720306
+  group: paired
+  seed: 720306
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720307
+  group: paired
+  seed: 720307
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720308
+  group: paired
+  seed: 720308
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720309
+  group: paired
+  seed: 720309
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720310
+  group: paired
+  seed: 720310
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/fade/720311
+  group: paired
+  seed: 720311
+  params:
+    mode: 4800S
+    profile: fade
+- id: 4800S/stress/720400
+  group: paired
+  seed: 720400
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720401
+  group: paired
+  seed: 720401
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720402
+  group: paired
+  seed: 720402
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720403
+  group: paired
+  seed: 720403
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720404
+  group: paired
+  seed: 720404
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720405
+  group: paired
+  seed: 720405
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720406
+  group: paired
+  seed: 720406
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720407
+  group: paired
+  seed: 720407
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720408
+  group: paired
+  seed: 720408
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720409
+  group: paired
+  seed: 720409
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720410
+  group: paired
+  seed: 720410
+  params:
+    mode: 4800S
+    profile: stress
+- id: 4800S/stress/720411
+  group: paired
+  seed: 720411
+  params:
+    mode: 4800S
+    profile: stress
+- id: 2400L/clean/721000
+  group: paired
+  seed: 721000
+  params:
+    mode: 2400L
+    profile: clean
+- id: 2400L/clean/721001
+  group: paired
+  seed: 721001
+  params:
+    mode: 2400L
+    profile: clean
+- id: 2400L/awgn/721100
+  group: paired
+  seed: 721100
+  params:
+    mode: 2400L
+    profile: awgn
+- id: 2400L/awgn/721101
+  group: paired
+  seed: 721101
+  params:
+    mode: 2400L
+    profile: awgn
+- id: 2400L/bad/721200
+  group: paired
+  seed: 721200
+  params:
+    mode: 2400L
+    profile: bad
+- id: 2400L/bad/721201
+  group: paired
+  seed: 721201
+  params:
+    mode: 2400L
+    profile: bad
+- id: 2400L/fade/721300
+  group: paired
+  seed: 721300
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721301
+  group: paired
+  seed: 721301
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721302
+  group: paired
+  seed: 721302
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721303
+  group: paired
+  seed: 721303
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721304
+  group: paired
+  seed: 721304
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721305
+  group: paired
+  seed: 721305
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721306
+  group: paired
+  seed: 721306
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721307
+  group: paired
+  seed: 721307
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721308
+  group: paired
+  seed: 721308
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721309
+  group: paired
+  seed: 721309
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721310
+  group: paired
+  seed: 721310
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/fade/721311
+  group: paired
+  seed: 721311
+  params:
+    mode: 2400L
+    profile: fade
+- id: 2400L/stress/721400
+  group: paired
+  seed: 721400
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721401
+  group: paired
+  seed: 721401
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721402
+  group: paired
+  seed: 721402
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721403
+  group: paired
+  seed: 721403
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721404
+  group: paired
+  seed: 721404
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721405
+  group: paired
+  seed: 721405
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721406
+  group: paired
+  seed: 721406
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721407
+  group: paired
+  seed: 721407
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721408
+  group: paired
+  seed: 721408
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721409
+  group: paired
+  seed: 721409
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721410
+  group: paired
+  seed: 721410
+  params:
+    mode: 2400L
+    profile: stress
+- id: 2400L/stress/721411
+  group: paired
+  seed: 721411
+  params:
+    mode: 2400L
+    profile: stress
+- id: 150L/clean/722000
+  group: paired
+  seed: 722000
+  params:
+    mode: 150L
+    profile: clean
+- id: 150L/clean/722001
+  group: paired
+  seed: 722001
+  params:
+    mode: 150L
+    profile: clean
+- id: 150L/awgn/722100
+  group: paired
+  seed: 722100
+  params:
+    mode: 150L
+    profile: awgn
+- id: 150L/awgn/722101
+  group: paired
+  seed: 722101
+  params:
+    mode: 150L
+    profile: awgn
+- id: 150L/bad/722200
+  group: paired
+  seed: 722200
+  params:
+    mode: 150L
+    profile: bad
+- id: 150L/bad/722201
+  group: paired
+  seed: 722201
+  params:
+    mode: 150L
+    profile: bad
+- id: 150L/fade/722300
+  group: paired
+  seed: 722300
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722301
+  group: paired
+  seed: 722301
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722302
+  group: paired
+  seed: 722302
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722303
+  group: paired
+  seed: 722303
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722304
+  group: paired
+  seed: 722304
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722305
+  group: paired
+  seed: 722305
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722306
+  group: paired
+  seed: 722306
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722307
+  group: paired
+  seed: 722307
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722308
+  group: paired
+  seed: 722308
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722309
+  group: paired
+  seed: 722309
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722310
+  group: paired
+  seed: 722310
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/fade/722311
+  group: paired
+  seed: 722311
+  params:
+    mode: 150L
+    profile: fade
+- id: 150L/stress/722400
+  group: paired
+  seed: 722400
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722401
+  group: paired
+  seed: 722401
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722402
+  group: paired
+  seed: 722402
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722403
+  group: paired
+  seed: 722403
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722404
+  group: paired
+  seed: 722404
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722405
+  group: paired
+  seed: 722405
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722406
+  group: paired
+  seed: 722406
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722407
+  group: paired
+  seed: 722407
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722408
+  group: paired
+  seed: 722408
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722409
+  group: paired
+  seed: 722409
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722410
+  group: paired
+  seed: 722410
+  params:
+    mode: 150L
+    profile: stress
+- id: 150L/stress/722411
+  group: paired
+  seed: 722411
+  params:
+    mode: 150L
+    profile: stress
+- id: 300L/clean/723000
+  group: paired
+  seed: 723000
+  params:
+    mode: 300L
+    profile: clean
+- id: 300L/clean/723001
+  group: paired
+  seed: 723001
+  params:
+    mode: 300L
+    profile: clean
+- id: 300L/awgn/723100
+  group: paired
+  seed: 723100
+  params:
+    mode: 300L
+    profile: awgn
+- id: 300L/awgn/723101
+  group: paired
+  seed: 723101
+  params:
+    mode: 300L
+    profile: awgn
+- id: 300L/bad/723200
+  group: paired
+  seed: 723200
+  params:
+    mode: 300L
+    profile: bad
+- id: 300L/bad/723201
+  group: paired
+  seed: 723201
+  params:
+    mode: 300L
+    profile: bad
+- id: 300L/fade/723300
+  group: paired
+  seed: 723300
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723301
+  group: paired
+  seed: 723301
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723302
+  group: paired
+  seed: 723302
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723303
+  group: paired
+  seed: 723303
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723304
+  group: paired
+  seed: 723304
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723305
+  group: paired
+  seed: 723305
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723306
+  group: paired
+  seed: 723306
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723307
+  group: paired
+  seed: 723307
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723308
+  group: paired
+  seed: 723308
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723309
+  group: paired
+  seed: 723309
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723310
+  group: paired
+  seed: 723310
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/fade/723311
+  group: paired
+  seed: 723311
+  params:
+    mode: 300L
+    profile: fade
+- id: 300L/stress/723400
+  group: paired
+  seed: 723400
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723401
+  group: paired
+  seed: 723401
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723402
+  group: paired
+  seed: 723402
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723403
+  group: paired
+  seed: 723403
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723404
+  group: paired
+  seed: 723404
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723405
+  group: paired
+  seed: 723405
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723406
+  group: paired
+  seed: 723406
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723407
+  group: paired
+  seed: 723407
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723408
+  group: paired
+  seed: 723408
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723409
+  group: paired
+  seed: 723409
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723410
+  group: paired
+  seed: 723410
+  params:
+    mode: 300L
+    profile: stress
+- id: 300L/stress/723411
+  group: paired
+  seed: 723411
+  params:
+    mode: 300L
+    profile: stress
+commands:
+  paired:
+    argv:
+    - trial
+    - '{param.mode}'
+    - '{param.profile}'
+    - '{seed}'
+    - '{attempt_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: smoke/2400L/clean/100
+  boards: 2
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify.py
+  - '{param.mode}'
+  - '{param.profile}'
+  - '{seed}'
+  - '{attempt_dir}'
+  - '{exit}'
+  accept_exit:
+  - 0
+  timeout_seconds: 30
+  memory_mib: 64
+resources:
+  cpus: 1
+  peak_ram_mib: 384
+  scratch_mib: 8
+  timeout_seconds: 1800
+  output_mib: 1
+  min_available_mib: 560
+  expected_seconds: 360
+outputs:
+- result.tsv (ASCII header and six paired receiver results with hex payloads)
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false

@@ -11,8 +11,8 @@ import unittest
 HERE = Path(__file__).resolve().parent
 NODE = shutil.which("node")
 
-CLUSTER = {"pulse", "attention", "lanes", "soak-runs", "runs", "work", "queue", "soak"}
-HOST = {"tp-heading", "hw-heading", "fleet-heading", "x86", "wave-heading", "health-heading"}
+CLUSTER = {"pulse", "attention", "lanes", "soak-runs", "runs", "work", "queue", "soak", "tp-heading", "wave-heading"}
+HOST = {"hh", "hh-detail", "hh-pi", "hw-heading", "fleet-heading", "x86", "health-heading"}
 
 
 class Tabs(HTMLParser):
@@ -240,6 +240,19 @@ class Attention(unittest.TestCase):
         self.assertEqual(items["2 Pi"], ["#host"])
         self.assertEqual(items["x86 status"], ["#x86"])
         self.assertEqual(items["The arm64"], [])
+
+    def test_the_held_item_promises_no_return_it_cannot_keep(self):
+        counts = dict(running=0, queued=0, completed=0, interrupted=0, failed=0)
+        status = dict(version=1, generated_at=1, stale=False, queue={}, recent=[], waves=[],
+                      fleet=dict(held=2, holds=dict(swap=1, power=1), ready=78, expected=80), x86=dict(available=False, reason="unreadable"))
+        runs = dict(version=1, runs=[], lanes={}, run_counts=dict(primary=counts, soak=counts), soak_queue=dict(lanes=[]))
+        done = subprocess.run([NODE, "-e", RUNS, str(HERE / "runs.js")],
+                              input=json.dumps({"api/status": status, "api/runs": runs}), capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        held = next(text for text, _ in json.loads(done.stdout) if text.startswith("2 Pi"))
+        self.assertNotIn("readmits", held)
+        self.assertNotIn("five minutes", held)
+        self.assertIn("Host health", held)
 
 
 if __name__ == "__main__":

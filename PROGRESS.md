@@ -1,5 +1,48 @@
 # Progress
 
+## 2026-12-23
+
+Session `tyr-pi-cluster-saga-1222-0928` (coordinator). Handed off to `tyr-pi-cluster-saga-1223-0943`, which acknowledged `docs/briefs/2026-12-23-tyr-pi-cluster-saga-1222-0928-handoff.md` and confirmed that it reads the live controller on Saga.
+
+**Changed today**
+
+- `provision/dispatch.cfg`: a shorter Ansible poll for general waves.
+- Known failures: tasks that failed in an earlier request do not count towards the stop rule and are planned last.
+- Pi lane: one ssh connection per board and wave, and receipts count sooner.
+- `provision/registry.json`, `provision/ci_bundle.py`, `viewer/server.py`: the reference redo jobs of PR #48 and PR #52.
+- Live settings, not in Git: HF phase 2 soaks for both architectures, priorities of the short jobs, x86 slots at Munin 8, Gangleri 6, thridi 4, jafnhar 2.
+- 57 clean, merged worktrees and their branches removed.
+
+**Verified**
+
+- `python3 -B -m unittest discover -s provision` on a pool host at the deployed controller code: 1640 tests OK, 11 skipped.
+- PR #48 and #52: both ZIPs and manifests of each rebuilt, `cmp` and `sha256sum` equal to the declared pins.
+- HF phase 2 (#49): 512 of 512 results byte-identical between ARM64 and x86_64.
+- `./fleet status` at 09:44Z: 72 boards ready, 8 held, 0 offline; Munin, Gangleri, thridi and jafnhar ready. `./fleet intake list`: nothing pending, no failures.
+- No test suite ran for the registrations of PR #52.
+
+**Next**
+
+- Results of the M110A study jobs on #31; soak comparisons on #49; `wid0-endpoint-x86` on #39.
+- `fix/credit-beside`: its worker lands it, then it goes live at the next controller restart.
+- Pi boards left free by a ramping job: no issue filed, described in section 3 of the brief.
+- Worktrees `final-review`, `pi-throughput` and `x86-requeue-credit`: removal stopped on `Permission denied`, partly deleted. Their commits are on main.
+
+**Sessions started, from the ownership ledger** (stop a running one with `claude stop <job-id>` on its host)
+
+| Session | Job | Host | State |
+|---|---|---|---|
+| `tyr-pi-cluster-saga-1223-0943` | f3e2a558 | munin | running, successor |
+| `credit-beside-1223` | fcb7954e | munin | running, reports to the successor |
+| `suite-gap-1223` | c36f8d24 | gangleri | finished |
+| `pi-gap-1223` | f34c5073 | gangleri | finished |
+| `suite-known-1223` | 30f73172 | gangleri | finished |
+| `known-fail-1223` | 2e796c32 | gangleri | finished |
+
+Thirteen more from 2026-12-22 are finished: `codex-gangleri-cooling`, `codex-booking-renew`, `codex-review-restart`, `codex-restart-fixes`, `codex-whole-failed`, `codex-wave-rule`, `suite-restart`, `suite-wave`, `suite-wave2`, `suite-viewer`, `suite-pi`, `suite-chat`, `suite-poll`, each with the suffix `-1222`.
+
+**Tokens** (`weekly-tokens.py` from 2026-12-22T09:28Z): coordinator 789 requests, 179,480,439 tokens, peak context 366,836, 7 compactions. Its 17 listed workers: 670 requests, 116,082,486 tokens, highest peak 366,487, 3 compactions.
+
 ## 2026-12-22
 
 Session `pi-gap-1223` (worker), branch `pool/pi-gap-1223`, also pushed as `fix/pi-gap`.
@@ -97,3 +140,79 @@ Session `known-fail-1223` (worker), branch `fix/known-failures` (also pushed as 
 
 - `general_job.submit` calls `systemic` before the Pi flow starts without the count of verified results, which the flow itself passes. A restart can therefore stop a request on new failures that the flow tolerated.
 - The single-wave Pi path (`general_job.wave`, used only without the manager's live view) keeps the old order and whole-wave rule.
+
+## 2026-12-23
+
+Session `web-1223-f6f3` (worker), branch `pool/web-1223-f6f3`. Not merged and not live.
+
+**Changed**
+
+- `viewer/board_health.py`, `viewer/server.py`, `viewer/host_usage.py`: `/api/boards` and `/api/boards/NAME` give each host's state, reason, readings and last 24 h.
+- `viewer/health.js`, `index.html`, `style.css`: Host health lists the hosts that need attention, one row per x86 host, a sortable and searchable Pi table, and details of any host. The older panels show only until `/api/boards` answers. Throughput and Wave history are on Cluster watch.
+- `viewer/layout_check.py`, `viewer/README.md`, `ENGINEERING_LOG.md`, tests, and the approved design in `docs/mockups/host-health.html`.
+
+**Verified**
+
+- `python3 -B -m unittest MODULE` in `viewer/` for each of the 32 modules: 728 tests, all exit 0, 49 skipped.
+- `node --check` on `health.js` and `runs.js`, `git diff --check`: exit 0.
+- 40 mutations of the finished page: 38 caught. One survivor is equivalent; the other is caught by a test added since.
+
+**Not verified**: any browser, the live controller, real boards, and whether the signed-in route passes `/api/boards`.
+
+**Next**
+
+- Go live, approved by Alex on 2026-12-23. Merge the branch into `main`, update the checkout that `greybeard-viewer.service` runs from, restart only that service, and check Host health with real data on the open and the signed-in page. This needs a host that can push `main` and run commands on Saga. Gangleri cannot: Alex-Pennington/cc-dispatch-work#63.
+
+## 2026-12-23
+
+Session `host-health-fix-1223` (worker), branch `pool/host-health-fix-1223`. Review fixes for PR #53. Not merged and not live.
+
+**Changed**
+
+- `viewer/server.py`: `hold_reason` takes the board name and follows `manage.state()`. A power-hold file counts only on a board that is not tolerated, and power is judged by `tolerance.admit()`. `/api/status` keys and the public feed schema are unchanged.
+- `viewer/board_health.py`: a power hold with the firmware history bit but no voltage drop in this boot's log says its evidence is incomplete and that it will not return by itself. A held run reaching back to the window's start has no `since`. Swap recovery and `swap-off` drains read as automatic, and the drain text is never shown. Power holds carry `why_group`.
+- `viewer/health.js`: both requests are given up after 8 s, the stale notice shows, polling goes on, and power holds of one kind group together. `viewer/runs.js`: the held item no longer promises readmission after five minutes.
+- `viewer/README.md`, `ENGINEERING_LOG.md` (two added lines on the 2026-12-23 Host health entry), tests in `test_server.py`, `test_board_health.py` and `test_app_tabs.py`.
+
+**Verified**
+
+- `nice python3 -B -m unittest MODULE` in `viewer/` for each of the 32 modules, with `TMPDIR` in the checkout: 738 tests. All exit 0 apart from one timing test, and 48 are skipped (`test_feed_contract`). `test_snapshot_cost` `RunViewCost.test_a_warm_run_view_build_stays_inside_its_budget` failed in 2 of 4 runs (cold `/api/runs` build 43 s against 30 s) with the host load average near 29. It times `runs_snapshot()`, which this branch does not change.
+- `node --check health.js runs.js` and `git diff --check`: exit 0.
+
+**Not verified**: any browser, the live controller, real boards.
+
+**Next** (no issues filed: the brief allowed contact with no other host)
+
+- Merge after review, then take it live with the Host health go-live.
+- Temperature and memory hold reasons embed each board's figure, so those holds still group only on an identical figure.
+- An operator-run `clear-swap` writes the same drain text as swap recovery, so its drain also reads as automatic.
+- `RunViewCost` cold-build budget is flaky under host load.
+
+## 2026-12-23
+
+Session `tyr-pi-cluster-orchestrator-1223-1001` (coordinator). Host health (PR #53) is merged and live. This replaces "Not merged and not live" in the `web-1223-f6f3` entry above.
+
+**Changed**
+
+- PR #53 with its review fixes is on `main`. The live checkout is updated and only `greybeard-viewer.service` was restarted; `greybeard-manage` kept its process.
+- Fixed before the merge: hold reasons follow power tolerance, a power hold that cannot end says so, a hung request shows as old data, unknown starts never read "0 s", swap drains read as automatic, the x86 memory chart is in GiB.
+
+**Verified**
+
+- `python3 -B -m unittest MODULE` for each viewer module on Munin, final version: 739 run, 48 skipped, 1 failure, `test_snapshot_cost` (time budget, busy host; it passed on Gangleri before the fixes, which do not touch the code it times).
+- `python3 -B -m unittest discover -s provision` on Gangleri: 1,640 tests, OK, 11 skipped. No `provision/` file changed.
+- Live, Chromium on Munin at 1400 and 390 px, open page: real data, no console error, no sideways overflow. `/api/boards` agrees with `./fleet status`: 72 ready, 8 held.
+- The viewer's signed-in socket answers `/`, `/health.js`, `/api/boards` and `/api/boards/NAME` with 200, and the nginx prefix rule covers them. A real sign-in in a browser was not tried.
+
+**Next**
+
+- Seven boards are held for power and cannot return by themselves: #10.
+- Cosmetic, not fixed: 24 h column headings sit left of their graphics, the wide Throughput chart has empty sides, "Pi boards" wraps on a phone.
+
+**Sessions started** (pool jobs, all finished, bookings released; nothing to stop)
+
+- `host-health-check-1223`, 9640cf78, Gangleri.
+- `host-health-fix-1223`, 10a953fe, Munin.
+- `host-health-final-1223`, aff7d363, Munin.
+
+**Tokens** (`weekly-tokens.py`, before the wrap): 33 requests, 5.56 M cache read, 0.26 M cache write, 28 k output, peak context 237 k, no compaction. One subagent (review): 9 requests, 0.81 M cache read, 0.15 M cache write, 16 k output, peak 153 k. Pool jobs on other hosts are not counted.

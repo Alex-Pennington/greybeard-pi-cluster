@@ -38,6 +38,7 @@ ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascri
           "/style.css": ("style.css", "text/css"), "/runs.js": ("runs.js", "text/javascript")}
 ASSETS["/chat.js"] = ("chat.js", "text/javascript")  # the Dispatch tab's chat panel; it works on the signed-in route only
 ASSETS["/launch.js"] = ("launch.js", "text/javascript")  # the Dispatch tab's form; it works on the signed-in route only
+ASSETS["/health.js"] = ("health.js", "text/javascript")  # the top of Host health (board_health.py)
 ASSETS["/workloads.js"] = ("workloads.js", "text/javascript")  # the Workloads tab (workload_view.py)
 
 
@@ -47,10 +48,12 @@ def number(value, maximum, minimum=0):
     return None
 
 
-def hold_reason(marked, row, alerts, temp, swap, available):
-    # Follow admission order. Missing or malformed telemetry alone is not a power warning.
-    if (marked or "active_undervoltage" in alerts
-            or ("historical_undervoltage" in alerts and not manage.power_ok(row))):
+def hold_reason(name, marked, row, alerts, temp, swap, available):
+    # Follow admission order (manage.state()): a power-hold file counts only on a board that is not tolerated, and
+    # power is judged by tolerance.admit(). Missing or malformed telemetry alone is not a power warning.
+    import tolerance
+    if ((marked and not tolerance.tolerated(name)) or "active_undervoltage" in alerts
+            or ("historical_undervoltage" in alerts and not tolerance.admit(name, row))):
         return "power"
     if temp is not None and temp >= 75:
         return "temperature"
@@ -92,7 +95,7 @@ def fleet():
         alerts = manage.alerts(row.get("flags"))
         warnings += any(a.startswith("historical_") for a in alerts)
         if state == "held":
-            holds[hold_reason(name in marked, row, alerts, temp, used, available)] += 1
+            holds[hold_reason(name, name in marked, row, alerts, temp, used, available)] += 1
     result = {s: counts[s] for s in ("ready", "held", "offline", "drained", "pending")}
     if sum(result.values()) != len(members):
         raise ValueError
@@ -207,6 +210,8 @@ GENERAL_ISSUES = {
     "mars-suite/hf-primer": 21,
     "mars-suite/hf-phase2-arm64": 45,
     "mars-suite/hf-phase2-x86": 45,
+    "mars-suite/hf-phase3-arm64": 54,
+    "mars-suite/hf-phase3-x86": 54,
     "rhizomatica/mercury-rung-sweep": 7,
     "rhizomatica/mercury-rung-peak": 7,
     "mars-suite/kg7hf-110a-x86": 19,
@@ -218,6 +223,8 @@ GENERAL_ISSUES = {
     "mars-suite/m110a-study-ref-x86": 31,
     "mars-suite/m110a-study-ref-fix-arm64": 31,
     "mars-suite/m110a-study-ref-fix-x86": 31,
+    "mars-suite/m110a-study-ref-six-arm64": 31,
+    "mars-suite/m110a-study-ref-six-x86": 31,
     "marscom-modem/wid0-endpoint-arm64": 37,
     "marscom-modem/wid0-endpoint-x86": 37,
     "marscom-modem/wid0-integrity-arm64": 34,
@@ -1822,6 +1829,26 @@ def hosts_snapshot():
     return host_usage.snapshot(sys.modules[__name__])
 
 
+def boards_snapshot():
+    """The /api/boards body: every host's state, reason and day (viewer/board_health.py). Served on its own
+    endpoint, never inside /api/status, so the public feed cannot carry it."""
+    import board_health
+    return board_health.snapshot(sys.modules[__name__])
+
+
+BOARD_PATH = re.compile(r"/api/boards/([a-z0-9][a-z0-9-]{0,62})")
+
+
+def board_series(name):
+    """(code, body) of /api/boards/NAME: one host's last 24 h, read when its details are open."""
+    try:
+        import board_health
+        found = board_health.series(sys.modules[__name__], name)
+        return (404, b'{"error":true}') if found is None else (200, json.dumps(found, allow_nan=False).encode())
+    except Exception:  # noqa: BLE001  as Cache: the reason stays off the page
+        return 503, b'{"version":1,"stale":true}'
+
+
 SLOW_BUILD_S = 5  # a snapshot build slower than this is logged
 
 
@@ -1864,7 +1891,7 @@ WRITE_BYTES = 512  # the largest priority change accepted
 
 
 class Viewer(ThreadingHTTPServer):
-    CACHES = ("cache", "dispatch", "runs", "workloads", "intake", "hosts_usage", "feed7")
+    CACHES = ("cache", "dispatch", "runs", "workloads", "intake", "hosts_usage", "boards", "feed7")
     scheme = "http://"  # a page's Origin is this and its Host
 
     def __init__(self, port=8787, bind="127.0.0.1", names=()):
@@ -1874,6 +1901,7 @@ class Viewer(ThreadingHTTPServer):
         self.workloads = Cache(workloads_snapshot, "workloads")  # its own endpoint; never part of /api/status
         self.intake = Cache(intake_view, "intake")  # its own endpoint; never part of /api/status
         self.hosts_usage = Cache(hosts_snapshot, "hosts")  # its own endpoint; never part of /api/status
+        self.boards = Cache(boards_snapshot, "boards")  # its own endpoint; never part of /api/status
         self.feed7 = Cache(feed7_snapshot, "feed7")  # read by the version 7 exporter only
         super().__init__((bind, port), Handler)
         port = self.server_port
@@ -2019,6 +2047,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(*self.server.cache.status())
         if self.path == "/api/hosts":
             return self.reply(*self.server.hosts_usage.status())
+        if self.path == "/api/boards":
+            return self.reply(*self.server.boards.status())
+        if BOARD_PATH.fullmatch(self.path):
+            return self.reply(*board_series(BOARD_PATH.fullmatch(self.path).group(1)))
         if self.path == "/api/dispatch":
             return self.reply(*self.server.dispatch.status())
         if self.path == "/api/runs":

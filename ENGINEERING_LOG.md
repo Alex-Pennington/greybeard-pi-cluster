@@ -1119,3 +1119,14 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - Limits: a request that ended `InvalidEvidence` is no source, so failures seen only there count as new. Soak passes have no known tasks. The single-wave Pi path without the manager's live view keeps its order and its whole-wave rule.
 - Pin effects: `general_job.py`, `general_flow.py`, `stow.py` and `x86_lane.py` are pin inputs, so general requests are requeued once at activation. The worker digests do not move; saved results stay creditable.
 - Tested: offline. Not run on the live controller.
+
+## 2026-12-23 · Host health starts with which host is wrong, why and since when
+
+- Alex asked for a design review of the Host health tab. The page drew 80 anonymous tiles from counts, so a bad board could not be named. The mockup he reviewed is `docs/mockups/host-health.html`; it now replaces the older panels, which show only until `/api/boards` answers. Throughput and Wave history moved to Cluster watch.
+- New: `/api/boards`, `/api/boards/NAME`, `viewer/board_health.py` and `viewer/health.js`. The past day comes from the readings the controller already keeps. The manager, the workers and the pins are unchanged.
+- Alex chose to show board names on the open LAN page too. A name is a hash of the board's Ethernet address.
+- Cost over a made-up week of readings (80 boards, 251 MiB): 1.0 s for the first build, 0.04 s after it.
+- Tested: offline, with made-up boards. Not run on the live controller or seen in a browser.
+- Corrected after review (branch pool/host-health-fix-1223): a held reason now follows `manage.state()` with power tolerance, so a tolerated board held for swap or heat no longer reads as a power warning, here and in `/api/status` holds. A power hold with no voltage drop in its boot's log says it will not return by itself; the Cluster watch promise of readmission after five minutes is gone.
+- Also: a hung request is given up after 8 s and shown as old data, a hold older than the day shown is "not known", swap drains read as automatic, and power holds of one kind group.
+- Browser check (Firefox, open and signed-in look, 1400 and 390 px, made-up data): the page works. It found that a host of unknown start read "Held for 0 s"; it now says "for at least" or "not known". The x86 memory chart is in GiB throughout.

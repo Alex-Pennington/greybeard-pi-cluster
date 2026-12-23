@@ -82,6 +82,27 @@ class ViewerTests(unittest.TestCase):
         self.assertEqual(fleet["oldest_sample_s"], 70)
         self.assertNotIn("PRIVATE", json.dumps(fleet))
 
+    def test_a_tolerated_board_is_held_for_what_admission_refused(self):
+        import tolerance
+        active = patch.object(tolerance, "POOL", self.pool)
+        active.start()
+        self.addCleanup(active.stop)
+        names = ["gb-%012x" % n for n in range(4)]
+        (self.pool / "power-tolerate").mkdir()
+        for name in names[:3]:
+            (self.pool / "power-tolerate" / name).touch()
+        put(self.pool / "power-hold" / names[2], "PRIVATE")      # ignored while the board is tolerated
+        old = dict(flags="throttled=0x50000", power=dict(uptime=9000), temp="50000", available=600 * 1024, swap=0, now=990)
+        self.members.update({
+            names[0]: ("held", dict(old, swap=13440)),
+            names[1]: ("held", dict(old, temp="80000")),
+            names[2]: ("held", dict(old, swap=13440)),
+            names[3]: ("held", dict(old, swap=13440)),              # not tolerated: power comes first
+        })
+        with patch.object(server.time, "time", return_value=1000):
+            fleet = server.fleet()
+        self.assertEqual(fleet["holds"], dict(power=1, temperature=1, swap=2, memory=0, other=0))
+
     def test_published_matrix_outcome(self):
         matrix = server.spool.matrix_job
         observed = dict(paul_exact=100, alex_whole_exact=200, alex_stream_exact=150)
