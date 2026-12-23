@@ -21,7 +21,7 @@ Limits, from the largest of the class's measurements (`vmpeak_mib` is the larges
                     each process's address space at peak_ram_mib + 256 MiB (RLIMIT_AS, provision/x86_task.py:252-254)
                     and the unit's memory.max at peak_ram_mib + 64 MiB (provision/x86_slot.py:341), and refuses a
                     receipt whose largest process stayed resident above peak_ram_mib (provision/x86_task.py:358).
-  timeout_seconds = TIME_MARGIN x wall + TIME_PAD_S, rounded up to 60 s, at least MIN_TIMEOUT_S, at most CAP_S
+  timeout_seconds = TIME_MARGIN (or the job's JOB_TIME_MARGIN) x wall + TIME_PAD_S, rounded up to 60 s, at least MIN_TIMEOUT_S, at most CAP_S
   scratch_mib     = DISK_MARGIN x KB per signal second x (segment + LEAD_TAIL_S), rounded up to 64 MiB
 A job named in SERIAL_FILE_CLUSTER_RSS_MIB takes, for every serial FILE class (75L included), the resident peak
 measured on the cluster where that is larger than the class's Saga measurement: m110a_rx takes more there (seed 101
@@ -75,7 +75,14 @@ UNBROKEN = {
     ("110D-D-wid0L-awgn", "file"): dict(vmpeak_mib=1325.0, rss_mib=1378.0, wall_s=546.0),
     ("110B-C-3200VL-poor", "file"): dict(vmpeak_mib=11869.0, rss_mib=12144.0, wall_s=3400.0),
 }
-JOB_UNBROKEN = {}                      # {job directory name: {(row, path): figures}}: measured again for that job's pin
+# {job directory name: {(row, path): figures}}: measured again for that job's pin.
+# modem-110-full-x86-3 (pin 6f35697), Gangleri: the 1200 s run took 200 s, 193 of them in the receiver, so 18000 s take
+#   3000 s; its memory is that of UNBROKEN (791 MiB address space at 1201.6 s, 399 at 605.4).
+JOB_UNBROKEN = {"modem-110-full-x86-3": {
+    ("110B-C-3200VL-poor", "file"): dict(vmpeak_mib=11869.0, rss_mib=12144.0, wall_s=3000.0)}}
+# {job directory name: margin}, in place of TIME_MARGIN. 300L file tasks of the last pass came near 1440 s on the
+# cluster; the same task takes 322 s alone on Gangleri and 658 s on a loaded Saga.
+JOB_TIME_MARGIN = {"modem-110-full-x86-3": 3.0}
 
 
 def pin_dir(job=HERE):
@@ -90,7 +97,7 @@ def commit(job=HERE):
 
 def unbroken(job=HERE):
     """The job's unbroken tasks: UNBROKEN, with the figures JOB_UNBROKEN gives for this job in their place."""
-    return dict(UNBROKEN, **JOB_UNBROKEN.get(Path(job).resolve().name, {}))
+    return UNBROKEN | JOB_UNBROKEN.get(Path(job).resolve().name, {})
 
 
 def up(x, step):
@@ -147,12 +154,12 @@ def peak_ram_mib(vmpeak, rss):
     return up(max(MEM_MARGIN * rss, MEM_MARGIN * vmpeak - AS_HEADROOM_MIB), 64)
 
 
-def task(rid, path, fam, cls, dur, seg_s, k, n, e, flags):
+def task(rid, path, fam, cls, dur, seg_s, k, n, e, flags, margin=TIME_MARGIN):
     """One task's limits from `e`, its measured vmpeak_mib, rss_mib and wall_s. k and n are 0 for a task that runs
     its row whole."""
     peak_ram = peak_ram_mib(e["vmpeak_mib"], e["rss_mib"])
     wall = e["wall_s"]
-    timeout = min(max(up(wall * TIME_MARGIN + TIME_PAD_S, 60), MIN_TIMEOUT_S), CAP_S)
+    timeout = min(max(up(wall * margin + TIME_PAD_S, 60), MIN_TIMEOUT_S), CAP_S)
     kb = STREAM_DISK_KB_PER_S if path == "stream" else DISK_KB_PER_S[fam]
     scratch = up(kb * (seg_s + LEAD_TAIL_S) / 1024 * DISK_MARGIN, 64)
     seed = SEGMENT_SEED_BASE + k if k else WHOLE_SEED
@@ -170,6 +177,7 @@ def rows(job=HERE):
     """One dict per task of the job in directory `job`: the file tasks (rows.txt order, segments ascending), the stream
     tasks, then UNBROKEN's."""
     ev, out = read_evidence(job), []
+    margin = JOB_TIME_MARGIN.get(Path(job).resolve().name, TIME_MARGIN)
     cluster_rss = SERIAL_FILE_CLUSTER_RSS_MIB.get(Path(job).resolve().name, 0.0)
     for path in ("file", "stream"):
         for rid, fam, dur, _ in read_table(job):
@@ -180,12 +188,12 @@ def rows(job=HERE):
             if fam == "serial" and path == "file":
                 e = dict(e, rss_mib=max(e["rss_mib"], cluster_rss))
             for k in (range(1, n + 1) if n else (0,)):
-                out.append(task(rid, path, fam, cls, dur, seg_s, k, n, e, ""))
+                out.append(task(rid, path, fam, cls, dur, seg_s, k, n, e, "", margin))
     table = {rid: (fam, dur) for rid, fam, dur, _ in read_table(job)}
     for (rid, path), e in unbroken(job).items():
         fam, dur = table[rid]
         assert dur > WHOLE_MAX_S, f"{rid} already runs whole"
-        out.append(task(rid, path, fam, row_class(rid, fam), dur, dur, 0, 0, e, "unbroken"))
+        out.append(task(rid, path, fam, row_class(rid, fam), dur, dur, 0, 0, e, "unbroken", margin))
     return out
 
 

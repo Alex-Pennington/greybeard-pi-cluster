@@ -134,7 +134,7 @@ class Job(unittest.TestCase):
             self.assertGreaterEqual(peak, L.MEM_MARGIN * rss, l["task"])             # resident
             self.assertLess(peak - 64, max(L.MEM_MARGIN * rss, L.MEM_MARGIN * space - 256), l["task"])
             self.assertEqual(peak % 64, 0)
-            self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.TIME_MARGIN * wall, L.CAP_S), l["task"])
+            self.assertGreaterEqual(int(l["timeout_seconds"]), min(L.JOB_TIME_MARGIN.get(self.JOB.name, L.TIME_MARGIN) * wall, L.CAP_S), l["task"])
             self.assertLessEqual(int(l["timeout_seconds"]), 3600, l["task"])
             self.assertLessEqual(2 * wall, 3600, l["task"])               # a host twice as slow still ends within the hour
             self.assertLessEqual(int(l["scratch_mib"]), 8192)             # general_job.X86_LIMITS

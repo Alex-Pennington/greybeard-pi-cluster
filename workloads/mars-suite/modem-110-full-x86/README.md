@@ -2,6 +2,8 @@
 
 **This job is replaced by [`../modem-110-full-x86-2/`](../modem-110-full-x86-2/README.md)**, which runs the tasks this one has not verified, with a higher memory limit for the serial file tasks. `job.yaml`, `limits.tsv` and the figures below describe this first job. The scripts here serve both and take the other job's directory with `--job DIR`.
 
+The pass at modem pin 62 is [`../modem-110-full-x86-3/`](../modem-110-full-x86-3/README.md), with its own commit, row and measurement files.
+
 ## Question and scope
 
 Roadmap M3 of the mARScom modem conformance plan ([mARScom-modem#2](https://github.com/Alex-Pennington/mARScom-modem/issues/2)): every runnable performance-table line of MIL-STD-188-110A, 110B (with Appendix C) and 110D, over its full required time, on **both receive paths**. A line goes: seeded known data, our transmitter, the `m110d_chan` Watterson simulator, our receiver, a bit-error count against the table's pass line.
