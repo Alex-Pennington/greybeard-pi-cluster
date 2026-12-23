@@ -162,3 +162,23 @@ Session `web-1223-f6f3` (worker), branch `pool/web-1223-f6f3`. Not merged and no
 **Next**
 
 - Go live, approved by Alex on 2026-12-23. Merge the branch into `main`, update the checkout that `greybeard-viewer.service` runs from, restart only that service, and check Host health with real data on the open and the signed-in page. This needs a host that can push `main` and run commands on Saga. Gangleri cannot: Alex-Pennington/cc-dispatch-work#63.
+
+Session `modem-cluster-jobs-1223-9c6f` (worker), branch `pool/modem-cluster-jobs-1223-9c6f`. Two job submissions; nothing is registered or started by this session.
+
+**Changed**
+
+- `workloads/mars-suite/modem-turbo-compare-x86/`: 142 tasks that decode the same signals with the App C receiver before and after mARScom-modem#62. `compare.py` prints the counts per rate and gives no verdict while a task is missing.
+- `workloads/mars-suite/modem-110-full-x86-3/`: the complete conformance pass, 1,436 tasks, at `integration/full-110-62`.
+- `workloads/mars-suite/modem-110-full-x86/`: a job directory with its own `modem_commit.txt` uses its own pin files. The two finished jobs keep theirs.
+
+**Verified** (Gangleri)
+
+- `python3 -B provision/general_job.py check` on both `job.yaml`: accepted, no warnings.
+- `python3 -I -B test_compare.py`: 25 tests, OK. `test_job.py` 54, `test_combine.py` 17, `test_full_task.py` 5, `test_verify_full.py` 12, `test_rows.py` 2: all OK.
+- Each bundle built twice from separate checkouts: equal SHA-256. Two tasks of each job ran from the unpacked bundle by `job.yaml`'s commands, and the verifier accepted them.
+
+**Not verified**: any task in a confined slot; the serial classes other than 300L file, 75L file and 150L live at the new modem commit; the full unbroken runs.
+
+**Next** (told to the coordinator)
+
+- Keep both jobs off jafnhar: it is about 5 times slower than Munin, and four task classes of `modem-turbo-compare-x86` would pass their time limits there.
