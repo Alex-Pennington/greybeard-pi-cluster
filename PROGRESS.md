@@ -363,3 +363,7 @@ Session `tyr-pi-cluster-orchestrator-1223-1405` (Tyr, on Saga), launched 14:05Z.
 - First: 146 requests, 344 input, 518,391 cache write, 33,461,667 cache read, 115,056 output, peak context 360,932, 1 compaction.
 - Second, up to this entry: 58 requests, 77 input, 396,538 cache write, 4,916,577 cache read, 34,307 output, peak context 238,082, 1 compaction.
 - Workers: none listed by the script; the pool workers' transcripts are on Munin and Gangleri.
+
+## 2026-12-23
+
+**tyr-hanging-1223.** A closed pool job (`finished[].closed` in the Sindri status file) no longer hangs on the Dispatch tab, and Finished words it "did not finish, closed". A job with a recorded problem still hangs. Viewer restarted on this code. Verified on Munin: `python3 -B -m unittest` in `viewer/`, 742 ran, OK, 48 skipped. Next: nothing open here; the full record is in cc-dispatch-work `PROGRESS.md`, same date and session.
