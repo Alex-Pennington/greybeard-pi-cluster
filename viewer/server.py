@@ -213,6 +213,7 @@ GENERAL_ISSUES = {
     "mars-suite/hf-phase3-arm64": 54,
     "mars-suite/hf-phase3-x86": 54,
     "mars-suite/modem-turbo-compare-x86": 57,
+    "mars-suite/modem-110-full-x86-3": 58,
     "rhizomatica/mercury-rung-sweep": 7,
     "rhizomatica/mercury-rung-peak": 7,
     "mars-suite/kg7hf-110a-x86": 19,
