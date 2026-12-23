@@ -205,6 +205,10 @@ class X86(unittest.TestCase):
         self.assertEqual(self.host("disabled")["spells"], [])
         self.assertEqual(self.host("stale")["since"], NOW - 30)
 
+    def test_the_load_line_has_a_place_for_every_five_minutes(self):
+        got = self.host("ready", bins={NOW // 300: dict(load_pct=[90, 2, 60.4]), NOW // 300 - 1: {}})["load_day"]
+        self.assertEqual((len(got), got[-1], got[-2]), (288, 60, None))
+
     def test_a_gap_between_probes_is_stale(self):
         bins = {NOW // 300 - n: {} for n in range(289) if not 20 < n < 30}
         self.assertEqual([s[0] for s in self.host("ready", bins=bins)["spells"]], ["stale"])
@@ -289,15 +293,21 @@ class Node {
 }
 const ids = {}, asked = [], timers = [];
 const at = id => ids[id] ||= new Node("div");
-const parts = ["hh-summary", "hh-rows", "hh-quiet"];
+const parts = ["hh-summary", "hh-rows", "hh-quiet", "hh-x86-rows", "hh-pi-rows"];
 at("hh").hidden = at("hh-detail").hidden = true;   // as index.html has them
-at("hh").querySelectorAll = () => parts.reduce((o, i) => o.concat(at(i).querySelectorAll()), []);
+const buttons = () => parts.reduce((o, i) => o.concat(at(i).querySelectorAll()), []);
+at("hh-find").value = ""; at("hh-filter").value = "ready";
+for (const v of ["ready", "", "offline", "held", "pending", "drained"]) { const o = new Node("option"); o.value = v; at("hh-filter").append(o); }
+for (const key of ["name", "state", "temp_c", "free_mib", "power", "seen", ""]) {
+  const th = new Node("th"), b = new Node("button"); if (key) { b.dataset.sort = key; th.append(b); } else th.append("State, 24 h"); at("hh-pi-head").append(th);
+}
 const main = new Node("main"); main.dataset.view = plan.view || "host";
 const document = {getElementById: at, querySelector: () => main, createElementNS: (ns, tag) => new Node(tag), get activeElement() { return active; },
   addEventListener(type, run) { at("document").addEventListener(type, run); }};
 const element = (tag, text, css) => { const n = new Node(tag); if (text != null) n.textContent = text; if (css) n.className = css; return n; };
 const context = {document, element, console, Date, setTimeout: (run, ms) => { timers.push(run); return timers.length; }, clearTimeout() {},
-  temp: c => c.toFixed(1) + " C", memory: m => Math.round(m) + " MiB", hostUsage: plan.usage || null,
+  temp: c => Number.isFinite(c) ? c.toFixed(1) + " C" : "\u2014", memory: m => Number.isFinite(m) ? Math.round(m) + " MiB" : "\u2014",
+  hostUsage: plan.usage || null, snapshot: plan.snapshot || null,
   getJson: path => { asked.push(path); return path in plan.bodies ? Promise.resolve(plan.bodies[path]) : Promise.reject(new Error("down")); }};
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[1], "utf8"), context);
@@ -310,11 +320,17 @@ const settle = () => new Promise(done => setImmediate(() => setImmediate(done)))
     quiet: at("hh-quiet").children.map(c => c.textContent), fine: at("hh-fine").hidden ? null : at("hh-fine").textContent,
     problem: at("hh-problem").hidden ? null : at("hh-problem").textContent, detail: at("hh-detail").hidden ? null : at("hh-facts").textContent,
     name: at("hh-name").textContent, charts: at("hh-charts").textContent, focus: active && (active.dataset.host || active.tag), shown: parts.some(i => at(i).contains(active)),
-    strips: at("hh-rows").all().filter(n => n.className === "hh-strip").map(n => n.attrs["aria-label"]), asked: asked.splice(0)});
+    strips: at("hh-rows").all().filter(n => n.className === "hh-strip").map(n => n.attrs["aria-label"]), asked: asked.splice(0), on: main.names.has("hh-on"),
+    boards: at("hh-pi-rows").children.map(r => r.children.map(c => c.textContent)), boardCss: at("hh-pi-rows").children.map(r => r.children.map(c => c.className)),
+    x86: at("hh-x86-rows").children.map(r => r.children.map(c => c.textContent)), spans: at("hh-x86-rows").children.map(r => r.children[2].colSpan || 1), more: at("hh-more").hidden ? null : at("hh-more").textContent,
+    none: !at("hh-none").hidden, filter: at("hh-filter").children.map(c => c.textContent), sorted: at("hh-pi-head").children.map(c => c.attrs["aria-sort"] || null)});
   look();
   for (const step of plan.steps || []) {
-    if (step.click) { const b = at("hh").querySelectorAll().find(n => n.dataset.host === step.click); b.focus(); b.fire("click"); }
-    if (step.pick) { at("hh-pick").value = step.pick; at("hh-pick").fire("change"); }
+    if (step.click) { const b = buttons().find(n => n.dataset.host === step.click); b.focus(); b.fire("click"); }
+    if (step.sort) at("hh-pi-head").fire("click", {target: {dataset: {sort: step.sort}}});
+    if ("find" in step) { at("hh-find").value = step.find; at("hh-find").fire("input"); }
+    if ("filter" in step) { at("hh-filter").value = step.filter; at("hh-filter").fire("change"); }
+    if (step.more) at("hh-more").fire("click");
     if (step.key) at("document").fire("keydown", {key: step.key});
     if (step.chart) { const p = at("hh-charts").all().find(n => n.className === "hh-plot"); p.focus(); p.fire("keydown", {key: step.chart, preventDefault() {}}); }
     if (step.bodies) { plan.bodies = step.bodies; timers[timers.length - 1](); }
@@ -384,8 +400,9 @@ class Page(unittest.TestCase):
         self.assertIn("No new host data", lost["problem"])
 
     def test_nothing_shows_before_the_first_answer(self):
-        self.assertTrue(self.go({})[0]["hidden"])
-        self.assertFalse(self.go(body(pi(A)))[0]["hidden"])
+        before, after = self.go({})[0], self.go(body(pi(A)))[0]
+        self.assertEqual((before["hidden"], before["on"]), (True, False))     # the older panels stay
+        self.assertEqual((after["hidden"], after["on"]), (False, True))
 
     def test_it_asks_only_on_host_health(self):
         self.assertEqual(self.go(body(pi(A)), view="cluster")[0]["asked"], [])
@@ -410,7 +427,7 @@ class Page(unittest.TestCase):
         self.assertEqual(closed["focus"], A)
 
     def test_an_unreadable_day_says_so(self):
-        out = self.go(body(pi(A)), [dict(pick=A)])[1]
+        out = self.go(body(pi(A)), [dict(click=A)])[1]
         self.assertEqual(out["charts"], "The last 24 h cannot be read. Trying again.")
         self.assertIn("Ready all day", out["detail"])
 
@@ -418,10 +435,41 @@ class Page(unittest.TestCase):
         host = dict(name="x86-munin", kind="x86", state="held", why="Too hot", next=None, since=None, seen=NOW, read=NOW - 30, spells=[], times=0, recovered=None)
         usage = dict(hosts={"x86-munin": dict(tasks=4, max_tasks=8, clock_synced=False, link_mbps=1000, duplex="full",
                                               now=dict(cpus=16, temp_c=80, used_mib=2048, total_mib=4096, swap_mib=0))})
-        out = self.go(body(pi(A), x86=[host]), [dict(click="x86-munin")], usage=usage)[1]
+        usage["hosts"]["x86-munin"]["day"] = dict(load_pct=dict(p50=10, p90=20, p95=30, max=44), temp_c=None, used_mib=None)
+        record = dict(x86=dict(hosts=[dict(name="x86-munin", booked_mib=3072, booking_owners=["job-1"], slots=8, slots_ready=0)]))
+        off = dict(host, name="x86-saga", state="disabled", why="Not in service", load_day=[])
+        out = self.go(body(pi(A), x86=[dict(host, load_day=[1, None, 50]), off]), [dict(click="x86-munin")], usage=usage, snapshot=record)[1]
+        self.assertEqual(out["x86"], [["munin", "Held", "4 of 8", "\u2014", "80.0 C", "2.0 of 4.0 GiB", "3.0 GiB", "\u2014 GiB", ""],
+                                      ["saga", "Disabled", "Not in service"]])
+        self.assertEqual(out["spans"], [1, 7])
+        for words in ("Memory booked3.0 GiB, job-1", "Slots ready0 of 8", "Load per core, %10203044"):
+            self.assertIn(words, out["detail"])
         self.assertEqual(out["rows"][0][:4], ["munin", "Held", "Too hot", "not known"])
         for words in ("Cluster tasks4 of 8", "Memory used2.0 of 4.0 GiB", "ClockNOT synced", "Link1,000 Mb/s full"):
             self.assertIn(words, out["detail"])
+
+    def test_the_boards_table_sorts_filters_and_searches(self):
+        boards = [pi("gb-%02d" % n, temp_c=50 + n, free_mib=600 - n, seen=NOW - n) for n in range(12)]
+        boards += [pi("gb-hot", temp_c=71), pi("gb-none", temp_c=None, free_mib=200, power="earlier"), pi("gb-off", "offline", 900, seen=None, why="No check-in")]
+        names = lambda look: [r[0] for r in look["boards"]]
+        out = self.go(body(*boards), [dict(more=1), dict(sort="temp_c"), dict(sort="free_mib"), dict(filter=""), dict(sort="seen"), dict(find="OFF"), dict(find="zzz")])
+        first, every, cool, memory, whole, seen, found, none = out
+        self.assertEqual((names(first)[:2], len(names(first)), first["more"]), (["gb-hot", "gb-11"], 10, "Show all 14"))
+        self.assertEqual((names(every)[-1], len(names(every)), every["more"]), ("gb-none", 14, "Show the first 10"))
+        self.assertEqual((names(cool)[0], names(cool)[-1]), ("gb-00", "gb-none"))     # no reading: last either way
+        self.assertEqual(names(memory)[0], "gb-none")
+        self.assertEqual((len(names(whole)), names(seen)[0]), (15, "gb-off"))
+        self.assertEqual(names(found), ["gb-off"])
+        self.assertEqual(found["boards"][0][1:6], ["Offline", "50.0 C, last known", "600 MiB, last known", "OK", "never"])
+        self.assertEqual((names(none), none["none"], none["more"]), ([], True, None))
+        self.assertEqual(first["filter"][:3], ["Ready (14)", "All (15)", "Offline (1)"])
+        self.assertEqual((first["sorted"][2], memory["sorted"][3], memory["sorted"][2]), ("descending", "ascending", "none"))
+        self.assertIn("hh-warn", first["boardCss"][0][2])
+        self.assertNotIn("hh-warn", first["boardCss"][1][2])
+
+    def test_a_board_opened_from_the_table_gets_the_focus_back(self):
+        out = self.go(body(pi(A)), [dict(click=A), dict(key="Escape")])
+        self.assertEqual((out[2]["detail"], out[2]["focus"], out[2]["shown"]), (None, A, True))
 
 
 if __name__ == "__main__":

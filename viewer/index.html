@@ -45,8 +45,8 @@
     <p id="notice" role="alert" hidden></p>
     <p id="pi-hold" role="alert" hidden></p>
     <!-- Run view (runs.js, /api/runs). Shown only once /api/runs answers; otherwise the panels below render as before.
-         Cluster watch (data-view="cluster") holds the run view and the old job panels; Host health (data-view="host")
-         holds throughput, hardware, the board grid, x86 workers, wave history and worker health. -->
+         Cluster watch (data-view="cluster") holds the run view, throughput, wave history and the old job panels; Host health
+         (data-view="host") holds the host view (health.js). Its older panels (hh-old) show only until /api/boards answers. -->
     <section data-view="cluster" id="pulse" class="new-only rv-tiles" aria-label="Summary"></section>
     <section data-view="cluster" id="attention" class="new-only rv-attention" aria-labelledby="attention-heading" hidden>
       <h2 id="attention-heading">Needs a look</h2>
@@ -111,30 +111,27 @@
         <tbody id="hh-rows"></tbody>
       </table>
       <div id="hh-quiet" class="hh-quiet"></div>
-      <label class="hh-find">Open any host <select id="hh-pick"></select></label>
     </section>
     <aside data-view="host" id="hh-detail" class="hh-detail" aria-labelledby="hh-name" hidden>
       <div class="head"><h2 id="hh-name" tabindex="-1"></h2><button type="button" id="hh-close" class="plain-button">Close</button></div>
       <div id="hh-facts"></div>
       <div id="hh-charts"></div>
     </aside>
-    <div data-view="host" class="new-only rv-pair">
-      <section class="panel" aria-labelledby="tp-heading">
-        <div class="head">
-          <h2 id="tp-heading">Throughput</h2>
-          <span class="hint">Verified receipts per UTC hour, both lanes, last 24 h</span>
-        </div>
-        <div id="tp-chart"></div>
-        <p class="hint"><span class="sw ok"></span>verified <span class="sw bad"></span>failed or lost</p>
-      </section>
-      <section class="panel" aria-labelledby="hw-heading">
-        <div class="head">
-          <h2 id="hw-heading">Hardware</h2>
-          <span class="hint">Board grid and x86 hosts below</span>
-        </div>
-        <dl id="hw-facts" class="rv-facts"></dl>
-      </section>
-    </div>
+    <section data-view="cluster" class="panel new-only rv-wide" aria-labelledby="tp-heading">
+      <div class="head">
+        <h2 id="tp-heading">Throughput</h2>
+        <span class="hint">Verified receipts per UTC hour, both lanes, last 24 h</span>
+      </div>
+      <div id="tp-chart"></div>
+      <p class="hint"><span class="sw ok"></span>verified <span class="sw bad"></span>failed or lost</p>
+    </section>
+    <section data-view="host" class="panel new-only hh-old rv-wide" aria-labelledby="hw-heading">
+      <div class="head">
+        <h2 id="hw-heading">Hardware</h2>
+        <span class="hint">Board grid and x86 hosts below</span>
+      </div>
+      <dl id="hw-facts" class="rv-facts"></dl>
+    </section>
     <section data-view="cluster" id="work" class="panel old-only" aria-labelledby="title">
       <div class="head">
         <div class="tags">
@@ -173,7 +170,7 @@
       <p id="work-empty" class="muted">Connecting to the controller…</p>
     </section>
 
-    <section data-view="host" class="panel" aria-labelledby="fleet-heading">
+    <section data-view="host" class="panel hh-old" aria-labelledby="fleet-heading">
       <div class="head">
         <h2 id="fleet-heading">Fleet availability</h2>
         <span class="hint" id="enrolled"></span>
@@ -187,37 +184,47 @@
       <p class="hint fleet-caption">One tile per board, grouped by status.</p>
     </section>
 
-    <section data-view="host" id="x86" class="panel" aria-labelledby="x86-heading" hidden>
+    <section data-view="host" id="x86" class="panel hh-wide" aria-labelledby="x86-heading" hidden>
       <div class="head">
         <h2 id="x86-heading">x86 workers</h2>
         <span class="hint" id="x86-summary"></span>
       </div>
       <p class="hint" id="x86-reason" hidden></p>
-      <div id="x86-hosts" class="x86-hosts"></div>
-      <p class="hint">Separate from the 80-board Pi grid. Power, GPIO, LED and SD card do not apply to x86 hosts. A disabled host is designated but not in service.</p>
+      <table class="hh-table hh-new" id="hh-x86">
+        <thead><tr><th>Host</th><th>State</th><th class="hh-n">Tasks</th><th class="hh-n">Load per core</th><th class="hh-n">Temp</th><th class="hh-n">Memory used</th>
+          <th class="hh-n hh-extra">Memory booked</th><th class="hh-n hh-extra">Disk free</th><th class="hh-extra">Load, 24 h</th></tr></thead>
+        <tbody id="hh-x86-rows"></tbody>
+      </table>
+      <div id="x86-hosts" class="x86-hosts hh-old"></div>
+      <p class="hint hh-old">Separate from the 80-board Pi grid. Power, GPIO, LED and SD card do not apply to x86 hosts. A disabled host is designated but not in service.</p>
     </section>
 
-    <section data-view="host" class="panel" aria-labelledby="wave-heading">
+    <section data-view="host" id="hh-pi" class="panel hh-wide hh-new" aria-labelledby="hh-pi-heading">
       <div class="head">
-        <h2 id="wave-heading">Wave history</h2>
-        <div class="switch" id="metrics" role="group" aria-label="Chart metric">
-          <button type="button" data-key="accepted" aria-pressed="true">Cases</button>
-          <button type="button" data-key="seconds" aria-pressed="false">Time</button>
-          <button type="button" data-key="peak_c" aria-pressed="false">Temp</button>
+        <h2 id="hh-pi-heading">Pi boards</h2>
+        <div class="rv-filters">
+          <input id="hh-find" type="search" placeholder="Find any board" aria-label="Find any board" autocomplete="off">
+          <select id="hh-filter" aria-label="Filter boards by state">
+            <option value="ready">Ready</option><option value="">All</option><option value="offline">Offline</option>
+            <option value="held">Held</option><option value="pending">Pending</option><option value="drained">Drained</option>
+          </select>
+          <select id="hh-order" class="hh-phone" aria-label="Sort boards">
+            <option value="temp_c">Hottest first</option><option value="free_mib">Least memory first</option>
+            <option value="seen">Longest unseen first</option><option value="name">By name</option>
+          </select>
         </div>
       </div>
-      <p class="hint" id="axis-label">Verified base cases per checked wave</p>
-      <div id="history" hidden>
-        <div class="plot">
-          <div id="axis" aria-hidden="true"></div>
-          <div id="bars" role="group" aria-label="Inspect a checked wave"></div>
-        </div>
-        <div class="detail" id="detail"></div>
-      </div>
-      <div id="chart-empty" class="empty">Waiting for wave data…</div>
+      <table class="hh-table">
+        <thead><tr id="hh-pi-head"><th><button type="button" data-sort="name">Board</button></th><th><button type="button" data-sort="state">State</button></th>
+          <th class="hh-n"><button type="button" data-sort="temp_c">Temp</button></th><th class="hh-n"><button type="button" data-sort="free_mib">Available memory</button></th>
+          <th><button type="button" data-sort="power">Power</button></th><th class="hh-n"><button type="button" data-sort="seen">Last seen</button></th><th class="hh-extra">State, 24 h</th></tr></thead>
+        <tbody id="hh-pi-rows"></tbody>
+      </table>
+      <p id="hh-none" class="muted" hidden>No board matches.</p>
+      <button id="hh-more" type="button" class="plain-button"></button>
     </section>
 
-    <section data-view="host" class="panel old-only" aria-labelledby="health-heading">
+    <section data-view="host" class="panel old-only hh-old" aria-labelledby="health-heading">
       <h2 id="health-heading">Worker health</h2>
       <dl class="health">
         <div>
@@ -242,6 +249,26 @@
         </div>
       </dl>
       <p class="hint">Recovered boards can retain historical warnings.</p>
+    </section>
+
+    <section data-view="cluster" class="panel rv-wide" aria-labelledby="wave-heading">
+      <div class="head">
+        <h2 id="wave-heading">Wave history</h2>
+        <div class="switch" id="metrics" role="group" aria-label="Chart metric">
+          <button type="button" data-key="accepted" aria-pressed="true">Cases</button>
+          <button type="button" data-key="seconds" aria-pressed="false">Time</button>
+          <button type="button" data-key="peak_c" aria-pressed="false">Temp</button>
+        </div>
+      </div>
+      <p class="hint" id="axis-label">Verified base cases per checked wave</p>
+      <div id="history" hidden>
+        <div class="plot">
+          <div id="axis" aria-hidden="true"></div>
+          <div id="bars" role="group" aria-label="Inspect a checked wave"></div>
+        </div>
+        <div class="detail" id="detail"></div>
+      </div>
+      <div id="chart-empty" class="empty">Waiting for wave data…</div>
     </section>
 
     <section data-view="cluster" id="queue" class="panel old-only" aria-labelledby="queue-heading">

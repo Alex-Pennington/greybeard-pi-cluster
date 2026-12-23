@@ -1,4 +1,4 @@
-"""Each host's state, reason and last 24 h for Host health (/api/boards, /api/boards/NAME). Stored evidence
+"""Each host's state, reason and last 24 h for Host health (health.js) (/api/boards, /api/boards/NAME). Stored evidence
 only: no probe, no SSH, no write.
 
 The controller keeps no log of state changes, so the past is read from the readings it kept. Each verified
@@ -239,6 +239,9 @@ def x86_host(name, info, row, bins, now):
     elif state != "ready":
         text = ", ".join(X86_WHY.get(k, k) for k in info["failed"]) or "Failed an admission check"
         out["why"] = text[0].upper() + text[1:]
+    last = int(now // host_usage.BIN_S)
+    load = [bins.get(k, {}).get("load_pct") for k in range(last - DAY // host_usage.BIN_S + 1, last + 1)]
+    out["load_day"] = [] if state == "disabled" else [None if v is None else round(v[2]) for v in load]
     out["spells"] = [] if state == "disabled" else with_current(x86_spells(bins, now), state, out["since"], now)
     return finish(out, now)
 

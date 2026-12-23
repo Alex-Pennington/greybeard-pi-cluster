@@ -630,7 +630,7 @@
   }
   function poll() {
     clearTimeout(state.timer);
-    // Everything this draws is on Cluster watch, but throughput and hardware, which are on Host health.
+    // Everything this draws is on Cluster watch, but hardware: on Host health, until health.js replaces it.
     // No data-view (no app.js) shows both.
     if (main.dataset.view === "dispatch" || main.dataset.view === "workloads") {
       state.timer = setTimeout(poll, 5000);

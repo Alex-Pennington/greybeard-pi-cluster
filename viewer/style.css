@@ -549,7 +549,23 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
   .rv-wide .head { flex-wrap: wrap; }
 }
 
-/* The top of Host health (health.js). */
+/* Host health (health.js). hh-old: the panels before it, shown until /api/boards answers. */
+main.hh-on .hh-old, main:not(.hh-on) .hh-new { display: none !important; }
+#x86 { grid-column: 1 / -1; }
+#hh-pi input, #hh-pi select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; color: inherit; font: inherit; }
+.hh-table th button { min-height: 32px; color: inherit; }
+.hh-table th button:hover { color: var(--ink); }
+th[aria-sort=ascending] button::after { content: " \2191"; }
+th[aria-sort=descending] button::after { content: " \2193"; }
+.hh-off { color: var(--muted); }
+.hh-warn { color: var(--amber); font-weight: 600; }
+.hh-spark { display: block; width: 120px; height: 26px; margin-left: auto; }
+.hh-spark path { fill: none; stroke: var(--blue); stroke-width: 1.5; stroke-linejoin: round; }
+.hh-usual { font-size: 13px; }
+.hh-usual th, .hh-usual td { padding: 5px 0 5px 8px; text-align: right; }
+.hh-usual th:first-child, .hh-usual td:first-child { text-align: left; }
+.hh-phone { display: none; }
+#hh-more { margin-top: 14px; }
 .hh-wide { grid-column: 1 / -1; }
 .hh-summary { display: flex; flex-wrap: wrap; gap: 14px 40px; margin-bottom: 22px; }
 .hh-summary dt { font-size: 13px; }
@@ -567,7 +583,6 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
 .hh-fine { display: flex; align-items: center; gap: 12px; font-size: 16px; padding: 8px 0; }
 .hh-quiet { border-top: 1px solid var(--line); padding-top: 8px; }
 .hh-quiet p { color: var(--muted); font-size: 14px; }
-.hh-find { display: inline-flex; align-items: center; gap: 10px; margin-top: 14px; color: var(--muted); font-size: 14px; }
 .hh-strip { position: relative; display: block; width: 150px; margin-left: auto; height: 12px; border-radius: 3px; overflow: hidden; background: #2b4a52; }
 .hh-strip i { position: absolute; top: 0; bottom: 0; min-width: 3px; background: var(--accent, var(--muted)); }
 .hh-strip .unknown { background: var(--bg); }
@@ -612,7 +627,13 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
   .hh-table td:nth-child(n+3) { color: inherit; font-size: inherit; }
   .hh-table td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 13px; }
   .hh-host { min-height: 44px; }
-  .hh-find { display: flex; flex-wrap: wrap; }
-  .hh-find select { min-height: 44px; font-size: 16px; }
-  .hh-facts { grid-template-columns: 1fr; }
+    .hh-facts { grid-template-columns: 1fr; }
+  .hh-table td.hh-off { color: var(--muted); }
+  .hh-table td.hh-warn { color: var(--amber); }
+  .hh-phone { display: inline-block; }
+  #hh-pi input, #hh-pi select { min-height: 44px; font-size: 16px; }
+  .hh-usual { display: table; }
+  .hh-usual tr { display: table-row; }
+  .hh-usual th, .hh-usual td { display: table-cell; color: inherit; font-size: 13px; }
+  .hh-usual td::before { content: none !important; }
 }

@@ -1112,7 +1112,7 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 
 ## 2026-12-23 · Host health starts with which host is wrong, why and since when
 
-- Alex asked for a design review of the Host health tab. The page drew 80 anonymous tiles from counts, so a bad board could not be named. The mockup he reviewed is `docs/mockups/host-health.html`; he chose to build its top part first and leave the panels below.
+- Alex asked for a design review of the Host health tab. The page drew 80 anonymous tiles from counts, so a bad board could not be named. The mockup he reviewed is `docs/mockups/host-health.html`; it now replaces the older panels, which show only until `/api/boards` answers. Throughput and Wave history moved to Cluster watch.
 - New: `/api/boards`, `/api/boards/NAME`, `viewer/board_health.py` and `viewer/health.js`. The past day comes from the readings the controller already keeps. The manager, the workers and the pins are unchanged.
 - Alex chose to show board names on the open LAN page too. A name is a hash of the board's Ethernet address.
 - Cost over a made-up week of readings (80 boards, 251 MiB): 1.0 s for the first build, 0.04 s after it.

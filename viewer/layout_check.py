@@ -191,7 +191,7 @@ def cluster_boards(pool, now):
 
 
 def cluster_x86(now):
-    rows = [board_health.x86_host(name, dict(state=state, failed=failed), dict(now=now - 31), {int(now // 300) - n: {} for n in range(288)}, now)
+    rows = [board_health.x86_host(name, dict(state=state, failed=failed), dict(now=now - 31), {int(now // 300) - n: dict(load_pct=[0, 1, 45 + n * 7 % 23 + (30 if 60 < n < 110 else 0)]) for n in range(288)}, now)
             for name, state, failed in (("x86-gangleri", "ready", []), ("x86-munin", "held", ["memory"]), ("x86-saga", "disabled", []))]
     return rows, None
 

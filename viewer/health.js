@@ -1,7 +1,7 @@
 "use strict";
-// The top of Host health: which host is wrong, why and since when, and the details of any host. Reads /api/boards,
+// Host health: which host is wrong, why and since when, every host in two tables, and the details of any host. Reads /api/boards,
 // and /api/boards/NAME for the open host's last 24 h, only while the tab is shown. Read-only. Uses getJson, element,
-// temp, memory and hostUsage of app.js. Every value from the server is set as text, and the page's content policy
+// temp, memory, hostUsage and snapshot of app.js. Every value from the server is set as text, and the page's content policy
 // refuses style attributes, so widths and places are set from here.
 (function () {
   const $ = id => document.getElementById(id);
@@ -13,7 +13,9 @@
     pending: "M2 6.5a4.5 4.5 0 1 1 4.5 4.5", drained: "M2.5 2.5h8v8h-8z", disabled: "M2 6.5h9"};
   const POWER = {ok: "OK", now: "Under-voltage now", earlier: "Under-voltage earlier this boot", unknown: "no reading"};
   const SERIES_MS = 60000;
-  const state = {data: null, open: "", back: null, series: null, asked: 0, charts: [], expanded: false, timer: null};
+  const TABLES = ["hh-summary", "hh-rows", "hh-quiet", "hh-x86-rows", "hh-pi-rows"];  // where a host can be opened from
+  const SHOWN = 10, NEAR_C = 70, NEAR_MIB = 256;     // warn close to the limits, 75 C and 128 MiB
+  const state = {sort: "temp_c", up: false, all: false, data: null, open: "", back: null, series: null, asked: 0, charts: [], expanded: false, timer: null};
   const finite = Number.isFinite;
 
   function ago(s) {
@@ -130,17 +132,17 @@
     $("hh-problem").hidden = !problems.length;
     $("hh-problem").textContent = problems.join(" ");
     const quiet = [];
-    const line = (name, list, text) => {
+    const aside = (name, list, text) => {
       if (!list.length) return;
       const p = element("p", name + ": ");
       list.forEach((h, i) => p.append(i ? ", " : "", link(h), " " + text(h)));
       quiet.push(p);
     };
     const now = state.data.generated_at;
-    line("Recovered in the last hour", all.filter(h => h.recovered), h => h.recovered[0] + " for " + ago(h.recovered[2] - h.recovered[1]) +
+    aside("Recovered in the last hour", all.filter(h => h.recovered), h => h.recovered[0] + " for " + ago(h.recovered[2] - h.recovered[1]) +
       ", back " + ago(now - h.recovered[2]) + " ago");
-    line("Out on purpose", all.filter(h => h.state === "drained"), h => finite(h.since) ? "for " + since(h.since) : "");
-    line("Not ready yet", all.filter(h => h.state === "pending"), h => h.why.charAt(0).toLowerCase() + h.why.slice(1));
+    aside("Out on purpose", all.filter(h => h.state === "drained"), h => finite(h.since) ? "for " + since(h.since) : "");
+    aside("Not ready yet", all.filter(h => h.state === "pending"), h => h.why.charAt(0).toLowerCase() + h.why.slice(1));
     $("hh-quiet").hidden = !quiet.length;
     $("hh-quiet").replaceChildren(...quiet);
     // Never "all well" on old or partial data.
@@ -150,17 +152,74 @@
     $("hh-fine").replaceChildren(badge("ready"), quiet.length && ready < state.data.boards.length ?
       "No faults. " + ready + " of " + state.data.boards.length + " boards ready." : "No faults. Every host in service is ready.");
   }
-  function renderPicker() {
-    const pick = $("hh-pick"), names = hosts().map(h => h.name).join();
-    if (pick.dataset.names === names) return;
-    pick.dataset.names = names;
-    const first = element("option", "Choose a host");
-    first.value = "";
-    pick.replaceChildren(first, ...hosts().map(h => {
-      const option = element("option", shown(h));
-      option.value = h.name;
-      return option;
+
+  // ---- the tables --------------------------------------------------------------------------------------
+  // cells: [value, class, label on a phone]
+  function line(h, cells) {
+    const tr = element("tr", null, h.name === state.open ? "hh-picked" : "");
+    [[link(h)], [badge(h.state)]].concat(cells).forEach(([value, css, label]) => {
+      const td = element("td", null, css || "");
+      td.append(value);
+      if (label) td.dataset.label = label;
+      if (cells.length === 1 && css) td.colSpan = 7;     // a host out of service: its reason in place of readings
+      tr.append(td);
+    });
+    return tr;
+  }
+  const gib = v => finite(v) ? (v / 1024).toFixed(1) : "\u2014";
+  const usageOf = h => typeof hostUsage === "object" && hostUsage && hostUsage.hosts && hostUsage.hosts[h.name] || null;
+  // Slots and bookings are in /api/status, which app.js holds.
+  const recordOf = h => typeof snapshot === "object" && snapshot && snapshot.x86 && Array.isArray(snapshot.x86.hosts) &&
+    snapshot.x86.hosts.find(x => x.name === h.name) || {};
+  function trace(values) {
+    let d = "", pen = false;
+    values.forEach((v, i) => {
+      if (finite(v)) d += (pen ? "L" : "M") + (i / (values.length - 1) * 120).toFixed(1) + " " + (25 - Math.min(v, 150) / 150 * 24).toFixed(1);
+      pen = finite(v);
+    });
+    return svg("svg", {viewBox: "0 0 120 26", "class": "hh-spark", role: "img", "aria-label": "Load per core over 24 hours"}, [svg("path", {d})]);
+  }
+  function renderX86Table() {
+    $("hh-x86-rows").replaceChildren(...(state.data.x86 || []).map(h => {
+      if (h.state === "disabled") return line(h, [[h.why, "hh-why hh-off"]]);
+      const u = usageOf(h) || {}, n = u.now || {}, booked = recordOf(h).booked_mib;
+      return line(h, [[finite(u.tasks) ? u.tasks + " of " + (finite(u.max_tasks) ? u.max_tasks : "\u2014") : "\u2014", "hh-n", "Tasks"],
+        [finite(n.load_pct) ? Math.round(n.load_pct) + "%" : "\u2014", "hh-n", "Load per core"], [temp(n.temp_c), "hh-n", "Temp"],
+        [gib(n.used_mib) + " of " + gib(n.total_mib) + " GiB", "hh-n", "Memory used"],
+        [finite(booked) ? booked ? gib(booked) + " GiB" : "none" : "\u2014", "hh-n hh-extra", "Memory booked"],
+        [gib(n.scratch_free_mib) + " GiB", "hh-n hh-extra", "Disk free"], [trace(h.load_day || []), "hh-extra", "Load, 24 h"]]);
     }));
+  }
+  function sortValue(b) {
+    if (state.sort === "name") return b.name;
+    if (state.sort === "state") return RANK[b.state];
+    if (state.sort === "power") return ["now", "earlier", "unknown", "ok"].indexOf(b.power);
+    if (state.sort === "seen") return finite(b.seen) ? -b.seen : Infinity;     // an age: never seen is the oldest
+    return b[state.sort];
+  }
+  function renderBoards() {
+    const find = $("hh-find").value.trim().toLowerCase(), want = $("hh-filter").value, boards = state.data.boards;
+    // A search looks at every board, whatever the filter says. A board without the reading comes last.
+    const rows = boards.filter(b => find ? b.name.includes(find) : !want || b.state === want).map(b => [sortValue(b), b]).sort(([x, a], [y, b]) =>
+      (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * (state.up ? 1 : -1) || (a.name < b.name ? -1 : 1)).map(pair => pair[1]);
+    Array.from($("hh-filter").children).forEach(o => {
+      const n = boards.filter(b => !o.value || b.state === o.value).length;
+      o.textContent = (o.value ? title(o.value) : "All") + " (" + n + ")";
+    });
+    Array.from($("hh-pi-head").children).forEach(th => {
+      const button = th.children[0], mine = button && button.dataset && button.dataset.sort === state.sort;
+      if (button && button.dataset) th.setAttribute("aria-sort", mine ? state.up ? "ascending" : "descending" : "none");
+    });
+    $("hh-pi-rows").replaceChildren(...(state.all ? rows : rows.slice(0, SHOWN)).map(b => {
+      const off = b.state === "offline", old = text => off && text !== "\u2014" ? text + ", last known" : text;
+      return line(b, [[old(temp(b.temp_c)), "hh-n" + (off ? " hh-off" : b.temp_c >= NEAR_C ? " hh-warn" : ""), "Temp"],
+        [old(memory(b.free_mib)), "hh-n" + (off ? " hh-off" : finite(b.free_mib) && b.free_mib <= NEAR_MIB ? " hh-warn" : ""), "Available memory"],
+        [POWER[b.power] || "no reading", b.power === "ok" ? "hh-off" : "hh-warn", "Power"],
+        [finite(b.seen) ? since(b.seen) + " ago" : "never", "hh-n", "Last seen"], [strip(b), "hh-extra", "State, 24 h"]]);
+    }));
+    $("hh-none").hidden = rows.length > 0;
+    $("hh-more").hidden = rows.length <= SHOWN;
+    $("hh-more").textContent = state.all ? "Show the first " + SHOWN : "Show all " + rows.length;
   }
 
   // ---- details -----------------------------------------------------------------------------------------
@@ -178,18 +237,37 @@
       fact("Link", wire(h.link_mbps, h.duplex));
       return list;
     }
-    const u = typeof hostUsage === "object" && hostUsage && hostUsage.hosts ? hostUsage.hosts[h.name] : null;
+    const u = usageOf(h), rec = recordOf(h);
     if (!u) return null;
-    const n = u.now || {}, gb = v => finite(v) ? (v / 1024).toFixed(1) : "\u2014";
+    const n = u.now || {};
     if (finite(u.tasks)) fact("Cluster tasks", u.tasks + " of " + (finite(u.max_tasks) ? u.max_tasks : "\u2014"));
     fact("Cores", finite(n.cpus) ? n.cpus : "\u2014");
     fact("Temperature", temp(n.temp_c));
-    fact("Memory used", gb(n.used_mib) + " of " + gb(n.total_mib) + " GiB");
-    fact("Scratch disk free", gb(n.scratch_free_mib) + " of " + gb(n.scratch_total_mib) + " GiB");
+    fact("Memory used", gib(n.used_mib) + " of " + gib(n.total_mib) + " GiB");
+    if (finite(rec.booked_mib)) {
+      const owners = Array.isArray(rec.booking_owners) ? rec.booking_owners.map(String).join(", ") : "";
+      fact("Memory booked", rec.booked_mib ? gib(rec.booked_mib) + " GiB" + (owners ? ", " + owners : "") : "none");
+    }
+    if (finite(rec.mem_budget_mib)) fact("Memory budget for tasks", gib(rec.mem_budget_mib) + " GiB");
+    if (finite(rec.slots)) fact("Slots ready", rec.slots_ready + " of " + rec.slots);
+    fact("Load 1 / 5 / 15 min", Array.isArray(n.load) ? n.load.map(v => v.toFixed(2)).join(" / ") : "\u2014");
+    fact("Scratch disk free", gib(n.scratch_free_mib) + " of " + gib(n.scratch_total_mib) + " GiB");
     fact("Swap in use", n.swap_mib === 0 ? "none" : memory(n.swap_mib));
     fact("Clock", clock(u.clock_synced));
     fact("Link", wire(u.link_mbps, u.duplex));
     return list;
+  }
+  // What is usual for an x86 host: of five-minute averages, but max is the highest sample (host_usage.py).
+  function usual(h) {
+    const day = h.kind === "x86" && (usageOf(h) || {}).day;
+    if (!day) return null;
+    const box = element("div", null, "hh-chart"), table = element("table", null, "hh-usual");
+    const add = (cells, tag) => { const tr = element("tr"); cells.forEach(c => tr.append(element(tag, c))); table.append(tr); };
+    add(["Last 24 h", "Median", "p90", "p95", "Max"], "th");
+    [["Load per core, %", day.load_pct, v => v.toFixed(0)], ["Temperature, \u00B0C", day.temp_c, v => v.toFixed(0)], ["Memory, GiB", day.used_mib, gib]]
+      .forEach(([name, m, show]) => add([name].concat(["p50", "p90", "p95", "max"].map(k => m && finite(m[k]) ? show(m[k]) : "\u2014")), "td"));
+    box.append(table);
+    return box;
   }
   function renderDetail() {
     const h = hosts().find(x => x.name === state.open);
@@ -215,6 +293,8 @@
       if (h.spells.length > 8) past.append(element("li", h.spells.length - 8 + " earlier"));
       day.append(past);
       parts.push(day);
+      const table = usual(h);
+      if (table) parts.push(table);
     }
     $("hh-name").textContent = shown(h);
     $("hh-facts").replaceChildren(...parts);
@@ -276,7 +356,7 @@
   function renderCharts() {
     const s = state.series, h = hosts().find(x => x.name === state.open);
     if (!s || !h || h.state === "disabled") { $("hh-charts").replaceChildren(); return; }
-    const whole = unit => v => Math.round(v).toLocaleString("en-US") + unit, gb = v => (v / 1024).toFixed(1) + " GiB";
+    const whole = unit => v => Math.round(v).toLocaleString("en-US") + unit, gb = v => gib(v) + " GiB";
     $("hh-charts").replaceChildren(...(h.kind === "pi" ? [
       chart("Temperature, \u00B0C", s.temp_c, 30, 85, temp, 75, "Held at 75 \u00B0C"),
       chart("Available memory, MiB", s.free_mib, 0, 1000, whole(" MiB"), 128, "Held at 128 MiB")] : [
@@ -322,8 +402,8 @@
     $("hh-detail").hidden = true;
     main.classList.remove("hh-open");
     render();
-    const from = Array.from($("hh").querySelectorAll("[data-host]")).find(b => b.dataset.host === name);
-    (from || $("hh-pick")).focus();
+    const from = TABLES.reduce((found, id) => found || Array.from($(id).querySelectorAll("[data-host]")).find(b => b.dataset.host === name), null);
+    (from || $("hh-find")).focus();
   }
 
   // ---- polling -----------------------------------------------------------------------------------------
@@ -331,11 +411,13 @@
     if (!state.data) return;
     // A refresh replaces the buttons: the one in use gets the focus back.
     const active = document.activeElement, key = active && active.dataset && active.dataset.host;
-    const place = key ? ["hh-summary", "hh-rows", "hh-quiet"].find(id => $(id).contains(active)) : null;
+    const place = key ? TABLES.find(id => $(id).contains(active)) : null;
     $("hh").hidden = false;
+    main.classList.add("hh-on");      // the older panels go
     renderSummary();
     renderAttention();
-    renderPicker();
+    renderX86Table();
+    renderBoards();
     if (state.open) renderDetail();
     const again = place && Array.from($(place).querySelectorAll("[data-host]")).find(b => b.dataset.host === key);
     if (again) again.focus({preventScroll: true});
@@ -351,7 +433,18 @@
     }).catch(() => { state.failed = true; }).then(() => { render(); if (state.open) loadSeries(); }).catch(() => {}).then(next);
   }
   $("hh-close").addEventListener("click", shut);
-  $("hh-pick").addEventListener("change", () => { const name = $("hh-pick").value; $("hh-pick").value = ""; if (name) open(name); });
+  const redraw = () => { if (state.data) renderBoards(); };
+  $("hh-find").addEventListener("input", redraw);
+  $("hh-filter").addEventListener("change", redraw);
+  $("hh-more").addEventListener("click", () => { state.all = !state.all; redraw(); });
+  $("hh-order").addEventListener("change", () => { state.sort = $("hh-order").value; state.up = state.sort !== "temp_c" && state.sort !== "seen"; redraw(); });
+  $("hh-pi-head").addEventListener("click", event => {
+    const key = event.target.dataset.sort;
+    if (!key) return;
+    state.up = key === state.sort ? !state.up : key !== "temp_c" && key !== "seen";   // hottest and longest unseen first
+    state.sort = key;
+    redraw();
+  });
   document.addEventListener("keydown", event => { if (event.key === "Escape" && state.open && main.dataset.view === "host") shut(); });
   $("refresh").addEventListener("click", poll);
   Array.from($("views").children).forEach(b => b.addEventListener("click", () => setTimeout(poll, 0)));
