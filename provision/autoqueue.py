@@ -350,6 +350,7 @@ def reviewed(name, row, get, tip):
     """The final head of the merged pull request, when its last cloud review passes this exact workload."""
     pr = get("repos/%s/pulls/%d" % (REPO, row["pr"]))
     pr = pr[0] if isinstance(pr, list) else pr      # gh --slurp wraps a single object
+    refuse(intake.owner(pr), "the pull request is not by the repository owner's account")
     refuse(pr.get("merged") is True and pr["base"]["ref"] == "main", "the pull request is not merged into main")
     head, merge = pr["head"]["sha"], pr.get("merge_commit_sha")
     refuse(all(type(c) is str and HEX40.fullmatch(c) for c in (head, merge)), "the pull request has no merge commit")
