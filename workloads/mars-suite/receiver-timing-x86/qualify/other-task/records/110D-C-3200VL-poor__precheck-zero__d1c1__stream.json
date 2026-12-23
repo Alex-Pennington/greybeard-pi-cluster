@@ -1,0 +1,150 @@
+{
+ "schema": "mARScom-conformance-record/1",
+ "record_class": "precheck-zero",
+ "conformance": false,
+ "edition": "110D",
+ "row_id": "110D-C-3200VL-poor",
+ "table": "Table C-XVII",
+ "kind": "ber",
+ "source": {
+  "document": "MIL-STD-188-110D",
+  "revision": "basic document as obtained (see README)",
+  "date": "2017-12-29",
+  "page": "134",
+  "pdf_page": 139,
+  "table": "Table C-XVII"
+ },
+ "procedure_source": null,
+ "rate_bps": 3200,
+ "interleaver": "very-long",
+ "waveform": null,
+ "mode_run": {
+  "mode": "3200VL",
+  "family": "appc",
+  "bandwidth_khz": 3,
+  "tx_tool": "appc_tx",
+  "rx_tool": "appc_rx"
+ },
+ "channel": {
+  "model": "none",
+  "note": "zero impairment: transmitter audio goes straight to the receiver"
+ },
+ "simulator": null,
+ "modem": {
+  "repository": "Alex-Pennington/mARScom-modem",
+  "commit": "60b761e02412290ef3103170ef14234890f1d859",
+  "tree_dirty": false,
+  "build_flags": {},
+  "tx_command": [
+   "<repo>/build/dsp/appc_tx",
+   "--mode",
+   "3200VL",
+   "--out-rate",
+   "9600",
+   "--in",
+   "<work>/in.bin",
+   "--out",
+   "<work>/tx.wav"
+  ],
+  "rx_command": [
+   "<repo>/build/dsp/appc_rx",
+   "--stream-48k",
+   "--out-dir",
+   "<work>/appc_out"
+  ]
+ },
+ "seeds": {
+  "data": 1,
+  "channel": null
+ },
+ "data": {
+  "pattern": "prng-pcg64",
+  "sha256": "1ce056da0c9835176fce5c10a7db0a8168fe20fc8f016ac13f026f56fc2bcf43",
+  "bits": 384000
+ },
+ "duration": {
+  "signal_s": 121.556,
+  "full_bits": 57600000,
+  "override": "--seconds 120.0",
+  "full_length": false
+ },
+ "bits_sent": 384000,
+ "bit_errors": 0,
+ "alignment": {
+  "method": "positional from the first delivered bit; missing and extra bits count as errors",
+  "delivered_bits": 384000,
+  "missing_bits": 0,
+  "extra_bits": 0,
+  "slip_hint": null
+ },
+ "receiver": {
+  "messages": 1,
+  "acquired": true,
+  "eom": true,
+  "mode_decoded": "3200VL",
+  "success": true,
+  "station_delivers": true,
+  "burst": {
+   "clean": true,
+   "bytes": 48000,
+   "end_reason": "eom",
+   "reencode_errors": 0,
+   "reencode_compared": 516096,
+   "block_snr_db_min": 39.15,
+   "block_soft_ber_max": 0.0
+  }
+ },
+ "received_sha256": "1ce056da0c9835176fce5c10a7db0a8168fe20fc8f016ac13f026f56fc2bcf43",
+ "pass_line": {
+  "max_ber": 0,
+  "max_errors": 0,
+  "basis": "zero-impairment pre-check: no errors allowed",
+  "table_max_ber": 1e-05
+ },
+ "result": "pass",
+ "run_status": "complete",
+ "run_time": {
+  "start": "2026-12-23T22:31:34Z",
+  "end": "2026-12-23T22:31:45Z",
+  "host_type": {
+   "machine": "x86_64",
+   "cpu": "AMD EPYC 9V74 80-Core Processor",
+   "cores": 4,
+   "os": "Linux 7.0.0-1020-azure",
+   "python": "3.12.16"
+  },
+  "compute_s": {
+   "tx_s": 0.098,
+   "chan_s": 0.0,
+   "rx_s": 10.787
+  },
+  "wall_s": 11.003,
+  "memory": {
+   "peak_mb": 99.1,
+   "limit_mb": 240.0,
+   "runner_python_mb": 66.1,
+   "by_stage_mb": {
+    "start": 37.7,
+    "tx": 63.3,
+    "channel": 55.7,
+    "rx": 99.1,
+    "score": 43.3
+   },
+   "method": "sum of resident set sizes of this process and its descendants, sampled from /proc every 50 ms, floored by getrusage ru_maxrss"
+  }
+ },
+ "precheck": {
+  "kind": "zero",
+  "expected": "pass",
+  "satisfied": true,
+  "snr_row_db": 14,
+  "snr_used_db": 14
+ },
+ "rx_path": "stream",
+ "rx_stream": {
+  "input": "s16le mono 48 kHz, 10 ms pieces (tools/live_110a.py RATE)",
+  "pace": "unpaced",
+  "tail_s": 2.0,
+  "station_code": "tools/live_110a.py AppC"
+ }
+}

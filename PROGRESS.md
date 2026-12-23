@@ -292,3 +292,78 @@ Session `tyr-pi-cluster-saga-1223-0943` (Tyr, pool coordinator on Munin), launch
 - `credit-beside-1223` (pool job fcb7954e, started by the predecessor, coordinated here): finished, branch merged. Already stopped.
 - `carried-lock-1223` (pool job 275a1d91, Gangleri): finished, branch merged. Already stopped.
 - Review helpers (subagents of this session, one each for PR #54, #57, #58, #59 and the credit-beside diff): finished.
+
+## 2026-12-23 — pool job end-reports-fix-1223 (worker for tyr-pi-cluster-orchestrator-1223-1405)
+
+**What changed**
+
+- `provision/endreport.py`: the end-report question goes on the workload's own issue, after its end comment. Only requests without an issue number are asked about on the desk's home thread, where the open-pull-request check now applies to that question alone. A round of questions starts at most once an hour over all threads and makes one comment per thread. Each question has its own record (status, tries, marker, ids, thread tried), so a failing thread delays no other. State VERSION 2; `status` lists pending questions.
+- `provision/desk.py`: `prompt_for` step 3 starts the home-thread link notice with `From Tyr:`, with the reason, because `Tyr:` closes every earlier question in a thread.
+- `provision/test_endreport.py`, `provision/test_desk.py`: tests for both-direction answers on a shared thread, the `From Tyr:` notice, two issues in one round, a failing thread, home routing, crash recovery per thread and the hourly round.
+- `MANAGEMENT.md`: "Cloud desk" and "End reports" corrected, including "Writing the detailed end report" steps 7 and 8.
+
+**Verified** (in `provision/`, on munin)
+
+- `python3 -B -m unittest test_endreport`: 49 tests OK
+- `python3 -B -m unittest test_desk`: 58 tests OK
+- `python3 -B -m unittest test_intake`: 27 tests OK
+- `python3 -B -m unittest test_autoqueue`: 62 tests OK
+- With every question forced onto the home thread, the new tests (a) and (b) fail at the open-question check.
+
+**Next**
+
+- Requests without an issue still share the home thread with the cloud session, so the defect remains for them. Fixing it needs `desk.open_questions` to tell askers apart. Not filed: the pool clone has no GitHub remote; the coordinator decides.
+- `provision/systemd/greybeard-endreport.service.in` comments are stale ("13 gh calls", "home thread"); the worst case is now 19 calls and `TimeoutStartSec=2400` still covers it. Outside this job's paths.
+- Nothing is installed and nothing was posted to GitHub.
+
+## 2026-12-23
+
+Session `tyr-pi-cluster-orchestrator-1223-1405` (Tyr, on Saga), launched 14:05Z. Task from Alex: make contact with the cloud worker and set up a way to help it that does not involve him; later, "make the reporting survive this session closing too".
+
+**What changed**
+
+- Channel to the cloud session "Greybeard workload PR review": comments on the desk pull request, now #64. The rules are in MANAGEMENT.md, "Cloud desk".
+- `provision/desk.py` and `greybeard-desk.timer`: start one Tyr for a `Question for Tyr:` that is unanswered for 10 minutes, and relay each `CLOUD REVIEW: CHANGES NEEDED` to the desk pull request without a session.
+- `provision/autoqueue.py` and `greybeard-autoqueue.timer` (written by the cloud session, PRs #60 and #63): reviewed, merged, installed.
+- `provision/endreport.py` and `greybeard-endreport.timer`: post the end of each non-soak request on its workload's issue, then ask there for the detailed report. `./fleet reports status`.
+- `x86-jafnhar` booking headroom back to 0 after the 110 pass.
+- Reports posted: `modem-110-full-x86-3` on #58 (1,436 accepted, 12 exit 1); both `hf-phase4` lanes on #59 (guarded policy does not meet its promotion criteria).
+
+**Verified**
+
+- On Munin at the merged tree, `python3 -B test_NAME.py` in `provision/`: `endreport` 49, `desk` 58, `intake` 27, `autoqueue` 62, all pass.
+- Dry run of `endreport.poll` on the real ledger with posts printed: counts for `modem-110-full-x86-3` equal a separate count; a second poll posts nothing.
+- `systemctl --user show greybeard-endreport.service -p Result -p ExecMainStatus`: `success`, 0. First poll: 52 requests as baseline, nothing posted.
+- `loginctl show-user rayven -p Linger`: `yes`, so the user timers run without a login.
+- `./fleet autoqueue check` after the deploy: `current`.
+
+**Not proven**
+
+- No real ticket has gone through the autoqueue: CI download, verifier cases, enqueue and comments have run only in tests.
+- No real review relay, end comment or end-report question has been posted yet. The desk has started a session for a real question once, as a deliberate test.
+
+**Next**
+
+- Watch the first of each of those. `./fleet autoqueue status`, `./fleet desk status`, `./fleet reports status`.
+- Detailed reports still owed when the requests end: `m110a-study-ref-x86`, `m110a-study-arm64`, `m110a-study-x86` on #31; `wid0-endpoint-x86`. `GENERAL_ISSUES` sends the last one to #37, the submission; its execution issue is #39, so link the report there too.
+- A request without a `GENERAL_ISSUES` entry shares the desk pull request with the cloud session, where one `Tyr:` closes every earlier question. The cloud session adds the entry at registration.
+- `intake.py` does not know the end-report footer, so an end comment on an open thread shows under "Needs a look".
+- One failed `hf-phase4-x86` attempt was redone and accepted; its cause is not examined.
+- No issue filed for these (burn-down rule).
+
+**Sessions started today**
+
+- `tyr-pi-cluster-desk-1223-1431` (6aea9274, Saga, started by the desk timer as the test): finished.
+- `cloud-desk-1223` (1b08b363, Munin), `cloud-desk-fix-1223` (f3019dab, Munin), `review2-pr60-1223` (ca6ef46b, Gangleri), `suite-pr60-1223` (b4e21198, Gangleri), `suite-pr63-1223` (7f44c989, Gangleri), `desk-relay-1223` (b5a96675, Gangleri), `desk-relay-fix-1223` (f2e38b2b, Munin), `end-reports-1223` (2a65dce0, Gangleri): finished.
+- `end-reports-fix-1223` (925d4fb8, Munin): work finished and merged; listed as blocked because it could not message this session. `claude stop 925d4fb8` on Munin.
+- `review-pr60-1223` (bb492e5a, Munin): review finished; listed as blocked on pruning its scratch worktrees. `claude stop bb492e5a` on Munin after they are pruned.
+
+**Tokens** (`weekly-tokens.py 2026-12-23T14:05:00Z`, exit 0; the session has two transcripts)
+
+- First: 146 requests, 344 input, 518,391 cache write, 33,461,667 cache read, 115,056 output, peak context 360,932, 1 compaction.
+- Second, up to this entry: 58 requests, 77 input, 396,538 cache write, 4,916,577 cache read, 34,307 output, peak context 238,082, 1 compaction.
+- Workers: none listed by the script; the pool workers' transcripts are on Munin and Gangleri.
+
+## 2026-12-23
+
+**tyr-hanging-1223.** A closed pool job (`finished[].closed` in the Sindri status file) no longer hangs on the Dispatch tab, and Finished words it "did not finish, closed". A job with a recorded problem still hangs. Viewer restarted on this code. Verified on Munin: `python3 -B -m unittest` in `viewer/`, 742 ran, OK, 48 skipped. Next: nothing open here; the full record is in cc-dispatch-work `PROGRESS.md`, same date and session.

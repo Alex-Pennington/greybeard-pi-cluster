@@ -1,0 +1,45 @@
+{
+ "schema": "receiver-timing/1",
+ "task_id": "timing/110D-C-3200VL-poor/clean/120s/s1",
+ "row": "110D-C-3200VL-poor",
+ "channel": "clean",
+ "seconds": 120,
+ "seed": 1,
+ "modem_commit": "60b761e02412290ef3103170ef14234890f1d859",
+ "receiver": "appc_rx",
+ "receiver_sha256": "d4fd840087895348919f5801ef84fbb7e833bc4478d2e54f4ffe5eed20a8f303",
+ "outcome": "decoded",
+ "runner_exit": 0,
+ "guard_mib": 240,
+ "receiver_runs": [
+  {
+   "tool": "appc_rx",
+   "exit": 0,
+   "cpu_s": 10.664,
+   "wall_s": 10.787,
+   "peak_mib": 56.6,
+   "peak_source": "vmhwm",
+   "floor_mib": 66.1,
+   "vmpeak_mib": 66.9
+  }
+ ],
+ "cpu_s": 10.664,
+ "wall_s": 10.787,
+ "peak_mib": 56.6,
+ "task_wall_s": 11.0,
+ "host": {
+  "machine": "x86_64",
+  "model": "AMD EPYC 9V74 80-Core Processor",
+  "cores": 4,
+  "python": "3.12.16"
+ },
+ "load_before": 1.02,
+ "load_after": 1.02,
+ "signal_s": 121.556,
+ "bits": 384000,
+ "bit_errors": 0,
+ "acquired": true,
+ "bit_exact": true,
+ "received_sha256": "1ce056da0c9835176fce5c10a7db0a8168fe20fc8f016ac13f026f56fc2bcf43",
+ "runner_peak_mib": 99.1
+}

@@ -482,7 +482,8 @@ function outcome(job) {
   const link = prLink(job.url);
   const cell = element("span");
   if (job.problem === true) cell.append(element("span", "Problem", "badge failed"), " ");
-  cell.append(OUTCOMES.get(job.state) || (link ? "ended, see the PR" : "ended, outcome not recorded"));
+  const words = job.state === "unfinished" && job.closed === true ? "did not finish, closed" : OUTCOMES.get(job.state);
+  cell.append(words || (link ? "ended, see the PR" : "ended, outcome not recorded"));
   if (link) cell.append(" · ", link);
   return cell;
 }

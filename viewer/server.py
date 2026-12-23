@@ -1379,7 +1379,7 @@ SINDRI_WHERE = ("pool", "saga")  # where a job runs; any other value reads as un
 HANG_PR_S = 24 * 3600  # a pull request, or a branch ready to merge, open this long hangs
 HANG_WAIT_S = 15 * 60  # a session that has waited this long for an answer hangs
 HANG_BOOKING_S = 15 * 60  # a younger booking may belong to a job the status file does not list yet
-HANG_UNFINISHED_S = 24 * 3600  # a job whose work did not land hangs this long: nothing marks it as dealt with
+HANG_UNFINISHED_S = 24 * 3600  # a job whose work did not land, and that is not closed, hangs this long
 HANG_ORDER = ("stuck", "unfinished", "waiting", "pr", "ready", "booking")
 SAFE_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")  # names only: no spaces, "@", ":" or "/"
 
@@ -1467,7 +1467,7 @@ def sindri_finished(rows, now):
     """(every valid finished job, newest first; how many were skipped).
 
     name, host, finished and problem are required. repo, state and url may be null, and a value that fails
-    its check reads as null. owner and provider are not shown, so they never leave the file.
+    its check reads as null. closed is false unless the file says true. owner and provider are not shown, so they never leave the file.
     """
     if not isinstance(rows, list):
         return [], 0
@@ -1482,7 +1482,8 @@ def sindri_finished(rows, now):
         state, url = row.get("state"), row.get("url")
         kept.append(dict(name=name, host=host, repo=safe_text(row.get("repo")), finished=int(finished),
                          age_s=max(0, int(now - finished)), state=state if state in SINDRI_STATES else None,
-                         url=url if isinstance(url, str) and PR_URL.fullmatch(url) else None, problem=problem))
+                         url=url if isinstance(url, str) and PR_URL.fullmatch(url) else None, problem=problem,
+                         closed=flag(row.get("closed")) is True))
     kept.sort(key=lambda job: job["finished"], reverse=True)
     return kept, len(rows) - len(kept)
 
@@ -1565,7 +1566,7 @@ def sindri_status(now, path=None):
                    # Read by hanging() and not served: over all the finished jobs, not only those shown.
                    unsettled=[job for job in finished if job["problem"] or (
                        job["state"] in ("pr", "ready") and job["age_s"] >= HANG_PR_S) or (
-                       job["state"] == "unfinished" and job["age_s"] < HANG_UNFINISHED_S)],
+                       job["state"] == "unfinished" and not job["closed"] and job["age_s"] < HANG_UNFINISHED_S)],
                    jobs_known=isinstance(doc.get("jobs"), list) and not lost_jobs and doc.get("truncated") is False
                    and not any(str(note).startswith("ledger") for note in notes),
                    hosts=[sindri_host(row, offset) for row in hosts],
@@ -1582,7 +1583,8 @@ def hanging(sindri, bookings, now):
     """What waits for a person, worst first and then oldest first, each job once:
 
     stuck: the pool reports a problem with it. unfinished: it ended without landing its work, less than
-    HANG_UNFINISHED_S ago; a job that never started ends this way too. waiting: a session that has waited HANG_WAIT_S for an answer
+    HANG_UNFINISHED_S ago, and is not closed (clone gone, booking released, no branch left); a job that never
+    started ends this way too. waiting: a session that has waited HANG_WAIT_S for an answer
     (the file's waiting_since). pr, ready: a pull request, or a branch ready to merge, HANG_PR_S old.
     booking: x86 memory booked HANG_BOOKING_S ago that no listed job names, by its id or its owner. Agents may
     also book by hand, so it says only that no listed job matches. It is judged only against a fresh file

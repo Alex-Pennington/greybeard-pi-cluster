@@ -1,9 +1,10 @@
-"""Offline tests for the cloud desk: gh, the roster and the spawn are replaced."""
+"""Offline tests for the cloud desk: gh, its posts, the roster and the spawn are replaced."""
 import contextlib
 import io
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,11 +44,27 @@ class Desk(unittest.TestCase):
         self.calls = []
         self.spawn_ok = True
         self.roster = set()
+        self.threads, self.reads, self.posts, self.home_reads = {}, [], [], []
+        self.home = 60
+        self.post_error = None
+
+    def send(self, number, body):
+        if self.post_error:
+            raise self.post_error
+        self.posts.append((number, body))
 
     def get(self, path):
         if self.down:
             raise intake.Unavailable(self.down)
         self.assertTrue(path.startswith("repos/" + desk.REPO))
+        single = re.fullmatch(r".*/issues/(\d+)", path)
+        if single:
+            number = int(single[1])
+            (self.home_reads if number == self.home else self.reads).append(number)
+            info = self.threads[number]
+            if isinstance(info, Exception):
+                raise info
+            return [info]
         return list(self.review if "/pulls/comments" in path else self.issue)
 
     def spawn(self, argv):
@@ -58,7 +75,7 @@ class Desk(unittest.TestCase):
         live = (lambda: self.roster) if roster == "default" else (lambda: roster)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = desk.poll(self.path, get=self.get, spawn=self.spawn, live=live, now=at)
+            code = desk.poll(self.path, get=self.get, spawn=self.spawn, live=live, now=at, send=self.send)
         self.assertEqual(code, 0)
         return out.getvalue()
 
@@ -130,7 +147,6 @@ class Spawning(Desk):
         self.assertEqual(len(self.calls), 1)
         name = self.state()["spawns"][0]["name"]
         self.ask(2, thread=61, at=T0 + 100)
-        self.poll(T0 + 1000, roster=set())          # queued, not yet live: outstanding
         self.poll(T0 + 1300, roster=agent(name))  # live: outstanding
         self.assertEqual(len(self.calls), 1)
         self.poll(T0 + 1600, roster=None)           # roster unreadable: fail closed
@@ -238,6 +254,12 @@ class Sessions(Desk):
         self.poll(T0 + 1000, roster=agent(name, "done", "idle"))
         self.assertEqual(len(self.calls), 2)
 
+    def test_started_session_gone_from_the_roster_does_not_block(self):
+        self.spawned()
+        self.ask(2, thread=61, at=T0 + 100)
+        self.poll(T0 + 1000, roster={})
+        self.assertEqual(len(self.calls), 2)
+
     def test_missing_state_counts_live(self):
         name = self.spawned()["name"]
         self.ask(2, thread=61, at=T0 + 100)
@@ -342,6 +364,19 @@ class Prompt(Desk):
         self.assertIn("\"Tyr:\"", text)
         self.assertEqual(self.path.parent.joinpath("desk-prompts").stat().st_mode & 0o777, 0o700)
 
+    def test_the_link_notice_on_home_is_no_answer(self):
+        """Step 3's notice starts "From Tyr:", which reads as no question, answer or acknowledgement, so
+        it leaves every question on the home thread open."""
+        text = desk.prompt_for([dict(thread=61, url="https://github.com/%s/issues/61#issuecomment-1" % desk.REPO)])
+        self.assertIn('also post on #60 a comment starting "From Tyr:" with a link to the question.', text)
+        self.assertNotIn('#60 a comment starting "Tyr:"', text)
+        for body in ("From Tyr: answered at https://x", "**From Tyr:** answered", "  From Tyr: x"):
+            for pattern in (desk.QUESTION, desk.ANSWER, desk.ACK, desk.CHANGES):
+                self.assertIsNone(pattern.match(body), (pattern.pattern, body))
+        self.ask()
+        self.issue.append(comment(2, 60, "From Tyr: answered at https://x", T0 + 100))
+        self.assertEqual(self.poll(T0 + 700).count("started"), 1)
+
     def test_spawn_command(self):
         self.ask()
         self.poll(T0 + 700)
@@ -351,12 +386,264 @@ class Prompt(Desk):
         self.assertEqual(argv[argv.index("--cwd") + 1], str(desk.ROOT))
         self.assertFalse([a for a in argv if "skip" in a or "permission" in a])
 
-    def test_poll_source_is_get_only_and_never_calls_claude_directly(self):
+    def test_poll_source_writes_only_the_relay_and_never_calls_claude_directly(self):
         text = (HERE / "desk.py").read_text()
-        self.assertEqual(text.count("subprocess.run("), 3)    # claude agents (read), the spawn call and its wait
+        self.assertEqual(text.count("subprocess.run("), 4)    # claude agents, the spawn, its wait, the relay
         self.assertNotIn("dangerously", text)
-        self.assertNotIn("--method POST", text)
+        self.assertEqual(text.count('"POST"'), 1)
         self.assertEqual(re.findall(r"\[\"claude\", \"(\w+)\"", text), ["agents"])
+
+
+REVIEW = "CLOUD REVIEW: CHANGES NEEDED"
+
+
+def thread(state="open", login=OWNER, pull=True):
+    info = dict(state=state, user=dict(login=login))
+    if pull:
+        info["pull_request"] = {}
+    return info
+
+
+class Relay(Desk):
+    def setUp(self):
+        super().setUp()
+        self.threads[60] = thread()
+        self.poll(T0)       # the first poll sets the relay baseline
+
+    def left(self, ident=1, number=70, at=T0 + 10, body=REVIEW, **more):
+        self.threads.setdefault(number, thread())
+        self.issue.append(comment(ident, number, body, at, **more))
+        return self.issue[-1]["html_url"]
+
+    def entry(self, ident=1):
+        return self.state()["relays"]["issue-%d" % ident]
+
+    def test_relayed_once_with_the_exact_body(self):
+        url = self.left(body=REVIEW + "\n" + SECRET)
+        self.poll(T0 + 100)
+        self.poll(T0 + 200)
+        self.assertEqual(self.posts, [(60, "Desk relay of a cloud review: changes requested on #70\n" + url
+                                       + "\n\nPosted by the Greybeard desk timer")])
+        self.assertEqual(self.reads, [70])
+        self.assertEqual(self.entry()["status"], "sent")
+        self.assertEqual(self.entry()["at"], intake.iso(T0 + 100))
+        self.assertEqual(self.calls, [])
+
+    def test_body_is_no_review_question_answer_or_ack(self):
+        import autoqueue
+        body = desk.relay_body(70, "https://github.com/%s/pull/70#issuecomment-1" % desk.REPO)
+        for pattern in (desk.QUESTION, desk.ANSWER, desk.ACK, desk.CHANGES):
+            self.assertIsNone(pattern.match(body))
+        self.assertIsNone(autoqueue.REVIEW.search(body))
+        self.assertFalse(autoqueue.like_review(body))
+        self.assertIsNone(autoqueue.verdict(body)[0])
+
+    def test_leniency_and_other_comments(self):
+        self.left(1, body="  **cloud review: changes needed** on this")
+        self.left(2, body="CLOUD REVIEW: READY")
+        self.left(3, body="About the CLOUD REVIEW: CHANGES NEEDED above")
+        self.left(4, login="someone-else")
+        self.left(5, number=60)                                       # on the home thread
+        self.poll(T0 + 100)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(sorted(self.state()["relays"]), ["issue-1"])
+        self.assertEqual(self.reads, [70])
+
+    def test_issue_closed_and_foreign_are_skipped_and_not_asked_again(self):
+        self.threads.update({71: thread(pull=False), 72: thread(state="closed"), 73: thread(login="other")})
+        for n in (71, 72, 73):
+            self.left(n, number=n)
+        self.poll(T0 + 100)
+        self.poll(T0 + 200)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(sorted(self.reads), [71, 72, 73])
+        self.assertEqual({e["status"] for e in self.state()["relays"].values()}, {"skipped"})
+
+    def test_failed_read_is_asked_again(self):
+        self.threads[70] = intake.Unavailable("gh exit 1")
+        self.left()
+        self.poll(T0 + 100)
+        self.assertEqual(self.state()["relays"], {})
+        self.threads[70] = thread()
+        self.poll(T0 + 200)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_sending_is_on_disk_before_the_post_and_a_crash_is_looked_up(self):
+        url = self.left()
+        seen = []
+
+        def crash(number, body):
+            seen.append(self.entry()["status"])
+            self.issue.append(comment(9, number, body, T0 + 100))       # it landed, then we died
+            raise KeyboardInterrupt
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            desk.poll(self.path, get=self.get, spawn=self.spawn, live=set, now=T0 + 100, send=crash)
+        self.assertEqual(seen, ["sending"])
+        self.poll(T0 + 400)
+        self.assertEqual(self.posts, [])
+        self.assertEqual((self.entry()["status"], self.entry()["url"]), ("sent", url))
+
+    def test_url_quoted_without_the_footer_does_not_count(self):
+        url = self.left()
+        self.post_error = subprocess.TimeoutExpired("gh", 60)
+        self.poll(T0 + 100)
+        self.issue.append(comment(9, 60, "see " + url, T0 + 150))
+        self.post_error = None
+        self.poll(T0 + 400)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_failed_posts_go_on_hourly_and_then_succeed(self):
+        url = self.left()
+        self.post_error = intake.Unavailable("gh exit 1")
+        for n in range(1, desk.RELAY_TRIES + 1):
+            self.poll(T0 + 300 * n)
+            self.assertEqual((self.entry()["status"], self.entry()["tries"]), ("sending", n))
+        self.assertEqual(desk.status(self.path, now=T0, live=set)["relays_failed"], [url])
+        self.assertEqual(desk.status(self.path, now=T0, live=set)["relays_pending"], [])
+        last = T0 + 300 * desk.RELAY_TRIES
+        self.poll(last + 3599)
+        self.assertEqual(self.entry()["tries"], 5)                      # not yet an hour
+        self.poll(last + 3600)
+        self.assertEqual(self.entry()["tries"], 6)
+        self.poll(last + 3600 + 3000)
+        self.assertEqual(self.entry()["tries"], 6)                      # measured from the last try
+        self.poll(last + 7200)
+        self.assertEqual(self.entry()["tries"], 7)
+        self.post_error = None
+        self.poll(last + 7200 + 3600)
+        self.assertEqual((self.entry()["status"], len(self.posts)), ("sent", 1))
+        self.assertEqual(desk.status(self.path, now=T0, live=set)["relays_failed"], [])
+
+    def test_failing_old_reviews_do_not_hold_back_a_new_one(self):
+        for n in range(desk.RELAYS_PER_POLL):
+            self.left(n + 1, number=70 + n)
+        self.post_error = intake.Unavailable("gh exit 1")
+        at = T0 + 100
+        for n in range(desk.RELAY_TRIES):
+            self.poll(at + 300 * n)
+        at += 300 * desk.RELAY_TRIES + 3600
+        self.post_error = None
+        self.left(9, number=90, at=at - 10)
+        self.poll(at)
+        self.assertEqual(self.posts[0][0], 60)
+        self.assertIn("#90", self.posts[0][1])
+        self.assertEqual(len(self.posts), desk.RELAYS_PER_POLL)         # the new one and four old ones
+        self.assertEqual(self.entry(9)["status"], "sent")
+
+    def test_closed_home_posts_nothing_and_a_new_home_gets_each_review_once(self):
+        self.threads[60] = thread(state="closed")
+        self.left(1)
+        self.left(2, number=71)
+        out = self.poll(T0 + 100)
+        self.assertEqual(out.count("home thread #60 is closed"), 1)
+        self.assertEqual(self.posts, [])
+        self.assertEqual(self.home_reads, [60])
+        self.assertEqual(self.state()["relays"], {})
+        self.assertEqual(self.state()["home_thread"], "closed")
+        self.assertEqual(desk.status(self.path, now=T0, live=set)["home_thread"], "closed")
+        desk.set_home(61, self.path)
+        self.home = 61
+        self.threads[61] = thread()
+        self.poll(T0 + 400)
+        self.poll(T0 + 700)
+        self.assertEqual(sorted(p[0] for p in self.posts), [61, 61])
+        self.assertEqual(self.state()["home_thread"], "open")
+
+    def test_home_that_is_not_a_pull_request_is_closed_too(self):
+        self.threads[60] = thread(pull=False)
+        self.left()
+        self.poll(T0 + 100)
+        self.assertEqual((self.posts, self.state()["relays"]), ([], {}))
+
+    def test_unreadable_home_posts_nothing_and_is_read_again(self):
+        self.threads[60] = intake.Unavailable("gh exit 1")
+        self.left()
+        self.assertIn("home thread #60 not read", self.poll(T0 + 100))
+        self.assertEqual((self.posts, self.state()["relays"]), ([], {}))
+        self.assertEqual(self.state()["home_thread"], "unreadable")
+        self.threads[60] = thread()
+        self.poll(T0 + 400)
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.entry()["tries"], 1)
+
+    def test_home_is_not_read_when_nothing_is_to_post(self):
+        self.poll(T0 + 100)
+        self.left(1, body="CLOUD REVIEW: READY")
+        self.threads[71] = thread(pull=False)
+        self.left(2, number=71)                 # skipped: an issue
+        self.poll(T0 + 200)
+        self.left(3)
+        self.poll(T0 + 300)
+        self.poll(T0 + 400)                     # sent: nothing left
+        self.assertEqual(self.home_reads, [60])
+
+    def test_five_per_poll(self):
+        for n in range(7):
+            self.left(n + 1, number=70 + n)
+        self.poll(T0 + 100)
+        self.assertEqual(len(self.posts), desk.RELAYS_PER_POLL)
+        self.poll(T0 + 400)
+        self.assertEqual(len(self.posts), 7)
+
+    def test_old_entries_dropped_and_not_relayed_again(self):
+        self.left()
+        self.poll(T0 + 100)
+        self.poll(T0 + 10 + desk.SINCE + 1)         # an edit would keep it in the replies
+        self.assertEqual(self.state()["relays"], {})
+        self.assertEqual(len(self.posts), 1)
+
+    def test_old_state_file_loads_and_older_reviews_are_baseline(self):
+        old = self.state()
+        del old["relays"], old["relay_baseline_at"]
+        old.update(home_pr=77, hold=True)
+        self.home = 77
+        self.threads[77] = thread()
+        self.path.write_text(json.dumps(old))
+        self.left(1, at=T0 + 10)
+        self.left(2, at=T0 + 600)
+        self.poll(T0 + 500)
+        after = self.state()
+        self.assertEqual(after["relay_baseline_at"], T0 + 500)
+        for key in ("baseline_at", "home_pr", "hold", "spawns"):
+            self.assertEqual(after[key], old[key], key)
+        self.assertEqual([p[0] for p in self.posts], [77])              # held, and still relayed
+        self.assertEqual(sorted(after["relays"]), ["issue-2"])
+
+    def test_relay_fault_does_not_stop_questions(self):
+        self.left()
+        self.post_error = RuntimeError("boom")
+        self.ask(2, at=T0 + 10)
+        self.assertIn("relay fault", self.poll(T0 + 700))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_question_fault_does_not_stop_relays(self):
+        self.left()
+        self.ask(2, at=T0 + 10)
+
+        def broken():
+            raise RuntimeError("roster")
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(RuntimeError):
+            desk.poll(self.path, get=self.get, spawn=self.spawn, live=broken, now=T0 + 700, send=self.send)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_outage_exits_zero(self):
+        self.left()
+        self.down = "timeout"
+        self.poll(T0 + 100)                     # asserts exit 0
+        self.assertEqual(self.posts, [])
+
+
+class Post(unittest.TestCase):
+    def test_argv_and_failure(self):
+        done = mock.Mock(returncode=0)
+        with mock.patch.object(desk.subprocess, "run", return_value=done) as run:
+            desk.post(60, "text")
+            self.assertEqual(run.call_args[0][0][:5],
+                             ["gh", "api", "--method", "POST", "repos/%s/issues/60/comments" % desk.REPO])
+            self.assertEqual(json.loads(run.call_args[1]["input"]), dict(body="text"))
+            done.returncode = 1
+            with self.assertRaises(intake.Unavailable):
+                desk.post(60, "text")
 
 
 class Boundaries(unittest.TestCase):
@@ -375,7 +662,8 @@ class Boundaries(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 -B @ROOT@/provision/desk.py poll", unit)
         self.assertIn("Environment=PATH=/home/rayven/.local/bin:", unit)
         self.assertGreater(int(re.search(r"TimeoutStartSec=(\d+)", unit)[1]),
-                           desk.TICKET_WAIT + 60 + desk.SPAWN_TIMEOUT + desk.AGENTS_TIMEOUT + 2 * intake.GH_TIMEOUT)
+                           desk.TICKET_WAIT + 60 + desk.SPAWN_TIMEOUT + desk.AGENTS_TIMEOUT
+                           + (2 + desk.RELAY_READS) * intake.GH_TIMEOUT + desk.RELAYS_PER_POLL * desk.POST_TIMEOUT)
         self.assertNotIn("Persistent", timer)
         for line in ("OnBootSec=", "OnUnitActiveSec=5min", "WantedBy=timers.target"):
             self.assertIn(line, timer)
