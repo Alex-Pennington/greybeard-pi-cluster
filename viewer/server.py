@@ -1683,8 +1683,9 @@ def stamp(text):
     return time.strftime("%Y-%m-%d %H:%MZ", time.gmtime(seconds)) if seconds is not None else "an unknown time"
 
 
-def intake_line(entry):
-    """One strip row for a pending item: what it is, who, when, and the command that clears it."""
+def intake_line(entry, comments=0):
+    """One strip row for a pending item: what it is, who, when, and the command that clears it. comments
+    counts the pending comments the row stands for."""
     number, title = entry.get("number"), intake.clean(entry.get("title"))
     notes = ["by " + intake.clean(entry["author"], 40)] if entry.get("author") else []
     kind = entry.get("kind")
@@ -1695,11 +1696,28 @@ def intake_line(entry):
                                                                number, title)
     elif kind == "issue":
         what = "New issue #%s: %s" % (number, title)
+    elif comments > 1:
+        what, notes = "%d new comments on #%s, %s" % (comments, number, title), []
     else:
         what = "New comment on #%s, %s" % (number, title)
+    if kind != "comment" and comments:
+        notes.append("%d new comment%s" % (comments, "" if comments == 1 else "s"))
     notes.append("first seen " + stamp(entry.get("first_seen")))
     return dict(level="queued", text="%s (%s)." % (what, ", ".join(notes)), url=intake.link(entry.get("url")),
                 command="./fleet intake done %s" % number)
+
+
+def intake_rows(pending):
+    """One row per pull request or issue, in the order first seen: `intake done N` clears all of its items."""
+    threads = {}
+    for entry in pending:
+        threads.setdefault(entry.get("number"), []).append(entry)
+    rows = []
+    for entries in threads.values():
+        comments = [entry for entry in entries if entry.get("kind") == "comment"]
+        others = [entry for entry in entries if entry.get("kind") != "comment"]
+        rows.append(intake_line((others or comments)[0], len(comments)))
+    return rows
 
 
 def intake_view(now=None):
@@ -1727,9 +1745,9 @@ def intake_view(now=None):
                           text="Request %s (%s) failed: %s (first seen %s)." % (
                               ident, intake.clean(entry.get("workload"), 80), intake.clean(entry.get("failure")),
                               stamp(entry.get("first_seen")))))
-    for entry in pending[:INTAKE_ROWS]:
-        items.append(intake_line(entry))
-    hidden = max(0, len(failed) - INTAKE_ROWS) + max(0, len(pending) - INTAKE_ROWS)
+    rows = intake_rows(pending)
+    items.extend(rows[:INTAKE_ROWS])
+    hidden = max(0, len(failed) - INTAKE_ROWS) + max(0, len(rows) - INTAKE_ROWS)
     if hidden:
         items.append(dict(level="queued", url=None, command="./fleet intake list",
                           text="%d more intake items not shown." % hidden))

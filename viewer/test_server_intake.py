@@ -69,6 +69,19 @@ class Strip(unittest.TestCase):
                                           "(by reviewer, first seen 2026-12-22 09:10Z).")
         self.assertIsNone(rows[3]["url"])   # only https://github.com/ links are passed on
 
+    def test_one_row_per_thread(self):
+        note = dict(kind="comment", title="T", url=None, first_seen="2026-12-22T09:10:00Z", author="a", status="new")
+        first = state()["pending"][0]
+        pending = [dict(note, number=60, comment_id=1), first, dict(note, number=60, comment_id=2),
+                   dict(note, number=32, comment_id=3), dict(note, number=60, comment_id=4)]
+        body = self.view(pending=pending, failures=[])
+        self.assertEqual(body["pending"], 5)    # the count is still of items
+        self.assertEqual([r["text"] for r in body["items"]],
+                         ["3 new comments on #60, T (first seen 2026-12-22 09:10Z).",
+                          "New pull request #32 touching workloads/: M110A study (by submitter, "
+                          "head 0123456789ab, 1 new comment, first seen 2026-12-22 09:03Z)."])
+        self.assertEqual([r["command"] for r in body["items"]], ["./fleet intake done 60", "./fleet intake done 32"])
+
     def test_nothing_pending_shows_nothing(self):
         body = self.view(pending=[], failures=[])
         self.assertEqual(body["items"], [])

@@ -6,11 +6,12 @@ the account's existing `gh` login, and reads the request ledger through spool.id
 - open pull requests that touch workloads/, new or with a new head commit;
 - new issues;
 - new comments on those pull requests and on open issues, except the cluster's own (by the owner's
-  account, with "Generated with [Claude Code]" or "Posted by the Greybeard autoqueue");
+  account, with "Generated with [Claude Code]" or a Greybeard timer's "Posted by" footer);
 - requests that reached `failed`, each recorded once.
 
 What it finds is kept in one owner-only state file (~/.local/state/greybeard/intake.json) as pending items
-with status `new`, until an operator runs `./fleet intake done N`. The viewer's "Needs a look" strip reads
+with status `new`, until an operator runs `./fleet intake done N`, the pull request or issue closes, or a
+later request of the failed workload completes. The viewer's "Needs a look" strip reads
 the file through /api/intake, and each new item is one journal line.
 
 It never checks out, runs, merges, registers or enqueues anything, and it is outside every pin: no
@@ -36,6 +37,7 @@ REPO = "Alex-Pennington/greybeard-pi-cluster"
 STATE = Path.home() / ".local" / "state" / "greybeard" / "intake.json"
 OWN = "Generated with [Claude Code]"   # the cluster's own comments carry this footer
 AUTOQUEUE = "Posted by the Greybeard autoqueue"   # and so do the unattended intake script's (autoqueue.py)
+TIMERS = ("Posted by the Greybeard end-report timer", "Posted by the Greybeard desk timer")   # endreport.py, desk.py
 WORKLOADS = "workloads/"
 VERSION = 1
 GH_TIMEOUT = 60          # seconds per gh call
@@ -245,7 +247,7 @@ def merge(state, got, baseline=False):
         seen["comments"][str(ident)] = created
         number = int(tail)
         if created < window or number not in watched or (owner(comment) and any(
-                mark in (comment.get("body") or "") for mark in (OWN, AUTOQUEUE))):
+                mark in (comment.get("body") or "") for mark in (OWN, AUTOQUEUE) + TIMERS)):
             continue
         entry = item("comment", number, watched[number], comment.get("html_url"), now, comment_id=ident,
                      author=clean(comment.get("user", {}).get("login"), 40))
@@ -253,7 +255,21 @@ def merge(state, got, baseline=False):
         pending[key(entry)] = entry
     seen["comments"] = {k: v for k, v in seen["comments"].items() if v >= window - KEEP_COMMENT_IDS}
     state["comments_since"] = now
-    return len(state["pending"]) - before
+    added = len(state["pending"]) - before
+    settle(state, {pr["number"] for pr in got["pulls"]} | set(open_issues), now)
+    return added
+
+
+def settle(state, still_open, now):
+    """Move the pending items of a pull request or issue that is no longer open to handled."""
+    closed = [entry for entry in state["pending"] if entry["number"] not in still_open]
+    if not closed:
+        return
+    state["pending"] = [entry for entry in state["pending"] if entry["number"] in still_open]
+    state["handled"] = (state["handled"] + [dict(entry, status="closed", handled_at=iso(now))
+                                            for entry in closed])[-HANDLED_KEEP:]
+    log("closed on GitHub, no longer pending: %s" % ", ".join(
+        "#%d" % number for number in sorted({entry["number"] for entry in closed})))
 
 
 def check_failures(state, now, ledger, baseline=False):
@@ -279,7 +295,31 @@ def check_failures(state, now, ledger, baseline=False):
         if not baseline:
             added += 1
             log("new failed request %s (%s): %s" % (identifier, entry["workload"], entry["failure"]))
+    supersede(state, now, ledger)
     return added
+
+
+def supersede(state, now, ledger):
+    """Settle a new failure once a later request of the same workload completed. Request IDs sort by time."""
+    waiting = [entry for entry in state["failures"] if entry["status"] == "new" and entry["workload"]]
+    if not waiting:
+        return
+    first, latest = min(entry["id"] for entry in waiting), {}
+    for identifier in ledger.ids():
+        if identifier <= first:
+            continue
+        try:
+            job = ledger.get(identifier)
+        except Exception:  # noqa: BLE001  an unreadable record settles nothing
+            continue
+        if job.get("status") == "completed":
+            name = clean(job.get("workload"), 80)
+            latest[name] = max(identifier, latest.get(name, ""))
+    for entry in waiting:
+        if latest.get(entry["workload"], "") > entry["id"]:
+            entry.update(status="superseded", handled_at=iso(now), completed_by=latest[entry["workload"]])
+            log("failed request %s (%s) superseded by completed %s" % (entry["id"], entry["workload"],
+                                                                     entry["completed_by"]))
 
 
 def ledger():

@@ -233,6 +233,52 @@ class Comments(Scratch):
 
 
 class Failures(Scratch):
+    def test_a_closed_thread_clears_its_items(self):
+        self.baseline()
+        self.hub.comments = [comment(7, 32, T0 + 200), comment(8, 31, T0 + 200)]
+        self.poll(T0 + 300)
+        self.assertEqual(self.pending(), [("pr", 32), ("comment", 32), ("comment", 31)])
+        self.hub.pulls = []     # merged or closed
+        self.poll(T0 + 600)
+        self.assertEqual(self.pending(), [("comment", 31)])
+        self.assertEqual([h["status"] for h in self.state()["handled"]], ["closed", "closed"])
+        self.assertIn("closed on GitHub, no longer pending: #32", self.out.getvalue())
+
+    def test_an_outage_clears_nothing(self):
+        self.baseline()
+        self.hub.down = "gh exit 1"
+        self.poll(T0 + 300)
+        self.assertEqual(self.pending(), [("pr", 32)])
+
+    def test_the_timers_own_comments_are_not_news(self):
+        self.baseline()
+        owner = intake.REPO.split("/")[0]
+        self.hub.comments = [comment(7 + n, 31, T0 + 200, body="End of job\n\n" + mark, login=owner)
+                             for n, mark in enumerate(intake.TIMERS)]
+        self.hub.comments.append(comment(20, 31, T0 + 200, body=intake.TIMERS[0]))  # quoted by someone else
+        self.poll(T0 + 300)
+        self.assertEqual([p.get("comment_id") for p in self.state()["pending"]], [None, 20])
+
+    def test_the_timer_footers_are_the_timers_own(self):
+        import desk
+        import endreport
+        self.assertTrue(endreport.FOOTER.startswith(intake.TIMERS[0]))
+        self.assertTrue(desk.RELAY_FOOTER.startswith(intake.TIMERS[1]))
+
+    def test_a_later_completed_request_settles_a_failure(self):
+        self.baseline()
+        failed = self.ledger.add(5, "failed", "InvalidEvidence")
+        other = self.ledger.add(6, "failed", "InvalidEvidence", workload="mars-suite/other")
+        self.ledger.add(4, "completed")     # an earlier success settles nothing
+        self.poll(T0 + 300)
+        self.assertEqual([f["status"] for f in self.state()["failures"]], ["baseline", "new", "new"])
+        self.ledger.jobs["%019d-%012x" % (7, 7)] = None     # an unreadable record is passed over
+        later = self.ledger.add(8, "completed")
+        self.poll(T0 + 600)
+        status = {f["id"]: f for f in self.state()["failures"]}
+        self.assertEqual((status[failed]["status"], status[failed]["completed_by"]), ("superseded", later))
+        self.assertEqual(status[other]["status"], "new")
+
     def test_a_failed_request_is_recorded_once(self):
         self.baseline()
         self.ledger.add(2, "interrupted", "operator stop")
@@ -395,7 +441,7 @@ class Boundaries(unittest.TestCase):
         """The only process it starts is `gh api --method GET`; it reads the ledger with ids() and get()."""
         text = (HERE / "intake.py").read_text()
         self.assertEqual(text.count("subprocess.run("), 1)
-        self.assertEqual(re.findall(r"ledger\.(\w+)\(", text), ["ids", "get"])
+        self.assertEqual(set(re.findall(r"ledger\.(\w+)\(", text)), {"ids", "get"})  # reads only
         for forbidden in ("enqueue(", "spool.save", "import general_job", "\"git\"", "POST", "PATCH", "PUT",
                           "DELETE", "GH_TOKEN", "auth token"):
             self.assertFalse(forbidden in text, forbidden)
