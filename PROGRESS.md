@@ -503,3 +503,29 @@ Session `tyr-pi-cluster-desk-1224-0805` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-24T08:04:00Z`, exit 0, up to this entry): 23 requests, 46 input, 229,954 cache write, 3,520,886 cache read, 30,393 output, peak context 240,603, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0900` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- `provision/endreport.py`: the end-report timer posts nothing about a private workload, `mars-suite/recording-segments-*` or a `ci_bundle.REFUSE` workload without an issue. `./fleet reports status` counts them under `private`. Written by the cloud session, checked and landed here. Live since 09:09 UTC; no service restarted.
+- Three questions on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8027668698) answered in one comment. The three `recording-segments` requests get no report on GitHub.
+
+**Verified**
+
+- `python3 -B -m unittest discover -s .` on GitHub runners ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51551153528)): `provision` 1,894 run, OK, 8 skipped; `viewer` 742 run, OK, 48 skipped; main beside it passes too.
+- Dry run on a copy of the live state with posting stubbed: the new code withholds the three requests, the old code makes the question again.
+- `./fleet reports poll`: exit 0, nothing waiting. `./fleet desk poll`: 0 open questions.
+
+**Next**
+
+- `ENGINEERING_LOG.md` is public and written by hand. A session that queues real recordings keeps their results out of it.
+- Reports still owed on #31 when they end: `m110a-study-x86` and `m110a-study-ref-x86`.
+- The desk has started 5 of its 6 sessions for the last 24 hours.
+- No follow-ups filed, no issue closed: none names this change.
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T08:55:00Z`, exit 0, up to this entry): 10 requests, 20 input, 113,105 cache write, 808,633 cache read, 10,483 output, peak context 123,754, no compaction, no workers.
