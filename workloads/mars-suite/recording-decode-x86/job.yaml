@@ -1,0 +1,994 @@
+# Review manifest, never a shell script. Written by ../recording-decode/gen_job.py; do not edit by hand.
+schema_version: 2
+project: mars-suite
+job_name: recording-decode-x86
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: 63c9cd7af112a1fd8aedd6f3cc074571e7f422ac
+  working_directory: workloads/mars-suite/recording-decode
+bundle:
+  sha256: bc23e9d31e2a1fb6c7723e40901df2e7f4d25f9b16be81f8ca67508889625af6
+build:
+  architecture: x86_64
+  binaries:
+    build/bM/bin/m110_lan: f89c47ae3bbdc2fae26f669fc6b80583518e1478a0cffedd37500fff4d4c5d5f
+    build/bM/bin/m110a_rx: b7f19c34abc9a2f83ca6cf6721b7e9a987bed072a693117f6b884c8477fcb49a
+    build/bM/bin/m110d_rx: 61147c8969ab9a0dc3f6d9cca41a228ea9cb1bd0e835f9c74ba00ceb303cbc03
+    build/bM/bin/m110d_tx: 3cda302c9ee1e1c9b4c62616d1277959016545128177de41b9affe0766188546
+    build/bM/bin/modem_tx_wav: f46e2e28435aa3a70b2504587a26e7c8c30184b2d769f860fd2752ab002aa31d
+    build/conformance/m110d_chan: c5d21e3d9411e87e95c1a5002893f4fe7d2f2f0269a5fb33877b948b1f6af542
+    build/dsp/appc_rx: d4fd840087895348919f5801ef84fbb7e833bc4478d2e54f4ffe5eed20a8f303
+    build/dsp/appc_tx: fbbe2c36caaa7feab7f86fd6f9f58f44ed040d3e243e40a77c6ecec39dd7d9f1
+  command: 'bash workloads/mars-suite/recording-decode/build.sh recording-decode-x86, run by .github/workflows/recording-decode.yml:
+    Alex-Pennington/mARScom-modem at 60b761e02412290ef3103170ef14234890f1d859, static, g++ 13.3 on Ubuntu 24.04'
+  static_only: true
+target:
+  architecture: x86_64
+  os: Ubuntu 24.04 LTS x86_64
+  dependencies:
+  - the system's Python 3.12
+  - NumPy 2.1.3, bundled under pylib/
+  - every binary is static
+tasks:
+- id: decode/75S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 75S
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 480
+    scratch_mib: 64
+- id: decode/75L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 75L
+  network: loopback
+  resources:
+    peak_ram_mib: 320
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: decode/150S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 150S
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/150L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 150L
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 660
+    scratch_mib: 64
+- id: decode/300S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 300S
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/300L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 300L
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: decode/600S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 600S
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/600L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 600L
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 660
+    scratch_mib: 64
+- id: decode/1200S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 1200S
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/1200L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 1200L
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 720
+    scratch_mib: 64
+- id: decode/2400S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 2400S
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/2400L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 2400L
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 720
+    scratch_mib: 64
+- id: decode/4800S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 4800S
+  network: loopback
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/C3200US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200US
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C3200VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200VS
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C3200S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C3200M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C3200L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C3200VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200VL
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/C4800US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800US
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C4800VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800VS
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C4800S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C4800M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C4800L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C4800VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800VL
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/C6400US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400US
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C6400VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400VS
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C6400S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C6400M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C6400L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C6400VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400VL
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/C8000US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000US
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C8000VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000VS
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C8000S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C8000M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C8000L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C8000VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000VL
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 420
+    scratch_mib: 64
+- id: decode/C9600US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600US
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C9600VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600VS
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C9600S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C9600M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C9600L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/C9600VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600VL
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 420
+    scratch_mib: 64
+- id: decode/C12800US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C12800US
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D0S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D0S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D0M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D0M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D0L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D0L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D1U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D1S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D1M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D1L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D2U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D2S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D2M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D2L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D3U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D3S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D3M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D3L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D4U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D4S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D4M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D4L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D5U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D5S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D5M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D5L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D6U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D6S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D6M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D6L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D7U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D7S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D7M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D7L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D8U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D8S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D8M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D8L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D9U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D9S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D9M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D9L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+- id: decode/D10U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D10S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D10M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D10L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: decode/D11U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D11S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D11M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D11L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 600
+    scratch_mib: 64
+- id: decode/D12U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D12S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D12M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D12L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 660
+    scratch_mib: 64
+- id: decode/D13U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13U
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 300
+    scratch_mib: 64
+- id: decode/D13S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13S
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D13M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13M
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 360
+    scratch_mib: 64
+- id: decode/D13L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13L
+  resources:
+    peak_ram_mib: 256
+    timeout_seconds: 540
+    scratch_mib: 64
+commands:
+  decode:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - demo_task.py
+    - --task-id
+    - '{task_id}'
+    - --mode
+    - '{param.mode}'
+    - --seed
+    - '{seed}'
+    - --attempt-dir
+    - '{attempt_dir}'
+    - --work-dir
+    - '{work_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: decode/C3200S/s1
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify_decode.py
+  - --task-id
+  - '{task_id}'
+  - --mode
+  - '{param.mode}'
+  - --seed
+  - '{seed}'
+  - --attempt-dir
+  - '{attempt_dir}'
+  - --exit
+  - '{exit}'
+  - --smoke
+  - decode/C3200S/s1
+  accept_exit:
+  - 0
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  scratch_mib: 64
+  output_mib: 1
+  expected_seconds: 90
+  peak_ram_mib: 320
+  min_available_mib: 640
+  timeout_seconds: 720
+outputs:
+- clean.txt, noisy.txt  (one decode record per recording)
+- demo.json  (how the two recordings were made)
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
