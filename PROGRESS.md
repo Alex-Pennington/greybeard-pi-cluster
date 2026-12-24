@@ -643,3 +643,35 @@ Session `tyr-pi-cluster-desk-1224-2028` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-24T20:28:00Z`, exit 0, up to this entry): 30 requests, 60 input, 232,787 cache write, 4,947,423 cache read, 33,462 output, peak context 243,436, no compaction, no workers.
+
+## 2026-12-24: Har for the x86 pool
+
+Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is recorded and disabled. See [Har](MANAGEMENT.md#x86-har).
+
+**Run**
+
+- On Har, as root: `provision/setup-x86-account --loopback` with the controller key and `--from 192.168.5.241 --from 10.77.77.2`; every step `done`.
+- `./fleet x86 add x86-har --host har.internal --user gbx86 --identity .../keys/gbx86_ed25519 --slots 4 --disabled --from-known-hosts`
+- `./fleet x86 set x86-har --max-tasks 6 --loopback --enable`
+- `./fleet x86 probe`: `x86-har held`, failed `boot`, `code`, `hooks`, `role`, `smoke`; loopback `ready`; budget 11,672 MiB.
+- `./fleet x86 set x86-har --disable`
+
+**Cause**
+
+- `hooks`: the manager environment lacks `GSM_SKIP_SSH_AGENT_WORKAROUND` and `SSH_AUTH_SOCK`, lists `/snap/bin` once in `PATH` and has the flatpak `XDG_DATA_DIRS`. With the `x86-gangleri` entry copied to `x86-har` in memory, the expected hooks equal the probed ones. `boot`, `code`, `role` and `smoke` are unset before the first `apply`.
+
+**Not run:** `apply`, `pilot`, `activate`. No task has run on Har.
+
+**Next**
+
+- Superseded by the entry below (the entry is in `x86_book.py`): add the `x86-har` entry to `MANAGER_ENV_DIFFERENCES` with its test, at a time with no x86 request running. Then `./fleet x86 activate`, `./fleet x86 set x86-har --enable`, `probe`, `status`, `apply` (all hosts: the fingerprint changes).
+- `pilot` uses every ready host and holds the x86 lock: run it only when the hosts are idle.
+
+**Other hosts:** Munin and Gangleri stayed `ready`, with no host fault; `m110a-study-x86` kept accepting receipts and `requeue-log.jsonl` has no new entry.
+
+## 2026-12-24: the x86-har entry, on the branch only
+
+- Branch `ops/x86-har-1224`: `x86_book.HOST_ENVIRONMENTS["x86-har"]` with its tests; `x86.py` is as on main. Not merged, not activated; `x86-har` stays disabled. [Landing steps](MANAGEMENT.md#x86-har-landing).
+- On Munin, from a copy of the worktree (removed after): `python3 -B -m unittest` over the `test_x86*`, `test_stow*` and `test_setup_x86_account` modules: `Ran 1031 tests`, `OK (skipped=4)`.
+- Against main: the x86 worker digest (`bde2d8962758208a`), role fingerprint (`8f393157070bef16`), `code_hash`, arm64 pins and synthetic pin are unchanged; the `m110a-study-x86` request pin moves from `a56a22c82457b6ba` to `3b68f545a1fa0c4a`.
+- At 20:32Z `m110a-study-x86` had 1,318 of 26,620 accepted, 84 of them in its first 28 minutes of running (about 180 an hour).
