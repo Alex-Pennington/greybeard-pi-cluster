@@ -21,9 +21,9 @@ One recording segment is two files:
 |---|---|
 | `schema` | `recording-segment/1` |
 | `receiver` | `serial`, `appc` or `appd` |
-| `mode` | the expected mode as the tools name it (`600S`, `3200VL`, `D3S`), 2 to 8 capital letters and digits, or null |
-| `known` | null, or a list, not empty, with one `{"generator": "conformance", "seed": N, "bytes": N}` per burst, in the order sent. `seed` is an integer of at least 0, `bytes` of at least 1 |
-| `signal_s` | seconds of signal, a number of at least 0 and below 1,000,000 |
+| `mode` | the expected mode as the tools name it (`600S`, `3200VL`, `D3S`), or null |
+| `known` | null, or a list with one `{"generator": "conformance", "seed": N, "bytes": N}` per burst, in the order sent |
+| `signal_s` | seconds of signal, a number |
 
 Nothing in it says when, where or on which frequency. `conformance` data is `numpy.random.Generator(PCG64(seed)).bytes(bytes)`, what the modem's conformance runner sends for a row without a test pattern. `mode` is only recorded: each receiver finds the mode by itself. `4800S` names a serial and an Appendix C mode, and `receiver` tells them apart.
 
@@ -163,5 +163,5 @@ To run one task by hand, from the unpacked bundle:
 
 ## Not part of this
 
-- **Cutting and packing recordings** into segments: the [tools](tools/README.md) do that. The segment format above is the interface.
-- **Private recordings.** On the boards each goes to one task as its [private input](../../../MANAGEMENT.md#private-task-input). On x86 they are in a restricted bundle that every host receives. Never put a recording into a public bundle.
+- **Cutting and packing recordings** into segments: a separate piece of work. The segment format above is the interface.
+- **Private recordings.** They need a private input per task ([PRIVATE-DECODE.md](../receiver-timing/PRIVATE-DECODE.md#what-would-have-to-change)). Never put a recording into a public bundle.
