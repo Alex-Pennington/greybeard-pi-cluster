@@ -15,6 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
         host:
           - {arch: x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
           - {arch: arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
@@ -34,12 +35,12 @@ jobs:
         run: |
           python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
           here=workloads/mars-suite/recording-decode; cp $here/*.py bundle/
-          strings bundle/build/bM/bin/m110_lan | grep -i 'burst' | sed 's/^/STR /' || true
-          head -c 8000 /dev/zero > z.bin
-          for w in "0 us" "0 s" "1 us"; do set -- $w; bundle/build/bM/bin/m110d_tx --wid $1 --interleaver $2 --rate 9600 --in z.bin -o z.wav 2>&1 | sed "s/^/WID $w: /"; done
           run() { docker run --rm -v "$PWD:/w" -w /w ${{ matrix.host.image }} python3 -I $here/ci_run.py ${{ matrix.host.arch }} bundle "$@"; }
           rc=0
-          run out 600S,3200S,D3S,4800S,75L,D0L,9600VL || rc=1
-          run out2 600S,3200S,D3S --offset-hz 75 --clock-ppm 100 --gain-db -40 || rc=1
-          for f in out/600S/noisy.txt out/3200S/noisy.txt out/D3S/noisy.txt out/600S/demo.json out2/*/noisy.txt; do echo "== $f"; cut -c1-500 $f; done
+          run out ${{ matrix.shard }}/8 || rc=1
+          if [ ${{ matrix.shard }} = 0 ]; then
+            run out2 600S,3200S,D3S,75L,D0L --offset-hz 75 --clock-ppm 100 --gain-db -40 || rc=1
+            run out3 600S,3200S,D3S --offset-hz -75 --clock-ppm -100 --gain-db -40 || rc=1
+          fi
+          for f in out/*/{noisy,clean}.txt; do echo "== $f"; cut -c1-300 $f; done
           exit $rc

@@ -21,6 +21,7 @@ import record
 
 TOOL = {"serial": "m110_lan", "appc": "appc_rx", "appd": "m110d_rx"}
 FINAL = re.compile(r"rx: burst (\d+) \(([\d.]+)-([\d.]+) s of input\)")
+FAILED = re.compile(r"rx: burst of [\d.]+ s not decoded")        # names no burst: it is the oldest one still open
 
 
 def sha256(path):
@@ -72,7 +73,9 @@ def read_log(lines):
     that names a burst is that burst's, and a preamble report belongs to the next burst whose decode ends."""
     named, order, final, pending, carriers = {}, [], {}, [], 0
     for line in lines:
-        n = re.search(r"\bburst (\d+)\b", line)
+        n, failed = re.search(r"\bburst (\d+)\b", line), FAILED.search(line)
+        if failed:
+            n = next(([None, n] for n in order if n not in final), None)
         if line.startswith("[RX PREAMBLE]"):
             pending.append(line)
         elif "rx: carrier detected" in line:
@@ -83,7 +86,7 @@ def read_log(lines):
                 named[n] = []
                 order.append(n)
             named[n].append(line)
-            if FINAL.search(line):
+            if failed or FINAL.search(line):
                 named[n] += pending
                 final[n] = carriers > 0
                 pending, carriers = [], 0
@@ -92,7 +95,8 @@ def read_log(lines):
         text = "\n".join(named[n])
         sync, end, whole = re.search(r"preamble sync at ([\d.]+) s", text), re.search(r"ends at ([\d.]+) s", text), FINAL.search(text)
         if final.get(n):
-            read.append((sync[1] if sync else whole[2], end[1] if end else whole[3], named[n]))
+            read.append((sync[1] if sync else whole[2] if whole else "unknown",
+                         end[1] if end else whole[3] if whole else "unknown", named[n]))
         else:
             unread.append(named[n])
     return read, unread
@@ -118,8 +122,8 @@ def appc(S, R, tools, wav):
 
 def appd(S, R, tools, wav):
     """m110d_rx: one block of KEY=VALUE lines per burst. The payload is its text= line, kept as bits, not as a line."""
+    L, reports = S._live("live_110d"), []             # puts the bundle's tools/ on the path
     from modem_payload import unescape_110d
-    L, reports = S._live("live_110d"), []
 
     class Output(L.ModemOutput):
         def read(self, chunk):
