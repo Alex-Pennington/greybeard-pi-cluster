@@ -10,9 +10,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        host:
-          - {arch: x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
-          - {arch: arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
+        modes: ["75S,150S,300S", "75L,150L,300L", "600S,1200S,2400S,4800S,600L,1200L,2400L", "C3200US,C3200S,C3200L,C3200VL,C6400S,C6400VL", "C9600US,C9600S,C9600VL,C12800US,C4800S,C8000VL", "D0S,D0L,D3S,D6U,D6L,D7S,D11U,D12L,D13S,D13L"]
+        host: [{arch: arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}]
     runs-on: ${{ matrix.host.runs-on }}
     timeout-minutes: 25
     steps:
@@ -27,4 +26,4 @@ jobs:
       - run: |
           python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
           for f in decode_task demo_task record modes ci_run; do git show bfb5d85e6653c9f4d09c9a4fc02ed543c0bde0fe:workloads/mars-suite/recording-decode/$f.py > bundle/$f.py; done
-          docker run --rm -v "$PWD:/w" -w /w ${{ matrix.host.image }} python3 -B workloads/mars-suite/recording-decode/tools/e2e_tmp.py ${{ matrix.host.arch }} bundle work
+          docker run --rm -v "$PWD:/w" -w /w ${{ matrix.host.image }} python3 -B workloads/mars-suite/recording-decode/tools/e2e_tmp.py ${{ matrix.host.arch }} bundle work "${{ matrix.modes }}"
