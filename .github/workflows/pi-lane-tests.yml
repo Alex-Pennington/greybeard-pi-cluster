@@ -1,0 +1,65 @@
+# The Pi lane's private task input, and the offline suites it could break, on hosted runners. No suite runs on Saga
+# (Alex, 2026-12-22). Reads the checkout only: it deploys nothing, enqueues nothing and reaches no board.
+# `base` runs main beside the branch: a test that fails in both is not the branch's doing.
+name: pi-lane-tests
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/**"]
+    paths: ["provision/**", "viewer/**", ".github/workflows/pi-lane-tests.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  private-input:
+    # The real general.yml, worker and stop script under the real Ansible, on x86 and on arm64 as the boards are.
+    strategy:
+      fail-fast: false
+      matrix:
+        runs-on: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run, and fail on a skipped test
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install -q --disable-pip-version-check -r provision/requirements.txt
+          export GREYBEARD_ANSIBLE="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y python3-yaml
+          cd provision
+          /usr/bin/python3 -B -m unittest -v test_private_input 2>&1 | tee "$RUNNER_TEMP/out"
+          test "${PIPESTATUS[0]}" = 0
+          ! grep -a skipped "$RUNNER_TEMP/out"
+
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [provision, viewer]
+        side: [branch, base]
+    name: ${{ matrix.suite }} (${{ matrix.side }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.side == 'base' && 'main' || github.sha }}
+      - name: Run
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install -q --disable-pip-version-check -r provision/requirements.txt
+          export GREYBEARD_ANSIBLE="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          sudo sh provision/setup-verify-sandbox "$USER"      # the tests need the reviewed verifier wrapper
+          mkdir -p .tmp
+          cd "$SUITE"
+          /usr/bin/python3 -B -m unittest discover -s . > "$RUNNER_TEMP/out" 2>&1 && code=0 || code=$?
+          grep -aE '^(FAIL|ERROR|Ran|OK|FAILED)' "$RUNNER_TEMP/out" || true
+          [ "$code" = 0 ] || tail -n 300 "$RUNNER_TEMP/out"
+          exit "$code"
