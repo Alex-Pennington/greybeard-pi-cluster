@@ -81,7 +81,8 @@ class Cut(unittest.TestCase):
         self.assertLessEqual(a, (burst[0] - quiet) * RATE)
         self.assertGreaterEqual(a + seg["samples"], (sum(burst) + quiet) * RATE)
         self.assertEqual(set(seg["meta"]), {"schema", "receiver", "mode", "known", "signal_s"})
-        self.assertEqual(seg["meta"]["signal_s"], seg["samples"] / RATE)
+        self.assertAlmostEqual(seg["meta"]["signal_s"], sum(b["length_s"] for b in seg["bursts"]), 3)
+        self.assertLess(seg["meta"]["signal_s"], seg["samples"] / RATE)
 
     def test_level_finds_every_burst(self):
         bursts = [(5, 8), (20, 3), (30.5, 12)]

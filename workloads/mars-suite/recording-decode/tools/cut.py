@@ -7,6 +7,7 @@
 PREFIX is the path up to the file number: DIR/NAME for DIR/NAME-00000.wav, each with its NAME-00000.wav.json.
 OUT is a new folder. It gets segments/ (NAME.wav and NAME.json), arm64.txt and x86.txt (the segments for each node
 type) and PRIVATE-map.jsonl, which says where each segment comes from. The map never leaves that folder.
+signal_s of a segment is the length of its bursts without the quiet around them.
 
 A schedule has one JSON object per line and burst, in the order sent:
     {"start": "2030-01-01T00:00:00Z", "length_s": 60, "receiver": "serial", "mode": "600S", "seed": 1, "bytes": 4000}
@@ -207,7 +208,7 @@ def read_schedule(path, rec):
         except (ValueError, TypeError) as e:
             raise Bad(f"{where}: {e}") from None
         need(type(s["length_s"]) in (int, float) and s["length_s"] > 0, f"{where}: length_s")
-        need(all(type(s[k]) is int and s[k] >= 0 for k in ("seed", "bytes")) or s["seed"] is s["bytes"] is None,
+        need(all(type(s[k]) is int and s[k] >= low for k, low in (("seed", 0), ("bytes", 1))) or s["seed"] is s["bytes"] is None,
              f"{where}: seed and bytes are whole numbers, or both null")
         a = round(at * RATE)
         out.append(dict(s, line=n, a=a, b=a + round(s["length_s"] * RATE)))
@@ -299,7 +300,8 @@ def cut(rec, bursts, out, number=1):
         write_segment(out / "segments", name, rec.read(a, b), {
             "schema": "recording-segment/1", "receiver": group[0]["receiver"],
             "mode": modes.pop() if len(modes) == 1 else None,
-            "known": None if any(s["seed"] is None for s in group) else known, "signal_s": round(seconds, 6)})
+            "known": None if any(s["seed"] is None for s in group) else known,
+            "signal_s": round(sum(s["length_s"] for s in group), 3)})
         row.update(segment=name, node=node)
         if gaps:
             warn(f"RECORDING GAP in {name}: {len(gaps)} places, {sum(y - x for x, y in gaps)} samples. Its errors are not the receiver's alone")
@@ -338,7 +340,8 @@ def main(argv=None):
             bursts = from_schedule(rec, power, sent)
         else:
             found = from_level(rec, power, whole, o.threshold_db, o.join_s)
-            sent = bursts = [dict(lo=a, hi=b, receiver=o.receiver, mode=o.mode, seed=None, bytes=None, cut_off=a == 0 or b == rec.total)
+            sent = bursts = [dict(lo=a, hi=b, receiver=o.receiver, mode=o.mode, seed=None, bytes=None, length_s=(b - a) / RATE,
+                                  cut_off=a == 0 or b == rec.total)
                              for a, b in found]
         outside = sum("left_out" in s for s in sent)
         if outside:

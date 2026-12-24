@@ -163,11 +163,11 @@ def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
     first = min((s["receiver"] for s in group), key=list(SMOKE).index)
     smoke = "smoke/" + SMOKE[first]
     tasks, worst = [], [PI["peak_ram_mib"], 1200]
-    rows = [(smoke, "smoke", SMOKE_SEED, SMOKE[first], first == "serial", tuple(worst))]
-    rows += [("seg/" + s["name"][4:], "segment", int(s["name"][4:]), "none", s["receiver"] == "serial",
-              needs(node, s["seconds"], s["cls"])) for s in group]
-    for ident, kind, seed, mode, serial, (peak, timeout) in rows:
-        task = dict(id=ident, group=kind, seed=seed, params=dict(mode=mode))
+    rows = [(smoke, "smoke", SMOKE_SEED, dict(mode=SMOKE[first]), first == "serial", tuple(worst))]
+    rows += [("seg/" + s["name"][4:], "segment", int(s["name"][4:]), dict(mode="none", segment=s["name"]),
+              s["receiver"] == "serial", needs(node, s["seconds"], s["cls"])) for s in group]
+    for ident, kind, seed, params, serial, (peak, timeout) in rows:
+        task = dict(id=ident, group=kind, seed=seed, params=params)
         if serial:
             task["network"] = "loopback"     # m110_lan hands its bits over on a socket
         if node == "x86":
@@ -188,7 +188,7 @@ def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
         commands=dict(
             smoke=dict(argv=[python, "-I", "demo_task.py", "--task-id", "{task_id}", "--mode", "{param.mode}", "--seed", "{seed}",
                              "--attempt-dir", "{attempt_dir}", "--work-dir", "{work_dir}"], exit_codes=[0]),
-            segment=dict(argv=[python, "-I", "decode_task.py", "--segment", "segments/seg-{seed}.wav", "--task-id", "{task_id}",
+            segment=dict(argv=[python, "-I", "decode_task.py", "--segment", "segments/{param.segment}.wav", "--task-id", "{task_id}",
                                "--out", "{attempt_dir}/decode.txt", "--work-dir", "{work_dir}/decode"], exit_codes=[0])),
         smoke=dict(task=smoke, boards=1, expect_exit=0),
         verifier=dict(argv=[python, "-I", "verify_segment.py", "--group", "{group}", "--task-id", "{task_id}", "--seed", "{seed}",
@@ -200,9 +200,6 @@ def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
         constraints=dict(offline=True, physical_rf=False, privileged_access=False))
     if node == "x86":
         spec["build"]["static_only"] = True
-    for task in tasks[1:]:                   # the segment's number with its zeros, which an integer seed loses
-        task["params"]["segment"] = "seg-" + task["id"][4:]
-    spec["commands"]["segment"]["argv"][4] = "segments/{param.segment}.wav"
     return ("# RESTRICTED: the bundle holds private recordings. Review manifest, never a shell script. Written by\n"
             "# recording-decode/tools/pack.py; JSON, which is YAML too. Memory limits follow tools/limits.py: receivers\n"
             "# measured at 37 to 634 MiB on hosted runners (receiver-timing/README.md), never on the cluster's own nodes.\n"
@@ -221,7 +218,7 @@ python3 -B provision/general_job.py check workloads/{full}/job.yaml
 python3 -c 'import json,sys; p="provision/registry.json"; r=json.load(open(p)); r[sys.argv[1]]=sys.argv[2]; open(p,"w").write(json.dumps(r,indent=2,sort_keys=True)+"\n")' {full} {pin}
 python3 -B provision/general_job.py stage {full} "$OUT/bundle.zip"
 
-# 2. Run. Keep the request ID that enqueue prints.
+# 2. Run. Keep the request ID that enqueue prints. A controller restart can queue it again under a new ID (`./fleet jobs`).
 ./fleet enqueue --workload {full}
 ./fleet result --job REQUEST_ID          # until it is completed
 
@@ -243,8 +240,8 @@ ls -d local/controller/workloads/general/{full} /var/lib/greybeard-verify/stage/
 #    Last, on this machine: rm -r "$OUT/bundle.zip", and the cut folder and the recording when they are no longer needed.
 """
 DELETE_PI = """#    The boards: the runner removes the bundle from a board's memory when the request ends. A board that was lost
-#    then keeps its copy until it is cleaned or restarted: read `unconfirmed_cleanup` in this summary, 0 is good.
-grep -ho '"unconfirmed_cleanup": *[^,}]*' local/controller/jobs/REQUEST_ID-*/summary.json"""
+#    then keeps its copy until it is cleaned or restarted: 0 is good here, anything else is not.
+grep -rho '"unconfirmed_cleanup": *[^,}]*' local/controller/requests/REQUEST_ID* local/controller/jobs/REQUEST_ID-*/summary"""
 DELETE_X86 = """rm -r local/controller/x86/bundles/{digest} local/controller/x86/bundles/{digest}.json
 #    Every enabled x86 host has a copy on its disk. A host that is off or disabled now keeps it: repeat this for it later.
 for f in {digest} {digest}.json {digest}.ok .up-{digest}.zip .up-{digest}.json; do ANSIBLE_CONFIG=provision/ansible.cfg ANSIBLE_HOST_KEY_CHECKING=True \\
