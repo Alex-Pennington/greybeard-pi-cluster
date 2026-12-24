@@ -7,11 +7,12 @@ clean    two bursts with silence around and between them, nothing else
 noisy    two other bursts with noise 10 dB above the mode's requirement in the bundle's table, 20 Hz offset and 50 ppm
          clock error
 Written to the attempt directory: clean.txt and noisy.txt (one record per segment) and demo.json (how they were made).
-Exit 0: both records were written, whatever was decoded. Exit 2: not so. --offset-hz, --clock-ppm, --gain-db
+Exit 0: both records were written, whatever was decoded. Exit 2: not so. No program outside the bundle is started: an
+x86 slot refuses it, python3 included, so the steps are forked. --offset-hz, --clock-ppm, --gain-db
 and --snr-db change the noisy segment and --blind leaves out what was sent, for checks in CI; the verifier accepts only
 a task made without them.
 """
-import argparse, hashlib, json, math, os, subprocess, sys, time
+import argparse, hashlib, json, math, os, signal, sys, time, traceback
 sys.dont_write_bytecode = True
 from pathlib import Path
 
@@ -87,6 +88,39 @@ def make(a):
     (Path(a.attempt_dir) / "demo.json").write_text(json.dumps(about, indent=1) + "\n")
 
 
+def step(call):
+    """Run call() in a forked child. Returns its exit code, or minus the signal that ended it, as subprocess does."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    pid = os.fork()
+    if pid:
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+    code = 1
+    try:
+        try:
+            code = call()
+        except SystemExit as e:
+            code = 0 if e.code is None else e.code
+        if type(code) is not int or not 0 <= code <= 255:
+            print(f"the step ended with {code!r}", file=sys.stderr)
+            code = 1
+    except BaseException:
+        code = 1
+        traceback.print_exc()
+    finally:                                          # never back into the parent's code
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        except BaseException:
+            code = code or 1
+        os._exit(code)
+
+
+def decode(args):
+    import decode_task                                # in the child: it replaces os.waitpid and subprocess.Popen
+    return decode_task.main(args)
+
+
 def main(argv):
     p = argparse.ArgumentParser()
     for name in ("--task-id", "--attempt-dir", "--work-dir"):
@@ -106,16 +140,18 @@ def main(argv):
         return 0
     for d in (a.attempt_dir, a.work_dir):
         os.makedirs(d, exist_ok=True)
-    # Making and decoding are processes of their own: each decode is measured apart from the work before it, and it is
-    # the same command that a real recording takes.
-    me = [sys.executable, "-I", str(ROOT / "demo_task.py"), *argv, "--make"]
-    steps = [("make", me)] + [(name, [sys.executable, "-I", str(ROOT / "decode_task.py"), "--segment", f"{a.work_dir}/{name}.wav",
-                                      "--task-id", a.task_id, "--out", f"{a.attempt_dir}/{name}.txt", "--work-dir",
-                                      f"{a.work_dir}/{name}"]) for name in ("clean", "noisy")]
-    for name, cmd in steps:
+    # Making and decoding are processes of their own: each decode is measured apart from the work before it, and it
+    # does what the command for a real recording does. This process stays small, because its children start as copies.
+    steps = [("make", lambda: main([*argv, "--make"]))]
+    for name in ("clean", "noisy"):
+        args = ["--segment", f"{a.work_dir}/{name}.wav", "--task-id", a.task_id, "--out", f"{a.attempt_dir}/{name}.txt",
+                "--work-dir", f"{a.work_dir}/{name}"]
+        steps.append((name, lambda args=args: decode(args)))
+    for name, call in steps:
         began = time.monotonic()
-        code = subprocess.run(cmd).returncode
-        print(f"{name}: exit {code}, {time.monotonic() - began:.1f} s", flush=True)
+        code = step(call)
+        how = f"exit {code}" if code >= 0 else f"killed by signal {-code} ({signal.strsignal(-code)})"
+        print(f"{name}: {how}, {time.monotonic() - began:.1f} s", flush=True)
         if code:
             return 2
     return 0
