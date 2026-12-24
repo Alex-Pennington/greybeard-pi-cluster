@@ -2,4 +2,5 @@
 
 - Started. Cause: `demo_task.py` starts `sys.executable`, which the x86 slot's Landlock rules refuse.
 - Next: a CI check under the rules of `provision/x86_task.py`, shown failing on today's sources, then the fix.
-- `slot_check.py` and the CI job `slot` added, with today's `demo_task.py` unchanged: this run must fail with the PermissionError.
+- `slot_check.py` and the CI job `slot` added, with today's `demo_task.py` unchanged: run 51486619433 failed with `PermissionError: /usr/bin/python3` on all four tasks, as on the hosts.
+- `demo_task.py` runs its steps in forked children; `test_demo.py` tests them. The workflow can compare all records with an earlier run.

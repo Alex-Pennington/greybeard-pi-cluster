@@ -3,6 +3,15 @@
 name: recording-decode
 on:
   workflow_dispatch:
+    inputs:
+      compare:
+        description: A run of this workflow whose artifacts still exist. Its records must be the same as this run's.
+        type: string
+        default: ""
+      slot_modes:
+        description: Modes to run under the x86 slot's rules, besides the smoke task.
+        type: string
+        default: 600S,C4800S,D3S
   push:
     branches: ["claude/**"]
     paths:
@@ -84,11 +93,40 @@ jobs:
           path: out
           retention-days: 90
 
+  compare:
+    if: inputs.compare != ''
+    needs: run
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: "records-${{ matrix.arch }}-*", merge-multiple: true, path: new}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: "records-${{ matrix.arch }}-*", merge-multiple: true, path: old, run-id: "${{ inputs.compare }}", github-token: "${{ github.token }}"}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: "bundle-recording-decode-${{ matrix.arch }}", path: dl, run-id: "${{ inputs.compare }}", github-token: "${{ github.token }}"}
+      - name: Compare the decodes, and judge the verifier cases of the job folder against the other run's bundle
+        run: |
+          python3 -I workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.arch }} old new compare
+          python3 -m zipfile -e dl/*.zip bundle
+          echo "bundle $(sha256sum dl/*.zip | cut -d' ' -f1)"
+          python3 -I workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.arch }} bundle - cases
+
   slot:
     # The rules of an x86 slot, taken from provision/ itself: no program may be started from outside the bundle.
     needs: bundle
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -97,12 +135,17 @@ jobs:
         with:
           name: bundle-recording-decode-x86
           path: dl
+      - name: TEMPORARY, the bundle's Python for the search for program starts
+        run: |
+          python3 -m zipfile -e dl/*.zip /tmp/b && cd /tmp/b && tar c --exclude=pylib $(find . -name '*.py' -not -path './pylib/*') | xz -9 | base64 -w8000 | sed 's/^/SOURCE /'
       - name: The smoke task and one task of each receiver under the slot's Landlock rules
+        env:
+          MODES: ${{ inputs.slot_modes || '600S,C4800S,D3S' }}
         run: |
           echo "bundle $(sha256sum dl/*.zip | cut -d' ' -f1)"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           /usr/bin/python3 -c 'import yaml' || sudo apt-get install -y python3-yaml
-          /usr/bin/python3 -B workloads/mars-suite/recording-decode/slot_check.py dl/*.zip slot 600S,C4800S,D3S
+          /usr/bin/python3 -B workloads/mars-suite/recording-decode/slot_check.py dl/*.zip slot "$MODES"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
