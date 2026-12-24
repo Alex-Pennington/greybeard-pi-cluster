@@ -66,7 +66,8 @@ def run(archive, spec, task, out):
         z.extractall(folder)
     seen, attempt = json.loads((folder / "metrics.json").read_text()), folder / "attempt"
     print((attempt / "runner.log").read_text(errors="replace").strip(), flush=True)
-    print("SLOT", task["id"], *(f"{k}={seen.get(k)}" for k in ("exit", "failure", "reason", "wall", "rss_kib", "landlock_abi", "scope", "network")))
+    print("SLOT", task["id"], *(f"{k}={seen.get(k)}" for k in ("exit", "failure", "reason", "wall", "rss_kib", "landlock_abi", "scope", "network")),
+          *(f"{f.stem}:{line}" for f in sorted(attempt.glob("*.txt")) for line in f.read_text().splitlines() if line.startswith("peak_mib")))
     general_job.metrics(seen, row, spec)
     words = general_job.expand(spec["verifier"]["argv"], general_job.values(task, attempt_dir=str(attempt.resolve()), exit=seen["exit"]))
     v = subprocess.run(words, cwd=scratch / "bundle", capture_output=True, text=True)
