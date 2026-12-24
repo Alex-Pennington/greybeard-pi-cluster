@@ -44,6 +44,6 @@ compared 51200
 wrong 0
 missing 0
 extra 0
-cpu_s 1.8
+cpu_s 2.26
 peak_mib 7.3 vmhwm
 end
