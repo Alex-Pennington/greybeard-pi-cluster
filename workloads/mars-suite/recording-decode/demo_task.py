@@ -7,8 +7,9 @@ clean    two bursts with silence around and between them, nothing else
 noisy    two other bursts with noise 10 dB above the mode's requirement in the bundle's table, 20 Hz offset and 50 ppm
          clock error
 Written to the attempt directory: clean.txt and noisy.txt (one record per segment) and demo.json (how they were made).
-Exit 0: both records were written, whatever was decoded. Exit 2: not so. --offset-hz, --clock-ppm and --gain-db change
-the noisy segment for checks in CI; the verifier accepts only a task made without them.
+Exit 0: both records were written, whatever was decoded. Exit 2: not so. --offset-hz, --clock-ppm, --gain-db
+and --snr-db change the noisy segment and --blind leaves out what was sent, for checks in CI; the verifier accepts only
+a task made without them.
 """
 import argparse, hashlib, json, math, os, subprocess, sys, time
 sys.dont_write_bytecode = True
@@ -32,7 +33,7 @@ def make(a):
     kind, (n, il) = modes.receiver(a.mode), modes.split(a.mode)
     row, need = modes.requirement(a.mode, R.TABLES)
     about = dict(task_id=a.task_id, mode=a.mode, seed=a.seed, requirement_row=row, requirement_db=need,
-                 snr_db=need + modes.ABOVE_DB, offset_hz=a.offset_hz, clock_ppm=a.clock_ppm, gain_db=a.gain_db, segments={})
+                 snr_db=need + modes.ABOVE_DB if a.snr_db is None else a.snr_db, offset_hz=a.offset_hz, clock_ppm=a.clock_ppm, gain_db=a.gain_db, segments={})
 
     def burst(k):
         data, wav, sig = work / "in.bin", work / "tx.wav", work / "sig.wav"
@@ -79,7 +80,7 @@ def make(a):
         samples = R.convert_wav(source, wav, 48000)
         signal = sum(map(len, xs)) / FS
         wav.with_suffix(".json").write_text(json.dumps(dict(schema=record.SEGMENT_SCHEMA, receiver=kind, mode=modes.tool_name(a.mode),
-                                                            known=s["known"], signal_s=round(signal, 3)), indent=1) + "\n")
+                                                            known=None if a.blind else s["known"], signal_s=round(signal, 3)), indent=1) + "\n")
         about["segments"][name] = dict(sha256=hashlib.sha256(wav.read_bytes()).hexdigest(), length_s=round(samples / 48000, 3), **info)
     for name in ("in.bin", "tx.wav", "sig.wav", "made.wav", "chan.wav"):
         (work / name).unlink(missing_ok=True)
@@ -95,6 +96,8 @@ def main(argv):
     p.add_argument("--offset-hz", type=float, default=modes.OFFSET_HZ)
     p.add_argument("--clock-ppm", type=float, default=modes.CLOCK_PPM)
     p.add_argument("--gain-db", type=float, default=0)
+    p.add_argument("--snr-db", type=float)
+    p.add_argument("--blind", action="store_true")
     p.add_argument("--make", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     a.attempt_dir, a.work_dir = os.path.abspath(a.attempt_dir), os.path.abspath(a.work_dir)

@@ -61,13 +61,16 @@ jobs:
           run() { docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" "$@"; }
           run python3 -I workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.host.arch }} bundle out ${{ matrix.shard }}/8
           run python3 -I workloads/mars-suite/recording-decode/summarize.py out
-      - name: One mode of each receiver at the limits, 75 Hz and 100 ppm either way and 40 dB down
+      - name: One mode of each receiver at 75 Hz, 100 ppm and 40 dB down, then lost in noise, then without known data
         if: matrix.shard == 0
         run: |
-          for x in "75 100" "-75 -100"; do set -- $x
-            docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" python3 -I workloads/mars-suite/recording-decode/ci_run.py \
-              ${{ matrix.host.arch }} bundle "limits$1" 600S,C3200S,D3S "--offset-hz=$1" "--clock-ppm=$2" --gain-db=-40
-          done
+          try() { echo "LIMITS $*"; out=$1; shift; docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" python3 -I \
+            workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.host.arch }} bundle "$out" 600S,C3200S,D3S "$@"; }
+          try limits1 --offset-hz=75 --clock-ppm=100 --gain-db=-40
+          try limits2 --offset-hz=-75 --clock-ppm=-100 --gain-db=-40
+          try limits3 --snr-db=-20
+          try limits4 --blind
+          cut -c1-160 limits3/*/noisy.txt limits4/D3S*/noisy.txt
       - name: Show the smoke task's attempt, the source of the committed verifier cases
         if: matrix.shard == 7
         run: test ! -d out/C3200S || (cd out/C3200S && tar cz clean.txt noisy.txt demo.json | base64 -w0 | sed 's/^/FIXTURE /')
