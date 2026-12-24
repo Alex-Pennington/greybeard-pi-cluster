@@ -436,3 +436,19 @@ Session `tyr-x86-load-1224` (Tyr, on Saga). Task: raise the CPU use of the x86 h
 
 - `fix/x86-cpu-packing` also holds the merged `fix/x86-handout` (a shorter gap between tasks, estimated at 5 to 10 % more tasks an hour). Its CI run was cancelled; it is untested in this form.
 - Do not deploy it as it stands. A review (reading only) found that `TEND` outlives a failed pass, so lower-ranked work can take a primary's room; that a priority change is not noticed until the next pass; that the 30 s tail can delay held-host probes and preempted room; that a stale `wants` can stop soak units needlessly; and that crediting and new requests are served less often. Clear `TEND` at the start of each pass first.
+
+## 2026-12-24 — wrap
+
+Session `tyr-x86-load-1224` (Tyr, on Saga). Closes the entry above.
+
+**Sessions started**
+
+- One review agent (read-only), finished. Nothing else running: no worker, no background job.
+
+**Open**
+
+- `fix/x86-cpu-packing` (pushed to `origin` and `saga`, not on `main`) holds the CPU packing already on `main`, plus the merged `fix/x86-handout`. Not deployed; the review findings above apply. Its worktree `.claude/worktrees/x86-cpu-packing` is clean and stays.
+- The live checkout's local `main` is behind `origin/main` by documentation commits only; update it under an autoqueue hold.
+- No issue filed (burn-down rule). No issue closed: none of the open issues names this change.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T01:30:00Z`, exit 0): this session 84 requests, 204 input, 562,050 cache write, 21,044,955 cache read, 89,823 output, peak context 366,525, 1 compaction. Two workers: 6 requests, 12 input, 127,932 cache write, 373,069 cache read, 13,223 output, peak 127,934, no compaction; 8 requests, 16 input, 157,465 cache write, 645,664 cache read, 14,797 output, peak 157,467, no compaction.
