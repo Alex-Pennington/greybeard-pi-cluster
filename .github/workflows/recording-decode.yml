@@ -1,0 +1,45 @@
+# TEMPORARY development form: runs the scripts over the reviewed receiver-timing bundle, without a build.
+name: recording-decode
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - workloads/mars-suite/recording-decode/**
+      - "!workloads/mars-suite/recording-decode/*.md"
+      - .github/workflows/recording-decode.yml
+permissions:
+  contents: read
+  actions: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - {arch: x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
+          - {arch: arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
+    runs-on: ${{ matrix.host.runs-on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle-receiver-timing-${{ matrix.host.arch }}
+          path: dl
+          run-id: 51451561560
+          github-token: ${{ github.token }}
+      - name: Run
+        run: |
+          python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
+          here=workloads/mars-suite/recording-decode; cp $here/*.py bundle/
+          strings bundle/build/bM/bin/m110_lan | grep -i 'burst' | sed 's/^/STR /' || true
+          head -c 8000 /dev/zero > z.bin
+          for w in "0 us" "0 s" "1 us"; do set -- $w; bundle/build/bM/bin/m110d_tx --wid $1 --interleaver $2 --rate 9600 --in z.bin -o z.wav 2>&1 | sed "s/^/WID $w: /"; done
+          run() { docker run --rm -v "$PWD:/w" -w /w ${{ matrix.host.image }} python3 -I $here/ci_run.py ${{ matrix.host.arch }} bundle "$@"; }
+          rc=0
+          run out 600S,3200S,D3S,4800S,75L,D0L,9600VL || rc=1
+          run out2 600S,3200S,D3S --offset-hz 75 --clock-ppm 100 --gain-db -40 || rc=1
+          for f in out/600S/noisy.txt out/3200S/noisy.txt out/D3S/noisy.txt out/600S/demo.json out2/*/noisy.txt; do echo "== $f"; cut -c1-500 $f; done
+          exit $rc

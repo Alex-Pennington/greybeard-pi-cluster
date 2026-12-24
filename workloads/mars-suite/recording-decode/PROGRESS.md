@@ -1,3 +1,4 @@
 # Progress (removed before the pull request)
 
-- Started. Next: decode_task.py with one serial, one Appendix C and one Appendix D mode in CI.
+- decode_task.py, demo_task.py, modes.py, record.py written; first CI run on both architectures (temporary workflow form).
+- Next: all 99 modes, verifier, job files, README.
