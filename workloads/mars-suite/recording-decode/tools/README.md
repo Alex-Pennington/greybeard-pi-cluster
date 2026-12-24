@@ -18,6 +18,7 @@ A Radioberry sends known test signals in bursts, an SDRplay receives them, a Pi 
 
 - A recording, a segment, a bundle and the map are private. They never go into Git, CI, an issue or a pull request. `.gitignore` leaves out `*.wav`, `*.iq`, `*.cs16` and `*.cs24_32`, and the check refuses audio by name and content.
 - `job.yaml` says nothing about the traffic: task IDs `seg/000001`, the node type, and which tasks need the loopback network (the serial receiver). On a board it also names each input by size, which gives the length away, and by a SHA-256 that is salted, so nobody can recognise a recording by it. Mode and seed are inside the input or the bundle.
+- Results may be published, by the rule in [`AGENTS.md`](../../../../AGENTS.md). The end-report timer posts nothing about these jobs, so the session that ran the batch does it.
 - Work in `local/`, which Git ignores, on the controller.
 
 ## The way

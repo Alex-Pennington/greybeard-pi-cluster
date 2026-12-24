@@ -7,6 +7,7 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Observed: the timer asked on a public thread for detailed reports of three `recording-segments` requests, a job class whose inputs are private recordings.
 - Change, written by the cloud session and checked here: [private workloads](MANAGEMENT.md#end-reports) get no end comment and no question. `./fleet reports status` counts them under `private`.
 - Pin effects: none. `endreport.py` is in no pin list, so no request moves and no service restarts; the timer reads the new code at its next poll.
+- Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
 ## 2026-12-24 · First batch of the ALE lead, and a removed verifier copy
