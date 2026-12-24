@@ -33,7 +33,7 @@ test_cut.record(W / "rec", x, splits=[s for s in (truth[0][0] + 3, truth[3][0] +
 run = lambda *a: subprocess.run([sys.executable, "-B", *map(str, a)], check=True, env=dict(os.environ, PYTHONPATH=str(B / "pylib")))
 run(HERE / "cut.py", W / "rec/rec", W / "cut", "--schedule", W / "sent.jsonl")
 print((W / "cut/arm64.txt").read_text(), (W / "cut/x86.txt").read_text())
-if arch == "x86": (W / "cut/x86.txt").write_text((W / "cut/arm64.txt").read_text())
+if arch == "x86": (W / "cut/x86.txt").write_text((W / "cut/arm64.txt").read_text() + (W / "cut/x86.txt").read_text())
 with zipfile.ZipFile(W / "decoder.zip", "w", zipfile.ZIP_DEFLATED) as z:
     for p in sorted(B.rglob("*")):
         if p.is_file() and "__pycache__" not in str(p): z.write(p, p.relative_to(B))
