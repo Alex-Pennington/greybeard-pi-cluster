@@ -10,6 +10,16 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
+## 2026-12-24 · Rollback live; Pi boards powered down for the move to the rack
+
+- The rollback below is live since 13:29 UTC (main `7b9a1b8`). The provision and viewer suites passed on the hosted runner before the merge.
+- Both x86 studies were requeued at the restart and credit their earlier receipts. No x86 worker file changed.
+- The Pi worker files changed, so a running Pi soak pass lost the credit for its results. No primary Pi request was open.
+- The staged bundles of both removed jobs and their verifier copies are deleted from the controller. The x86 hosts drop their copies at the next role apply.
+- All 80 Pi boards were offline in `./fleet status` at 13:32 UTC. Reported by the desk session: the operator powered them down on purpose to move them into the server rack. This is not a fault.
+- Pi dispatch is held (`local/controller/pi-hold`) since 13:32 UTC. End it with `./fleet resume-pi` only after the operator says the boards are back. Expect new boots, and possibly new ports or addresses. The x86 lane runs on.
+- Measured before the rollback, on Munin, outside the queue: the modem's file decoder `m110a_rx` (modem `453fc20`) decoded one unbroken synthetic hour of the 2047 pattern, row `110B-2400L-1fixed`, with 0 errors in 8,640,000 bits, 5,455 MB peak resident and 2,035 s of receiver time. A 1 GB board cannot run that.
+
 ## 2026-12-24 · The cluster's recording work for the appliance is rolled back
 
 - Decision (Alex): the newer big-brain system was not built to interface with the appliance. Roll the cluster work for it back to what was there before.
