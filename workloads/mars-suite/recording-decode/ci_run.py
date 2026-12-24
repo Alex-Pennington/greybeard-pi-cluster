@@ -3,12 +3,13 @@
 
     python3 -I ci_run.py ARCH BUNDLE OUT SHARD/SHARDS      the job's tasks, one shard of them
     python3 -I ci_run.py ARCH BUNDLE OUT cases             the committed verifier cases, against the real bundle
+    python3 -I ci_run.py ARCH OLD NEW compare              the records of two runs of all modes: is every decode the same?
     python3 -I ci_run.py ARCH BUNDLE OUT MODE[,MODE] [demo_task.py options]     chosen modes, not verified
 
 One CPU, the address-space cap of a slot (peak_ram_mib + 256 MiB). Every 20 ms it adds up the resident memory of the
 task and all its children, and notes the largest address space of any one process.
 """
-import json, os, resource, subprocess, sys, time
+import json, os, re, resource, subprocess, sys, time
 sys.dont_write_bytecode = True
 from pathlib import Path
 
@@ -81,9 +82,41 @@ def cases(arch, bundle):
     return failed
 
 
+def compare(old, new):
+    """Every line of the 198 records and the 99 demo.json, but for processor time, memory and how long a decode took.
+    When a serial receiver notices the end of a burst depends on the run, also with the same code: that is printed as a
+    note, and only what is left counts as a difference."""
+    def lines(path):
+        return [re.sub(r"\b(decoded in|decode) [\d.]+ s\b", r"\1 - s", line) for line in path.read_text().splitlines()
+                if not line.startswith(("cpu_s ", "peak_mib "))]
+    def no_end(line):
+        line = re.sub(r"^end_s [\d.]+$", "end_s -", line)
+        line = re.sub(r"ends at [\d.]+ s of input \((EOM|signal gone)\), [\d.]+ s long", "ends", line)
+        return re.sub(r"-[\d.]+ s of input\)", "- s of input)", line)
+    differ, ends, peaks = 0, 0, []
+    for mode in modes.MODES:
+        for name in ("clean.txt", "noisy.txt", "demo.json"):
+            a, b = old / mode / name, new / mode / name
+            if lines(a) != lines(b):
+                same = [*map(no_end, lines(a))] == [*map(no_end, lines(b))]
+                differ, ends = differ + (not same), ends + same
+                odd = [(x[:200], y[:200]) for x, y in zip(lines(a), lines(b)) if x != y]
+                print("NOTE only the end of a burst:" if same else "::error::", mode, name, len(lines(a)), "and", len(lines(b)), "lines,", len(odd), "differ:", odd[:4], flush=True)
+            if name != "demo.json":
+                f, g = record.read(a.read_text()), record.read(b.read_text())
+                peaks.append((float(g["peak_mib"]) - float(f["peak_mib"]), mode, name, f["peak_mib"], g["peak_mib"], f["peak_source"], g["peak_source"]))
+    print(f"COMPARE {len(modes.MODES)} modes, {differ} files differ, {ends} more only in when a burst ended")
+    print("COMPARE peak_mib, new minus old: lowest", min(peaks), "highest", max(peaks))
+    for way in sorted({p[5:] for p in peaks}):
+        print("COMPARE peak_source", *way, sum(p[5:] == way for p in peaks))
+    return int(differ > 0)
+
+
 def main(argv):
     arch, bundle, out, which, *extra = argv
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
+    if which == "compare":
+        return compare(bundle, out)
     if which == "cases":
         return cases(arch, bundle)
     if "/" in which:

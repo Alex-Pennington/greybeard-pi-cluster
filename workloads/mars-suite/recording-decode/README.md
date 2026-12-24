@@ -4,7 +4,7 @@ Decodes recorded test signals on both kinds of node, the Pi 4 boards (arm64) and
 
 Two public demonstration jobs share this directory: [`recording-decode-arm64`](../recording-decode-arm64/) and [`recording-decode-x86`](../recording-decode-x86/). Their recordings are synthetic and made inside each task. Modem: [mARScom-modem](https://github.com/Alex-Pennington/mARScom-modem) `60b761e02412290ef3103170ef14234890f1d859`.
 
-**Not run yet on a Pi 4 board, on a cluster host or on a real recording.** All results below are synthetic signals on GitHub's hosted runners.
+**Pi 4 boards: all 99 tasks passed on 2026-12-24.** 76 boards decoded 396 of 396 bursts, 24,177,184 bits, without a wrong, missing or extra bit. The longest task (`2400L`) took 153 s and the largest (`75L`) held 234 MiB resident. The first x86 bundle failed on every x86 host at its smoke task ([why](#no-program-from-outside-the-bundle)). **No real recording has been decoded.** The figures below, unless they say otherwise, are from synthetic signals on GitHub's hosted runners.
 
 ## Segment format
 
@@ -74,19 +74,28 @@ One task per mode, 99 on each kind of node. A task makes two segments of two bur
 
 Task names carry the station's `C` for Appendix C: `decode/C3200VL/s1`.
 
+## No program from outside the bundle
+
+**No task may start a program that is not in the bundle**, not even `/usr/bin/python3`. In an x86 slot, Landlock allows `execve` only for files inside the bundle, and the slot runs `demo_task.py` itself in a forked child, never by `exec` ([MANAGEMENT.md](../../../MANAGEMENT.md), "General runner on x86 slots"). The first version started its steps with `sys.executable`, and every x86 host refused it in 0.15 s with `PermissionError`.
+
+- **Python steps are forked.** `demo_task.py` runs making, `clean` and `noisy` in three `os.fork()` children, one after the other. They stay separate processes because `decode_task.py` replaces `os.waitpid` and `subprocess.Popen` and changes directory.
+- **A failed step fails the task.** An exception, an exit code other than 0 or a signal ends the task with exit 2, and the log names the reason.
+- **The modem's programs** are pinned files under the bundle's `build/`. Starting those is allowed.
+- **CI checks it.** `slot_check.py` runs the smoke task and one task of each receiver under the slot's own rules, with the code of `provision/`. It fails, and does not skip, on a kernel without Landlock. All 99 tasks passed under the same rules in [run 51487807306](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51487807306), the longest in 39 s.
+
 ## Results on hosted runners
 
-[CI run 51482052535](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51482052535), all 99 modes on x86 and arm64, 396 segments: **every mode decoded both segments without a wrong, missing or extra bit**, with the right mode and every EOM found.
+[CI run 51487088111](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51487088111), all 99 modes on x86 and arm64, 396 segments: **every mode decoded both segments without a wrong, missing or extra bit**, with the right mode and every EOM found.
 
 | Modes | Number | Bursts found | Bits sent | Wrong, missing, extra | Longest task, arm64 / x86 | Largest task, arm64 / x86 |
 |---|---|---|---|---|---|---|
-| Serial `S` | 7 | 56 of 56 | 609,600 | 0 | 22 s / 24 s | 190 MiB / 192 MiB |
-| Serial `L` | 6 | 48 of 48 | 907,200 | 0 | 40 s / 36 s | 238 MiB / 239 MiB |
-| Appendix C | 31 | 248 of 248 | 19,251,200 | 0 | 14 s / 16 s | 106 MiB / 109 MiB |
-| Appendix D `U`, `S`, `M` | 41 | 328 of 328 | 14,851,968 | 0 | 15 s / 14 s | 98 MiB / 100 MiB |
-| Appendix D `L` | 14 | 112 of 112 | 12,734,400 | 0 | 26 s / 32 s | 145 MiB / 146 MiB |
+| Serial `S` | 7 | 56 of 56 | 609,600 | 0 | 22 s / 23 s | 186 MiB / 188 MiB |
+| Serial `L` | 6 | 48 of 48 | 907,200 | 0 | 40 s / 41 s | 233 MiB / 235 MiB |
+| Appendix C | 31 | 248 of 248 | 19,251,200 | 0 | 14 s / 15 s | 100 MiB / 101 MiB |
+| Appendix D `U`, `S`, `M` | 41 | 328 of 328 | 14,851,968 | 0 | 14 s / 18 s | 94 MiB / 96 MiB |
+| Appendix D `L` | 14 | 112 of 112 | 12,734,400 | 0 | 27 s / 24 s | 141 MiB / 143 MiB |
 
-Both kinds of node are counted together. One line per segment is in [`evidence.tsv`](evidence.tsv). This shows that the chain works. Four bursts per mode are too few to measure an error rate.
+Both kinds of node are counted together. One line per segment is in [`evidence.tsv`](evidence.tsv): both architectures from the first bundles, run 51482052535, and x86 again from this run. This shows that the chain works. Four bursts per mode are too few to measure an error rate.
 
 The same run also tried 600S, C3200S and D3S under harder conditions, on both architectures:
 
@@ -101,9 +110,12 @@ The noise was lowered together with the signal, so a receiver's own noise at low
 
 ## Memory, time and limits
 
-- **How memory was measured.** `ci_run.py` adds up the resident memory of a task's processes from `/proc` every 20 ms, on one CPU, in Debian with the node's Python version. The largest task is `75L`: 238 MiB on arm64, 239 MiB on x86. The largest address space of one process was 379 MiB.
-- **`peak_ram_mib`** is 1.2 times that, rounded up to 64 and at least 256: 320 MiB for all arm64 tasks, 256 or 320 MiB per task on x86. A worker caps a process at that plus 256 MiB of address space.
-- **Time.** The longest task took 40 s on arm64 and 36 s on x86, both `2400L`. On a Pi 4 that is 7 times slower: 280 s. On an x86 host 8 times slower: 291 s. Neither factor was measured here. Both figures are under the 10 minutes allowed.
+- **How memory was measured.** `ci_run.py` adds up the resident memory of a task's processes from `/proc` every 20 ms, on one CPU, in Debian with the node's Python version. The largest task is `75L`: 238 MiB on arm64 and 239 MiB on x86 with the first bundles, 233 and 235 MiB with forked steps. The largest address space of one process was 379 MiB.
+- **Forked steps do not change a receiver's `peak_mib`.** A forked child starts with the 19 MiB or less of `demo_task.py`, but the receiver it starts is a new program with memory of its own. In the 41 segments per architecture where the receiver is larger than the process that starts it, `peak_mib` in this run is within 0.1 MiB (x86) and 0.3 MiB (arm64) of the first bundles' records. Only `75L` varies more from run to run, by up to 9 MiB, with and without the fork.
+- **Small receivers.** A new program's measured peak starts at the size of the Python process that started it. A receiver smaller than that shows the Python process instead, about 38 MiB, unless `/proc` shows the receiver's own figure. This was so before the steps were forked, and the number changes from run to run. Of 198 segments per architecture, these were more than 2 MiB above their lowest reading: 16 and 30 on x86 and 0 and 1 on arm64 in two runs before the fork, 2 and 0 on x86 and 0 and 6 on arm64 in two runs after it.
+- **In an x86 slot** `/proc` is hidden, so every `peak_mib` up to about 44 MiB is only an upper bound, also where the record says `maxrss`. Larger figures are the receiver's own.
+- **`peak_ram_mib`** is 1.2 times the largest measurement, rounded up to 64 and at least 256: 320 MiB for all arm64 tasks, 256 or 320 MiB per task on x86. A worker caps a process at that plus 256 MiB of address space.
+- **Time.** On hosted runners the longest task took 40 s on arm64 (`2400L`) and 41 s on x86 (`1200L`). The limits assume a Pi 4 is 7 times slower (280 s) and an x86 host 8 times (327 s). On the boards `2400L` took 153 s, 3.8 times the hosted figure. The x86 factor was not measured here. All of these are under the 10 minutes allowed.
 - **Cores:** 1. **Scratch:** 20 MiB at most, limit 64. **Output:** 390 kB at most, limit 1 MiB.
 - **Longer recordings.** The receivers' memory grows with the length of a burst or segment, 75 bps most. [receiver-timing](../receiver-timing/README.md#results-so-far-githubs-hosted-runners) has the figures for choosing segment lengths.
 
@@ -121,16 +133,21 @@ It prints one table per kind of node: bursts found, EOM, bits, errors, the recei
 
 [`recording-decode.yml`](../../../.github/workflows/recording-decode.yml) builds both bundles through `build-bundle.yml` (two passes, byte-identical, attested) and runs every task on hosted runners under the job files' limits. `build.sh` takes the bundle of [receiver-timing](../receiver-timing/) and adds the scripts of this directory. The eight modem binaries have the same hashes as in the reviewed receiver-timing jobs.
 
-The bundles in the job files come from run 51482052535, commit `63c9cd7af112a1fd8aedd6f3cc074571e7f422ac`:
+**The two job files pin different sources.** The arm64 job was already queued when the steps were forked, so its folder is unchanged and it stays on the older source until its next pin. On a Pi 4 board starting `python3` is allowed. The decodes are the same.
 
-| Bundle | SHA-256 | Bytes |
-|---|---|---|
-| `recording-decode-x86.zip` | `bc23e9d31e2a1fb6c7723e40901df2e7f4d25f9b16be81f8ca67508889625af6` | 22,912,786 |
-| `recording-decode-arm64.zip` | `439b828bf8d9fdd3f673c5a7807230bea0a906be7ac524a706f9b823e5f55e30` | 19,639,646 |
+| Bundle | Source commit, run | SHA-256 | Bytes |
+|---|---|---|---|
+| `recording-decode-x86.zip` | `85a476e08616c9f2e757d4cc79cb5236fbc1c35a`, [51487088111](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51487088111) | `e2a90d65b54304a34e09d0a2323b8497a80dca54af1b1dc04d206ce5f3cb40e7` | 22,913,272 |
+| `recording-decode-arm64.zip` | `63c9cd7af112a1fd8aedd6f3cc074571e7f422ac`, [51482052535](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51482052535) | `439b828bf8d9fdd3f673c5a7807230bea0a906be7ac524a706f9b823e5f55e30` | 19,639,646 |
 
-The artifacts expire 90 days after the run. [Run 51483303719](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51483303719) built the same two hashes from a later commit and ran all 99 modes again under the job files' limits, again without an error. Its longest tasks took 40 s on arm64 and 39 s on x86, its largest 240 MiB. It also judged the verifier cases against the real bundles, all as expected.
+The artifacts expire 90 days after the run.
+
+**The decodes are the same as before the fork.** `ci_run.py ARCH OLD NEW compare`, run by hand on 2026-12-24 on the artifacts of runs 51483303719 (before) and 51487088111 (after), compared every line of all 198 records and 99 `demo.json` per architecture, leaving out processor time, memory and how long a decode took: no bit, count or other result differs. What varies is when a serial receiver notices the end of a burst: `150S` and `300S` `noisy` can end up to 1.2 s earlier or later, on `EOM` or on `signal gone`. Runs of the unchanged code differ from each other in the same way, and the bits are the same.
+
+To compare with an earlier run again, start the workflow by hand with that run's number as `compare`. It fails if any line of any record differs, apart from processor time, memory and how long a decode took. When a burst ended is printed as a note.
 
     python3 -B test_record.py
+    python3 -B test_demo.py
     python3 -B test_verify.py
     python3 -B test_job.py                 # needs PyYAML
     python3 -B provision/general_job.py check workloads/mars-suite/recording-decode-x86/job.yaml      # and -arm64

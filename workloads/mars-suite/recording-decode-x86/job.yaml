@@ -4,10 +4,10 @@ project: mars-suite
 job_name: recording-decode-x86
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: 63c9cd7af112a1fd8aedd6f3cc074571e7f422ac
+  git_commit: 85a476e08616c9f2e757d4cc79cb5236fbc1c35a
   working_directory: workloads/mars-suite/recording-decode
 bundle:
-  sha256: bc23e9d31e2a1fb6c7723e40901df2e7f4d25f9b16be81f8ca67508889625af6
+  sha256: e2a90d65b54304a34e09d0a2323b8497a80dca54af1b1dc04d206ce5f3cb40e7
 build:
   architecture: x86_64
   binaries:
@@ -48,7 +48,7 @@ tasks:
   network: loopback
   resources:
     peak_ram_mib: 320
-    timeout_seconds: 600
+    timeout_seconds: 660
     scratch_mib: 64
 - id: decode/150S/s1
   group: decode
@@ -88,7 +88,7 @@ tasks:
   network: loopback
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 600
+    timeout_seconds: 780
     scratch_mib: 64
 - id: decode/600S/s1
   group: decode
@@ -128,7 +128,7 @@ tasks:
   network: loopback
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 720
+    timeout_seconds: 780
     scratch_mib: 64
 - id: decode/2400S/s1
   group: decode
@@ -455,7 +455,7 @@ tasks:
     mode: D0M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 300
+    timeout_seconds: 360
     scratch_mib: 64
 - id: decode/D0L/s1
   group: decode
@@ -527,7 +527,7 @@ tasks:
     mode: D2M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 300
+    timeout_seconds: 360
     scratch_mib: 64
 - id: decode/D2L/s1
   group: decode
@@ -599,7 +599,7 @@ tasks:
     mode: D4M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 300
+    timeout_seconds: 360
     scratch_mib: 64
 - id: decode/D4L/s1
   group: decode
@@ -671,7 +671,7 @@ tasks:
     mode: D6M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 300
+    timeout_seconds: 360
     scratch_mib: 64
 - id: decode/D6L/s1
   group: decode
@@ -707,7 +707,7 @@ tasks:
     mode: D7M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 360
+    timeout_seconds: 420
     scratch_mib: 64
 - id: decode/D7L/s1
   group: decode
@@ -743,7 +743,7 @@ tasks:
     mode: D8M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 300
+    timeout_seconds: 360
     scratch_mib: 64
 - id: decode/D8L/s1
   group: decode
@@ -779,7 +779,7 @@ tasks:
     mode: D9M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 360
+    timeout_seconds: 420
     scratch_mib: 64
 - id: decode/D9L/s1
   group: decode
@@ -815,7 +815,7 @@ tasks:
     mode: D10M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 300
+    timeout_seconds: 420
     scratch_mib: 64
 - id: decode/D10L/s1
   group: decode
@@ -851,7 +851,7 @@ tasks:
     mode: D11M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 360
+    timeout_seconds: 420
     scratch_mib: 64
 - id: decode/D11L/s1
   group: decode
@@ -887,7 +887,7 @@ tasks:
     mode: D12M
   resources:
     peak_ram_mib: 256
-    timeout_seconds: 360
+    timeout_seconds: 420
     scratch_mib: 64
 - id: decode/D12L/s1
   group: decode
@@ -981,10 +981,10 @@ resources:
   cpus: 1
   scratch_mib: 64
   output_mib: 1
-  expected_seconds: 90
+  expected_seconds: 95
   peak_ram_mib: 320
   min_available_mib: 640
-  timeout_seconds: 720
+  timeout_seconds: 780
 outputs:
 - clean.txt, noisy.txt  (one decode record per recording)
 - demo.json  (how the two recordings were made)
