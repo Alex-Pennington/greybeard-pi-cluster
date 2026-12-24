@@ -10,6 +10,13 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
+## 2026-12-24 · Recording path taken out
+
+- Alex: recording first and decoding afterwards on the cluster is not the real-time signal processing he asked for. He ordered the work undone.
+- Removed: private task input (`general.yml`, `general_worker.py`, `general_job.py` as before #71), the decoder, `cut.py`, `pack.py` and the other recording tools, both `recording-decode` jobs and their registration, and their three workflows. History keeps all of it.
+- Kept: the `fix/stage-cache` correction with its test, the x86 CPU packing, `tests.yml`, the ignore rules for recordings, and the end-report filter for private workloads, because the ledger still holds such requests.
+- The entries below on this work stand as the record of what ran.
+
 ## 2026-12-24 · White-noise cases of the x86 reference study, and `fix/stage-cache` live
 
 - `fix/stage-cache` live since 09:53 UTC (main `dd2bcba`). Both x86 studies requeued and credit their receipts.

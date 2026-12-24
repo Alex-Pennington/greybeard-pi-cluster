@@ -205,17 +205,6 @@ The [public feed](viewer/PUBLIC-FEED.md) has no kind for a general workload. The
 
 Registering a workload in `provision/registry.json` also adds its entry to `GENERAL_ISSUES` in `viewer/server.py`: the greybeard-pi-cluster issue or pull request it was submitted on. The viewer and public feed v3 and v4 show it as the general row's `issue` (and as `soak.repeats` for its soaks) unless the request records its own issue, and the page links it. The map is read only by the viewer, so it is not a pin input and changing it does not change the request fingerprint or any Pi pin. An unmapped workload shows no issue.
 
-<a id="private-task-input"></a>
-### Private task input
-
-A Pi task can have one input file of its own, for data that must not be public or must not go to every board: a recording. arm64 only; `general_job.py check` refuses it in an x86 job.
-
-- **Job file.** `input: {sha256: HEX, bytes: N}` on the task, 1 byte to 128 MiB, and `{input}` in the command of its group. Every task of that group then has one. `min_available_mib` must cover `peak_ram_mib`, the largest input and 128 MiB. The verifier does not see the input: give it the hash as a parameter. The job file is public, so salt a recording before hashing and use task IDs that say nothing ([`pack.py`](workloads/mars-suite/recording-decode/tools/README.md) does both).
-- **Controller.** `python3 -B provision/general_job.py stage-input PROJECT/JOB FILE...` copies files that the registered job file declares to `local/controller/workloads/inputs/SHA256`, readable by the owner only. It names a refused file by its position, never by name. Nothing is queued while an input is missing. `delete-input PROJECT/JOB`, `delete-input SHA256...` or `delete-input --all` removes them. **Delete only after the request has ended:** a request that lacks an input ends as a changed build.
-- **Board.** The play sends each board its own task's file, into the request's RAM folder. The worker checks size and hash before it starts the task, counts the file in its memory check, and deletes it before the receipt leaves.
-- **When deletion happens.** Success, failure, timeout and a stopped request: before the board is free again. A worker killed outright: the play removes the file, and the next task on that board, or the end of the request, removes what the task had copied. A board that lost its connection: the same, at its next task of the request or at the request's cleanup. A board that lost power has lost its RAM. **A board that is unreachable until the request has ended keeps that one file until it restarts:** `unconfirmed_cleanup` in the request's summary counts them.
-- **Shown by** `provision/test_private_input.py` with marker data and the real play, worker and stop script on a hosted runner, and by a synthetic batch through the reviewed arm64 decoder (`recording-decode/tools/e2e_private.py`). Both stand in for a board with a local connection. On 2026-12-24 a synthetic batch ran on 15 real boards, and a search of them afterwards found nothing.
-
 ## Intake: CI-attested bundles
 
 **Decision** (Alex, 2026-12-22): a public workload bundle is trusted on a signed GitHub CI build, with no local rebuild. GitHub is already the system's root of trust. Restricted and private builds, such as the reference jobs carrying the Brain provider kit, stay local.

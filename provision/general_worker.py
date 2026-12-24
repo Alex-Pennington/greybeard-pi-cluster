@@ -435,47 +435,6 @@ def held(path):
     return total
 
 
-def input_file(path, spec):
-    """Where this task's private input lies in the request's slot, or None. Named by the task, not by the hash:
-    a play that is still ending on this board can then never remove the next task's input."""
-    given = spec.get("input")
-    if given is None:
-        return None
-    check(type(given) is dict and set(given) == {"sha256", "bytes"} and type(given["bytes"]) is int
-          and given["bytes"] > 0 and re.fullmatch("[0-9a-f]{64}", str(given["sha256"]))
-          and re.fullmatch("[0-9a-f]{32}", str(spec["key"])), "Input assignment")
-    return path / ("input-" + spec["key"])
-
-
-def sweep(path):
-    """Remove what a cut-off task of this request left in its slot: its input, its working folder (which may hold
-    copies of the input) and an upload whose connection was lost. The caller holds the worker lock, so no task is
-    running; the bundle and a receipt stay."""
-    for left in path.glob("input-*"):
-        left.unlink()
-    for pattern in ("tmp*", "ansible-tmp-*"):
-        for left in path.glob(pattern):
-            shutil.rmtree(left)
-
-
-def make_room(path, spec):
-    fs = os.statvfs(path)
-    check(fs.f_bavail * fs.f_frsize >= spec["input"]["bytes"], "No room for the input")
-
-
-def check_input(file, given):
-    try:
-        info = file.lstat()
-    except FileNotFoundError:
-        raise ValueError("Input missing") from None
-    check(stat.S_ISREG(info.st_mode) and info.st_size == given["bytes"], "Input size")
-    h = hashlib.sha256()
-    with file.open("rb") as fp:
-        while block := fp.read(MIB):
-            h.update(block)
-    check(h.hexdigest() == given["sha256"], "Input digest")
-
-
 def rss(pid):
     root = Path("/proc") / str(pid)
     try:
@@ -504,8 +463,6 @@ def execute(work, spec, info):
         info["samples"].append(point)
         check(healthy(point, tolerate), "Health")
     probe()
-    if "input" in spec:
-        check_input(input_file(work.parent, spec), spec["input"])
     bundle = work.parent / "bundle.zip"
     check(hashlib.sha256(bundle.read_bytes()).hexdigest() == info["bundle"], "Transport digest")
     code = work / "bundle"
@@ -616,40 +573,26 @@ def main():
             return
         check(spec["name"] == name and spec["boot"] == boot and set(KEYS) <= set(spec["limits"]), "Assignment")
         path = slot(token, False)
-        given = input_file(path, spec)
         if action == "reserve":
-            sweep(path)     # For every task: the one before may have had an input when this one has none.
-            if given:
-                make_room(path, spec)
             point = health()
             # The request's own cache from earlier tasks is charged against MemAvailable. The floor
             # already budgets the bundle, so give back what this slot holds before comparing.
             credited = point["available"] + held(path) // 1024
-            floor = spec["limits"]["min_available_mib"] * 1024
-            if given:   # The task, its input and what healthy() keeps free. The job file's floor covers it too.
-                floor = max(floor, spec["limits"]["peak_ram_mib"] * 1024 + 131072 + -(-spec["input"]["bytes"] // 1024))
-            check(healthy(point, spec.get("tolerate_power")) and credited >= floor, "Health before staging")
+            check(healthy(point, spec.get("tolerate_power")) and
+                  credited >= spec["limits"]["min_available_mib"] * 1024, "Health before staging")
             print(path)
             return
         check(action == "run" and (path / "bundle.zip").is_file(), "Unstaged")
         row = dict(name=name, boot=boot, task=spec["task"], key=spec["key"], argv=spec["argv"], bundle=digest,
                    arch=platform.machine(), python=platform.python_version(), kernel=platform.release(),
                    samples=[], tolerate_power=bool(spec.get("tolerate_power")))
-        if given:
-            row["input"] = spec["input"]["sha256"]
-        try:
-            with tempfile.TemporaryDirectory(dir=path) as tmp:
-                work = Path(tmp)
-                try:
-                    execute(work, spec, row)
-                except Exception as error:
-                    row.update(failure=type(error).__name__, reason=str(error)[:250])
-                if given:   # Gone before the receipt exists.
-                    given.unlink(missing_ok=True)
-                pack(work, row, spec["limits"]["output_mib"] * MIB)
-        finally:            # Also when general_stop.py interrupts the task.
-            if given:
-                given.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(dir=path) as tmp:
+            work = Path(tmp)
+            try:
+                execute(work, spec, row)
+            except Exception as error:
+                row.update(failure=type(error).__name__, reason=str(error)[:250])
+            pack(work, row, spec["limits"]["output_mib"] * MIB)
         if "failure" in row:
             sys.exit(2)
 

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -409,6 +410,21 @@ class Waves(Staged):
                 z.writestr("attempt/records/r.json", "{}")
                 z.writestr("metrics.json", json.dumps(metrics))
         return names
+
+    def test_a_removed_verifier_copy_is_made_again(self):
+        """On 2026-12-24 a clean-up removed it, the controller remembered it, and every receipt was rejected."""
+        stage = self.root / "stage"
+        stage.mkdir()
+        with patch.object(job, "STAGE", stage):
+            call = lambda: job.staged_bundle(str(self.bundle), job.digest(self.bundle))
+            first = call()
+            names = sorted(p.name for p in first.iterdir())
+            self.assertTrue(names)
+            self.assertEqual(call(), first)
+            for folder in (first, *(p for p in first.rglob("*") if p.is_dir())):
+                folder.chmod(0o755)
+            shutil.rmtree(first)
+            self.assertEqual(sorted(p.name for p in call().iterdir()), names)
 
     def test_waves_until_complete(self):
         self.plays = []
