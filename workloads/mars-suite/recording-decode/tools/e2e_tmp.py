@@ -50,7 +50,7 @@ for job in sorted((W / "jobs").iterdir()):
         v = {"task_id": task["id"], "seed": task["seed"], "group": task["group"], "attempt_dir": a, "work_dir": s, "exit": 0, **{"param." + k: x for k, x in task["params"].items()}}
         def fill(argv):
             for k, x in v.items(): argv = [w.replace("{%s}" % k, str(x)) for w in argv]
-            return argv
+            return [sys.executable if w == "/usr/bin/python3" else w for w in argv]
         lim = task.get("resources", spec["resources"])
         peak, going = [0], [True]
         def poll():
@@ -58,7 +58,7 @@ for job in sorted((W / "jobs").iterdir()):
                 try: peak[0] = max(peak[0], sum(p.stat().st_size for p in s.rglob("*") if p.is_file()) / 2**20)
                 except OSError: pass
                 time.sleep(0.05)
-        th = threading.Thread(target=poll); th.start()
+        th = threading.Thread(target=poll, daemon=True); th.start()
         code, wall, rss, space = ci_run.watch(fill(spec["commands"][task["group"]]["argv"]), b, a / "runner.log", lim["peak_ram_mib"] + 256)
         going[0] = False; th.join()
         disk = sum(p.stat().st_size for p in s.rglob("*") if p.is_file()) / 2**20
