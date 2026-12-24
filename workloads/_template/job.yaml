@@ -32,7 +32,6 @@ tasks:                   # stable IDs; a retry reuses the same ID, seed and para
     group: null          # selects a command below
     seed: null           # integer or list of integers; never from the worker, retry or clock
     params: {}           # optional name -> short value, available as {param.NAME}
-    # input: {sha256: HEX, bytes: N}   # arm64 only, optional: a private file only this task's board gets, as {input}
 commands:                # one entry per task group
   example-group:
     # argv[0] is /usr/bin/python3 followed by -I and a script in the bundle, or a binary

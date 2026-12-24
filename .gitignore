@@ -20,7 +20,7 @@ known_hosts
 # Autoqueue tickets, and the small public verifier fixtures of a submission (workloads/README.md).
 !/provision/tickets.json
 !/workloads/*/*/qualify/**
-# Recordings never enter Git (workloads/mars-suite/recording-decode/tools/README.md).
+# Recordings never enter Git.
 *.wav
 *.iq
 *.cs16

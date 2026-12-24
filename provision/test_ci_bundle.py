@@ -2,7 +2,6 @@
 import copy
 import hashlib
 import json
-import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -259,13 +258,6 @@ class Pins(unittest.TestCase):
         refs = {"%s/%s" % (p.parent.name, p.name) for p in (HERE.parent / "workloads").glob("*/*-ref-*")}
         self.assertTrue(refs)
         self.assertLessEqual(refs, ci_bundle.REFUSE)
-
-    def test_every_packed_recording_job_is_refused(self):
-        text = (HERE.parent / "workloads/mars-suite/recording-decode/tools/pack.py").read_text()
-        job = re.search(r'^JOB = "([^"]+)"', text, re.M)[1]
-        self.assertIn("<= 99, ", text)                     # the packer's own last job number
-        names = {"mars-suite/" + job % (node, n) for node in ("arm64", "x86") for n in range(1, 100)}
-        self.assertLessEqual(names, ci_bundle.REFUSE)
 
     def test_the_workflow_pins_every_action_by_commit(self):
         text = (HERE.parent / ci_bundle.SIGNER_PATH).read_text()

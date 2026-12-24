@@ -235,8 +235,6 @@ GENERAL_ISSUES = {
     "marscom-modem/wid0-integrity-x86": 34,
     "mars-suite/receiver-timing-arm64": 67,
     "mars-suite/receiver-timing-x86": 67,
-    "mars-suite/recording-decode-arm64": 71,
-    "mars-suite/recording-decode-x86": 71,
 }
 
 
