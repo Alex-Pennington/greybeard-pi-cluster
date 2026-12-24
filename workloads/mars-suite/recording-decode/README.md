@@ -46,7 +46,7 @@ One text file per segment, `KEY VALUE` lines, no audio:
 - **Matching.** Received bursts are matched to sent ones in order, so that the sum of wrong, missing and extra bits is smallest.
 - **Counting** is by position from the first bit, as the conformance runner counts. A slip therefore shows as many wrong bits.
 - **Appendix C** delivers bits only for a burst that it calls clean. Any other counts as found, with all bits missing.
-- **Times.** `m110_lan` gives a burst's end up to about 1 s late.
+- **Times.** `m110_lan` gave a burst's end 0.5 to 2 s late on the synthetic segments. The other two were within 0.1 s.
 - **Memory.** `peak_mib` ends with how it was read (`maxrss`, `vmhwm`, or `upper-bound` where a confined slot hides the receiver), as in [receiver-timing](../receiver-timing/README.md#what-is-measured).
 
 The record holds the received bits. For private recordings it is as private as the recording.

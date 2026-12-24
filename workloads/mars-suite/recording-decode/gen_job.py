@@ -42,7 +42,7 @@ def limits(arch, mode, ev):
     e = ev[arch, mode]
     projected = SLOWER[arch] * e["wall_s"]
     assert projected <= LIMIT_S, f"{arch} {mode} projects to {projected:.0f} s"
-    peak = up(max(1.2 * e["rss_mib"], 1.2 * e["space_mib"] - CAP_MIB), 64)
+    peak = max(256, up(max(1.2 * e["rss_mib"], 1.2 * e["space_mib"] - CAP_MIB), 64))
     return peak, max(300, up(2 * projected + 120, 60)), projected
 
 

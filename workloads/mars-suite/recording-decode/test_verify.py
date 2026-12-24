@@ -91,7 +91,17 @@ class Verify(unittest.TestCase):
         bits = next(l for l in text.split("\n") if l.startswith("bits "))
         flipped = bits[:-1] + "0123456789abcdef"[int(bits[-1], 16) ^ 1]
         self.rejects("its own bits give", edits=[("clean.txt", bits, flipped)])
-        self.rejects("known is not", edits=[("clean.txt", "conformance seed ", "conformance seed 1")])
+        for arch in ARCHES:                                  # a record without a contradiction, but of other known data
+            text = (folder(arch) / "good/clean.txt").read_text()
+            facts = record.read(text)
+            for k, b in zip(facts["known"], facts["bursts"]):
+                k["seed"] += 7
+                b["data"] = record.known_bytes(k["seed"], k["bytes"])
+            head = text.index("\nknown 1 ")
+            forged = record.write(facts)
+            code, err = self.judge(arch, edits=[("clean.txt", text[head:], forged[forged.index("\nknown 1 "):])])
+            self.assertEqual(code, 1)
+            self.assertIn("known is not", err)
         self.rejects("processor time", edits=[("clean.txt", "\ncpu_s ", "\ncpu_s -")])
 
     def test_a_poor_decode_is_a_result_but_not_for_the_smoke_task(self):
@@ -101,8 +111,7 @@ class Verify(unittest.TestCase):
                 del facts["bursts"][0]                                   # the first burst was lost
                 self.assertEqual(record.counts(facts)["missing"], facts["known"][0]["bytes"] * 8)
                 old = (folder(arch) / "good" / (name + ".txt")).read_text()
-                real, hashed = facts["receiver_sha256"], None
-                (V.HERE / record.RECEIVERS["appc"]).parent.mkdir(parents=True, exist_ok=True)
+                real = facts["receiver_sha256"]
                 hashed = hashlib.sha256(b"\x7fELF" + bytes(14) + ARCHES[arch].to_bytes(2, "little") + b"stand-in").hexdigest()
                 edit = [(name + ".txt", old.replace(real, hashed), record.write(facts).replace(real, hashed))]
                 code, err = self.judge(arch, edits=edit)
