@@ -1,5 +1,5 @@
 """TEMPORARY: a synthetic recording from the real transmitters through cut, pack and decode. e2e_tmp.py ARCH BUNDLE_DIR WORK"""
-import hashlib, json, os, resource, subprocess, sys, time, zipfile
+import hashlib, json, os, threading, resource, subprocess, sys, time, zipfile
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
 arch, B, W = sys.argv[1], Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve()
@@ -30,7 +30,7 @@ print("RECORDING", len(x) / FS, "s", truth)
 (W / "rec").mkdir()
 test_cut.record(W / "rec", x, splits=[s for s in (truth[0][0] + 3, truth[3][0] + 2, truth[5][0] + 60)], origin=12345)
 (W / "sent.jsonl").write_text("".join(json.dumps(s) + "\n" for s in sent))
-run = lambda *a: subprocess.run([sys.executable, "-B", *map(str, a)], check=True)
+run = lambda *a: subprocess.run([sys.executable, "-B", *map(str, a)], check=True, env=dict(os.environ, PYTHONPATH=str(B / "pylib")))
 run(HERE / "cut.py", W / "rec/rec", W / "cut", "--schedule", W / "sent.jsonl")
 print((W / "cut/arm64.txt").read_text(), (W / "cut/x86.txt").read_text())
 if arch == "x86": (W / "cut/x86.txt").write_text((W / "cut/arm64.txt").read_text())
@@ -52,13 +52,21 @@ for job in sorted((W / "jobs").iterdir()):
             for k, x in v.items(): argv = [w.replace("{%s}" % k, str(x)) for w in argv]
             return argv
         lim = task.get("resources", spec["resources"])
+        peak, going = [0], [True]
+        def poll():
+            while going[0]:
+                try: peak[0] = max(peak[0], sum(p.stat().st_size for p in s.rglob("*") if p.is_file()) / 2**20)
+                except OSError: pass
+                time.sleep(0.05)
+        th = threading.Thread(target=poll); th.start()
         code, wall, rss, space = ci_run.watch(fill(spec["commands"][task["group"]]["argv"]), b, a / "runner.log", lim["peak_ram_mib"] + 256)
+        going[0] = False; th.join()
         disk = sum(p.stat().st_size for p in s.rglob("*") if p.is_file()) / 2**20
         big = sorted(((round(p.stat().st_size / 2**20, 1), str(p.relative_to(s))) for p in s.rglob("*") if p.is_file()), reverse=True)[:4]
         subprocess.run(["rm", "-rf", s]); (a / "exit").write_text("0\n")
         ok = subprocess.run(fill(spec["verifier"]["argv"]), cwd=b, capture_output=True, text=True)
         text = (a / "decode.txt").read_text() if (a / "decode.txt").exists() else ""
-        print(f"E2E {arch} {task['id']} exit {code} wall {wall:.1f} rss {rss:.0f}/{lim['peak_ram_mib']} space {space:.0f} scratch-left {disk:.1f} {big} verify {ok.returncode} {ok.stderr.strip()} ::", text.split("\ntotal\n")[-1].replace("\n", " "), flush=True)
+        print(f"E2E {arch} {task['id']} exit {code} wall {wall:.1f} rss {rss:.0f}/{lim['peak_ram_mib']} space {space:.0f} scratch peak {peak[0]:.1f} left {disk:.1f} {big} verify {ok.returncode} {ok.stderr.strip()} ::", text.split("\ntotal\n")[-1].replace("\n", " "), flush=True)
         if code or ok.returncode: bad = 1; print((a / "runner.log").read_text()[-1500:])
         elif text and "wrong 0 missing 0 extra 0" not in text.split("\ntotal\n")[-1].replace("\n", " "): bad = 1; print("NOT EXACT")
 sys.exit(bad)

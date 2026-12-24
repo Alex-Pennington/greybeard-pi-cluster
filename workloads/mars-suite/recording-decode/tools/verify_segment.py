@@ -30,7 +30,7 @@ def check(a):
     here = {str(p.relative_to(folder)) for p in folder.rglob("*") if not p.is_dir()} - FROM_RUNNER
     if a.group == "smoke":
         want, name = {"clean.txt", "noisy.txt", "demo.json"}, "clean"
-        meta = dict(receiver=modes.receiver(a.mode), mode=a.mode, known=modes.plan(a.mode, a.seed)["clean"]["known"])
+        meta = dict(receiver=modes.receiver(a.mode), mode=modes.tool_name(a.mode), known=modes.plan(a.mode, a.seed)["clean"]["known"])
     else:
         want, name = {"decode.txt"}, "seg-" + a.task_id.partition("/")[2]
         meta = json.loads((ROOT / "segments" / (name + ".json")).read_text())

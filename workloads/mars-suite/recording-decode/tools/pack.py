@@ -23,7 +23,7 @@ JOB = "recording-segments-%s-%d"             # the pull request's line for ci_bu
 STAMP = (2020, 1, 1, 0, 0, 0)
 NEEDED = ("decode_task.py", "demo_task.py", "record.py", "modes.py", "timing_task.py", "modem_commit.txt",
           "build/bM/bin/m110_lan", "build/bM/bin/m110d_rx", "build/dsp/appc_rx")
-SMOKE = {"serial": "600S", "appc": "3200S", "appd": "D3S"}
+SMOKE = {"serial": "600S", "appc": "C3200S", "appd": "D3S"}
 SMOKE_SEED, SMOKE_MIB = 1, 170               # demo_task.py on 20 s signals, with the signal generator
 
 # A 1 GB board, MiB. The bundle and its unpacked copy both lie in memory beside the running task.
