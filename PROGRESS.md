@@ -435,3 +435,4 @@ Session `tyr-x86-load-1224` (Tyr, on Saga). Task: raise the CPU use of the x86 h
 **Not deployed, on Alex's word**
 
 - `fix/x86-cpu-packing` also holds the merged `fix/x86-handout` (a shorter gap between tasks, estimated at 5 to 10 % more tasks an hour). Its CI run was cancelled; it is untested in this form.
+- Do not deploy it as it stands. A review (reading only) found that `TEND` outlives a failed pass, so lower-ranked work can take a primary's room; that a priority change is not noticed until the next pass; that the 30 s tail can delay held-host probes and preempted room; that a stale `wants` can stop soak units needlessly; and that crediting and new requests are served less often. Clear `TEND` at the start of each pass first.
