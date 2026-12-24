@@ -1,0 +1,30 @@
+# TEMPORARY, removed before the pull request.
+name: e2e-tmp
+on:
+  push:
+    branches: ["claude/recording-decode-tools-xleal7"]
+    paths: [".github/workflows/e2e-tmp.yml", "workloads/mars-suite/recording-decode/tools/e2e_tmp.py"]
+permissions: {contents: read, actions: read}
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - {arch: x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
+          - {arch: arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
+    runs-on: ${{ matrix.host.runs-on }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle-receiver-timing-${{ matrix.host.arch }}
+          path: dl
+          run-id: 51451561560
+          github-token: ${{ github.token }}
+      - run: |
+          python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
+          for f in decode_task demo_task record modes ci_run; do git show HEAD:workloads/mars-suite/recording-decode/$f.py > bundle/$f.py; done
+          docker run --rm -v "$PWD:/w" -w /w ${{ matrix.host.image }} python3 -B workloads/mars-suite/recording-decode/tools/e2e_tmp.py ${{ matrix.host.arch }} bundle work
