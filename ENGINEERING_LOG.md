@@ -2,12 +2,20 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
-## 2026-12-24 · A removed verifier copy rejected a good batch (`fix/stage-cache`)
+## 2026-12-24 · End-report timer posts nothing about private workloads (`fix/endreport-private`)
 
-- Observed: the first 99-segment batch of the ALE lead failed at its smoke task, `Verifier rejected the attempt` three times, on perfect results.
-- Cause: every arm64 segment job has the same bundle since the recordings left it. The clean-up of the job before removed the verifier's unpacked copy, and the running controller remembered having made it (`lru_cache`), so the verifier ran without a bundle.
-- Repair on the day: the copy made again with `general_job.staged_bundle`, and the batch queued again.
-- Change: `pack.py` leaves the copy for arm64, where it holds no recording. `staged_bundle` looks for it on every call. `general_job.py` is a request pin input: every running general request requeues at rollout and keeps its receipts.
+- Observed: the timer asked on a public thread for detailed reports of three `recording-segments` requests, a job class whose inputs are private recordings.
+- Change, written by the cloud session and checked here: [private workloads](MANAGEMENT.md#end-reports) get no end comment and no question. `./fleet reports status` counts them under `private`.
+- Pin effects: none. `endreport.py` is in no pin list, so no request moves and no service restarts; the timer reads the new code at its next poll.
+- Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
+- Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
+
+## 2026-12-24 · First batch of the ALE lead, and a removed verifier copy
+
+- 99 segments, one of each mode, from the bench rehearsal with a simulated radio and receiver: 99 of 99 exact on 72 boards, 6,044,296 bits, 345 s. Longest task 38.7 s, largest 190 MiB resident. No unconfirmed cleanup.
+- Its first run failed at the smoke task, `Verifier rejected the attempt` three times, on perfect results. Every arm64 segment job has the same bundle since the recordings left it. The clean-up of the job before removed the verifier's unpacked copy, and the running controller remembered having made it. Repair: the copy made again with `general_job.staged_bundle`, and the batch queued again.
+- `pack.py` now leaves that copy for arm64, where it holds no recording. The controller now looks for the copy on every call (`general_job.staged_bundle`, `fix/stage-cache`) and makes it again when it is gone. `general_job.py` is a request pin input: running general requests requeue at rollout and keep their receipts; worker digests do not move.
+- `limits.py` refused Appendix D's ultra-short interleaver (D1U to D13U). It now takes every mode of the decoder.
 
 ## 2026-12-24 · Private task input on the Pi lane (`feat/private-input`)
 

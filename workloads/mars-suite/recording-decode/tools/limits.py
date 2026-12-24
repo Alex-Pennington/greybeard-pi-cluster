@@ -38,16 +38,16 @@ def class_of(receiver, mode):
         raise ValueError(f"receiver {receiver!r} is not serial, appc or appd")
     if mode is None:
         return {"serial": "75 bps", "appc": "App C", "appd": "App D"}[receiver]
-    m = re.fullmatch(r"(D?)(\d{1,5})(US|VS|VL|[SML])", mode) if type(mode) is str else None
+    m = re.fullmatch(r"(D?)(\d{1,5})(US|VS|VL|[USML])", mode) if type(mode) is str else None
     n = int(m[2]) if m and bool(m[1]) == (receiver == "appd") else None
     if receiver == "serial" and m and m[3] in "SL":
         if n in (75, 150, 4800):
             return f"{n} bps"
         if n in (300, 600, 1200, 2400):
             return "300 to 2400 bps, " + dict(S="short", L="long")[m[3]]
-    if receiver == "appc" and n in APPC:
+    if receiver == "appc" and n in APPC and m[3] != "U":
         return "App C"
-    if receiver == "appd" and n is not None and n <= 13:
+    if receiver == "appd" and n is not None and n <= 13 and m[3] in tuple("USML") and (n, m[3]) != (0, "U"):
         return "App D"
     raise ValueError(f"mode {mode!r} is not one of receiver {receiver}")
 

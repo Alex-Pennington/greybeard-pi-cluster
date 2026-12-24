@@ -29,6 +29,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import autoqueue  # noqa: E402  reuse requeues() and split_map(); it is not changed
+import ci_bundle  # noqa: E402  REFUSE, the restricted workloads; it is not changed
 import desk  # noqa: E402  reuse post(), save(), locked(), owners_open_pull(); it is not changed
 import intake  # noqa: E402
 
@@ -40,6 +41,7 @@ GUIDE = "https://github.com/%s/blob/main/MANAGEMENT.md#end-reports" % REPO
 WORKLOAD = re.compile(r"[a-z0-9][a-z0-9-]{0,79}/[a-z0-9][a-z0-9-]{0,79}")
 RECEIPT = re.compile(r"([0-9a-f]{32})\.zip")
 EXIT = re.compile(rb"-?[0-9]{1,5}")
+PRIVATE = re.compile(r"mars-suite/recording-segments-.*")   # bundles or inputs hold private recordings
 EXIT_BYTES = 64
 METRICS_BYTES = 20 << 20    # a whole receipt is at most 17 MiB (general_job)
 COUNT_SECONDS = 240         # counting one request; past it the counts are called unavailable
@@ -137,6 +139,18 @@ def find_issues(state, issues):
         entry["issue"] = number if type(number) is int and 0 < number <= 100000 else None
         if entry["issue"] is None:
             entry["comment"]["status"] = "no issue"
+
+
+def withhold(state):
+    """Nothing about a private workload is posted, not even its name: the repository is public. Private are the
+    packed recordings, whatever GENERAL_ISSUES says, and a restricted workload that has no issue."""
+    for identifier, entry in state["reports"].items():
+        name = entry["workload"] or ""
+        if "issue" in entry and entry["comment"]["status"] in ("waiting", "no issue") and not entry["asked"] and (
+                PRIVATE.fullmatch(name) or (entry["issue"] is None and name in ci_bundle.REFUSE)):
+            entry.update(issue=None, asked=True)
+            entry["comment"]["status"] = "private"
+            log("%s is private: nothing is posted" % identifier)
 
 
 # ---- counting -----------------------------------------------------------------------------------------
@@ -397,6 +411,7 @@ def poll(path=STATE, get=intake.gh, send=desk.post, ledger=None, pool=None, issu
             if state["baseline_at"] is None:
                 return 1
         find_issues(state, issues)
+        withhold(state)
         state["last_poll"] = intake.iso(now)
         desk.save(state, path)
         if state["hold"]:
@@ -418,6 +433,7 @@ def status(path=STATE):
                  for _, record in sorted(state["questions"].items())]
     return dict(hold=state["hold"], last_poll=state["last_poll"], home_thread=state["home_thread"],
                 reported=sum(row["comment"] == "sent" for row in rows),
+                private=sum(row["comment"] == "private" for row in rows),
                 last_round=intake.iso(state["last_round"]) if state["last_round"] else None,
                 last_question=intake.iso(state["last_question"]) if state["last_question"] else None,
                 questions=questions,

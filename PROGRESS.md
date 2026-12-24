@@ -477,3 +477,72 @@ Session `tyr-pi-cluster-desk-1224-0429` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-24T04:29:39Z`, exit 0, up to this entry): 13 requests, 26 input, 132,340 cache write, 1,131,846 cache read, 20,521 output, peak context 142,989, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0805` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `mars-suite/m110a-study-arm64` posted on [#31](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/31#issuecomment-8026147889), notice on #69. Only this file changes in the repository.
+- Result of this lane: `short` gains 4,179 (MF) and 4,222 (ML) exact deliveries and loses none. It does not keep up with 32 s 2400S messages on a Pi 4 core. The study's verdict stays open.
+- Two tasks closed as failed, `h4585-a` and `t4584`: the live KG7HF receiver hangs on one 75S case until the study's 900 s limit.
+
+**Verified**
+
+- `lane.py /work/archive/110a-matrix-extension OUT --lane BUNDLE ACCEPTED` in the `m110a-study-tools` image, offline: exit 0, 26,618 of 26,618 receipts verified, none invalid, 216,162 observations.
+- A separate count straight from the receipts gives the same exact deliveries for panels H, V and X.
+- `./fleet desk poll`: 0 open questions.
+
+**Next**
+
+- Reports still owed on #31 when they end: `m110a-study-x86` and `m110a-study-ref-x86`. Both were running. Then the combined result goes on #3 with a link from #13.
+- The study's `review.py` rejects the split tasks (`-a`, `-b`, `-c`). For the public lanes use `local/m110a-review/lane.py` in the live checkout; `t.py` beside it makes the tables from its output. The combined report also needs the reference lanes and their supplements, which `lane.py` does not read.
+- No issue filed (burn-down rule). The `review.py` gap and the receiver hang are in the report for the submitting project. #31 stays open: two lanes are out.
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T08:04:00Z`, exit 0, up to this entry): 23 requests, 46 input, 229,954 cache write, 3,520,886 cache read, 30,393 output, peak context 240,603, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0900` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- `provision/endreport.py`: the end-report timer posts nothing about a private workload, `mars-suite/recording-segments-*` or a `ci_bundle.REFUSE` workload without an issue. `./fleet reports status` counts them under `private`. Written by the cloud session, checked and landed here. Live since 09:09 UTC; no service restarted.
+- Three questions on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8027668698) answered in one comment. The three `recording-segments` requests get no report on GitHub.
+
+**Verified**
+
+- `python3 -B -m unittest discover -s .` on GitHub runners ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51551153528)): `provision` 1,894 run, OK, 8 skipped; `viewer` 742 run, OK, 48 skipped; main beside it passes too.
+- Dry run on a copy of the live state with posting stubbed: the new code withholds the three requests, the old code makes the question again.
+- `./fleet reports poll`: exit 0, nothing waiting. `./fleet desk poll`: 0 open questions.
+
+**Next**
+
+- `ENGINEERING_LOG.md` is public and written by hand. A session that queues real recordings keeps their results out of it.
+- Reports still owed on #31 when they end: `m110a-study-x86` and `m110a-study-ref-x86`.
+- The desk has started 5 of its 6 sessions for the last 24 hours.
+- No follow-ups filed, no issue closed: none names this change.
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T08:55:00Z`, exit 0, up to this entry): 10 requests, 20 input, 113,105 cache write, 808,633 cache read, 10,483 output, peak context 123,754, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0900`, second entry.
+
+**What changed**
+
+- Alex's ruling, asked in the question dialog whether results from decoding real radio recordings may be published on this repository: "yes". It replaces the first item under *Next* in this session's entry above. A proposed rule in `AGENTS.md` that made them private is not added.
+- `AGENTS.md`, `MANAGEMENT.md` (end reports), `ENGINEERING_LOG.md` and the recording tools' README state the ruling. No code changes: the end-report timer still posts nothing about `recording-segments` jobs, and the session that ran a batch publishes its reviewed results.
+
+**Verified**
+
+- `git diff --check`: exit 0. Documentation only, so no suite run.
+
+**Next**
+
+- Nothing open from this session.
