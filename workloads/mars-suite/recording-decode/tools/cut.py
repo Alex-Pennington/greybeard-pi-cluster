@@ -183,7 +183,7 @@ def edges(rec, level, a, b):
     if not len(ups) or not len(downs):
         return None
     # The first rise and the last fall: a fade inside the burst cannot move them inward.
-    first, last = ups[0], downs[-1]
+    first, last = int(ups[0]), int(downs[-1])
     first += int(np.argmax(up[first:first + half]))
     low = max(0, last - half + 1)
     last = low + int(np.argmax(down[low:last + 1]))
@@ -214,7 +214,7 @@ def read_schedule(path, rec):
     need(out, "the schedule is empty")
     out.sort(key=lambda s: s["a"])
     for p, q in zip(out, out[1:]):
-        need(p["b"] <= q["a"], f"schedule lines {p['line']} and {q['line']} overlap")
+        need(p["b"] - q["a"] <= 2 * SLACK, f"schedule lines {p['line']} and {q['line']} overlap by more than 4 s")
     return out
 
 
@@ -338,7 +338,7 @@ def main(argv=None):
             bursts = from_schedule(rec, power, sent)
         else:
             found = from_level(rec, power, whole, o.threshold_db, o.join_s)
-            sent = bursts = [dict(lo=a, hi=b, receiver=o.receiver, mode=o.mode, seed=None, cut_off=a == 0 or b == rec.total)
+            sent = bursts = [dict(lo=a, hi=b, receiver=o.receiver, mode=o.mode, seed=None, bytes=None, cut_off=a == 0 or b == rec.total)
                              for a, b in found]
         outside = sum("left_out" in s for s in sent)
         if outside:
