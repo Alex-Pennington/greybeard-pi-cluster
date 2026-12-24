@@ -251,11 +251,10 @@ if n in z.namelist(): t=z.read(n).decode(); open(sys.argv[2]+"/"+t.split("\nsegm
 #    Unregister and remove what is stored first: while it is there, the controller can send it again.
 {drop}python3 -c 'import json,os,sys; p="provision/registry.json"; r=json.load(open(p)); r.pop(sys.argv[1]); open(p+".new","w").write(json.dumps(r,indent=2,sort_keys=True)+"\n"); os.replace(p+".new",p)' {full}
 rm -r workloads/{full} local/controller/workloads/general/{full}
-if [ -d /var/lib/greybeard-verify/stage/{stage} ]; then chmod -R u+w /var/lib/greybeard-verify/stage/{stage} && rm -r /var/lib/greybeard-verify/stage/{stage}; fi
 {delete}
 ./fleet autoqueue resume
 #    What must print nothing now:
-ls -d local/controller/workloads/general/{full} /var/lib/greybeard-verify/stage/{stage} {check} 2>/dev/null
+ls -d local/controller/workloads/general/{full} {check} 2>/dev/null
 #    Last, on this machine: rm -r "$OUT/{private}", and the cut folder and the recording when they are no longer needed.
 """
 INPUTS_PI = """#    The segments, each to the controller's private store. Each board gets only its own task's.
@@ -263,10 +262,12 @@ python3 -B provision/general_job.py stage-input {full} "$OUT"/inputs/*
 """
 DROP_PI = """python3 -B provision/general_job.py delete-input {full}
 """
-DELETE_PI = """#    The boards: a segment leaves a board's memory when its task ends. A board that was lost during its task keeps
+DELETE_PI = """#    The verifier's unpacked bundle stays: it holds no recording, and the next batch has the same one.
+#    The boards: a segment leaves a board's memory when its task ends. A board that was lost during its task keeps
 #    that one segment until it is cleaned or restarted: 0 is good here, anything else is not.
 grep -rho '"unconfirmed_cleanup": *[^,}]*' local/controller/requests/REQUEST_ID* local/controller/jobs/REQUEST_ID-*/summary"""
-DELETE_X86 = """rm -r local/controller/x86/bundles/{digest} local/controller/x86/bundles/{digest}.json
+DELETE_X86 = """if [ -d /var/lib/greybeard-verify/stage/{stage} ]; then chmod -R u+w /var/lib/greybeard-verify/stage/{stage} && rm -r /var/lib/greybeard-verify/stage/{stage}; fi
+rm -r local/controller/x86/bundles/{digest} local/controller/x86/bundles/{digest}.json
 #    Every enabled x86 host has a copy on its disk. A host that is off or disabled now keeps it: repeat this for it later.
 for f in {digest} {digest}.json {digest}.ok .up-{digest}.zip .up-{digest}.json; do ANSIBLE_CONFIG=provision/ansible.cfg ANSIBLE_HOST_KEY_CHECKING=True \\
   local/controller/venv/bin/ansible x86 -i provision/x86_inventory.py -m ansible.builtin.file -a "path=.local/lib/greybeard-x86/bundles/$f state=absent"; done
@@ -305,12 +306,13 @@ def main(argv=None):
             (folder / "job.yaml").write_text(text)
             digest = manifest_digest(entries, pins)
             full = "mars-suite/" + name
+            stage = "b" + sha(raw)[:31]
             commands = COMMANDS.format(
                 name=name, full=full, holds="inputs/ holds" if pi else "The bundle holds",
                 private="inputs" if pi else "bundle.zip", inputs=INPUTS_PI.format(full=full) if pi else "",
                 drop=DROP_PI.format(full=full) if pi else "", count=len(group), out=folder.resolve(), pin=sha(text.encode()),
-                stage="b" + sha(raw)[:31], delete=(DELETE_PI if pi else DELETE_X86.format(digest=digest)),
-                check="" if pi else "local/controller/x86/bundles/" + digest)
+                delete=(DELETE_PI if pi else DELETE_X86.format(digest=digest, stage=stage)),
+                check="" if pi else f"/var/lib/greybeard-verify/stage/{stage} local/controller/x86/bundles/{digest}")
             (folder / "COMMANDS.txt").write_text(commands)
             print(f"{name}: {len(group)} segments, {sum(s['seconds'] for s in group) / 60:.1f} min, ZIP {len(raw) / MIB:.0f} MiB, "
                   f"{room(o.node, group, zipped, size):.0f} MiB to spare on {o.node}\n\n{commands}")

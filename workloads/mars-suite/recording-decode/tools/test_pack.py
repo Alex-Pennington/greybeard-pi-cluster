@@ -175,6 +175,14 @@ class Pack(unittest.TestCase):
                 size = 44 + round(seconds * limits.RATE) * 2
                 self.assertGreaterEqual(pack.room(node, [dict(size=size, cls=cls, seconds=seconds)], 20 << 20, 60 << 20), 0, cls)
 
+    def test_every_mode_of_the_decoder_has_a_class(self):
+        sys.path.insert(0, str(HERE.parent))
+        import modes
+        for mode in modes.MODES:
+            limits.class_of(modes.receiver(mode), modes.tool_name(mode))
+        for receiver, mode in (("appd", "D0U"), ("appd", "D3US"), ("appc", "3200U"), ("serial", "600U")):
+            self.assertRaises(ValueError, limits.class_of, receiver, mode)
+
     def test_x86_total(self):
         for n in range(1, 6):
             self.segment(n, 20, node="x86")
