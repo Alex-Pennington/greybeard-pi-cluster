@@ -10,6 +10,12 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
+## 2026-12-24 · The recording path is the off-line decoder
+
+- Decision (Alex): the record-first, decode-later path stays, is called the **off-line decoder**, and replaces what was called the big brain (munin, which decoded a station's recordings). It is not the real-time work.
+- He had first ordered it undone. That removal was only on the branch `revert/recording-path` and never went live.
+- Names of jobs, folders and commands are unchanged, because the registry and the receipts use them.
+
 ## 2026-12-24 · White-noise cases of the x86 reference study, and `fix/stage-cache` live
 
 - `fix/stage-cache` live since 09:53 UTC (main `dd2bcba`). Both x86 studies requeued and credit their receipts.

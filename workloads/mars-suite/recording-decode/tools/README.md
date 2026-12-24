@@ -1,4 +1,4 @@
-# From a recording to decode tasks
+# Off-line decoder: from a recording to decode tasks
 
 A Radioberry sends known test signals in bursts, an SDRplay receives them, a Pi records. These tools check the recording, cut it into one segment per burst and pack the segments into jobs for this cluster. Start with bench recordings over a cable.
 
