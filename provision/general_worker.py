@@ -447,13 +447,18 @@ def input_file(path, spec):
     return path / ("input-" + spec["key"])
 
 
-def make_room(path, spec):
-    """Before an input is sent: remove what a cut-off task of this request left, then require the memory for it.
-    The caller holds the worker lock, so nothing here is in use."""
+def sweep(path):
+    """Remove what a cut-off task of this request left in its slot: its input, its working folder (which may hold
+    copies of the input) and an upload whose connection was lost. The caller holds the worker lock, so no task is
+    running; the bundle and a receipt stay."""
     for left in path.glob("input-*"):
         left.unlink()
-    for left in path.glob("ansible-tmp-*"):     # An upload whose connection was lost.
-        shutil.rmtree(left)
+    for pattern in ("tmp*", "ansible-tmp-*"):
+        for left in path.glob(pattern):
+            shutil.rmtree(left)
+
+
+def make_room(path, spec):
     fs = os.statvfs(path)
     check(fs.f_bavail * fs.f_frsize >= spec["input"]["bytes"], "No room for the input")
 
@@ -613,6 +618,7 @@ def main():
         path = slot(token, False)
         given = input_file(path, spec)
         if action == "reserve":
+            sweep(path)     # For every task: the one before may have had an input when this one has none.
             if given:
                 make_room(path, spec)
             point = health()

@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: ["feat/**"]
-    paths: ["provision/**", "viewer/**", ".github/workflows/pi-lane-tests.yml"]
+    paths: ["provision/**", "viewer/**", "workloads/mars-suite/recording-decode/**", ".github/workflows/pi-lane-tests.yml"]
 
 permissions:
   contents: read
@@ -33,7 +33,43 @@ jobs:
           cd provision
           /usr/bin/python3 -B -m unittest -v test_private_input 2>&1 | tee "$RUNNER_TEMP/out"
           test "${PIPESTATUS[0]}" = 0
-          ! grep -a skipped "$RUNNER_TEMP/out"
+          ! grep -a 'skipped=' "$RUNNER_TEMP/out"
+
+  recording-tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -q numpy==2.1.3 PyYAML==6.0.2
+          export PATH="/tmp/venv/bin:$PATH"
+          cd workloads/mars-suite/recording-decode/tools
+          code=0; for t in test_*.py; do echo "== $t"; python3 -B "$t" || code=1; done; exit $code
+
+  decode-from-private-input:
+    # The reviewed arm64 decoder bundle, segments packed by pack.py, and the real worker, play and verifier, on the
+    # boards' OS release. Synthetic signals. Privileged only for the loopback class's user namespace.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: bundle-recording-decode-arm64, path: dl, run-id: "51482052535", github-token: "${{ github.token }}"}
+      - run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          docker run --rm --privileged --tmpfs /tmp:exec,size=6g,mode=1777 -v "$PWD:/w" -w /w debian:trixie bash -euc '
+            apt-get -qq update && apt-get -qq install -y python3-venv python3-yaml git >/dev/null
+            useradd -m board && python3 -m venv /opt/ansible
+            /opt/ansible/bin/pip install -q --disable-pip-version-check -r provision/requirements.txt
+            su board -c "GREYBEARD_ANSIBLE=/opt/ansible/bin/ansible-playbook python3 -B \
+              workloads/mars-suite/recording-decode/tools/e2e_private.py $(ls dl/*.zip)"'
 
   suite:
     strategy:

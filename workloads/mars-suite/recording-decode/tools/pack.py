@@ -5,17 +5,19 @@
 
 CUT_DIR is what cut.py wrote; CUT_DIR/arm64.txt or x86.txt names the segments. DECODER.zip is the reviewed bundle of
 workloads/mars-suite/recording-decode for that node type, HEX the bundle hash in its job.yaml. OUT gets one folder per
-job: job.yaml, bundle.zip and COMMANDS.txt. Segments that do not fit one bundle go into several jobs.
+job: job.yaml, bundle.zip and COMMANDS.txt.
+arm64: the bundle holds the decoder only. Each segment is a task's private input, in inputs/, and goes to one board.
+x86:   the bundle holds the segments, and those that do not fit one bundle go into several jobs.
 
-THE BUNDLES HOLD THE RECORDINGS. Never upload one, never build one in CI, never add one to Git.
+inputs/ AND THE x86 BUNDLES HOLD THE RECORDINGS. Never upload one, never build one in CI, never add one to Git.
 Exit 0: every segment is in a job. 1: nothing was written.
 """
-import argparse, hashlib, importlib.util, json, os, re, subprocess, sys, wave, zipfile, zlib
+import argparse, hashlib, importlib.util, json, os, re, secrets, subprocess, sys, wave, zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import limits
+import limits, open_segment
 from limits import MIB
 
 REPOSITORY = "https://github.com/Alex-Pennington/greybeard-pi-cluster"
@@ -26,12 +28,13 @@ NEEDED = ("decode_task.py", "demo_task.py", "record.py", "modes.py", "timing_tas
 SMOKE = {"serial": "600S", "appc": "C3200S", "appd": "D3S"}
 SMOKE_SEED, SMOKE_MIB = 1, 110               # demo_task.py: 83 MiB resident and 7 of files, measured
 
-# A 1 GB board, MiB. The bundle and its unpacked copy both lie in memory beside the running task.
+# A 1 GB board, MiB. The bundle, its unpacked copy and the one segment lie in memory beside the running task.
 PI = dict(peak_ram_mib=448, min_available_mib=675)      # as ../../receiver-timing
 PI_HEALTH = 128                              # the worker stops a task when less is free (general_worker.healthy)
 PI_FREE = PI["min_available_mib"] - PI_HEALTH
 X86_TOTAL = 512 * MIB                        # unpacked bundle (provision/x86_stage.py TOTAL_MAX, general_job.stage)
 SCRATCH_MIB = 64
+PI_SCRATCH = SCRATCH_MIB + 128                # the input counts: it is linked into the scratch folder
 
 
 class Bad(Exception):
@@ -45,11 +48,6 @@ def need(ok, why):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def deflated(data):
-    c = zlib.compressobj(6, zlib.DEFLATED, -15)
-    return len(c.compress(data)) + len(c.flush())
 
 
 def read_segments(cut_dir, node):
@@ -70,8 +68,7 @@ def read_segments(cut_dir, node):
         cls = limits.class_of(meta["receiver"], meta["mode"])
         need(seconds <= limits.longest_s(node, cls),
              f"{name} is {seconds / 60:.1f} min long, the limit of {cls} on {node} is {limits.longest_s(node, cls) / 60:.1f} min")
-        out.append(dict(name=name, path=path, receiver=meta["receiver"], cls=cls, seconds=seconds, size=size,
-                        packed=deflated(path.with_suffix(".wav").read_bytes()) if node == "arm64" else 0))
+        out.append(dict(name=name, path=path, receiver=meta["receiver"], cls=cls, seconds=seconds, size=size))
     need(out, f"{node}.txt names no segment")
     need(len({s["name"] for s in out}) == len(out), f"{node}.txt names a segment twice")
     return out
@@ -95,17 +92,17 @@ def read_decoder(path, pin, node):
             need(shared.static_elf(data, name) == machine, f"{name} is not for {node}")
             pins[name] = sha(data)
     need(all(n in pins for n in NEEDED if n.startswith("build/")), "a receiver in the decoder bundle is not a program")
-    files["verify_segment.py"] = ((HERE / "verify_segment.py").read_bytes(), 0o644)
+    for name in ("verify_segment.py",) + (("open_segment.py",) if node == "arm64" else ()):
+        files[name] = ((HERE / name).read_bytes(), 0o644)
     return files, pins, len(raw), sum(len(d) for d, _ in files.values())
 
 
 def room(node, group, decoder_zip, decoder_size):
-    """MiB left when these segments share a bundle; below 0 it does not fit."""
-    audio = sum(s["size"] for s in group)
+    """MiB left on x86 when these segments share a bundle, on a board beside the hungriest of them; below 0: no fit."""
     if node == "x86":
-        return (X86_TOTAL - decoder_size - audio) / MIB
-    held = (decoder_zip + decoder_size + audio + sum(s["packed"] for s in group)) / MIB
-    return PI_FREE - held - max(SMOKE_MIB, *(limits.task_mib(node, s["cls"], s["seconds"]) for s in group))
+        return (X86_TOTAL - decoder_size - sum(s["size"] for s in group)) / MIB
+    return PI_FREE - (decoder_zip + decoder_size) / MIB - max(
+        SMOKE_MIB, *(s["size"] / MIB + limits.task_mib(node, s["cls"], s["seconds"]) for s in group))
 
 
 def split(node, segments, decoder_zip, decoder_size):
@@ -124,6 +121,7 @@ def split(node, segments, decoder_zip, decoder_size):
 
 
 def write_zip(path, files, group):
+    """The bundle of the decoder and, on x86, these segments."""
     sources = {n: (lambda d=d: d, m) for n, (d, m) in files.items()}
     for s in group:
         for ext in (".wav", ".json"):
@@ -137,6 +135,16 @@ def write_zip(path, files, group):
             z.writestr(info, data, compresslevel=6)
             entries.append((name, sha(data)))
     return entries
+
+
+def write_inputs(folder, group):
+    """One sealed file per segment, named by its hash. Adds the job file's input to each segment."""
+    folder.mkdir()
+    for s in group:
+        data = open_segment.seal(s["path"].with_suffix(".wav").read_bytes(),
+                                 json.loads(s["path"].with_suffix(".json").read_text()), secrets.token_hex(32))
+        s["input"] = dict(sha256=sha(data), bytes=len(data))
+        (folder / s["input"]["sha256"]).write_bytes(data)
 
 
 def manifest_digest(entries, pins):
@@ -159,7 +167,7 @@ def needs(node, seconds, cls):
 def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
     first = min((s["receiver"] for s in group), key=list(SMOKE).index)
     smoke = "smoke/" + SMOKE[first]
-    tasks, worst = [], [PI["peak_ram_mib"], 1200]
+    tasks, worst, pi = [], [PI["peak_ram_mib"], 1200], node == "arm64"
     rows = [(smoke, "smoke", SMOKE_SEED, dict(mode=SMOKE[first]), first == "serial", tuple(worst))]
     rows += [("seg/" + s["name"][4:], "segment", int(s["name"][4:]), dict(mode="none", segment=s["name"]),
               s["receiver"] == "serial", needs(node, s["seconds"], s["cls"])) for s in group]
@@ -171,6 +179,18 @@ def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
             task["resources"] = dict(peak_ram_mib=peak, timeout_seconds=timeout, scratch_mib=SCRATCH_MIB)
         worst = [max(worst[0], peak), max(worst[1], timeout)]
         tasks.append(task)
+    floor = 640
+    if pi:
+        by_name = {"seg/" + s["name"][4:]: s["input"] for s in group}
+        for task in tasks:                   # the verifier sees no recording: it gets the hash as a parameter
+            given = by_name.get(task["id"])
+            task["params"]["input"] = given["sha256"] if given else "none"
+            if given:
+                task["input"] = given
+        # general_job.load: the floor covers the task, its input and what the worker keeps free.
+        floor = max(PI["min_available_mib"], worst[0] + PI_HEALTH + max(-(-i["bytes"] // MIB) for i in by_name.values()))
+    segment = (["open_segment.py", "--input", "{input}", "--segment", "{param.segment}"] if pi else
+               ["decode_task.py", "--segment", "segments/{param.segment}.wav"])
     python = "/usr/bin/python3"
     machine = dict(arm64="arm64", x86="x86_64")[node]
     spec = dict(
@@ -185,26 +205,28 @@ def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
         commands=dict(
             smoke=dict(argv=[python, "-I", "demo_task.py", "--task-id", "{task_id}", "--mode", "{param.mode}", "--seed", "{seed}",
                              "--attempt-dir", "{attempt_dir}", "--work-dir", "{work_dir}"], exit_codes=[0]),
-            segment=dict(argv=[python, "-I", "decode_task.py", "--segment", "segments/{param.segment}.wav", "--task-id", "{task_id}",
-                               "--out", "{attempt_dir}/decode.txt", "--work-dir", "{work_dir}/decode"], exit_codes=[0])),
+            segment=dict(argv=[python, "-I", *segment, "--task-id", "{task_id}", "--out", "{attempt_dir}/decode.txt",
+                               "--work-dir", "{work_dir}/decode"], exit_codes=[0])),
         smoke=dict(task=smoke, boards=1, expect_exit=0),
         verifier=dict(argv=[python, "-I", "verify_segment.py", "--group", "{group}", "--task-id", "{task_id}", "--seed", "{seed}",
-                            "--mode", "{param.mode}", "--attempt-dir", "{attempt_dir}", "--exit", "{exit}"],
+                            "--mode", "{param.mode}", "--attempt-dir", "{attempt_dir}", "--exit", "{exit}",
+                            *(["--input", "{param.input}"] if pi else [])],
                       accept_exit=[0], timeout_seconds=120, memory_mib=256),
-        resources=dict(cpus=1, peak_ram_mib=worst[0], timeout_seconds=worst[1], scratch_mib=SCRATCH_MIB, output_mib=4,
-                       min_available_mib=PI["min_available_mib"] if node == "arm64" else 640),
+        resources=dict(cpus=1, peak_ram_mib=worst[0], timeout_seconds=worst[1], scratch_mib=PI_SCRATCH if pi else SCRATCH_MIB, output_mib=4,
+                       min_available_mib=floor),
         outputs=["decode.txt  (the record of one segment; smoke: clean.txt, noisy.txt, demo.json)"],
         constraints=dict(offline=True, physical_rf=False, privileged_access=False))
     if node == "x86":
         spec["build"]["static_only"] = True
-    return ("# RESTRICTED: the bundle holds private recordings. Review manifest, never a shell script. Written by\n"
+    held = "the inputs are" if pi else "the bundle holds"
+    return (f"# RESTRICTED: {held} private recordings. Review manifest, never a shell script. Written by\n"
             "# recording-decode/tools/pack.py; JSON, which is YAML too. Memory limits follow tools/limits.py: receivers\n"
             "# measured at 35 to 925 MiB on hosted runners (tools/README.md), never on the cluster's own nodes.\n"
             + json.dumps(spec, indent=1) + "\n")
 
 
 COMMANDS = r"""# {name}: {count} segments. For the cluster agent, in the live checkout on the controller. Read each line first.
-# OUT is this folder. The bundle holds the recordings: it goes nowhere but where these lines put it.
+# OUT is this folder. {holds} the recordings: they go nowhere but where these lines put them.
 OUT={out}
 
 # 1. Stage. ci_bundle.REFUSE covers {name}, so it can never come from CI.
@@ -214,7 +236,7 @@ python3 -B provision/general_job.py check workloads/{full}/job.yaml
 #    Review job.yaml, then register its pin {pin}. Running requests read registry.json, so it is replaced in one step:
 python3 -c 'import json,os,sys; p="provision/registry.json"; r=json.load(open(p)); r[sys.argv[1]]=sys.argv[2]; open(p+".new","w").write(json.dumps(r,indent=2,sort_keys=True)+"\n"); os.replace(p+".new",p)' {full} {pin}
 python3 -B provision/general_job.py stage {full} "$OUT/bundle.zip"
-
+{inputs}
 # 2. Run. Keep the request ID that enqueue prints. A controller restart can queue it again under a new ID (`./fleet jobs`).
 ./fleet enqueue --workload {full}
 ./fleet result --job REQUEST_ID          # until it is completed
@@ -226,18 +248,23 @@ z=zipfile.ZipFile(sys.argv[1]); n="attempt/decode.txt"
 if n in z.namelist(): t=z.read(n).decode(); open(sys.argv[2]+"/"+t.split("\nsegment ")[1].split("\n")[0]+".txt","w").write(t)' "$z" "$OUT/results"; done
 
 # 4. Delete, after the request has ENDED (completed, failed or interrupted: `./fleet jobs`) and the results are read.
-#    Unregister and remove the stored ZIP first: while both are there, the controller unpacks and sends it again.
-python3 -c 'import json,os,sys; p="provision/registry.json"; r=json.load(open(p)); r.pop(sys.argv[1]); open(p+".new","w").write(json.dumps(r,indent=2,sort_keys=True)+"\n"); os.replace(p+".new",p)' {full}
+#    Unregister and remove what is stored first: while it is there, the controller can send it again.
+{drop}python3 -c 'import json,os,sys; p="provision/registry.json"; r=json.load(open(p)); r.pop(sys.argv[1]); open(p+".new","w").write(json.dumps(r,indent=2,sort_keys=True)+"\n"); os.replace(p+".new",p)' {full}
 rm -r workloads/{full} local/controller/workloads/general/{full}
 if [ -d /var/lib/greybeard-verify/stage/{stage} ]; then chmod -R u+w /var/lib/greybeard-verify/stage/{stage} && rm -r /var/lib/greybeard-verify/stage/{stage}; fi
 {delete}
 ./fleet autoqueue resume
 #    What must print nothing now:
 ls -d local/controller/workloads/general/{full} /var/lib/greybeard-verify/stage/{stage} {check} 2>/dev/null
-#    Last, on this machine: rm -r "$OUT/bundle.zip", and the cut folder and the recording when they are no longer needed.
+#    Last, on this machine: rm -r "$OUT/{private}", and the cut folder and the recording when they are no longer needed.
 """
-DELETE_PI = """#    The boards: the runner removes the bundle from a board's memory when the request ends. A board that was lost
-#    then keeps its copy until it is cleaned or restarted: 0 is good here, anything else is not.
+INPUTS_PI = """#    The segments, each to the controller's private store. Each board gets only its own task's.
+python3 -B provision/general_job.py stage-input {full} "$OUT"/inputs/*
+"""
+DROP_PI = """python3 -B provision/general_job.py delete-input {full}
+"""
+DELETE_PI = """#    The boards: a segment leaves a board's memory when its task ends. A board that was lost during its task keeps
+#    that one segment until it is cleaned or restarted: 0 is good here, anything else is not.
 grep -rho '"unconfirmed_cleanup": *[^,}]*' local/controller/requests/REQUEST_ID* local/controller/jobs/REQUEST_ID-*/summary"""
 DELETE_X86 = """rm -r local/controller/x86/bundles/{digest} local/controller/x86/bundles/{digest}.json
 #    Every enabled x86 host has a copy on its disk. A host that is off or disabled now keeps it: repeat this for it later.
@@ -269,15 +296,21 @@ def main(argv=None):
             name = JOB % (o.node, number)
             folder = o.out / name
             folder.mkdir()
-            entries = write_zip(folder / "bundle.zip", files, group)
+            pi = o.node == "arm64"
+            if pi:
+                write_inputs(folder / "inputs", group)
+            entries = write_zip(folder / "bundle.zip", files, [] if pi else group)
             raw = (folder / "bundle.zip").read_bytes()
             text = job_file(o.node, name, group, sha(raw), pins, commit, o.decoder_sha256)
             (folder / "job.yaml").write_text(text)
             digest = manifest_digest(entries, pins)
+            full = "mars-suite/" + name
             commands = COMMANDS.format(
-                name=name, full="mars-suite/" + name, count=len(group), out=folder.resolve(), pin=sha(text.encode()),
-                stage="b" + sha(raw)[:31], delete=(DELETE_PI if o.node == "arm64" else DELETE_X86.format(digest=digest)),
-                check="" if o.node == "arm64" else "local/controller/x86/bundles/" + digest)
+                name=name, full=full, holds="inputs/ holds" if pi else "The bundle holds",
+                private="inputs" if pi else "bundle.zip", inputs=INPUTS_PI.format(full=full) if pi else "",
+                drop=DROP_PI.format(full=full) if pi else "", count=len(group), out=folder.resolve(), pin=sha(text.encode()),
+                stage="b" + sha(raw)[:31], delete=(DELETE_PI if pi else DELETE_X86.format(digest=digest)),
+                check="" if pi else "local/controller/x86/bundles/" + digest)
             (folder / "COMMANDS.txt").write_text(commands)
             print(f"{name}: {len(group)} segments, {sum(s['seconds'] for s in group) / 60:.1f} min, ZIP {len(raw) / MIB:.0f} MiB, "
                   f"{room(o.node, group, zipped, size):.0f} MiB to spare on {o.node}\n\n{commands}")

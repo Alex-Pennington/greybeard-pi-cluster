@@ -35,11 +35,13 @@ SMOKE = "smoke/110B-C-3200VL-awgn/d1c1"
 HOMES = ("/dev/shm", "/tmp", "/run/user/%d" % os.getuid())
 
 # The task: says what it read, then ends as asked. It never writes what it read.
-TASK = """import hashlib, pathlib, sys, time
+TASK = """import hashlib, os, pathlib, sys, time
 kind, attempt, work = sys.argv[1:4]
 raw = pathlib.Path(sys.argv[4]).read_bytes() if len(sys.argv) > 4 else b""
 pathlib.Path(attempt, "out.txt").write_text("%d %s" % (len(raw), hashlib.sha256(raw).hexdigest()))
 print("read", len(raw))
+if raw:     # As open_segment.py does: a second name for the input in the task's own folder.
+    os.link(sys.argv[4], pathlib.Path(work, "seg.wav"))
 pathlib.Path(work, "up").touch()
 if kind == "hang":
     time.sleep(60)
@@ -370,8 +372,13 @@ class Worker(Board):
         upload = slot / "ansible-tmp-1"
         upload.mkdir()
         (upload / "source").write_bytes(self.raw_input)
-        self.assertEqual(self.call("reserve", row)[0], 0)
+        work = slot / "tmpabc" / "scratch"      # A killed worker's folder, with the task's own copy.
+        work.mkdir(parents=True)
+        (work / "copy").write_bytes(self.raw_input)
+        plain = {k: v for k, v in row.items() if k != "input"}      # Also when the next task has no input.
+        self.assertEqual(self.call("reserve", plain)[0], 0)
         self.assertEqual(self.found(slot), [])
+        self.assertTrue((slot / "bundle.zip").is_file())
         self.stage(row, self.raw_input)
         self.assertEqual(self.call("cleanup", dict(boot="-"))[0], 0)
         self.assertEqual(self.slots(), {})
@@ -424,15 +431,18 @@ class Play(Board):
         self.count = 0
 
     def begin(self, spec, *kinds):
-        """Stage the inputs, write the plan as a wave does and start the play. (folder, plan, process)."""
+        """Stage the inputs and start the play. (folder, plan, process)."""
         for _ in job.declared_inputs(spec):
             job.stage_input(NAME, self.source)
-        plan = self.rows(spec, *kinds)
+        return self.launch(spec, NAME, self.rows(spec, *kinds))
+
+    def launch(self, spec, name, plan):
+        """Write the plan as a wave does and start the play."""
         folder = self.job_root / ("wave-%04d" % self.count)
         self.count += 1
         folder.mkdir()
         (folder / "plan").write_text(json.dumps(job.options(
-            self.job_root, spec["bundle"]["sha256"], plan, job.bundle_path(NAME, spec))))
+            self.job_root, spec["bundle"]["sha256"], plan, job.bundle_path(name, spec))))
         hosts = self.root / "hosts"
         hosts.write_text("[workers]\n" + "".join("%s ansible_connection=local\n" % n for n in BOARDS))
         env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / "dispatch.cfg"), ANSIBLE_HOME=str(self.home),
@@ -477,7 +487,7 @@ class Play(Board):
         del row["input"]
         self.assertRaisesRegex(ValueError, "Input hash", job.metrics, row, plan[BOARDS[0]], spec)
 
-    def test_a_job_without_an_input_runs_with_both_input_steps_skipped(self):
+    def test_a_job_without_an_input_passes_over_both_input_steps(self):
         spec = self.install(small(("plain",)))
         folder, plan, play = self.begin(spec, "plain")
         self.assertEqual(play.wait(180), 0, self.log(folder)[-3000:])
@@ -526,9 +536,9 @@ class Play(Board):
         self.assertFalse((folder / (BOARDS[0] + ".zip")).exists())
         self.clean(folder)
 
-    def test_a_killed_worker_leaves_the_removal_to_the_play(self):
+    def test_a_killed_workers_input_goes_with_the_play_and_its_folder_with_the_next_reserve(self):
         spec = self.install(small(("hang",), {"hang": self.raw_input}))
-        folder, _, play = self.begin(spec, "hang")
+        folder, plan, play = self.begin(spec, "hang")
         self.wait_up()
         needle = b"\0run\0" + self.token.encode() + b"\0"
         killed = 0
@@ -542,6 +552,10 @@ class Play(Board):
                 pass
         self.assertEqual(killed, 1)
         self.assertNotEqual(play.wait(180), 0)
+        for slot in self.slots().values():
+            self.assertEqual(list(slot.glob("input-*")), [])
+        self.stop()                             # The task outlived its worker.
+        self.assertEqual(self.call("reserve", plan[BOARDS[0]])[0], 0)
         self.clean(folder)
 
 

@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 sys.path[:0] = [str(HERE), str(ROOT / "provision")]
-import limits, pack
+import limits, open_segment, pack
 
 import general_job, x86_general
 
@@ -74,10 +74,21 @@ class Pack(unittest.TestCase):
                 facts = dict(boot="b")
                 row = general_job.assignment(job.name, t, spec, facts)
                 self.assertLessEqual(row["limits"]["timeout_seconds"], 3600)
-                if t in tasks:
+                if t in tasks and node == "arm64":              # its own input, and nothing in the bundle
+                    data = (job / "inputs" / t["input"]["sha256"]).read_bytes()
+                    self.assertEqual((general_job.sha(data), len(data)), (t["input"]["sha256"], t["input"]["bytes"]))
+                    self.assertEqual(t["params"]["input"], t["input"]["sha256"])
+                    with wave.open(io.BytesIO(data)) as w, \
+                            wave.open(str(self.dir / "cut/segments" / (t["params"]["segment"] + ".wav"))) as cut:
+                        self.assertEqual(w.readframes(1 << 30), cut.readframes(1 << 30))
+                    self.assertIn("../../input-" + row["key"], row["argv"])
+                elif t in tasks:
                     self.assertIn(row["argv"][row["argv"].index("--segment") + 1], names)
                 general_job.expand(spec["verifier"]["argv"], general_job.values(t, attempt_dir="/verify/attempt", exit=0))
             here = sorted(n[9:-4] for n in names if n.startswith("segments/") and n.endswith(".wav"))
+            if node == "arm64":
+                self.assertEqual((here, len(list((job / "inputs").iterdir()))), ([], len(tasks)))
+                here = [t["params"]["segment"] for t in tasks]
             self.assertEqual(here, sorted("seg-" + t["id"][4:] for t in tasks))
             self.assertEqual({t.get("network") for t in tasks if t["id"] == "seg/000001"} - {"loopback"}, set())
             if node == "x86":
@@ -103,21 +114,55 @@ class Pack(unittest.TestCase):
         d = self.decoder("arm64")
         one = general_job.digest(self.pack("arm64", d)[1][0] / "bundle.zip")
         shutil.rmtree(self.dir / "out")
-        self.assertEqual(one, general_job.digest(self.pack("arm64", d)[1][0] / "bundle.zip"))
+        job = self.pack("arm64", d)[1][0]
+        self.assertEqual(one, general_job.digest(job / "bundle.zip"))
+        hashes = {p.name for p in (job / "inputs").iterdir()}       # The salt: the same recording, another hash.
+        shutil.rmtree(self.dir / "out")
+        self.assertFalse(hashes & {p.name for p in (self.pack("arm64", d)[1][0] / "inputs").iterdir()})
 
-    def test_boards_get_several_jobs(self):
+    def test_boards_get_one_job_however_many_segments(self):
         noise = os.urandom(96000)
         for n in range(1, 7):
             self.segment(n, 5 / 48000, fill=noise)              # 5 minutes each, incompressible
         code, jobs, _ = self.pack("arm64", self.decoder("arm64", 30))
-        self.assertEqual(code, 0)
-        self.assertGreater(len(jobs), 1)
+        self.assertEqual((code, len(jobs)), (0, 1))
         self.assertEqual(self.check_jobs("arm64", jobs), [f"seg-{n:06d}" for n in range(1, 7)])
-        for job in jobs:                                       # the board's memory, counted again from the files
-            with zipfile.ZipFile(job / "bundle.zip") as z:
-                unpacked = sum(i.file_size for i in z.infolist())
-            held = ((job / "bundle.zip").stat().st_size + unpacked) / limits.MIB
-            self.assertLessEqual(held + limits.task_mib("arm64", "300 to 2400 bps, long", 300), 675 - 128)
+        with zipfile.ZipFile(jobs[0] / "bundle.zip") as z:      # the board's memory, counted again from the files
+            unpacked = sum(i.file_size for i in z.infolist())
+        held = (jobs[0] / "bundle.zip").stat().st_size + unpacked + max(p.stat().st_size for p in (jobs[0] / "inputs").iterdir())
+        self.assertLessEqual(held / limits.MIB + limits.task_mib("arm64", "300 to 2400 bps, long", 300), 675 - 128)
+
+    def test_the_longest_input_loads(self):
+        self.segment(1, limits.longest_s("arm64", "App D") / 60, "appd", "D3S")
+        code, jobs, err = self.pack("arm64", self.decoder("arm64"))
+        self.assertEqual((code, err), (0, ""))
+        self.check_jobs("arm64", jobs)
+
+    def test_open_segment(self):
+        """The decoder gets the names it expects, the sealed file's own hash and the description as cut."""
+        self.segment(1, 0.1)
+        cut = self.dir / "cut/segments/seg-000001"
+        meta = json.loads(cut.with_suffix(".json").read_text())
+        root = self.dir / "root"
+        root.mkdir()
+        shutil.copy(HERE / "open_segment.py", root)
+        (root / "decode_task.py").write_text(
+            "import json, sys\nfrom pathlib import Path\ndef main(argv):\n"
+            "    a = dict(zip(argv[::2], argv[1::2])); w = Path(a['--segment']).resolve()\n"
+            "    Path(a['--out']).write_text(json.dumps([w.name, w.stat().st_nlink, json.loads(w.with_suffix('.json').read_text())]))\n"
+            "    return 0\n")
+        given, out = self.dir / "input-x", self.dir / "decode.txt"
+        call = [sys.executable, "-I", "open_segment.py", "--input", str(given), "--segment", "seg-000001", "--task-id", "seg/000001",
+                "--out", str(out), "--work-dir"]
+        sealed = open_segment.seal(cut.with_suffix(".wav").read_bytes(), meta, "0" * 64)
+        given.write_bytes(sealed)
+        self.assertEqual(subprocess.run(call + [str(self.dir / "w1")], cwd=root).returncode, 0)
+        self.assertEqual(json.loads(out.read_text()), ["seg-000001.wav", 2, meta])
+        for bad in (b"", b"text", cut.with_suffix(".wav").read_bytes(), sealed[:-1], sealed + b"x"):
+            given.write_bytes(bad)
+            shutil.rmtree(self.dir / "w2", ignore_errors=True)
+            run = subprocess.run(call + [str(self.dir / "w2")], cwd=root, capture_output=True, text=True)
+            self.assertEqual((run.returncode, run.stdout), (2, ""))
 
     def test_the_longest_segment_of_every_class(self):
         """A task at its limit fits a board beside a decoder bundle of the real size, and an x86 job file's bounds."""
@@ -128,7 +173,7 @@ class Pack(unittest.TestCase):
                 self.assertLessEqual(limits.projected_s(node, cls, seconds), 3700, cls)
                 self.assertLessEqual(peak, general_job.X86_LIMITS["peak_ram_mib"][1])
                 size = 44 + round(seconds * limits.RATE) * 2
-                self.assertGreaterEqual(pack.room(node, [dict(size=size, packed=size, cls=cls, seconds=seconds)], 20 << 20, 60 << 20), 0, cls)
+                self.assertGreaterEqual(pack.room(node, [dict(size=size, cls=cls, seconds=seconds)], 20 << 20, 60 << 20), 0, cls)
 
     def test_x86_total(self):
         for n in range(1, 6):
@@ -185,7 +230,7 @@ class Pack(unittest.TestCase):
                 stub = '#!/bin/sh\necho "$0 $*" >> "%s/calls"\n' % live
                 # When the request is queued the workload must be registered and staged, as the controller checks it.
                 queued = ('[ "$1" != enqueue ] || python3 -B -c \'import sys; sys.path.insert(0, "provision"); import general_job as g; '
-                          's, _ = g.approved(sys.argv[1]); assert g.digest(g.bundle_path(sys.argv[1], s)) == s["bundle"]["sha256"]\' "$3"\n')
+                          's, _ = g.approved(sys.argv[1]); assert g.digest(g.bundle_path(sys.argv[1], s)) == s["bundle"]["sha256"]; g.require_inputs(s)\' "$3"\n')
                 for path, text in ((live / "fleet", stub + queued), (live / "local/controller/venv/bin/ansible", stub)):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(text)
@@ -202,6 +247,8 @@ class Pack(unittest.TestCase):
                 self.assertEqual([p.name for p in (job / "results").iterdir()], ["seg-000001.txt"])
                 left = [p for p in live.rglob("*") if "recording-segments" in p.name or digest in p.name]
                 self.assertEqual(left, [])
+                store = live / "local/controller/workloads/inputs"
+                self.assertEqual(list(store.iterdir()) if node == "arm64" else store.exists(), [] if node == "arm64" else False)
                 calls = (live / "calls").read_text()
                 self.assertEqual(calls.count("greybeard-x86/bundles/"), 5 if node == "x86" else 0)
                 self.assertIn("autoqueue resume", calls)
@@ -231,6 +278,7 @@ class Verify(unittest.TestCase):
         self.known = [dict(generator="conformance", seed=5, bytes=40)]
         (self.root / "segments/seg-000001.json").write_text(json.dumps(
             {"schema": "recording-segment/1", "receiver": "serial", "mode": "600S", "known": self.known, "signal_s": 9}))
+        self.facts_private = self.facts("seg-000001", "seg/000001", self.known, [])
         for name in ("exit", "runner.log"):
             (self.attempt / name).write_text("0\n")
 
@@ -241,9 +289,9 @@ class Verify(unittest.TestCase):
                     length_s=11, known=known, unread=[], cpu_s=1, peak_mib=2, peak_source="maxrss",
                     bursts=[dict(start_s="1", end_s="2", mode="600S", eom="yes", rx=[], data=d) for d in data])
 
-    def verdict(self, group="segment", task="seg/000001", seed=1, mode="none", code=0):
+    def verdict(self, group="segment", task="seg/000001", seed=1, mode="none", code=0, given=()):
         return subprocess.run([sys.executable, "-I", "verify_segment.py", "--group", group, "--task-id", task, "--seed", str(seed), "--mode", mode,
-                               "--attempt-dir", str(self.attempt), "--exit", str(code)], cwd=self.root, capture_output=True).returncode
+                               "--attempt-dir", str(self.attempt), "--exit", str(code), *given], cwd=self.root, capture_output=True).returncode
 
     def write(self, name, **change):
         (self.attempt / name).write_text(self.record.write(self.facts("seg-000001", "seg/000001", self.known, []) | change))
@@ -260,6 +308,20 @@ class Verify(unittest.TestCase):
         (self.attempt / "copy.wav").write_bytes(b"audio")       # audio must not come back
         self.assertEqual(self.verdict(), 1)
 
+    def test_a_private_input_is_known_by_its_hash_only(self):
+        shutil.rmtree(self.root / "segments")
+        given = ("--input", "a" * 64)
+        private = self.facts_private
+        write = lambda **change: (self.attempt / "decode.txt").write_text(self.record.write(
+            private | change))
+        write(input_sha256="a" * 64)
+        self.assertEqual(self.verdict(given=given), 0)
+        self.assertEqual(self.verdict(), 1)
+        self.assertEqual(self.verdict(given=("--input", "b" * 64)), 1)
+        for change in (dict(segment="seg-000002"), dict(task_id="seg/000002"), dict(receiver="appc_rx"), dict(modem_commit="c1")):
+            write(**(dict(input_sha256="a" * 64) | change))
+            self.assertEqual(self.verdict(given=given), 1, change)
+
     def test_smoke(self):
         known = self.modes.plan("600S", 1)["clean"]["known"]
         data = [self.record.known_bytes(k["seed"], k["bytes"]) for k in known]
@@ -268,6 +330,7 @@ class Verify(unittest.TestCase):
         for sent, want in ((data, 0), (data[:1], 1), ([data[0], data[1][:-1] + b"!"], 1)):
             (self.attempt / "clean.txt").write_text(self.record.write(self.facts("clean", "smoke/600S", known, sent)))
             self.assertEqual(self.verdict("smoke", "smoke/600S", 1, "600S"), want)
+            self.assertEqual(self.verdict("smoke", "smoke/600S", 1, "600S", given=("--input", "none")), want)
 
 
 if __name__ == "__main__":
