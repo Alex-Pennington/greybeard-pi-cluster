@@ -284,6 +284,7 @@ def x86_part(now):
     """(hosts, None), or (None, error class): an unreadable x86 record leaves the boards whole."""
     try:
         import x86
+        import x86_book     # noqa: F401  sets how many tasks a CPU may hold (pack_checks)
         hosts = []
         for name, info in sorted(x86.status()["hosts"].items()):
             row = x86.read(x86.base() / "snapshots" / (name + ".json")) if info["state"] != "disabled" else {}

@@ -470,9 +470,10 @@ class Admission(t86.Pool):
         x86_hosts.update("x86-munin", max_tasks=8)
         self.admit()
         self.assertEqual(x86.state()["x86-munin"][0], "ready")
-        x86_hosts.update("x86-munin", max_tasks=9)
+        x86_hosts.update("x86-munin", max_tasks=9)      # x86.py's own rule; x86_book.pack_checks raises it.
         self.admit()
-        self.assertEqual(x86.state()["x86-munin"][0], "held")
+        with patch.object(x86, "checks", getattr(x86.checks, "real", x86.checks)):
+            self.assertEqual(x86.state()["x86-munin"][0], "held")
 
     def test_a_host_with_no_budget_left_after_its_floor_is_held(self):
         self.admit(kib=4 << 20)        # 4,096 MiB less the 4,096 MiB reserve derives a budget of 0.

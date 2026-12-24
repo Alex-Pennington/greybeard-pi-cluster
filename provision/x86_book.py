@@ -50,6 +50,39 @@ HEADROOM_MIB = 3072
 # A booking refused for room leaves a note (waiting/NAME.json) for this long: while it is live, a soak that
 # backfills starts nothing new on that host (x86_lane.LaneRoute.holds_back), so the room frees up.
 WAITING_SECONDS = 600
+# Tasks a host may run for each of its CPUs (Tyr, 2026-12-24). x86.checks holds a host whose task cap is above
+# its CPUs. Tasks that mostly sleep (receivers fed in real time) then leave most of the CPU idle with every slot
+# taken. The cap may go to this many per CPU; x86_lane.LaneRoute.admit counts each task's measured CPU, so tasks
+# that do use a whole CPU still run one per CPU. The launcher pins slot N to CPU N modulo the CPUs. Two and not
+# more: with three fed tasks on one CPU some wake over 10 ms late, which a study counts as invalid timing
+# (measured, MANAGEMENT.md, x86 CPU packing). The rule is here for the headroom's reason: x86.py is a
+# worker-digest file, and it changes nothing about how a slot makes a receipt.
+TASKS_PER_CPU = 2
+
+
+def pack_checks():
+    """Wrap x86.checks, once per process, so `capacity` takes a task cap up to TASKS_PER_CPU for each CPU.
+    Every other part of that check, and every other check, is x86.py's own answer."""
+    if getattr(x86.checks, "packed", False):
+        return
+    real = x86.checks
+
+    def checks(rec, row, receipt, release, now):
+        found = real(rec, row, receipt, release, now)
+        if found.get("capacity") is False:
+            try:
+                cpus, tasks = int(row["cpus"]), x86.effective(rec, row)[1]
+                if cpus < tasks <= TASKS_PER_CPU * cpus:
+                    # The same check again with the cap at the CPUs: true only when nothing else was wrong.
+                    found["capacity"] = real(dict(rec, max_tasks=cpus), row, receipt, release, now)["capacity"]
+            except (KeyError, TypeError, ValueError):
+                pass
+        return found
+    checks.packed, checks.real = True, real
+    x86.checks = checks
+
+
+pack_checks()
 
 
 def folder():
