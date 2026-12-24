@@ -8,6 +8,8 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Cause, from 1,500 receipts of `m110a-study-ref-x86`: its tasks used 0.33 (Gangleri), 0.38 (Munin), 0.45 (thridi) and 0.77 (Jafnhar) of a CPU, and a slot stood empty for a median of 24 to 35 s between two tasks. `capacity` held any host with more tasks than CPUs. Jafnhar was set to 2 tasks on 4 CPUs.
 - Change: [CPU packing](MANAGEMENT.md#x86-cpu-packing), up to two tasks per CPU, counted by measured CPU.
 - Limits: the study scores live receivers by wake delay, so the cap is bounded by timing, not by CPU alone. The controller hands out work for all hosts from one thread, so the gap between two tasks grows with the slots.
+- Result: two study tasks per CPU spoil the study's timing ([figures](MANAGEMENT.md#x86-cpu-packing)). Alex ruled one per CPU while the study runs, so the caps are Gangleri 6, Munin 8, thridi 4 and Jafnhar 2, and the rule does nothing until a light workload that is not fed in real time is queued. A core-sharing bench on Saga did not separate a neighbour's effect from the host's own noise: 4 of 6 feeders with no neighbour were late too.
+- With it: the tending of `fix/x86-handout` (entry of 2026-12-22) is merged, to shorten the gap between two tasks.
 - Pin effects: `x86_book.py` and `x86_lane.py` are request pin inputs, so running and queued x86 requests are requeued at rollout and resume by crediting. The worker digests do not move.
 
 ## 2026-12-23 · One lock for a request's `carried` and `progress` (`fix/carried-lock`)
@@ -81,6 +83,16 @@ fan response, reboot timing, noise and matched-load temperatures.
 
 - Change: keepalives of about 5 minutes for SSH and SFTP; a board lost mid-play costs no attempt and is stopped before reuse; no loopback verdict while a probe runs; 3 fault drains in a row end a request; the Pi hold shows in status and on the local page; a thread that cannot start or a plan that cannot be written leaves nothing held; a failing audit is retried on halves.
 - Tested: offline. Not tested on a board or with a real network outage.
+
+## 2026-12-22 · x86 handout: tend a request between steps (`fix/x86-handout`)
+
+- Observed (measured by the coordinator, 18 slots on 3 hosts, one request holding them): about 12 tasks a minute; median task 14 s; a freed slot empty about 17 s.
+- Cause (offline replay of the real pass structure over a private copy of the controller state, with assumed session times): the request's step launches once a pass, about every 40 to 50 s, while the other requests' steps collect its receipts and cannot launch; once nothing is in flight the lane sleeps 15 s. Within a step, verification (one receipt at a time) and launches (one at a time per host) are serial.
+- Change: `x86_lane.tend` and `keep_dispatching` step a request again between the other requests' steps and for 30 s after the pass. `x86_lane.py` only. It is a request pin, so deploying requeues the x86 requests.
+- Simulated (virtual clock; SSH 1.2 s plus 0.25 s lock settle, verify 0.4 s, 14 s tasks, 800 s): 36% to 40% occupancy, 27.8 to 31.1 tasks a minute, median idle after a task 25.6 to 19.8 s, p90 25.8 to 27.9 s, max 25.9 to 34.8 s. The targets (85%, 5 s) are not met. The replay's baseline is about twice the measured rate, so read the two columns against each other only. 44 s and mixed tasks were not simulated: Alex ruled that test and timing runs on Saga stop.
+- Tested: the `provision` suite passed on Saga (1559 tests, 1 skipped) before `test_x86_tend.py` was added; that module's 7 tests passed alone. The `viewer` suite was not run. Not tested on a host.
+- Not run after the last edit (made for a clean merge with `fix/x86-requeue-credit`: `pace` is wrapped, and the tail stops while that branch is crediting): any test.
+- Next decision: whether to merge a gain of this size, or go to the serial costs first: verify receipts side by side, launch several units of a host in one session (needs a gate change), and keep more than one bundle digest.
 
 ## 2026-12-22 · Continuous dispatch beside `swap-off` (`fix/pi-throughput`)
 
