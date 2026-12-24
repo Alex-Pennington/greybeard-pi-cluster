@@ -6,9 +6,9 @@ B, W = Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(); W.mkdir(parents
 sys.path[:0] = [str(HERE), str(B / "conformance"), str(B / "pylib"), str(B)]
 import numpy as np, runner_lib as R, record, modes, cut, ci_run
 t = R.Tools(B / "build")
-for mode in sys.argv[4].split(","):
+for mode, lengths in (m.split(":") for m in sys.argv[4].split(",")):
     kind, (n, il), name = modes.receiver(mode), modes.split(mode), modes.tool_name(mode)
-    for sec in (60, 180):
+    for sec in map(int, lengths.split("/")):
         size = modes.bps(mode) * sec // 8
         (W / "in.bin").write_bytes(record.known_bytes(5, size))
         if kind == "serial": cmd = [t.require("modem_tx_wav"), "--mode", name, W / "in.bin", W / "tx.wav"]
