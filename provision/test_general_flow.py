@@ -72,7 +72,6 @@ class Case(Staged):
         import hashlib
         job.REGISTRY[NAME] = hashlib.sha256(raw).hexdigest()
         job.stage(NAME, self.bundle)
-        job.staged_bundle.cache_clear()
         (self.root / "stage").mkdir()
         self.boards = ["b%02d" % i for i in range(self.boards_count)]
         self.status = {}

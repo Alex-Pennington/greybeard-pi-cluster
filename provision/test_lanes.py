@@ -52,7 +52,6 @@ class Lanes(X86Staged):
         (self.root / "workloads" / PI / "job.yaml").write_bytes(raw)
         job.REGISTRY[PI] = self.pi_pin = hashlib.sha256(raw).hexdigest()
         job.stage(PI, pibundle)
-        job.staged_bundle.cache_clear()
         p = patch.object(manage, "play", self.play)
         p.start()
         self.addCleanup(p.stop)

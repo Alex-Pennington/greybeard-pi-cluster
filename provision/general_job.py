@@ -8,7 +8,6 @@ import copy
 import collections
 import contextlib
 import collections.abc
-import functools
 import hashlib
 import json
 import os
@@ -810,9 +809,9 @@ def sandbox(stage_dir, spec):
     return code
 
 
-@functools.lru_cache(maxsize=4)
 def staged_bundle(bundle, sha256):
-    """Extract the pinned bundle once into the verifier stage. Read-only by mode."""
+    """Extract the pinned bundle once into the verifier stage. Read-only by mode. Looked for on every call: a
+    clean-up may have removed it, and a verifier without its bundle rejects every attempt (2026-12-24)."""
     dest = STAGE / ("b" + sha256[:31])
     if not dest.is_dir():
         tmp = Path(tempfile.mkdtemp(prefix="t", dir=STAGE))

@@ -2,6 +2,13 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 · A removed verifier copy rejected a good batch (`fix/stage-cache`)
+
+- Observed: the first 99-segment batch of the ALE lead failed at its smoke task, `Verifier rejected the attempt` three times, on perfect results.
+- Cause: every arm64 segment job has the same bundle since the recordings left it. The clean-up of the job before removed the verifier's unpacked copy, and the running controller remembered having made it (`lru_cache`), so the verifier ran without a bundle.
+- Repair on the day: the copy made again with `general_job.staged_bundle`, and the batch queued again.
+- Change: `pack.py` leaves the copy for arm64, where it holds no recording. `staged_bundle` looks for it on every call. `general_job.py` is a request pin input: every running general request requeues at rollout and keeps its receipts.
+
 ## 2026-12-24 · Private task input on the Pi lane (`feat/private-input`)
 
 - Assigned to the cluster session by Alex. First draft by a worker of the ALE lead, untested; reviewed, corrected and tested here. [How it works](MANAGEMENT.md#private-task-input).
