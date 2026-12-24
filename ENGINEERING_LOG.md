@@ -10,6 +10,12 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
+## 2026-12-24 · Off-line decoder: the big brain's new system, private, on the NAS
+
+- Decision (Alex): the off-line decoder will use the newer big-brain system from `mARScom-station` (`tools/bigbrain.py`, `verification/bigbrain_queue.py`), modified.
+- Decision (Alex): all of it stays private and local. Storage and reporting are on the local NAS, in a work folder made today on its temp share. Its recordings, results and reports do not go to GitHub.
+- Not built yet. The work folder exists, and a write and read-back from the controller passed.
+
 ## 2026-12-24 · The recording path is the off-line decoder
 
 - Decision (Alex): the record-first, decode-later path stays, is called the **off-line decoder**, and replaces what was called the big brain (munin, which decoded a station's recordings). It is not the real-time work.
