@@ -81,7 +81,7 @@ Task names carry the station's `C` for Appendix C: `decode/C3200VL/s1`.
 - **Python steps are forked.** `demo_task.py` runs making, `clean` and `noisy` in three `os.fork()` children, one after the other. They stay separate processes because `decode_task.py` replaces `os.waitpid` and `subprocess.Popen` and changes directory.
 - **A failed step fails the task.** An exception, an exit code other than 0 or a signal ends the task with exit 2, and the log names the reason.
 - **The modem's programs** are pinned files under the bundle's `build/`. Starting those is allowed.
-- **CI checks it.** `slot_check.py` runs the smoke task and one task of each receiver under the slot's own rules, with the code of `provision/`. It fails, and does not skip, on a kernel without Landlock.
+- **CI checks it.** `slot_check.py` runs the smoke task and one task of each receiver under the slot's own rules, with the code of `provision/`. It fails, and does not skip, on a kernel without Landlock. All 99 tasks passed under the same rules in [run 51487807306](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51487807306), the longest in 39 s.
 
 ## Results on hosted runners
 
@@ -111,8 +111,8 @@ The noise was lowered together with the signal, so a receiver's own noise at low
 ## Memory, time and limits
 
 - **How memory was measured.** `ci_run.py` adds up the resident memory of a task's processes from `/proc` every 20 ms, on one CPU, in Debian with the node's Python version. The largest task is `75L`: 238 MiB on arm64 and 239 MiB on x86 with the first bundles, 233 and 235 MiB with forked steps. The largest address space of one process was 379 MiB.
-- **Forked steps do not change a receiver's `peak_mib`.** A forked child starts with the 19 MiB or less of `demo_task.py`, but the receiver it starts is a new program with memory of its own. In the 41 segments per architecture where the receiver is larger than the process that starts it, `peak_mib` is within 0.1 MiB (x86) and 0.3 MiB (arm64) of the first bundles' records.
-- **Small receivers.** A new program's measured peak starts at the size of the Python process that started it. A receiver smaller than that shows the Python process instead, about 38 MiB, unless `/proc` shows the receiver's own figure. This was so before the steps were forked: 16 of 198 x86 segments were more than 2 MiB too high then, 1 in the present run.
+- **Forked steps do not change a receiver's `peak_mib`.** A forked child starts with the 19 MiB or less of `demo_task.py`, but the receiver it starts is a new program with memory of its own. In the 41 segments per architecture where the receiver is larger than the process that starts it, `peak_mib` in this run is within 0.1 MiB (x86) and 0.3 MiB (arm64) of the first bundles' records. Only `75L` varies more from run to run, by up to 9 MiB, with and without the fork.
+- **Small receivers.** A new program's measured peak starts at the size of the Python process that started it. A receiver smaller than that shows the Python process instead, about 38 MiB, unless `/proc` shows the receiver's own figure. This was so before the steps were forked, and the number changes from run to run. Of 198 segments per architecture, these were more than 2 MiB above their lowest reading: 16 and 30 on x86 and 0 and 1 on arm64 in two runs before the fork, 2 and 0 on x86 and 0 and 6 on arm64 in two runs after it.
 - **In an x86 slot** `/proc` is hidden, so every `peak_mib` up to about 44 MiB is only an upper bound, also where the record says `maxrss`. Larger figures are the receiver's own.
 - **`peak_ram_mib`** is 1.2 times the largest measurement, rounded up to 64 and at least 256: 320 MiB for all arm64 tasks, 256 or 320 MiB per task on x86. A worker caps a process at that plus 256 MiB of address space.
 - **Time.** The longest task took 40 s on arm64 (`2400L`) and 41 s on x86 (`1200L`). On a Pi 4 that is 7 times slower: 280 s. On an x86 host 8 times slower: 327 s. Neither factor was measured here. Both figures are under the 10 minutes allowed.
@@ -140,9 +140,11 @@ It prints one table per kind of node: bursts found, EOM, bits, errors, the recei
 | `recording-decode-x86.zip` | `85a476e08616c9f2e757d4cc79cb5236fbc1c35a`, [51487088111](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51487088111) | `e2a90d65b54304a34e09d0a2323b8497a80dca54af1b1dc04d206ce5f3cb40e7` | 22,913,272 |
 | `recording-decode-arm64.zip` | `63c9cd7af112a1fd8aedd6f3cc074571e7f422ac`, [51482052535](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51482052535) | `439b828bf8d9fdd3f673c5a7807230bea0a906be7ac524a706f9b823e5f55e30` | 19,639,646 |
 
-The artifacts expire 90 days after the run. @@COMPARE@@
+The artifacts expire 90 days after the run.
 
-To compare with an earlier run again, start the workflow by hand with that run's number as `compare`. It fails if any line of any record differs, apart from processor time, memory and how long a decode took.
+**The decodes are the same as before the fork.** Run 51490572613 compared every line of all 198 records and 99 `demo.json` per architecture with run 51483303719, leaving out processor time, memory and how long a decode took: no bit, count or other result differs. What varies is when a serial receiver notices the end of a burst: `150S` and `300S` `noisy` can end up to 1.2 s earlier or later, on `EOM` or on `signal gone`. Runs of the unchanged code differ from each other in the same way, and the bits are the same.
+
+To compare with an earlier run again, start the workflow by hand with that run's number as `compare`. It fails if any line of any record differs, apart from processor time, memory and how long a decode took. When a burst ended is printed as a note.
 
     python3 -B test_record.py
     python3 -B test_demo.py
