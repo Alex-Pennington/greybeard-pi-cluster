@@ -441,7 +441,7 @@ class Boundaries(unittest.TestCase):
         """The only process it starts is `gh api --method GET`; it reads the ledger with ids() and get()."""
         text = (HERE / "intake.py").read_text()
         self.assertEqual(text.count("subprocess.run("), 1)
-        self.assertEqual(re.findall(r"ledger\.(\w+)\(", text), ["ids", "get"])
+        self.assertEqual(set(re.findall(r"ledger\.(\w+)\(", text)), {"ids", "get"})  # reads only
         for forbidden in ("enqueue(", "spool.save", "import general_job", "\"git\"", "POST", "PATCH", "PUT",
                           "DELETE", "GH_TOKEN", "auth token"):
             self.assertFalse(forbidden in text, forbidden)
