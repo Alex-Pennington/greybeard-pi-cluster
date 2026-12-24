@@ -684,3 +684,11 @@ Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is 
 - Three study tasks used all three attempts on Har and are closed failed in this request: `h0521-a`, `h0522-b`, `h0528-a`. Submit the workload again after it completes to run them.
 - Load test on Har, nothing else running: 1 busy core peaked at 90 °C, 2 cores at 96 °C.
 - Timing on Har's 5 accepted receipts: `starved` above 0 in 1 of 21 and `timing_valid` false in 1 of 21 (Munin 6 of 241 both, Gangleri 4 of 192 both). Too few to judge.
+
+## 2026-12-24: Har is live, with turbo off
+
+- Har's turbo is off ([Har](MANAGEMENT.md#x86-har)) and `x86-har` was re-enabled about 21:53 UTC. Munin, Gangleri and Har are `ready`.
+- From 21:52:30 to 22:11:25 UTC in `1797978497737146537-9a24a08865ee`: Har 32 accepted and 0 failed, Munin 49 and 0, Gangleri 46 and 0. Peak receipt temperature: Har 76 °C.
+- Late runs, receipts of tasks started after 21:52:30 (`starved` above 0 and `timing_valid` false give the same counts): Har 2 of 140, Munin 10 of 181, Gangleri 4 of 171. Receipts with any late run: Har 2 of 32, Munin 9 of 42, Gangleri 4 of 40. Har shows no more late runs than the others. The sample cannot tell them apart (Fisher exact p against Munin 0.07, against Gangleri 0.69).
+- **To do after the request completes:** submit the workload again. `h0521-a`, `h0522-b` and `h0528-a` used all three attempts on the overheating Har and are closed failed. As a request with failed tasks does not start its nominated soak, the soak waits for that resubmit too.
+- The cooling still needs a physical check, and the turbo cap is untested across a reboot.
