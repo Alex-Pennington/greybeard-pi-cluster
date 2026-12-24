@@ -64,9 +64,10 @@ class Cap(t86.Pool):
 
 class Share(unittest.TestCase):
     def setUp(self):
-        p = patch.dict(x86_lane.SHARES, clear=True)
-        p.start()
-        self.addCleanup(p.stop)
+        for name in ("SHARES", "SHARE_PEAK"):
+            p = patch.dict(getattr(x86_lane, name), clear=True)
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_an_unknown_workload_counts_a_whole_cpu(self):
         self.assertEqual(x86_lane.cpu_share("w", "h"), 1.0)
@@ -80,6 +81,30 @@ class Share(unittest.TestCase):
         self.assertEqual(x86_lane.cpu_share("w", "h"), 0.4)
         self.assertEqual(x86_lane.cpu_share("w", "other"), 1.0)
         self.assertEqual(x86_lane.cpu_share("other", "h"), 1.0)
+
+    def test_a_busy_workload_counts_a_whole_cpu(self):
+        for _ in range(4):
+            x86_lane.observe_cpu("w", "h", 71, 100)
+        self.assertEqual(x86_lane.cpu_share("w", "h"), 1.0)
+
+    def test_contention_never_lowers_the_share(self):
+        for _ in range(4):
+            x86_lane.observe_cpu("w", "h", 99, 100)
+        for _ in range(x86_lane.SHARE_KEEP):
+            x86_lane.observe_cpu("w", "h", 50, 100)
+            x86_lane.observe_cpu("v", "h", 60, 100)
+        for _ in range(x86_lane.SHARE_KEEP):
+            x86_lane.observe_cpu("v", "h", 30, 100)
+        self.assertEqual(x86_lane.cpu_share("w", "h"), 1.0)
+        self.assertAlmostEqual(x86_lane.cpu_share("v", "h"), 0.6)
+
+    def test_past_one_task_per_cpu_only_light_ones_that_fit(self):
+        fits = x86_lane.cpu_fits
+        self.assertTrue(fits([1.0], 1.0, 2))
+        self.assertFalse(fits([1.0, 0.25], 0.25, 2))
+        self.assertFalse(fits([0.25, 0.25], 1.0, 2))
+        self.assertTrue(fits([0.5, 0.5, 0.5], 0.5, 2))
+        self.assertFalse(fits([0.5, 0.5, 0.5], 0.6, 2))
 
     def test_a_receipts_figures_stay_within_bounds(self):
         for bad in ((None, 1), (True, 1), ("1", 1), (-1, 1), (1, 0), (float("nan"), 1), (1, float("inf"))):
@@ -98,9 +123,10 @@ class Packing(tl.Lane):
 
     def setUp(self):
         super().setUp()
-        p = patch.dict(x86_lane.SHARES, clear=True)
-        p.start()
-        self.addCleanup(p.stop)
+        for name in ("SHARES", "SHARE_PEAK"):
+            p = patch.dict(getattr(x86_lane, name), clear=True)
+            p.start()
+            self.addCleanup(p.stop)
 
     def row(self):
         return dict(super().row(), cpus=2)
@@ -123,26 +149,20 @@ class Packing(tl.Lane):
 
     def test_running_tasks_of_another_request_count_at_their_own_share(self):
         self.share(0.5)
-        self.share(0.9, "other/job")
+        self.share(0.65, "other/job")
         folder = self.root / "jobs" / "other-1"
         for i in range(2):
             x86.atomic(x86_lane.inflight_dir() / ("u%d.json" % i), json.dumps(dict(
                 unit="u%d" % i, host=HOST, worker="%s.%d" % (HOST, i), folder=str(folder), request="other-1",
                 workload="other/job", peak=1, disk=1, started=0)))
-        route = self.route()
-        route.ready()
-        self.assertFalse(route.admit(HOST + ".2", self.ids[1], {}))
-        self.share(0.7, "other/job")
-        route.ready()
-        self.assertTrue(route.admit(HOST + ".2", self.ids[1], {}))
-        self.assertFalse(route.admit(HOST + ".3", self.ids[2], {HOST + ".2": self.ids[1]}))
-
-    def test_an_idle_host_always_takes_one(self):
-        route = self.route()
-        route.ready()
-        route.cpus[HOST] = 0.5
-        self.assertTrue(route.admit(HOST + ".0", self.ids[0], {}))
-        self.assertFalse(route.admit(HOST + ".1", self.ids[1], {HOST + ".0": self.ids[0]}))
+        def admits(chosen=()):
+            route = self.route()
+            route.ready()
+            return route.admit(HOST + ".%d" % (2 + len(chosen)), self.ids[1], dict(chosen))
+        self.assertTrue(admits())
+        self.assertFalse(admits({HOST + ".2": self.ids[2]}))
+        self.share(0.9, "other/job")
+        self.assertFalse(admits())
 
     def test_an_accepted_receipt_is_observed(self):
         self.step()
@@ -155,21 +175,21 @@ class Packing(tl.Lane):
 class Preempt(unittest.TestCase):
     """A first pass that lacks only CPU ends a soak unit for it."""
 
-    def host(self, cpu):
+    def host(self, *others):
         unit = dict(unit="a", worker="h.0", peak=1, disk=1, work=1, used=1, cpu=1.0)
-        return dict(budget=1000, live=1000, available=1000, disk=1000, held=0, slots={"h.8", "h.9"}, loopback=False,
-                    units=[unit], cpu=cpu, share=1.0)
+        return dict(budget=1000, live=1000, available=1000, disk=1000, held=0, slots={"h.6", "h.7", "h.8", "h.9"},
+                    loopback=False, units=[unit], cpus=2, share=1.0, others=list(others))
 
     want = dict(peak_ram_mib=1, scratch_mib=1, output_mib=1, network="none", timeout_seconds=9, now=True, tried=[],
                 min_available_mib=1)
 
     def test_a_unit_ends_only_when_the_cpus_are_full(self):
-        self.assertEqual(x86_lane.choose([self.want], dict(h=self.host(0.0))), [("h", "a")])
-        self.assertEqual(x86_lane.choose([self.want], dict(h=self.host(1.0))), [])
+        self.assertEqual(x86_lane.choose([self.want], dict(h=self.host(1.0))), [("h", "a")])
+        self.assertEqual(x86_lane.choose([self.want], dict(h=self.host())), [])
 
     def test_a_placed_task_takes_its_cpu(self):
-        self.assertEqual(x86_lane.choose([self.want] * 2, dict(h=self.host(1.0))), [("h", "a")])
-        self.assertEqual(x86_lane.choose([self.want] * 3, dict(h=self.host(1.0))), [("h", "a")])
+        for count in (2, 3):
+            self.assertEqual(x86_lane.choose([self.want] * count, dict(h=self.host())), [("h", "a")])
 
 
 if __name__ == "__main__":

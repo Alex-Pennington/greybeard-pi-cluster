@@ -10,6 +10,7 @@ import json
 import time
 
 import x86
+import x86_book     # noqa: F401  sets how many tasks a CPU may hold (pack_checks)
 from x86 import ARCH, HW_CLASS, SLICE, pilot
 
 PROBE_BACKOFF = (2, 5)   # Seconds between the three post-run boot probes.

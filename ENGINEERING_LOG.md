@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 · x86 lane packed by measured CPU (`fix/x86-cpu-packing`)
+
+- Observed (Host health, hourly mean `load_pct`): 29 to 64 % on every x86 host from 21:00 to 02:00 UTC with 17 of 20 slots full.
+- Cause, from 1,500 receipts of `m110a-study-ref-x86`: its tasks used 0.33 (Gangleri), 0.38 (Munin), 0.45 (thridi) and 0.77 (Jafnhar) of a CPU, and a slot stood empty for a median of 24 to 35 s between two tasks. `capacity` held any host with more tasks than CPUs. Jafnhar was set to 2 tasks on 4 CPUs.
+- Change: [CPU packing](MANAGEMENT.md#x86-cpu-packing), up to two tasks per CPU, counted by measured CPU.
+- Limits: the study scores live receivers by wake delay, so the cap is bounded by timing, not by CPU alone. The controller hands out work for all hosts from one thread, so the gap between two tasks grows with the slots.
+- Pin effects: `x86_book.py` and `x86_lane.py` are request pin inputs, so running and queued x86 requests are requeued at rollout and resume by crediting. The worker digests do not move.
+
 ## 2026-12-23 · One lock for a request's `carried` and `progress` (`fix/carried-lock`)
 
 - 2026-12-23: a crediting slice and the lane's thread could each read `carried` or `progress` and write it back over the other's change, so a carried receipt could go uncounted (found in review, not seen live). Each now holds a lock per attempt folder (`stow.recording`) from its read to its write; the write order `carried`, `credit`, `progress` is unchanged. `stow.py`, `x86_lane.py` and `general_flow.py` are request pin inputs, so a running or queued general request is interrupted at rollout and resumes by crediting; worker digests do not move. Tested offline only.
