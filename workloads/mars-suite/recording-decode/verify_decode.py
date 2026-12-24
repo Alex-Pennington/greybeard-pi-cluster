@@ -45,7 +45,7 @@ def verify(a):
     kind = modes.receiver(a.mode)
     binary = (HERE / record.RECEIVERS[kind]).read_bytes()
     head = dict(task_id=a.task_id, receiver=TOOL[kind], receiver_sha256=hashlib.sha256(binary).hexdigest(),
-                modem_commit=(HERE / "modem_commit.txt").read_text().strip(), expected_mode=a.mode,
+                modem_commit=(HERE / "modem_commit.txt").read_text().strip(), expected_mode=modes.tool_name(a.mode),
                 machine=MACHINES[int.from_bytes(binary[18:20], "little")])
     said = []
     for name, plan in modes.plan(a.mode, a.seed).items():

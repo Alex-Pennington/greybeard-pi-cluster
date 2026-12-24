@@ -40,7 +40,7 @@ def make(a):
         if kind == "serial":
             cmd = [tools.require("modem_tx_wav"), "--mode", a.mode, data, wav]
         elif kind == "appc":
-            cmd = [tools.require("appc_tx"), "--mode", a.mode, "--out-rate", FS, "--in", data, "--out", wav]
+            cmd = [tools.require("appc_tx"), "--mode", modes.tool_name(a.mode), "--out-rate", FS, "--in", data, "--out", wav]
         else:
             cmd = [tools.require("m110d_tx"), "--wid", n, "--interleaver", dict(U="us", S="s", M="m", L="l")[il],
                    "--rate", FS, "--in", data, "-o", wav]
@@ -78,7 +78,7 @@ def make(a):
         wav = work / (name + ".wav")
         samples = R.convert_wav(source, wav, 48000)
         signal = sum(map(len, xs)) / FS
-        wav.with_suffix(".json").write_text(json.dumps(dict(schema=record.SEGMENT_SCHEMA, receiver=kind, mode=a.mode,
+        wav.with_suffix(".json").write_text(json.dumps(dict(schema=record.SEGMENT_SCHEMA, receiver=kind, mode=modes.tool_name(a.mode),
                                                             known=s["known"], signal_s=round(signal, 3)), indent=1) + "\n")
         about["segments"][name] = dict(sha256=hashlib.sha256(wav.read_bytes()).hexdigest(), length_s=round(samples / 48000, 3), **info)
     for name in ("in.bin", "tx.wav", "sig.wav", "made.wav", "chan.wav"):

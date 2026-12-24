@@ -1,4 +1,4 @@
 # Progress (removed before the pull request)
 
-- decode_task.py, demo_task.py, modes.py, record.py written; first CI run on both architectures (temporary workflow form).
-- Next: all 99 modes, verifier, job files, README.
+- All modes running in CI; job generator, summary, tests and own bundle build written.
+- Next: evidence run on the own bundle, job files, verifier cases, README.

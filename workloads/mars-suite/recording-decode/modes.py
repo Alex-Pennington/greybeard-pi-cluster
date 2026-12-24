@@ -1,5 +1,8 @@
 """The station's modes and the demonstration's plan for each. Standard library only.
 
+A mode is named as the station names it: 600S serial, C3200VL Appendix C, D3S Appendix D. The tools and the segment
+format leave out the C, so there "4800S" is a serial or an Appendix C mode, told apart by the receiver.
+
 The list is the bundle's own: tools/live_110a.py and conformance/summary_page.py (STATION_MODE) name these modes. The
 second also names D0U, which the first does not; see README.md.
 """
@@ -7,7 +10,7 @@ import json
 from pathlib import Path
 
 SERIAL = [f"{rate}{il}" for rate in (75, 150, 300, 600, 1200, 2400) for il in "SL"] + ["4800S"]
-APPC = [f"{rate}{il}" for rate in (3200, 4800, 6400, 8000, 9600) for il in ("US", "VS", "S", "M", "L", "VL")] + ["12800US"]
+APPC = [f"C{rate}{il}" for rate in (3200, 4800, 6400, 8000, 9600) for il in ("US", "VS", "S", "M", "L", "VL")] + ["C12800US"]
 APPD = [f"D{wid}{il}" for wid in range(14) for il in "USML" if (wid, il) != (0, "U")]
 MODES = SERIAL + APPC + APPD
 WID_BPS = (75, 150, 300, 600, 1200, 1600, 3200, 4800, 6400, 8000, 9600, 12000, 16000, 2400)     # runner_lib.WID_RATE_3K
@@ -16,12 +19,21 @@ LEAD_S, GAP_S = 2, 3                             # silence before and after, and
 
 
 def receiver(mode):
-    return "serial" if mode in SERIAL else "appc" if mode in APPC else "appd"
+    return dict(C="appc", D="appd").get(mode[0], "serial")
+
+
+def tool_name(mode):
+    return mode.removeprefix("C")
+
+
+def station_name(kind, name):
+    """The inverse: receiver and tool's name to the station's name."""
+    return ("C" if kind == "appc" else "") + name
 
 
 def split(mode):
     """(rate or WID, interleaver)"""
-    body = mode.lstrip("D")
+    body = mode.lstrip("CD")
     digits = body.rstrip("USMLV")
     return int(digits), body[len(digits):]
 

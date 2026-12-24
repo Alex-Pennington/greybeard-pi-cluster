@@ -1,24 +1,48 @@
-# TEMPORARY development form: runs the scripts over the reviewed receiver-timing bundle, without a build.
+# Build the recording-decode bundles (workloads/mars-suite/recording-decode) and run every demonstration task on the
+# hosted runners, each verified and measured for the job files' limits. Synthetic signals only.
 name: recording-decode
 on:
+  workflow_dispatch:
   push:
     branches: ["claude/**"]
     paths:
       - workloads/mars-suite/recording-decode/**
       - "!workloads/mars-suite/recording-decode/*.md"
       - .github/workflows/recording-decode.yml
+
 permissions:
   contents: read
-  actions: read
+
 jobs:
-  try:
+  bundle:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        include:
+          - {job: recording-decode-x86, arch: x86_64}
+          - {job: recording-decode-arm64, arch: arm64}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-bundle.yml
+    with:
+      job-name: ${{ matrix.job }}
+      architecture: ${{ matrix.arch }}
+      source-commit: ${{ github.sha }}
+      build-command: bash workloads/mars-suite/recording-decode/build.sh ${{ matrix.job }}
+      bundle: ${{ matrix.job }}.zip
+      retention-days: 90
+
+  run:
+    needs: bundle
+    strategy:
+      fail-fast: false
+      matrix:
         host:
           - {arch: x86, runs-on: ubuntu-24.04, image: "python:3.12-slim-bookworm"}
           - {arch: arm64, runs-on: ubuntu-24.04-arm, image: "python:3.13-slim-trixie"}
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ${{ matrix.host.runs-on }}
     timeout-minutes: 30
     steps:
@@ -27,20 +51,29 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: bundle-receiver-timing-${{ matrix.host.arch }}
+          name: bundle-recording-decode-${{ matrix.host.arch }}
           path: dl
-          run-id: 51451561560
-          github-token: ${{ github.token }}
-      - name: Run
+      - name: Run the tasks of this shard
         run: |
           python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
-          here=workloads/mars-suite/recording-decode; cp $here/*.py bundle/
-          run() { docker run --rm -v "$PWD:/w" -w /w ${{ matrix.host.image }} python3 -I $here/ci_run.py ${{ matrix.host.arch }} bundle "$@"; }
-          rc=0
-          run out ${{ matrix.shard }}/8 || rc=1
-          if [ ${{ matrix.shard }} = 0 ]; then
-            run out2 600S,3200S,D3S,75L,D0L --offset-hz 75 --clock-ppm 100 --gain-db -40 || rc=1
-            run out3 600S,3200S,D3S --offset-hz -75 --clock-ppm -100 --gain-db -40 || rc=1
-          fi
-          for f in out/*/{noisy,clean}.txt; do echo "== $f"; cut -c1-300 $f; done
-          exit $rc
+          echo "bundle $(sha256sum dl/*.zip | cut -d' ' -f1)"
+          python3 -I -c "import hashlib,pathlib;[print('BINARY',hashlib.sha256(p.read_bytes()).hexdigest(),p.relative_to('bundle')) for p in sorted(pathlib.Path('bundle/build').rglob('*')) if p.is_file()]"
+          run() { docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" "$@"; }
+          run python3 -I workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.host.arch }} bundle out ${{ matrix.shard }}/8
+          run python3 -I workloads/mars-suite/recording-decode/summarize.py out
+      - name: One mode of each receiver at the limits, 75 Hz and 100 ppm either way and 40 dB down
+        if: matrix.shard == 0
+        run: |
+          for x in "75 100" "-75 -100"; do set -- $x
+            docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" python3 -I workloads/mars-suite/recording-decode/ci_run.py \
+              ${{ matrix.host.arch }} bundle "limits$1" 600S,C3200S,D3S "--offset-hz=$1" "--clock-ppm=$2" --gain-db=-40
+          done
+      - name: Show the smoke task's attempt, the source of the committed verifier cases
+        if: matrix.shard == 7
+        run: test ! -d out/C3200S || (cd out/C3200S && tar cz clean.txt noisy.txt demo.json | base64 -w0 | sed 's/^/FIXTURE /')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: records-${{ matrix.host.arch }}-${{ matrix.shard }}
+          path: out
+          retention-days: 90

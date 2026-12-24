@@ -15,12 +15,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import modes, record
 
-PEAK_MIB = {"arm64": 448, "x86": 448}
-try:
+def peak_mib(arch, mode):
+    """The job file's limit; before anything was measured, one that is surely large enough."""
+    if not (HERE / "evidence.tsv").is_file():
+        return 448
     import gen_job
-    PEAK_MIB = {arch: gen_job.RESOURCES[arch]["peak_ram_mib"] for arch in PEAK_MIB}
-except (ImportError, AttributeError):
-    pass
+    own = {m: gen_job.limits(arch, m, gen_job.evidence())[0] for m in modes.MODES}
+    return own[mode] if arch == "x86" else max(own.values())          # an arm64 job file has one limit for all its tasks
 
 
 def family(pid):
@@ -37,28 +38,34 @@ def family(pid):
     return out
 
 
-def watch(cmd, cwd, log, cap_mib):
-    """(exit, wall seconds, peak resident MiB of all, peak address space MiB of one)"""
+def watch(cmd, cwd, log, cap_mib, work):
+    """(exit, wall seconds, peak resident MiB of all, peak address space MiB of one, peak MiB of files in work)"""
     env = dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", MALLOC_ARENA_MAX="2")       # as the workers do
 
     def limits():
         os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
         resource.setrlimit(resource.RLIMIT_AS, (cap_mib << 20,) * 2)
-    began, rss, space = time.monotonic(), 0, 0
+    began, rss, space, files = time.monotonic(), 0, 0, 0
     with open(log, "wb") as f:
         p = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=f, env=env, preexec_fn=limits)
         while p.poll() is None:
             total = 0
             for pid in family(p.pid):
-                try:
+                try:                                          # a process can end while it is read
                     total += int(Path(f"/proc/{pid}/statm").read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE")
                     space = max(space, *(int(l.split()[1]) << 10 for l in Path(f"/proc/{pid}/status").read_text().splitlines()
                                          if l.startswith("VmPeak")), 0)
                 except (OSError, ValueError, IndexError, TypeError):
                     pass
-            rss = max(rss, total)
+            rss, held = max(rss, total), 0
+            for f_ in work.rglob("*"):
+                try:
+                    held += f_.stat().st_size
+                except OSError:
+                    pass
+            files = max(files, held)
             time.sleep(0.02)
-    return p.returncode, time.monotonic() - began, rss / 2**20, space / 2**20
+    return p.returncode, time.monotonic() - began, rss / 2**20, space / 2**20, files / 2**20
 
 
 def main(argv):
@@ -75,8 +82,8 @@ def main(argv):
         attempt, work = out / (mode + "".join(extra)), out / "work"
         attempt.mkdir(parents=True)
         base = ["--task-id", task, "--mode", mode, "--seed", "1", "--attempt-dir", str(attempt)]
-        code, wall, rss, space = watch(["python3", "-I", "demo_task.py", *base, "--work-dir", str(work), *extra], bundle,
-                                       attempt / "runner.log", PEAK_MIB[arch] + 256)
+        code, wall, rss, space, files = watch(["python3", "-I", "demo_task.py", *base, "--work-dir", str(work), *extra], bundle,
+                                       attempt / "runner.log", peak_mib(arch, mode) + 256, work)
         subprocess.run(["rm", "-rf", str(work)])
         log = (attempt / "runner.log").read_text(errors="replace")
         if code == 0 and not extra and (bundle / "verify_decode.py").is_file():
@@ -90,7 +97,7 @@ def main(argv):
         for name in ("clean", "noisy"):
             facts = record.read((attempt / (name + ".txt")).read_text())
             c = record.counts(facts)
-            print("EVIDENCE", arch, mode, name, facts["length_s"], round(wall, 1), round(rss, 1), round(space, 1), facts["cpu_s"],
+            print("EVIDENCE", arch, mode, name, facts["length_s"], round(wall, 1), round(rss, 1), round(space, 1), round(files, 1), facts["cpu_s"],
                   facts["peak_mib"], c["sent_bursts"], c["found"], c["sent"], c["wrong"], c["missing"], c["extra"], c["eom"],
                   sum(f.stat().st_size for f in attempt.iterdir()), sep="\t", flush=True)
     return failed

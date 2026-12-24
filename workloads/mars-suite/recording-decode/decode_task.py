@@ -5,7 +5,7 @@
 
 NAME.json beside the WAV describes it (recording-segment/1, README.md). The receiver is driven by the unmodified
 receive functions of the bundle's conformance/stream_rx.py. Those return the longest burst only, so this script listens
-in on the station's classes they use and keeps every burst. timing_task.py (../receiver-timing) measures the receiver.
+in on the classes and calls they use and keeps every burst. timing_task.py (../receiver-timing) measures the receiver.
 Exit 0: a record was written, whatever was decoded. Exit 2: no record (bad input, or the receiver did not run).
 """
 import argparse, hashlib, json, os, platform, re, subprocess, sys
@@ -21,6 +21,7 @@ import record
 
 TOOL = {"serial": "m110_lan", "appc": "appc_rx", "appd": "m110d_rx"}
 FINAL = re.compile(r"rx: burst (\d+) \(([\d.]+)-([\d.]+) s of input\)")
+MODE = re.compile(r"s of input\).*: (\d+[A-Z]), \d+ bytes")
 FAILED = re.compile(r"rx: burst of [\d.]+ s not decoded")        # names no burst: it is the oldest one still open
 
 
@@ -33,36 +34,23 @@ def sha256(path):
 
 
 def serial(S, R, tools, wav):
-    """m110_lan over its data socket. The bits, EOM and mode come from the socket; the log has the times and quality."""
-    L, taps, verdicts = S._live("live_110a"), [], {}
+    """m110_lan over its data socket. The bits and the EOM come from the socket; the log has mode, times and quality."""
+    L, taps = S._live("live_110a"), []
 
     class Bursts(S._Bursts):
         def __init__(self, live):
             super().__init__(live)
             taps.append(self)
-    ask = L.Modem.result
-
-    def result(modem, wanted):
-        """The modem gives each burst's verdict once and in order; stream_rx asks for one burst's only."""
-        if not verdicts:
-            for b in everything():
-                if b["packet_id"]:
-                    verdicts[b["packet_id"]] = ask(modem, b["packet_id"])
-        return verdicts[wanted]
-
-    def everything():
-        return taps[-1].done + ([taps[-1].cur] if taps[-1].cur else [])
-    S._Bursts, L.Modem.result = Bursts, result
+    S._Bursts = Bursts
     S.receive_serial(tools, wav, Path("."), {})
-    got = everything()
+    got = taps[-1].done + ([taps[-1].cur] if taps[-1].cur else [])
     groups, unread = read_log(Path("lan/modem.log").read_text(errors="replace").splitlines())
     if len(groups) != len(got):
         raise R.RunError(f"m110_lan announced {len(got)} bursts on its socket and {len(groups)} in its log")
     out = []
     for b, (start, end, lines) in zip(got, groups):
-        verdict, quality, special, _ = verdicts.get(b["packet_id"], (None,) * 4)
-        lines.append(f"verdict={verdict} quality_db={quality}")
-        out.append(dict(start_s=start, end_s=end, mode=special or L.mode_of(b["rate"], b["bf"])[0] or "unknown",
+        named = [m[1] for m in map(MODE.search, lines) if m]
+        out.append(dict(start_s=start, end_s=end, mode=named[0] if named else L.mode_of(b["rate"], b["bf"])[0] or "unknown",
                         eom="yes" if b["last"] else "no", rx=lines, data=bytes(b["data"])))
     return out, unread
 
