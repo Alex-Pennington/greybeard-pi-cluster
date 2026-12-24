@@ -1,6 +1,6 @@
 # Design: decoding private on-air recordings on the cluster
 
-**Built for the Pi boards, not for the x86 hosts** (2026-12-24): [private task input](../../../MANAGEMENT.md#private-task-input) and the [recording tools](../recording-decode/tools/README.md), which is where to look for how it works. The text below is the design as it was written before, kept for the x86 part. This describes a later workload, `air-decode`, and what this repository would have to change first. It is written from the code of this repository; the modem's own options were not read. Points marked *unproven* need a check.
+**Nothing here is built.** This describes a later workload, `air-decode`, and what this repository would have to change first. It is written from the code of this repository; the modem's own options were not read. Points marked *unproven* need a check.
 
 ## The task
 

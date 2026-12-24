@@ -10,6 +10,15 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
+## 2026-12-24 · The cluster's recording work for the appliance is rolled back
+
+- Decision (Alex): the newer big-brain system was not built to interface with the appliance. Roll the cluster work for it back to what was there before.
+- Removed: private task input (`general.yml`, `general_worker.py`, `general_job.py` as before #71), the decoder, `cut.py`, `pack.py` and the other recording tools, both `recording-decode` jobs and their registration, and their three workflows. History keeps all of it.
+- Kept: the `fix/stage-cache` correction with its test, the x86 CPU packing, `tests.yml`, the ignore rules for recordings, and the end-report filter for private workloads, because the ledger still holds such requests.
+- The off-line decoder was never built: no decoder job existed. Its two entries below are closed by this one.
+- The station's own decode worker for closed recordings was not changed by any of this work.
+- The entries below on this work stand as the record of what ran.
+
 ## 2026-12-24 · Off-line decoder: the big brain's new system, private, on the NAS
 
 - Decision (Alex): the off-line decoder will use the newer big-brain system from `mARScom-station` (`tools/bigbrain.py`, `verification/bigbrain_queue.py`), modified.
