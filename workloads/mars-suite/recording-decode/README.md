@@ -128,7 +128,7 @@ The bundles in the job files come from run 51482052535, commit `63c9cd7af112a1fd
 | `recording-decode-x86.zip` | `bc23e9d31e2a1fb6c7723e40901df2e7f4d25f9b16be81f8ca67508889625af6` | 22,912,786 |
 | `recording-decode-arm64.zip` | `439b828bf8d9fdd3f673c5a7807230bea0a906be7ac524a706f9b823e5f55e30` | 19,639,646 |
 
-The artifacts expire 90 days after the run. @@SECOND@@
+The artifacts expire 90 days after the run. [Run 51483303719](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51483303719) built the same two hashes from a later commit and ran all 99 modes again under the job files' limits, again without an error. Its longest tasks took 40 s on arm64 and 39 s on x86, its largest 240 MiB. It also judged the verifier cases against the real bundles, all as expected.
 
     python3 -B test_record.py
     python3 -B test_verify.py
