@@ -33,6 +33,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ansible"
           "$RUNNER_TEMP/ansible/bin/pip" install -q --disable-pip-version-check -r provision/requirements.txt
           export GREYBEARD_ANSIBLE="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          sudo sh provision/setup-verify-sandbox "$USER"      # the tests need the reviewed verifier wrapper
           mkdir -p .tmp
           cd "$SUITE"
           /usr/bin/python3 -B -m unittest discover -s . > "$RUNNER_TEMP/out" 2>&1 && code=0 || code=$?
