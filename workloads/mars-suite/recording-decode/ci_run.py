@@ -2,6 +2,7 @@
 """Run demonstration tasks from an unpacked bundle as a worker would, verify each and print its evidence.tsv line. CI only.
 
     python3 -I ci_run.py ARCH BUNDLE OUT SHARD/SHARDS      the job's tasks, one shard of them
+    python3 -I ci_run.py ARCH BUNDLE OUT cases             the committed verifier cases, against the real bundle
     python3 -I ci_run.py ARCH BUNDLE OUT MODE[,MODE] [demo_task.py options]     chosen modes, not verified
 
 One CPU, the address-space cap of a slot (peak_ram_mib + 256 MiB). Every 20 ms it adds up the resident memory of the
@@ -68,9 +69,23 @@ def watch(cmd, cwd, log, cap_mib, work):
     return p.returncode, time.monotonic() - began, rss / 2**20, space / 2**20, files / 2**20
 
 
+def cases(arch, bundle):
+    failed, folder = 0, HERE.parent / ("recording-decode-" + arch) / "qualify"
+    for c in json.loads((folder / "cases.json").read_text()):
+        r = subprocess.run(["python3", "-I", "verify_decode.py", "--task-id", c["task"], "--mode", c["task"].split("/")[1], "--seed", "1",
+                            "--attempt-dir", str(folder / c["name"]), "--exit", str(c["exit"]), "--smoke", "decode/C3200S/s1"],
+                           cwd=bundle, capture_output=True, text=True)
+        good = (r.returncode == 0) == (c["expect"] == "accept")
+        failed |= not good
+        print("CASE", "ok" if good else "::error::WRONG VERDICT", c["name"], (r.stdout + r.stderr).strip(), flush=True)
+    return failed
+
+
 def main(argv):
     arch, bundle, out, which, *extra = argv
     bundle, out = Path(bundle).resolve(), Path(out).resolve()
+    if which == "cases":
+        return cases(arch, bundle)
     if "/" in which:
         shard, shards = map(int, which.split("/"))
         chosen = modes.MODES[shard::shards]

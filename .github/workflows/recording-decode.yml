@@ -71,6 +71,9 @@ jobs:
           try limits3 --snr-db=-20
           try limits4 --blind
           cut -c1-160 limits3/*/noisy.txt limits4/D3S*/noisy.txt
+      - name: The verifier cases of the job folder against this bundle
+        if: matrix.shard == 4
+        run: docker run --rm -v "$PWD:/w" -w /w "${{ matrix.host.image }}" python3 -I workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.host.arch }} bundle - cases
       - name: Show the smoke task's attempt, the source of the committed verifier cases
         if: matrix.shard == 7
         run: test ! -d out/C3200S || (cd out/C3200S && tar cz clean.txt noisy.txt demo.json | base64 -w0 | sed 's/^/FIXTURE /')
