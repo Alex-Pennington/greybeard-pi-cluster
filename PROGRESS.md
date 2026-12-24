@@ -586,3 +586,34 @@ Session `tyr-pi-cluster` (named `pi-cluster-1224-9156` until 14:50 UTC), handed 
 | `tyr-pi-cluster-orchestrator-1224-1456` | `17335646` | running on Munin, acknowledged the brief | `bash ~/cc-dispatch-work/scripts/ccd_own.sh stop 17335646` |
 
 **Tokens** (`weekly-tokens.py 2026-12-24T02:00:00Z`): this session 350 requests, 80,766,381 tokens, peak context 367,024, 3 compactions. Workers, one unnamed row: 37 requests, 5,463,802 tokens, peak 226,528, 0 compactions.
+
+## 2026-12-24 — tyr-pi-cluster-orchestrator-1224-1456
+
+Session `tyr-pi-cluster-orchestrator-1224-1456` (coordinator, pool clone on Munin). It took the cluster repo session from `tyr-pi-cluster`, which acknowledged the handoff.
+
+**Changed**
+
+- `docs/briefs/2026-12-24-tyr-pi-cluster-handoff.md` and the previous session's PROGRESS entry: merged to `main` from `docs/handoff-tyr-pi-cluster`, under an autoqueue hold. The live checkout on Saga is fast-forwarded to it.
+- Reference study watch (#31) restarted from the copy of the old script, run over `ssh saga`. It follows `requeued_to`, and it stops `mars-suite/m110a-study-ref-x86` when no receipt is awaiting credit and only the 576 white-noise cases are left.
+- Off-line modem decoder on the cluster: evaluated, then stopped. The contract lead relayed Alex's ruling that the off-line decode is not useful. The cluster builds nothing for it. No file in the repo changed for it.
+
+**Verified**
+
+- `ssh saga 'python3 -B - dry' < stopref.py` at about 15:10 UTC: accepted 13,366, awaiting credit 102, useful tasks left 4,228. At wrap time: accepted 14,804, awaiting credit 0, useful tasks left 2,790. No stop sent.
+- `./fleet autoqueue status` after the merge: `on_hold` false. Live checkout and `origin/main` at the same commit.
+- No test suite ran. No code changed.
+
+**Next**
+
+- The watch stops the study and posts its line; this session then posts the final counts on #31 without board names, addresses or raw logs. The study is not finished: this wrap leaves the session standing. If it ends first, the next session restarts the watch from `~/.claude/jobs/17335646/watch/stopref.py` (a copy of `~/.claude/jobs/a7dafaef/tmp/stopref.py` on Saga) and posts on #31.
+- Two merged branches, `revert/recording-path` and `revert/appliance-cluster-work`, stay on `origin`: only Alex deletes them.
+- The NAS `offline-decoder/` folder, including `incoming/`, stays untouched until Alex rules.
+- No follow-up issues filed. No issue closed: #31 stays open until the counts are posted.
+
+**Sessions started this day**
+
+- None. No worker, no pool job. Sent one question and one ack to the contract lead (`tyr-nodemap-marscom-contracts-orchestrator-1224-0952`) and one ack to `tyr-pi-cluster`.
+
+**Tokens**
+
+- Not recorded: `~/claude-doctor/tools/weekly-tokens.py` does not exist on this host.
