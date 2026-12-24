@@ -192,6 +192,12 @@ def edges(rec, level, a, b):
     short = (b - a) - (e - s)
     if abs(short) > RATE // 2:
         return None
+    # Believe them only if every half second inside is louder than the second just outside each edge. Else a fade at one
+    # end and a neighbour at the other can pass for a burst of the right length.
+    i, j, mean = s // HOP, e // HOP, (total[half:] - total[:-half]) / half
+    outside = max(mean[max(i - FPS, 0):i - half].max(initial=-np.inf), mean[j + 1:j + half + 1].max(initial=-np.inf))
+    if mean[i + 1:j - half].min(initial=np.inf) < outside + 3:
+        return None
     # Found shorter than it was sent: one edge lies further out, and nothing says which one.
     return s - PAD - max(short, 0), e + PAD + max(short, 0)
 
@@ -233,6 +239,12 @@ def from_schedule(rec, power, sent):
         s["seen"] = found is not None
         s["lo"], s["hi"] = found or (s["a"] - SLACK, s["b"] + SLACK)
         inside.append(s)
+    # Edges that reach into another burst's stretch may be that burst's own: do not believe them.
+    doubt = True
+    while doubt:
+        doubt = [s for s in inside if s["seen"] and any(o is not s and o["lo"] < s["hi"] and s["lo"] < o["hi"] for o in inside)]
+        for s in doubt:
+            s.update(seen=False, lo=s["a"] - SLACK, hi=s["b"] + SLACK)
     unseen = sum(not s["seen"] for s in inside)
     if unseen:
         warn(f"{unseen} of {len(inside)} scheduled bursts do not show both edges in the level. They are cut with 2 s "

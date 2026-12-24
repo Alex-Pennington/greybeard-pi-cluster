@@ -135,6 +135,15 @@ class Cut(unittest.TestCase):
                 self.holds(segs[0], x, (10, 14))
             self.dir = self.dir.parent
 
+    def test_a_neighbour_is_not_taken_for_a_faded_burst(self):
+        x = signal(30, [(10, 2), (12.5, 2)], noise=300)
+        x[10 * RATE:12 * RATE] = x[5 * RATE:7 * RATE]        # the first is lost in the noise, the second as long
+        code, segs, err = self.run_cut(record(self.dir, x), schedule=[line(11, 2, seed=0), line(13.5, 2, seed=1)])
+        self.assertEqual((code, len(segs)), (0, 1))
+        for b in ((10, 2), (12.5, 2)):
+            self.holds(segs[0], x, b)
+        self.assertIn("do not show both edges", err)
+
     def test_static_fades_and_wrong_times_together(self):
         rng = np.random.default_rng(1)
         for n in range(60):
