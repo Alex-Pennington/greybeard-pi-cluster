@@ -389,3 +389,25 @@ Session `tyr-pi-cluster-orchestrator-1223-1405` (Tyr, on Saga). Adds to its 2026
 
 - Detailed reports still owed when they end: `m110a-study-ref-x86`, `m110a-study-arm64`, `m110a-study-x86` (#31), `wid0-endpoint-x86` (#37, link on #39). The timers ask for them.
 - No issue filed, no session started since the earlier entry.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0304` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end reports for `mars-suite/recording-decode-arm64` and `mars-suite/recording-decode-x86` (the repaired bundle) posted on [#71](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/71#issuecomment-8018527368), with a notice on #69. Only this file changes in the repository.
+
+**Verified**
+
+- `python3 -I workloads/mars-suite/recording-decode/summarize.py ACCEPTED_DIR` for both requests, exit 0: 99 modes and 396 of 396 bursts each, no wrong, missing or extra bit.
+- A separate count of the receipts: 99 accepted each, all exit 0, none unreadable. Input hashes and received bits are equal on both kinds of node in 198 of 198 segments.
+
+**Next**
+
+- The README of `recording-decode-x86` still says that its bundle has not run on a cluster host. Correct it with the next change to that folder. No issue filed (burn-down rule).
+- Not examined: why `75L` reads 179 MiB in an x86 slot and 235 MiB on a hosted runner.
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T03:00:00Z`, exit 0, up to this entry): 11 requests, 22 input, 109,598 cache write, 910,559 cache read, 11,224 output, peak context 120,247, no compaction, no workers.
