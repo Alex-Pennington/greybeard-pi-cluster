@@ -142,7 +142,7 @@ It prints one table per kind of node: bursts found, EOM, bits, errors, the recei
 
 The artifacts expire 90 days after the run.
 
-**The decodes are the same as before the fork.** Run 51490572613 compared every line of all 198 records and 99 `demo.json` per architecture with run 51483303719, leaving out processor time, memory and how long a decode took: no bit, count or other result differs. What varies is when a serial receiver notices the end of a burst: `150S` and `300S` `noisy` can end up to 1.2 s earlier or later, on `EOM` or on `signal gone`. Runs of the unchanged code differ from each other in the same way, and the bits are the same.
+**The decodes are the same as before the fork.** [Run 51490176912](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51490176912) compared every line of all 198 records and 99 `demo.json` per architecture, from runs 51487088111 and 51487807306, with those of run 51483303719, leaving out processor time, memory and how long a decode took: no bit, count or other result differs. What varies is when a serial receiver notices the end of a burst: `150S` and `300S` `noisy` can end up to 1.2 s earlier or later, on `EOM` or on `signal gone`. Runs of the unchanged code differ from each other in the same way, and the bits are the same.
 
 To compare with an earlier run again, start the workflow by hand with that run's number as `compare`. It fails if any line of any record differs, apart from processor time, memory and how long a decode took. When a burst ended is printed as a note.
 
