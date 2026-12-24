@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 · Private task input on the Pi lane (`feat/private-input`)
+
+- Assigned to the cluster session by Alex. First draft by a worker of the ALE lead, untested; reviewed, corrected and tested here. [How it works](MANAGEMENT.md#private-task-input).
+- Changed in review: a killed worker's folder can hold a copy of the input, so every reserve now clears it, also for a task without an input.
+- `pack.py` sends each segment to one board as its input. The arm64 bundle no longer holds recordings. x86 is unchanged: every host still gets every segment of its bundle.
+- Pin effects: `general_job.py`, `general.yml` and `general_worker.py` change, so every running and queued general request is requeued at rollout, and earlier Pi receipts stop crediting.
+- Not tested: a real board, a real recording, a board lost for good.
+- `mars-suite/recording-decode-x86` with the repaired bundle: 99 of 99 tasks on 18 slots, 396 of 396 bursts, 24,177,184 bits, no error. Longest task 62.5 s, largest 178 MiB resident.
+
 ## 2026-12-24 · x86 lane packed by measured CPU (`fix/x86-cpu-packing`)
 
 - Observed (Host health, hourly mean `load_pct`): 29 to 64 % on every x86 host from 21:00 to 02:00 UTC with 17 of 20 slots full.

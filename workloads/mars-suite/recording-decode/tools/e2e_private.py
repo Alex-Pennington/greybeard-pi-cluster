@@ -69,8 +69,7 @@ class Decode(T.Board):
 
         def judge(dirs, spec):
             argv = json.loads((dirs["attempt"] / "argv.json").read_text())
-            (dirs["attempt"] / "argv.json").unlink()
-            return subprocess.run([w.replace("/verify/attempt", str(dirs["attempt"])) for w in argv], cwd=dirs["bundle"]).returncode
+            return subprocess.run([w.replace("/verify/attempt", str(dirs["attempt"] / "attempt")) for w in argv], cwd=dirs["bundle"]).returncode
         tasks, facts, waves = list(spec["tasks"]), {}, []
         while tasks:
             plan = {n: job.assignment(n, t, spec, dict(boot=self.boot)) for n, t in zip(T.BOARDS, tasks)}

@@ -133,7 +133,7 @@ class Pack(unittest.TestCase):
         self.assertLessEqual(held / limits.MIB + limits.task_mib("arm64", "300 to 2400 bps, long", 300), 675 - 128)
 
     def test_the_longest_input_loads(self):
-        self.segment(1, limits.longest_s("arm64", "App D") / 60, "appd", "D3S")
+        self.segment(2, limits.longest_s("arm64", "App D") / 60, "appd", "D3S")
         code, jobs, err = self.pack("arm64", self.decoder("arm64"))
         self.assertEqual((code, err), (0, ""))
         self.check_jobs("arm64", jobs)
