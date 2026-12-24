@@ -189,7 +189,11 @@ def edges(rec, level, a, b):
     low = max(0, last - half + 1)
     last = low + int(np.argmax(down[low:last + 1]))
     s, e = (fa - reach + first) * HOP, (fb - reach + last) * HOP
-    return (s - PAD, e + PAD) if abs((e - s) - (b - a)) <= RATE // 2 else None
+    short = (b - a) - (e - s)
+    if abs(short) > RATE // 2:
+        return None
+    # Found shorter than it was sent: one edge lies further out, and nothing says which one.
+    return s - PAD - max(short, 0), e + PAD + max(short, 0)
 
 
 # --- the schedule ----------------------------------------------------------------------------------------------------
@@ -213,9 +217,8 @@ def read_schedule(path, rec):
         a = round(at * RATE)
         out.append(dict(s, line=n, a=a, b=a + round(s["length_s"] * RATE)))
     need(out, "the schedule is empty")
-    out.sort(key=lambda s: s["a"])
-    for p, q in zip(out, out[1:]):
-        need(p["b"] - q["a"] <= 2 * SLACK, f"schedule lines {p['line']} and {q['line']} overlap by more than 4 s")
+    for p, q in zip(out, out[1:]):               # each time may be 2 s off, so two may seem to overlap by 4 s
+        need(p["b"] - q["a"] <= 2 * SLACK, f"schedule lines {p['line']} and {q['line']} overlap by more than 4 s, or are not in the order sent")
     return out
 
 
@@ -230,11 +233,6 @@ def from_schedule(rec, power, sent):
         s["seen"] = found is not None
         s["lo"], s["hi"] = found or (s["a"] - SLACK, s["b"] + SLACK)
         inside.append(s)
-    for p, q in zip(inside, inside[1:]):         # one sender: a burst cannot start before the last one has ended
-        if p["seen"] and not q["seen"]:
-            q["lo"] = max(q["lo"], p["hi"])
-        elif q["seen"] and not p["seen"]:
-            p["hi"] = min(p["hi"], q["lo"])
     unseen = sum(not s["seen"] for s in inside)
     if unseen:
         warn(f"{unseen} of {len(inside)} scheduled bursts do not show both edges in the level. They are cut with 2 s "
@@ -245,10 +243,10 @@ def from_schedule(rec, power, sent):
 # --- the segments ----------------------------------------------------------------------------------------------------
 
 def grouped(bursts):
-    """Bursts whose places may overlap cannot be parted safely: they share a segment."""
+    """Bursts with less than the quiet between their bounds cannot be parted safely: they share a segment."""
     groups = []
     for s in bursts:
-        if groups and groups[-1][-1]["hi"] > s["lo"]:
+        if groups and max(p["hi"] for p in groups[-1]) + QUIET > s["lo"]:
             groups[-1].append(s)
         else:
             groups.append([s])
@@ -271,10 +269,9 @@ def cut(rec, bursts, out, number=1):
     """Write the segments, the lists and the map. Returns (segments written, bursts left out)."""
     groups, lists, rows, left = grouped(bursts), dict(arm64=[], x86=[]), [], 0
     (out / "segments").mkdir(mode=0o700)
-    for i, group in enumerate(groups):
-        lo, hi = group[0]["lo"], max(s["hi"] for s in group)
-        a = max(0, lo - QUIET, max(s["hi"] for s in groups[i - 1]) if i else 0)
-        b = min(rec.total, hi + QUIET, groups[i + 1][0]["lo"] if i + 1 < len(groups) else rec.total)
+    for group in groups:
+        lo, hi = min(s["lo"] for s in group), max(s["hi"] for s in group)
+        a, b = max(0, lo - QUIET), min(rec.total, hi + QUIET)
         seconds, receivers = (b - a) / RATE, {s["receiver"] for s in group}
         gaps, partial = rec.gaps_in(a, b), lo < 0 or hi > rec.total or any(s.get("cut_off") for s in group)
         row = dict(segment=None, node=None, recording=rec.name, first_sample=rec.origin + a, samples=b - a,

@@ -135,13 +135,41 @@ class Cut(unittest.TestCase):
                 self.holds(segs[0], x, (10, 14))
             self.dir = self.dir.parent
 
+    def test_static_fades_and_wrong_times_together(self):
+        rng = np.random.default_rng(1)
+        for n in range(60):
+            bursts, at = [], rng.uniform(3, 6)
+            for _ in range(4):
+                bursts.append((at, rng.uniform(1.5, 12)))
+                at += bursts[-1][1] + rng.choice([0.5, 1.5, 3, 6])
+            x = signal(at + 5, bursts, rng.choice([0, 100, 1000, 2500, 6000]), n, rng.choice([0, 0.15, 0.5, 2]))
+            for _ in range(rng.integers(0, 4)):
+                a = rng.integers(0, len(x) - 20000)
+                x[a:a + rng.integers(500, 20000)] = rng.integers(-9000, 9000)
+            sent = [line(a + rng.uniform(-2, 2), length, seed=i) for i, (a, length) in enumerate(bursts)]
+            with self.subTest(n=n), tempfile.TemporaryDirectory(dir=self.dir) as d:
+                self.dir = Path(d)
+                try:
+                    code, segs, _ = self.run_cut(record(d, x, splits=sorted(rng.uniform(1, at, 3))), schedule=sent)
+                finally:
+                    self.dir = self.dir.parent
+                self.assertEqual((code, [b["line"] for s in segs for b in s["bursts"]]), (0, [1, 2, 3, 4]))
+                for s in segs:
+                    for b in s["bursts"]:
+                        self.holds(s, x, bursts[b["line"] - 1], quiet=0)
+
     def test_close_bursts(self):
-        x = signal(40, [(8, 6), (14.6, 6)])
-        code, segs, _ = self.run_cut(record(self.dir, x), schedule=[line(8, 6), line(14.6, 6)])
-        self.assertEqual((code, len(segs)), (0, 2))
-        self.holds(segs[0], x, (8, 6), quiet=0.3)
-        self.holds(segs[1], x, (14.6, 6), quiet=0.3)
-        self.assertLessEqual(segs[0]["first_sample"] + segs[0]["samples"], 14.6 * RATE)   # nothing of its neighbour
+        for second, count in ((15.4, 2), (14.6, 1)):            # 1.4 s and 0.6 s after the first one's end
+            with self.subTest(second=second), tempfile.TemporaryDirectory(dir=self.dir) as d:
+                x = signal(40, [(8, 6), (second, 6)])
+                self.dir = Path(d)
+                code, segs, _ = self.run_cut(record(d, x), schedule=[line(8, 6), line(second, 6)])
+                self.assertEqual((code, len(segs)), (0, count))
+                self.holds(segs[0], x, (8, 6))
+                self.holds(segs[-1], x, (second, 6))
+                if count == 2:                                  # nothing of its neighbour
+                    self.assertLessEqual(segs[0]["first_sample"] + segs[0]["samples"], second * RATE)
+            self.dir = self.dir.parent
 
     def test_close_bursts_too_weak_to_part_share_a_segment(self):
         x = signal(40, [(8, 6), (16, 6)], noise=7500)
