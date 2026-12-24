@@ -618,6 +618,32 @@ Session `tyr-pi-cluster-orchestrator-1224-1456` (coordinator, pool clone on Muni
 
 - Not recorded: `~/claude-doctor/tools/weekly-tokens.py` does not exist on this host.
 
+## 2026-12-24 — tyr-pi-cluster-desk-1224-2028
+
+Session `tyr-pi-cluster-desk-1224-2028` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `mars-suite/m110a-study-ref-x86` posted on [#31](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/31#issuecomment-8045635851), notice on #69. Only this file changes in the repository.
+- Result of this lane, supplements included: on the Brain transmitter `short` gains 1,807 (MF) and 1,961 (ML) exact deliveries and loses one on each, the same white-noise case, accepted with wrong bytes. x86 and ARM64 decode alike on identical input. The study's verdict stays open.
+- The Brain receiver cuts off long-interleave messages from the other two transmitters even without noise (2 of 72 exact). Cause unknown; it is in the report for the submitting project.
+
+**Verified**
+
+- `review_study.py` from the private kit, offline in the `m110a-study-tools` image, on both reference lanes with their supplements: exit 0, 160,804 observations (80,402 per architecture), no invalid receipt, no conflict.
+- `counts.csv` of that run and the report's own tables give the same exact deliveries per receiver.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next**
+
+- Report still owed on #31 when it ends: `m110a-study-x86` (1,329 of 26,620 accepted at 20:35 UTC). Then the combined result goes on #3 with a link from #13.
+- For the combined run use `review_study.py`: it reads the split public tasks, the reference lanes and the supplements together. The command and the table scripts are in `local/m110a-review/ref/` in the live checkout (`run.sh`, `t2.py` to `t6.py`; their paths point at this session's scratch folder).
+- No issue filed (burn-down rule). #31 stays open: one lane is running.
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T20:28:00Z`, exit 0, up to this entry): 30 requests, 60 input, 232,787 cache write, 4,947,423 cache read, 33,462 output, peak context 243,436, no compaction, no workers.
+
 ## 2026-12-24: Har for the x86 pool
 
 Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is recorded and disabled. See [Har](MANAGEMENT.md#x86-har).
@@ -646,5 +672,6 @@ Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is 
 ## 2026-12-24: the x86-har entry, on the branch only
 
 - Branch `ops/x86-har-1224`: `x86_book.HOST_ENVIRONMENTS["x86-har"]` with its tests; `x86.py` is as on main. Not merged, not activated; `x86-har` stays disabled. [Landing steps](MANAGEMENT.md#x86-har-landing).
-- On Munin, from a copy of the worktree (removed after): `python3 -B -m unittest` over the `test_x86*`, `test_stow*` and `test_setup_x86_account` modules: `Ran 1027 tests`, `OK (skipped=4)`. With the entry removed, `test_x86.ManagerEnvironment` fails (12 tests, 1 failure).
+- On Munin, from a copy of the worktree (removed after): `python3 -B -m unittest` over the `test_x86*`, `test_stow*` and `test_setup_x86_account` modules: `Ran 1031 tests`, `OK (skipped=4)`.
+- Against main: the x86 worker digest (`bde2d8962758208a`), role fingerprint (`8f393157070bef16`), `code_hash`, arm64 pins and synthetic pin are unchanged; the `m110a-study-x86` request pin moves from `a56a22c82457b6ba` to `3b68f545a1fa0c4a`.
 - At 20:32Z `m110a-study-x86` had 1,318 of 26,620 accepted, 84 of them in its first 28 minutes of running (about 180 an hour).
