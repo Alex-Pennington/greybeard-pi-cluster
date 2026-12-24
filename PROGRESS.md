@@ -452,3 +452,28 @@ Session `tyr-x86-load-1224` (Tyr, on Saga). Closes the entry above.
 - No issue filed (burn-down rule). No issue closed: none of the open issues names this change.
 
 **Tokens** (`weekly-tokens.py 2026-12-24T01:30:00Z`, exit 0): this session 84 requests, 204 input, 562,050 cache write, 21,044,955 cache read, 89,823 output, peak context 366,525, 1 compaction. Two workers: 6 requests, 12 input, 127,932 cache write, 373,069 cache read, 13,223 output, peak 127,934, no compaction; 8 requests, 16 input, 157,465 cache write, 645,664 cache read, 14,797 output, peak 157,467, no compaction.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0429` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/wid0-endpoint-x86`, with the combined ARM64 and x86 result, posted on [#37](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/37#issuecomment-8020588955). Counts by cell and export digests on #39, notice on #69. Only this file changes in the repository.
+- Result by the study's frozen rule: candidate L does not pass. 108 gains, 1 correct delivery lost to a new wrong one, 59 of 144 shared cases differ between the architectures.
+
+**Verified**
+
+- `python3 pool_report.py ARM_EXPORT X86_EXPORT` (frozen revision of the study) over the accepted receipts of `1797937986617265974-5b62a1cffd6c` and `1797937986260701216-dab1de69df6b`: exit 0, 709 of 709 tasks each, all exit 0, none unreadable.
+- `./fleet desk poll`: 0 open questions.
+
+**Next**
+
+- For the submitting project: the cause of the shared-case differences. The results hold no hash of the generated audio, so they cannot show it.
+- #39 asks for the per-task exports by a private route and names none; they stay on the controller.
+- `./fleet autoqueue status` reads `held: MANAGEMENT.md is not workload data`: the live checkout is behind main by documentation commits. Left alone; it was so before this session.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T04:29:39Z`, exit 0, up to this entry): 13 requests, 26 input, 132,340 cache write, 1,131,846 cache read, 20,521 output, peak context 142,989, no compaction, no workers.
