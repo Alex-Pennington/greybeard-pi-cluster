@@ -33,7 +33,6 @@ class Soaks(Staged):
                   patch("subprocess.check_output", return_value="rev")):
             p.start()
             self.addCleanup(p.stop)
-        job.staged_bundle.cache_clear()
         self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefgh"}
 
     fake_play = Waves.fake_play
@@ -400,7 +399,6 @@ class Chains(Soaks):
     def test_a_queued_primary_pauses_the_running_soak_after_a_restart(self):
         soak = self.soak_running()
         primary = spool.enqueue("policy", workload=NAME)["id"]
-        job.staged_bundle.cache_clear()              # A fresh controller process: nothing carried over.
         self.consume()
         self.assertEqual((spool.get(soak)["paused"], spool.get(soak)["paused_for"]), (True, primary))
         self.assertEqual(spool.get(soak)["attempts"], 1)

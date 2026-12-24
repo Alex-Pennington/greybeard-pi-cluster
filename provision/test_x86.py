@@ -824,8 +824,6 @@ class MainRoutesNeverSelectX86(Pool):
             override.start()
             self.addCleanup(override.stop)
         general_job.stage(staged_job.NAME, bundle)
-        general_job.staged_bundle.cache_clear()
-        self.addCleanup(general_job.staged_bundle.cache_clear)
         self.plays, self.audited = [], []
         # Two Pis: a request runs with both, and one Pi alone is below the dispatch floor, so an
         # x86 row that leaked into the selection would be dispatched or would unblock a wait.

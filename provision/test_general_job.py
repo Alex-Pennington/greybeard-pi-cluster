@@ -422,7 +422,6 @@ class Waves(Staged):
         (self.root / "workloads" / NAME / "job.yaml").write_bytes(raw)
         job.REGISTRY[NAME] = hashlib.sha256(raw).hexdigest()
         job.stage(NAME, self.bundle)
-        job.staged_bundle.cache_clear()
         state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefgh"}
         audit = lambda names: (self.root, sorted(names))
         import manage
@@ -639,7 +638,6 @@ class Lifecycle(Staged):
         (self.root / "workloads" / NAME / "job.yaml").write_bytes(self.raw)
         job.REGISTRY[NAME] = hashlib.sha256(self.raw).hexdigest()
         job.stage(NAME, self.bundle)
-        job.staged_bundle.cache_clear()
         self.state = {n: ("ready", dict(boot="boot-" + n, available=800000)) for n in "abcdefgh"}
         self.audit = lambda names: (self.root, sorted(names))
         import manage

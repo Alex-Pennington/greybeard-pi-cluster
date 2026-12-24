@@ -223,6 +223,22 @@ class Store(Case):
             self.assertRaises(ValueError, job.delete_inputs, bad)
 
 
+class Stage(Case):
+    def test_a_removed_verifier_copy_is_made_again(self):
+        """On 2026-12-24 a clean-up removed it, the controller remembered it, and every receipt was rejected."""
+        spec = self.install(small(("ok",)))
+        stage = self.root / "stage"
+        stage.mkdir()
+        with patch.object(job, "STAGE", stage):
+            call = lambda: job.staged_bundle(str(job.bundle_path(NAME, spec)), spec["bundle"]["sha256"])
+            first = call()
+            self.assertEqual(call(), first)
+            for folder in (first, *(p for p in first.rglob("*") if p.is_dir())):
+                folder.chmod(0o755)
+            shutil.rmtree(first)
+            self.assertTrue((call() / "run.py").is_file())
+
+
 class Board(Case):
     """The real worker, started with general.yml's argv, on a real tmpfs slot."""
     available = 600000
@@ -466,7 +482,6 @@ class Play(Board):
     def verified(self, folder, name, plan, spec):
         stage = self.root / "stage"
         stage.mkdir(exist_ok=True)
-        job.staged_bundle.cache_clear()
         with patch.object(job, "STAGE", stage), patch.object(job, "sandbox", return_value=0):
             return job.verify(folder / (name + ".zip"), plan[name], spec, job.bundle_path(NAME, spec))
 

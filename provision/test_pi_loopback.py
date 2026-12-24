@@ -603,7 +603,6 @@ class LoopbackWaves(Staged):
         (self.root / "workloads" / NAME / "job.yaml").write_bytes(raw)
         job.REGISTRY[NAME] = hashlib.sha256(raw).hexdigest()
         job.stage(NAME, self.bundle)
-        job.staged_bundle.cache_clear()
 
     def fake_play(self, what, names, folder, extra, halt=None):
         plan = json.loads((folder / "plan").read_bytes())
