@@ -17,6 +17,8 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Cause, from 1,500 receipts of `m110a-study-ref-x86`: its tasks used 0.33 (Gangleri), 0.38 (Munin), 0.45 (thridi) and 0.77 (Jafnhar) of a CPU, and a slot stood empty for a median of 24 to 35 s between two tasks. `capacity` held any host with more tasks than CPUs. Jafnhar was set to 2 tasks on 4 CPUs.
 - Change: [CPU packing](MANAGEMENT.md#x86-cpu-packing), up to two tasks per CPU, counted by measured CPU.
 - Limits: the study scores live receivers by wake delay, so the cap is bounded by timing, not by CPU alone. The controller hands out work for all hosts from one thread, so the gap between two tasks grows with the slots.
+- Result: two study tasks per CPU spoil the study's timing ([figures](MANAGEMENT.md#x86-cpu-packing)). Alex ruled one per CPU while the study runs, so the caps are Gangleri 6, Munin 8, thridi 4 and Jafnhar 2, and the rule does nothing until a light workload that is not fed in real time is queued. A core-sharing bench on Saga did not separate a neighbour's effect from the host's own noise: 4 of 6 feeders with no neighbour were late too.
+- Not deployed, on Alex's word: the tending of `fix/x86-handout`, merged onto this code in `fix/x86-cpu-packing`. Its expected gain is 5 to 10 % more tasks an hour (an estimate from the simulation of 2026-12-22, never measured on a host).
 - Pin effects: `x86_book.py` and `x86_lane.py` are request pin inputs, so running and queued x86 requests are requeued at rollout and resume by crediting. The worker digests do not move.
 
 ## 2026-12-23 · One lock for a request's `carried` and `progress` (`fix/carried-lock`)

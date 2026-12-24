@@ -389,3 +389,91 @@ Session `tyr-pi-cluster-orchestrator-1223-1405` (Tyr, on Saga). Adds to its 2026
 
 - Detailed reports still owed when they end: `m110a-study-ref-x86`, `m110a-study-arm64`, `m110a-study-x86` (#31), `wid0-endpoint-x86` (#37, link on #39). The timers ask for them.
 - No issue filed, no session started since the earlier entry.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0304` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end reports for `mars-suite/recording-decode-arm64` and `mars-suite/recording-decode-x86` (the repaired bundle) posted on [#71](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/71#issuecomment-8018527368), with a notice on #69. Only this file changes in the repository.
+
+**Verified**
+
+- `python3 -I workloads/mars-suite/recording-decode/summarize.py ACCEPTED_DIR` for both requests, exit 0: 99 modes and 396 of 396 bursts each, no wrong, missing or extra bit.
+- A separate count of the receipts: 99 accepted each, all exit 0, none unreadable. Input hashes and received bits are equal on both kinds of node in 198 of 198 segments.
+
+**Next**
+
+- The README of `recording-decode-x86` still says that its bundle has not run on a cluster host. Correct it with the next change to that folder. No issue filed (burn-down rule).
+- Not examined: why `75L` reads 179 MiB in an x86 slot and 235 MiB on a hosted runner.
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T03:00:00Z`, exit 0, up to this entry): 11 requests, 22 input, 109,598 cache write, 910,559 cache read, 11,224 output, peak context 120,247, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-x86-load-1224` (Tyr, on Saga). Task: raise the CPU use of the x86 hosts.
+
+**What changed**
+
+- Live: x86 tasks can be packed by measured CPU, up to two per CPU ([CPU packing](MANAGEMENT.md#x86-cpu-packing)). It does nothing at the present caps: Gangleri 6, Munin 8, thridi 4, Jafnhar 2, the same as before.
+- `.github/workflows/tests.yml` runs the provision and viewer suites on hosted runners, for `fix/**` branches and by hand.
+- Tried and put back: Gangleri at 12 tasks, Jafnhar at 4. Both made live study receivers late.
+
+**Result**
+
+- The load target (85 %) is not met. The queue is nearly all M110A study, whose receivers mostly wait. Alex ruled: keep the timing clean, one study task per CPU, so 30 to 50 % is expected while it runs. He adjusts the study's priority himself.
+- Hourly `load_pct` before, six hours to 02:15 UTC: Gangleri 31 to 53, Jafnhar 28 to 49, Munin 40 to 83 (one hour read 333), thridi 46 to 61. No full hour was measured after the caps went back at 03:31 UTC.
+- Study runs from the trials (Gangleri about 02:58 to 03:18 UTC, Jafnhar about 02:47 to 03:31 UTC) hold late runs that the study's own rules mark as invalid timing.
+
+**Verified**
+
+- CI on the merged branch: provision 1,858 tests, viewer 742, OK; CI on `main` at 56be933 passed before the deploy. Four hosts `ready` after it, no memory floor breach seen, saved receipts credited.
+
+**Not deployed, on Alex's word**
+
+- `fix/x86-cpu-packing` also holds the merged `fix/x86-handout` (a shorter gap between tasks, estimated at 5 to 10 % more tasks an hour). Its CI run was cancelled; it is untested in this form.
+- Do not deploy it as it stands. A review (reading only) found that `TEND` outlives a failed pass, so lower-ranked work can take a primary's room; that a priority change is not noticed until the next pass; that the 30 s tail can delay held-host probes and preempted room; that a stale `wants` can stop soak units needlessly; and that crediting and new requests are served less often. Clear `TEND` at the start of each pass first.
+
+## 2026-12-24 — wrap
+
+Session `tyr-x86-load-1224` (Tyr, on Saga). Closes the entry above.
+
+**Sessions started**
+
+- One review agent (read-only), finished. Nothing else running: no worker, no background job.
+
+**Open**
+
+- `fix/x86-cpu-packing` (pushed to `origin` and `saga`, not on `main`) holds the CPU packing already on `main`, plus the merged `fix/x86-handout`. Not deployed; the review findings above apply. Its worktree `.claude/worktrees/x86-cpu-packing` is clean and stays.
+- The live checkout's local `main` is behind `origin/main` by documentation commits only; update it under an autoqueue hold.
+- No issue filed (burn-down rule). No issue closed: none of the open issues names this change.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T01:30:00Z`, exit 0): this session 84 requests, 204 input, 562,050 cache write, 21,044,955 cache read, 89,823 output, peak context 366,525, 1 compaction. Two workers: 6 requests, 12 input, 127,932 cache write, 373,069 cache read, 13,223 output, peak 127,934, no compaction; 8 requests, 16 input, 157,465 cache write, 645,664 cache read, 14,797 output, peak 157,467, no compaction.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0429` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/wid0-endpoint-x86`, with the combined ARM64 and x86 result, posted on [#37](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/37#issuecomment-8020588955). Counts by cell and export digests on #39, notice on #69. Only this file changes in the repository.
+- Result by the study's frozen rule: candidate L does not pass. 108 gains, 1 correct delivery lost to a new wrong one, 59 of 144 shared cases differ between the architectures.
+
+**Verified**
+
+- `python3 pool_report.py ARM_EXPORT X86_EXPORT` (frozen revision of the study) over the accepted receipts of `1797937986617265974-5b62a1cffd6c` and `1797937986260701216-dab1de69df6b`: exit 0, 709 of 709 tasks each, all exit 0, none unreadable.
+- `./fleet desk poll`: 0 open questions.
+
+**Next**
+
+- For the submitting project: the cause of the shared-case differences. The results hold no hash of the generated audio, so they cannot show it.
+- #39 asks for the per-task exports by a private route and names none; they stay on the controller.
+- `./fleet autoqueue status` reads `held: MANAGEMENT.md is not workload data`: the live checkout is behind main by documentation commits. Left alone; it was so before this session.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T04:29:39Z`, exit 0, up to this entry): 13 requests, 26 input, 132,340 cache write, 1,131,846 cache read, 20,521 output, peak context 142,989, no compaction, no workers.
