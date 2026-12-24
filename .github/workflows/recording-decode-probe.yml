@@ -3,7 +3,7 @@ name: recording-decode-probe
 on:
   push:
     branches: ["claude/**"]
-    paths: [.github/workflows/recording-decode-probe.yml]
+    paths: [workloads/mars-suite/recording-decode/probe.py]
 permissions:
   contents: read
   actions: read
@@ -12,20 +12,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bundle-receiver-timing-x86
           path: dl
           run-id: 51451561560
           github-token: ${{ github.token }}
-      - name: Files
+      - name: Probe
         run: |
           python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
-          cd bundle && find . -type f -not -path './pylib/*' -printf '%s %p\n' | sort -k2
-      - name: Python
-        run: |
-          cd bundle && for f in conformance/*.py tools/*.py; do sed "s|^|@@$f@@|" "$f"; echo "@@$f@@"; done
-      - name: Options
-        run: |
-          cd bundle && for t in dsp/appc_tx dsp/appc_rx bM/bin/modem_tx_wav bM/bin/m110d_tx bM/bin/m110d_rx bM/bin/m110_lan conformance/m110d_chan; do
-            echo "=== $t"; timeout 5 build/$t --help < /dev/null 2>&1 | head -120 || true; done
+          docker run --rm -v "$PWD:/w" -w /w python:3.12-slim-bookworm python3 -I workloads/mars-suite/recording-decode/probe.py bundle work
