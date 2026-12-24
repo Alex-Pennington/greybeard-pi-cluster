@@ -24,7 +24,7 @@ STAMP = (2020, 1, 1, 0, 0, 0)
 NEEDED = ("decode_task.py", "demo_task.py", "record.py", "modes.py", "timing_task.py", "modem_commit.txt",
           "build/bM/bin/m110_lan", "build/bM/bin/m110d_rx", "build/dsp/appc_rx")
 SMOKE = {"serial": "600S", "appc": "C3200S", "appd": "D3S"}
-SMOKE_SEED, SMOKE_MIB = 1, 170               # demo_task.py on 20 s signals, with the signal generator
+SMOKE_SEED, SMOKE_MIB = 1, 110               # demo_task.py: 83 MiB resident and 7 of files, measured
 
 # A 1 GB board, MiB. The bundle and its unpacked copy both lie in memory beside the running task.
 PI = dict(peak_ram_mib=448, min_available_mib=675)      # as ../../receiver-timing
@@ -105,13 +105,13 @@ def room(node, group, decoder_zip, decoder_size):
     if node == "x86":
         return (X86_TOTAL - decoder_size - audio) / MIB
     held = (decoder_zip + decoder_size + audio + sum(s["packed"] for s in group)) / MIB
-    return PI_FREE - held - max(SMOKE_MIB, *(limits.task_mib(s["cls"], s["seconds"]) for s in group))
+    return PI_FREE - held - max(SMOKE_MIB, *(limits.task_mib(node, s["cls"], s["seconds"]) for s in group))
 
 
 def split(node, segments, decoder_zip, decoder_size):
     """Groups of segments, one per job. The tasks that need most memory come first, so they share a bundle."""
     groups = []
-    for s in sorted(segments, key=lambda s: (-limits.task_mib(s["cls"], s["seconds"]), s["name"])):
+    for s in sorted(segments, key=lambda s: (-limits.task_mib(node, s["cls"], s["seconds"]), s["name"])):
         need(room(node, [s], decoder_zip, decoder_size) >= 0,
              f"{s['name']} ({s['seconds'] / 60:.1f} min) does not fit {node} even alone beside the decoder, by "
              f"{-room(node, [s], decoder_zip, decoder_size):.0f} MiB" + (". Move its line to x86.txt" if node == "arm64" else ""))
@@ -149,14 +149,11 @@ def needs(node, seconds, cls):
     """peak_ram_mib and timeout_seconds of one task."""
     projected = limits.projected_s(node, cls, seconds)
     timeout = min(limits.HOUR, max(600, limits.up(2 * projected, 60)))
-    resident = limits.task_mib(cls, seconds)
+    resident, space = limits.task_mib(node, cls, seconds), limits.space_mib(node, cls, seconds)
     if node == "arm64":
-        need(1.1 * resident < PI["peak_ram_mib"], f"a task of {resident:.0f} MiB does not fit a board")
+        need(1.1 * resident < PI["peak_ram_mib"] and space < PI["peak_ram_mib"] + 256, f"a task of {resident:.0f} MiB does not fit a board")
         return PI["peak_ram_mib"], timeout
-    # A slot also caps the address space of one process at this + 256. The receivers took up to 260 MiB beyond what
-    # they held (../../receiver-timing/evidence.tsv).
-    space = 1.25 * (limits.receiver_mib(cls, seconds) + 260) - 256
-    return max(448, limits.up(max(1.25 * resident, space), 64)), timeout
+    return max(448, limits.up(max(1.25 * resident, 1.1 * space - 256), 64)), timeout
 
 
 def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
@@ -202,7 +199,7 @@ def job_file(node, name, group, bundle_sha, pins, commit, decoder_pin):
         spec["build"]["static_only"] = True
     return ("# RESTRICTED: the bundle holds private recordings. Review manifest, never a shell script. Written by\n"
             "# recording-decode/tools/pack.py; JSON, which is YAML too. Memory limits follow tools/limits.py: receivers\n"
-            "# measured at 37 to 634 MiB on hosted runners (receiver-timing/README.md), never on the cluster's own nodes.\n"
+            "# measured at 35 to 925 MiB on hosted runners (tools/README.md), never on the cluster's own nodes.\n"
             + json.dumps(spec, indent=1) + "\n")
 
 

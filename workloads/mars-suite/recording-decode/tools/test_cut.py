@@ -245,9 +245,9 @@ class Cut(unittest.TestCase):
         code, segs, _ = self.run_cut(record(self.dir, x), schedule=[line(10, 150, "75S"), line(180, 8, "75S")])
         self.assertEqual((code, [s["node"] for s in segs]), (0, ["x86", "arm64"]))
         self.assertEqual((self.dir / "out/x86.txt").read_text(), "seg-000001\n")
-        for seconds, classes, node in ((1000, ["300 and 2400 bps"], "arm64"), (1300, ["300 and 2400 bps"], "x86"),
-                                       (1500, ["300 and 2400 bps"], None), (1500, ["App D, other WIDs"], "arm64"),
-                                       (1340, ["4800 bps"], None), (100, ["75 bps", "4800 bps"], "arm64")):
+        long, short = "300 to 2400 bps, long", "300 to 2400 bps, short"
+        for seconds, classes, node in ((1000, [long], "arm64"), (1000, [short], "x86"), (1300, [long], "x86"), (1500, [long], None),
+                                       (1500, ["App D"], "arm64"), (1340, ["4800 bps"], None), (100, ["75 bps", "4800 bps"], "arm64")):
             self.assertEqual(cut.place(seconds, classes), node)
 
     def test_too_long_for_every_node_is_left_out_loudly(self):
@@ -262,11 +262,11 @@ class Cut(unittest.TestCase):
         self.assertIn("INCOMPLETE: 1 bursts", err)
 
     def test_modes(self):
-        for receiver, mode, cls in (("serial", "600S", "600 and 1200 bps"), ("serial", None, "75 bps"),
-                                    ("appc", "3200VL", "App C 3200 to 9600, measured rates"), ("appd", "D3S", "App D, other WIDs"),
-                                    ("appd", "D13L", "App D WID 0, 7, 10, 13")):
+        for receiver, mode, cls in (("serial", "600S", "300 to 2400 bps, short"), ("serial", "2400L", "300 to 2400 bps, long"),
+                                    ("serial", None, "75 bps"), ("serial", "4800S", "4800 bps"), ("appc", "4800S", "App C"),
+                                    ("appc", "12800US", "App C"), ("appd", "D3S", "App D"), ("appd", "D13L", "App D")):
             self.assertEqual(limits.class_of(receiver, mode), cls)
-        for receiver, mode in (("serial", "3200VL"), ("appc", "600S"), ("appd", "600S"), ("appd", "D14S"), ("fm", None)):
+        for receiver, mode in (("serial", "3200VL"), ("appc", "600S"), ("appd", "600S"), ("appd", "D14S"), ("serial", "600VL"), ("fm", None)):
             self.assertRaises(ValueError, limits.class_of, receiver, mode)
 
     def test_schedule_mistakes(self):

@@ -28,7 +28,7 @@ class Pack(unittest.TestCase):
         self.dir = Path(tmp.name)
         (self.dir / "cut/segments").mkdir(parents=True)
 
-    def segment(self, n, minutes, receiver="serial", mode="600S", node="arm64", fill=b"\0\0"):
+    def segment(self, n, minutes, receiver="serial", mode="600L", node="arm64", fill=b"\0\0"):
         name = f"seg-{n:06d}"
         with wave.open(str(self.dir / "cut/segments" / (name + ".wav")), "wb") as w:
             w.setparams((1, 2, limits.RATE, 0, "NONE", ""))
@@ -117,7 +117,18 @@ class Pack(unittest.TestCase):
             with zipfile.ZipFile(job / "bundle.zip") as z:
                 unpacked = sum(i.file_size for i in z.infolist())
             held = ((job / "bundle.zip").stat().st_size + unpacked) / limits.MIB
-            self.assertLessEqual(held + limits.task_mib("600 and 1200 bps", 300), 675 - 128)
+            self.assertLessEqual(held + limits.task_mib("arm64", "300 to 2400 bps, long", 300), 675 - 128)
+
+    def test_the_longest_segment_of_every_class(self):
+        """A task at its limit fits a board beside a decoder bundle of the real size, and an x86 job file's bounds."""
+        for cls in limits.TABLE:
+            for node in ("arm64", "x86"):
+                seconds = limits.longest_s(node, cls)
+                peak, timeout = pack.needs(node, seconds, cls)
+                self.assertLessEqual(limits.projected_s(node, cls, seconds), 3700, cls)
+                self.assertLessEqual(peak, general_job.X86_LIMITS["peak_ram_mib"][1])
+                size = 44 + round(seconds * limits.RATE) * 2
+                self.assertGreaterEqual(pack.room(node, [dict(size=size, packed=size, cls=cls, seconds=seconds)], 20 << 20, 60 << 20), 0, cls)
 
     def test_x86_total(self):
         for n in range(1, 6):

@@ -62,23 +62,22 @@ Read every `WARNING`. Exit 0: every burst is in a segment. 3: something was left
 
 ## Limits
 
-`python3 -I limits.py` prints the table.
+`python3 -I limits.py` prints the table. Minutes of signal in one segment:
 
-| | Pi 4 | x86 | receiver memory per minute | |
-|---|---|---|---|---|
-| 75 bps | 2 min | 23 min | 112 MiB | measured |
-| 150 bps | 2 min | 23 min | 112 MiB | estimated |
-| 300, 2400 bps | 17 min | 23 min | 11 MiB | measured |
-| 600, 1200 bps | 17 min | 23 min | 11 MiB | estimated |
-| 4800 bps | 6 min | 22 min | 48 MiB | measured |
-| Appendix C 3200, 6400, 9600 | 8 min | 23 min | 31 MiB | measured |
-| Appendix C, other rates | 8 min | 23 min | 31 MiB | estimated |
-| Appendix D WID 0, 7, 10, 13 | 27 min | 23 min | none | measured |
-| Appendix D, other WIDs | 27 min | 23 min | none | estimated |
+| | Pi 4 | receiver memory there | x86 | receiver memory a minute | Pi 4 figure |
+|---|---|---|---|---|---|
+| 75 bps | 2 min | 305 MiB | 23 min | 112 MiB | measured |
+| 150 bps | 2 min | 120 MiB | 23 min | 73 MiB | measured |
+| 300 to 2400 bps, long interleaver | 17 min | 216 MiB | 23 min | 13 MiB | measured |
+| 300 to 2400 bps, short interleaver | **4 min** | 232 MiB | 23 min | 73 MiB | measured |
+| 4800 bps | **4 min** | 232 MiB | 22 min | 73 MiB | estimated |
+| Appendix C | 8 min | 302 MiB | 23 min | 35 MiB | estimated |
+| Appendix D | 27 min | 116 MiB | 23 min | none | measured |
 
-- **Measured** means on GitHub's hosted runners at 120 s and 296 s of signal ([`receiver-timing`](../../receiver-timing/README.md)), carried on in a straight line. **No node of the cluster has measured any of it.** Replace the figures when the timing jobs have run.
-- **On x86 memory is not what ends it.** One file in an x86 bundle may have 128 MiB (`x86_stage.py`), which is 23.3 minutes of audio. At 4800 bps the rule of one hour per task comes first, at 22 minutes on the slowest host.
+- **Two limits are lower than the ones this work was given** (17 min for all of 300 to 2400 bps, 6 min for 4800 bps). With the short interleaver the receiver held 449 MiB after 8 minutes and 908 to 925 MiB after 17. At 4800 bps it held 430 MiB after 6 minutes and asked for 787 MiB of address space, where a board's worker allows 704.
+- **Measured** means on GitHub's hosted arm64 runners, one clean synthetic signal as long as the limit. **No node of the cluster has measured any of it.** 4800 bps lies between runs of 3 and 6 minutes. Appendix C took 212 to 223 MiB on a clean signal of 8 minutes, but more on a poor channel ([`receiver-timing`](../../receiver-timing/README.md), up to 5 minutes), and the table carries that on in a straight line. x86 figures beyond 17 minutes are carried on too.
 - A mode of null takes its receiver's worst row.
+- **On x86 memory is not what ends it.** One file in an x86 bundle may have 128 MiB (`x86_stage.py`), which is 23.3 minutes of audio. At 4800 bps the rule of one hour per task comes first, at 22 minutes on the slowest host.
 - **Bundle size.** A board holds the ZIP and its unpacked copy in memory beside the task: 675 MiB free at the start, less 128 the worker keeps free, less the task. An x86 bundle is at most 512 MiB unpacked. `pack.py` counts both and makes several jobs when one is too small. A segment that does not fit alone is refused. Every board of a request gets every segment of its bundle.
 
 ## Test
