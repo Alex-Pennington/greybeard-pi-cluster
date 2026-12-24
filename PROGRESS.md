@@ -617,3 +617,28 @@ Session `tyr-pi-cluster-orchestrator-1224-1456` (coordinator, pool clone on Muni
 **Tokens**
 
 - Not recorded: `~/claude-doctor/tools/weekly-tokens.py` does not exist on this host.
+
+## 2026-12-24: Har for the x86 pool
+
+Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is recorded and disabled. See [Har](MANAGEMENT.md#x86-har).
+
+**Run**
+
+- On Har, as root: `provision/setup-x86-account --loopback` with the controller key and `--from 192.168.5.241 --from 10.77.77.2`; every step `done`.
+- `./fleet x86 add x86-har --host har.internal --user gbx86 --identity .../keys/gbx86_ed25519 --slots 4 --disabled --from-known-hosts`
+- `./fleet x86 set x86-har --max-tasks 6 --loopback --enable`
+- `./fleet x86 probe`: `x86-har held`, failed `boot`, `code`, `hooks`, `role`, `smoke`; loopback `ready`; budget 11,672 MiB.
+- `./fleet x86 set x86-har --disable`
+
+**Cause**
+
+- `hooks`: the manager environment lacks `GSM_SKIP_SSH_AGENT_WORKAROUND` and `SSH_AUTH_SOCK`, lists `/snap/bin` once in `PATH` and has the flatpak `XDG_DATA_DIRS`. With the `x86-gangleri` entry copied to `x86-har` in memory, the expected hooks equal the probed ones. `boot`, `code`, `role` and `smoke` are unset before the first `apply`.
+
+**Not run:** `apply`, `pilot`, `activate`. No task has run on Har.
+
+**Next**
+
+- Add the `x86-har` entry to `MANAGER_ENV_DIFFERENCES` with its test, at a time with no x86 request running. Then `./fleet x86 activate`, `./fleet x86 set x86-har --enable`, `probe`, `status`, `apply` (all hosts: the fingerprint changes).
+- `pilot` uses every ready host and holds the x86 lock: run it only when the hosts are idle.
+
+**Other hosts:** Munin and Gangleri stayed `ready`, with no host fault; `m110a-study-x86` kept accepting receipts and `requeue-log.jsonl` has no new entry.
