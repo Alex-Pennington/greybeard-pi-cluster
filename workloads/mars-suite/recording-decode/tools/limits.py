@@ -38,24 +38,24 @@ def class_of(receiver, mode):
         raise ValueError(f"receiver {receiver!r} is not serial, appc or appd")
     if mode is None:
         return {"serial": "75 bps", "appc": "App C", "appd": "App D"}[receiver]
-    m = re.fullmatch(r"(D?)(\d{1,5})(US|VS|VL|[SML])", mode) if type(mode) is str else None
+    m = re.fullmatch(r"(D?)(\d{1,5})(US|VS|VL|[USML])", mode) if type(mode) is str else None
     n = int(m[2]) if m and bool(m[1]) == (receiver == "appd") else None
     if receiver == "serial" and m and m[3] in "SL":
         if n in (75, 150, 4800):
             return f"{n} bps"
         if n in (300, 600, 1200, 2400):
             return "300 to 2400 bps, " + dict(S="short", L="long")[m[3]]
-    if receiver == "appc" and n in APPC:
+    if receiver == "appc" and n in APPC and m[3] != "U":
         return "App C"
-    if receiver == "appd" and n is not None and n <= 13:
+    if receiver == "appd" and n is not None and n <= 13 and m[3] in tuple("USML") and (n, m[3]) != (0, "U"):
         return "App D"
     raise ValueError(f"mode {mode!r} is not one of receiver {receiver}")
 
 
 def longest_s(node, cls):
     """The longest segment of one task, seconds."""
-    if node == "arm64":
-        return TABLE[cls][0] * 60
+    if node == "arm64":                      # a task's private input is at most 128 MiB (general_job.INPUT_BYTES)
+        return min(TABLE[cls][0] * 60, (X86_FILE - 4096) / (2 * RATE))
     # On x86 memory never ends it first: one bundle file does, or the hour.
     return min((X86_FILE - 44) / (2 * RATE), HOUR / (SLOWER * TABLE[cls][5]))
 
@@ -85,7 +85,7 @@ def up(x, step):
 def main():
     print(f"{'class':24}{'Pi 4, min':>10}{'MiB there':>10}{'x86, min':>10}{'x86 MiB/min':>12}  Pi 4 basis")
     for cls, row in TABLE.items():
-        print(f"{cls:24}{row[0]:>10}{row[1]:>10}{longest_s('x86', cls) / 60:>10.1f}{row[3]:>12}  {row[6]}")
+        print(f"{cls:24}{longest_s('arm64', cls) / 60:>10.1f}{row[1]:>10}{longest_s('x86', cls) / 60:>10.1f}{row[3]:>12}  {row[6]}")
 
 
 if __name__ == "__main__":

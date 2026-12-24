@@ -1,10 +1,14 @@
-# Decoding recordings of MIL-STD-188-110 test signals
+# Off-line decoder
+
+**This is the off-line decoder** (Alex, 2026-12-24). It decodes recordings after they are finished. It is not real-time signal processing and does not listen to a live signal. It replaces what was called the "big brain": munin, which decoded a station's recordings.
+
+**Not yet wired like the big brain.** That one found closed recordings on the station's store by itself and wrote its results back beside them. Here a person cuts, packs and queues each batch, and the segment must name its receiver.
 
 Decodes recorded test signals on both kinds of node, the Pi 4 boards (arm64) and the x86 hosts, with the receivers the live stations use. A radio sends known test signals, a receiver records them, and the cluster decodes afterwards. The design comes from [PRIVATE-DECODE.md](../receiver-timing/PRIVATE-DECODE.md).
 
 Two public demonstration jobs share this directory: [`recording-decode-arm64`](../recording-decode-arm64/) and [`recording-decode-x86`](../recording-decode-x86/). Their recordings are synthetic and made inside each task. Modem: [mARScom-modem](https://github.com/Alex-Pennington/mARScom-modem) `60b761e02412290ef3103170ef14234890f1d859`.
 
-**Pi 4 boards: all 99 tasks passed on 2026-12-24.** 76 boards decoded 396 of 396 bursts, 24,177,184 bits, without a wrong, missing or extra bit. The longest task (`2400L`) took 153 s and the largest (`75L`) held 234 MiB resident. The first x86 bundle failed on every x86 host at its smoke task ([why](#no-program-from-outside-the-bundle)). **No real recording has been decoded.** The figures below, unless they say otherwise, are from synthetic signals on GitHub's hosted runners.
+**Pi 4 boards: all 99 tasks passed on 2026-12-24.** 76 boards decoded 396 of 396 bursts, 24,177,184 bits, without a wrong, missing or extra bit. The longest task (`2400L`) took 153 s and the largest (`75L`) held 234 MiB resident. **x86 hosts: the same, 99 tasks and the same bits**, the longest 62.5 s and the largest 178 MiB. The first x86 bundle failed there at its smoke task ([why](#no-program-from-outside-the-bundle)). **No real recording has been decoded.** The figures below, unless they say otherwise, are from synthetic signals on GitHub's hosted runners.
 
 ## Segment format
 
@@ -115,7 +119,7 @@ The noise was lowered together with the signal, so a receiver's own noise at low
 - **Small receivers.** A new program's measured peak starts at the size of the Python process that started it. A receiver smaller than that shows the Python process instead, about 38 MiB, unless `/proc` shows the receiver's own figure. This was so before the steps were forked, and the number changes from run to run. Of 198 segments per architecture, these were more than 2 MiB above their lowest reading: 16 and 30 on x86 and 0 and 1 on arm64 in two runs before the fork, 2 and 0 on x86 and 0 and 6 on arm64 in two runs after it.
 - **In an x86 slot** `/proc` is hidden, so every `peak_mib` up to about 44 MiB is only an upper bound, also where the record says `maxrss`. Larger figures are the receiver's own.
 - **`peak_ram_mib`** is 1.2 times the largest measurement, rounded up to 64 and at least 256: 320 MiB for all arm64 tasks, 256 or 320 MiB per task on x86. A worker caps a process at that plus 256 MiB of address space.
-- **Time.** On hosted runners the longest task took 40 s on arm64 (`2400L`) and 41 s on x86 (`1200L`). The limits assume a Pi 4 is 7 times slower (280 s) and an x86 host 8 times (327 s). On the boards `2400L` took 153 s, 3.8 times the hosted figure. The x86 factor was not measured here. All of these are under the 10 minutes allowed.
+- **Time.** On hosted runners the longest task took 40 s on arm64 (`2400L`) and 41 s on x86 (`1200L`). The limits assume a Pi 4 is 7 times slower (280 s) and an x86 host 8 times (327 s). On the boards `2400L` took 153 s, 3.8 times the hosted figure. On the x86 hosts the longest task took 62.5 s. All of these are under the 10 minutes allowed.
 - **Cores:** 1. **Scratch:** 20 MiB at most, limit 64. **Output:** 390 kB at most, limit 1 MiB.
 - **Longer recordings.** The receivers' memory grows with the length of a burst or segment, 75 bps most. [receiver-timing](../receiver-timing/README.md#results-so-far-githubs-hosted-runners) has the figures for choosing segment lengths.
 

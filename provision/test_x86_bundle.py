@@ -1367,7 +1367,6 @@ class X86Staged(Staged):
                   patch.object(manage, "play", side_effect=AssertionError("Pi play for an x86 manifest"))):
             p.start()
             self.addCleanup(p.stop)
-        job.staged_bundle.cache_clear()
 
 
 class ControllerManifest(X86Staged):

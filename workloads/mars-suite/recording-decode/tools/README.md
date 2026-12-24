@@ -1,8 +1,8 @@
-# From a recording to decode tasks
+# Off-line decoder: from a recording to decode tasks
 
 A Radioberry sends known test signals in bursts, an SDRplay receives them, a Pi records. These tools check the recording, cut it into one segment per burst and pack the segments into jobs for this cluster. Start with bench recordings over a cable.
 
-**Tested on synthetic signals only.** No recording from a radio, no Pi 4 and no x86 host of the cluster has been through this yet.
+**Tested on synthetic signals only.** 19 packed segments, one of 16 minutes, were decoded on the Pi boards on 2026-12-24 without a bit error. No recording from a radio and no packed job on an x86 host has been through this yet.
 
 | File | |
 |---|---|
@@ -10,12 +10,15 @@ A Radioberry sends known test signals in bursts, an SDRplay receives them, a Pi 
 | [`pack.py`](pack.py) | segments and the decoder bundle to restricted jobs, with every command (standard library) |
 | [`limits.py`](limits.py) | the one table of how long a segment a node can take |
 | [`verify_segment.py`](verify_segment.py) | goes into the bundle: the controller's check of each result |
+| [`open_segment.py`](open_segment.py) | goes into the arm64 bundle: opens a segment that came as the task's private input |
+| [`e2e_private.py`](e2e_private.py) | CI only: a synthetic batch from `pack.py` to the verifier with the reviewed arm64 decoder |
 | [`check_no_audio.py`](check_no_audio.py) | run by [`no-recordings.yml`](../../../../.github/workflows/no-recordings.yml) on every pull request |
 
 ## Rules
 
 - A recording, a segment, a bundle and the map are private. They never go into Git, CI, an issue or a pull request. `.gitignore` leaves out `*.wav`, `*.iq`, `*.cs16` and `*.cs24_32`, and the check refuses audio by name and content.
-- `job.yaml` says nothing about the traffic: task IDs `seg/000001`, the node type, and which tasks need the loopback network (the serial receiver). Mode, seed and length are inside the bundle.
+- `job.yaml` says nothing about the traffic: task IDs `seg/000001`, the node type, and which tasks need the loopback network (the serial receiver). On a board it also names each input by size, which gives the length away, and by a SHA-256 that is salted, so nobody can recognise a recording by it. Mode and seed are inside the input or the bundle.
+- Results may be published, by the rule in [`AGENTS.md`](../../../../AGENTS.md). The end-report timer posts nothing about these jobs, so the session that ran the batch does it.
 - Work in `local/`, which Git ignores, on the controller.
 
 ## The way
@@ -50,7 +53,9 @@ Read every `WARNING`. Exit 0: every burst is in a segment. 3: something was left
 
 **6. Read the result.** `results/seg-000001.txt` is the record of one segment: the bits, the receiver's own quality lines and, with known data, the errors. `PRIVATE-map.jsonl` says which recording and moment it was.
 
-**Deleting is by hand.** A board drops the bundle when the request ends. The controller and every x86 host keep it on disk until the lines of step 4 in `COMMANDS.txt` have run. An x86 host that was off then still has it.
+**What a node gets.** A board receives one segment, as its task's private input ([MANAGEMENT.md](../../../../MANAGEMENT.md#private-task-input)), and deletes it when the task ends. The arm64 bundle holds no recording. **Every x86 host still receives every segment of its bundle.** Send what must not lie on an x86 disk to the boards.
+
+**Deleting is by hand** on the controller and the x86 hosts. They keep the recordings on disk until the lines of step 4 in `COMMANDS.txt` have run. An x86 host that was off then still has it.
 
 ## How it cuts
 
@@ -72,13 +77,14 @@ Read every `WARNING`. Exit 0: every burst is in a segment. 3: something was left
 | 300 to 2400 bps, short interleaver | **4 min** | 232 MiB | 23 min | 73 MiB | measured |
 | 4800 bps | **4 min** | 232 MiB | 22 min | 73 MiB | estimated |
 | Appendix C | 8 min | 302 MiB | 23 min | 35 MiB | estimated |
-| Appendix D | 27 min | 116 MiB | 23 min | none | measured |
+| Appendix D | 23 min | 116 MiB | 23 min | none | measured |
 
 - **Two limits are lower than the ones this work was given** (17 min for all of 300 to 2400 bps, 6 min for 4800 bps). With the short interleaver the receiver held 449 MiB after 8 minutes and 908 to 925 MiB after 17. At 4800 bps it held 430 MiB after 6 minutes and asked for 787 MiB of address space, where a board's worker allows 704.
 - **Measured** means on GitHub's hosted arm64 runners, one clean synthetic signal as long as the limit. **No node of the cluster has measured any of it.** 4800 bps lies between runs of 3 and 6 minutes. Appendix C took 212 to 223 MiB on a clean signal of 8 minutes, but more on a poor channel ([`receiver-timing`](../../receiver-timing/README.md), up to 5 minutes), and the table carries that on in a straight line. x86 figures beyond 17 minutes are carried on too.
 - A mode of null takes its receiver's worst row.
 - **On x86 memory is not what ends it.** One file in an x86 bundle may have 128 MiB (`x86_stage.py`), which is 23.3 minutes of audio. At 4800 bps the rule of one hour per task comes first, at 22 minutes on the slowest host.
-- **Bundle size.** A board holds the ZIP and its unpacked copy in memory beside the task: 675 MiB free at the start, less 128 the worker keeps free, less the task. An x86 bundle is at most 512 MiB unpacked. `pack.py` counts both and makes several jobs when one is too small. A segment that does not fit alone is refused. Every board of a request gets every segment of its bundle.
+- **Appendix D was measured to 27 minutes** on a board. One input file may have 128 MiB, which is 23.3 minutes.
+- **Memory and size.** A board holds the decoder ZIP, its unpacked copy and one segment in memory beside the task: 675 MiB free at the start (up to 704 for a segment above 99 MiB), less 128 the worker keeps free. One arm64 job takes every segment. An x86 bundle is at most 512 MiB unpacked, and `pack.py` makes several jobs when one is too small. A segment that does not fit alone is refused.
 
 ## Test
 

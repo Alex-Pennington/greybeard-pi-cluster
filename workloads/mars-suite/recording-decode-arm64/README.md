@@ -1,4 +1,4 @@
-# Recording decode demonstration on the Pi 4 boards
+# Off-line decoder: demonstration on the Pi 4 boards
 
 99 tasks, one per mode: serial, Appendix C and Appendix D at 3 kHz. Each task makes two synthetic recordings of two bursts, one clean and one with noise, frequency offset and clock error, and decodes them.
 

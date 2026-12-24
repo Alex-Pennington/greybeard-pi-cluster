@@ -8,7 +8,6 @@ import copy
 import collections
 import contextlib
 import collections.abc
-import functools
 import hashlib
 import json
 import os
@@ -16,6 +15,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -53,6 +53,11 @@ LIMITS = dict(peak_ram_mib=(16, 640), scratch_mib=(1, 1024), timeout_seconds=(1,
               output_mib=(1, 16), min_available_mib=(128, 900))
 TOP = {"schema_version", "project", "job_name", "source", "bundle", "build", "target", "tasks",
        "commands", "smoke", "verifier", "resources", "outputs", "constraints"}
+# A task's private input: one file only that task's board receives, named in the job file by its SHA-256 and
+# size. arm64 only. The ceiling fits the RAM folder of a 1 GB board beside the bundle (general_worker.slot asks
+# for 256 MiB free); load() also makes the admission floor cover it.
+INPUT_BYTES = (1, 128 << 20)
+INPUT_SPARE_MIB = 128   # general_worker.healthy stops a task when less than this stays available.
 CONSTRAINTS = dict(offline=True, physical_rf=False, privileged_access=False)
 MIB = 1 << 20
 ATTEMPTS = 3
@@ -249,13 +254,15 @@ def load(raw):
             "build.static_only is a boolean, for x86_64 only")
     tasks = spec["tasks"]
     require(type(tasks) is list and 1 <= len(tasks) <= 100000, "Task list")
-    seen, groups = set(), set()
+    seen, groups, inputs = set(), set(), {}
     for task in tasks:
         require(not (isinstance(task, dict) and "resources" in task) or target["architecture"] == X86,
                 "Per-task resources are for x86_64 manifests")
         require(not (isinstance(task, dict) and "network" in task) or task["network"] == "loopback",
                 "A task's network is loopback")
-        require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params", "network"}
+        require(not (isinstance(task, dict) and "input" in task) or target["architecture"] == ARM64,
+                "A task input is for arm64 manifests: the x86 lane cannot deliver or delete a private input")
+        require(isinstance(task, dict) and set(task) <= {"id", "group", "seed", "params", "network", "input"}
                 | ({"resources"} if target["architecture"] == X86 else set())
                 and type(task.get("id")) is str and TASK.fullmatch(task["id"])
                 and ".." not in task["id"].split("/") and task["id"] not in seen, "Stable unique task ID")
@@ -267,15 +274,25 @@ def load(raw):
         require(isinstance(params, dict) and all(re.fullmatch(r"[a-z0-9_]+", k) and type(v) in (str, int)
                                                  and VALUE.fullmatch(str(v)) for k, v in params.items()),
                 "Task parameters")
+        if "input" in task:
+            given = task["input"]
+            require(isinstance(given, dict) and set(given) == {"sha256", "bytes"}
+                    and type(given["sha256"]) is str and HEX64.fullmatch(given["sha256"])
+                    and limit(given["bytes"], *INPUT_BYTES)
+                    and inputs.setdefault(given["sha256"], given["bytes"]) == given["bytes"],
+                    "A task input is {sha256, bytes}, of %d to %d bytes" % INPUT_BYTES)
         seen.add(task["id"])
         groups.add(task["group"])
     commands = spec["commands"]
     require(isinstance(commands, dict) and set(commands) == groups, "One command per task group")
-    for entry in commands.values():
+    for group, entry in commands.items():
+        fed = {"input" in t for t in tasks if t["group"] == group}
         require(isinstance(entry, dict) and set(entry) == {"argv", "exit_codes"}
                 and type(entry["exit_codes"]) is list and entry["exit_codes"]
                 and all(limit(c, 0, 125) for c in entry["exit_codes"]), "Command exit codes")
-        check_template(entry["argv"], WORKER_VARS, build["binaries"])
+        check_template(entry["argv"], WORKER_VARS | ({"input"} if fed == {True} else set()), build["binaries"])
+        require(True not in fed or any("{input}" in word for word in entry["argv"]),
+                "A group whose tasks have an input uses {input}, and every task of it has one")
     smoke = spec["smoke"]
     require(isinstance(smoke, dict) and set(smoke) == {"task", "boards", "expect_exit"}
             and smoke["task"] in seen and smoke["boards"] in (1, 2) and limit(smoke["expect_exit"], 0, 125),
@@ -290,6 +307,9 @@ def load(raw):
     bounds = X86_LIMITS if target["architecture"] == X86 else LIMITS
     require(isinstance(res, dict) and res.get("cpus") == 1
             and all(limit(res.get(k), *bounds[k]) for k in LIMITS), "Resource limits")
+    require(not inputs or res["peak_ram_mib"] + INPUT_SPARE_MIB + -(-max(inputs.values()) // MIB)
+            <= res["min_available_mib"],
+            "min_available_mib must cover peak_ram_mib, the largest task input and %d MiB" % INPUT_SPARE_MIB)
     require(spec["constraints"] == CONSTRAINTS, "Offline, no RF, unprivileged")
     require(type(spec["outputs"]) is list, "Outputs")
     for task in tasks:   # x86 only: the key is refused above for an arm64 manifest.
@@ -370,10 +390,105 @@ def stage(name, archive):
     return spec["bundle"]["sha256"]
 
 
+def input_path(sha256):
+    """A private input on the controller: local/controller/workloads/inputs/SHA256."""
+    return STORE.parent / "inputs" / sha256
+
+
+def declared_inputs(spec):
+    """{sha256: bytes} of every task input in a job file."""
+    return {t["input"]["sha256"]: t["input"]["bytes"] for t in spec["tasks"] if "input" in t}
+
+
+def require_inputs(spec):
+    """Every declared input is in the private store with its size. The hash was checked when it was staged and is
+    checked again on the board, so this may run before every wave."""
+    missing = 0
+    for sha256, size in declared_inputs(spec).items():
+        try:
+            info = input_path(sha256).lstat()
+            missing += not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_size == size)
+        except FileNotFoundError:
+            missing += 1
+    require(not missing, "%d declared inputs are not staged: run general_job.py stage-input" % missing)
+
+
+def input_store():
+    """The private store, made on first use. Refused unless it is this user's own folder, closed to others."""
+    home = input_path("x").parent
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = home.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+            "The input store is not a private folder")
+    return home
+
+
+def stage_input(name, source):
+    """Copy one file to the private store if its hash and size are those of a task input in the registered job
+    file. Returns the hash, the only name it keeps. No error names the source."""
+    wanted = declared_inputs(approved(name)[0])
+    require(wanted, "The job file declares no task input")
+    home = input_store()
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=home)    # Mode 0600.
+    try:
+        h, size = hashlib.sha256(), 0
+        with os.fdopen(fd, "wb") as out:
+            try:
+                with open(source, "rb") as fp:
+                    while size <= INPUT_BYTES[1] and (block := fp.read(MIB)):
+                        out.write(block)
+                        h.update(block)
+                        size += len(block)
+            except OSError as error:
+                raise ValueError("The input cannot be read or stored (errno %s)" % error.errno) from None
+        require(size <= INPUT_BYTES[1], "The input is larger than %d bytes" % INPUT_BYTES[1])
+        require(wanted.get(h.hexdigest()) == size, "The input is not one the job file declares")
+        os.replace(tmp, input_path(h.hexdigest()))
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+    return h.hexdigest()
+
+
+def stage_inputs(name, sources):
+    """The stage-input command: the hash of each stored file, and the exit status. A refused file is named by its
+    place on the command line only: a recording's name or folder goes into no output."""
+    refused = 0
+    for number, source in enumerate(sources, 1):
+        try:
+            print(stage_input(name, source), flush=True)
+        except (ValueError, OSError) as error:
+            refused += 1
+            print("input %d refused: %s" % (number, error if isinstance(error, ValueError)
+                                            else "errno %s" % error.errno), file=sys.stderr)
+    return 1 if refused else 0
+
+
+def delete_inputs(which):
+    """Delete stored inputs: ["--all"], one registered [PROJECT/JOB], or a list of hashes. How many were there.
+    A request that still needs one starts nothing more (fingerprint)."""
+    home = input_store()
+    if which == ["--all"]:
+        paths = list(home.iterdir())        # Also what an interrupted stage-input left.
+    elif len(which) == 1 and NAME.fullmatch(which[0]):
+        paths = [input_path(h) for h in declared_inputs(approved(which[0])[0])]
+    else:
+        require(which and all(HEX64.fullmatch(h) for h in which), "Give --all, one PROJECT/JOB or input hashes")
+        paths = [input_path(h) for h in which]
+    count = 0
+    for path in paths:
+        try:
+            path.unlink()
+            count += 1
+        except FileNotFoundError:
+            pass
+    return count
+
+
 def fingerprint(policy, name):
     spec, pin = approved(name)
     bundle = spec["bundle"]["sha256"]
     require(digest(bundle_path(name, spec)) == bundle, "Staged bundle changed")
+    require_inputs(spec)
     h = hashlib.sha256((policy + name + pin + bundle).encode())
     files = CODE + (x86_class().PIN_FILES if arch(spec) == X86 else ())
     for filename in files:
@@ -454,7 +569,10 @@ PATHS = {ARM64: dict(attempt_dir="../attempt", work_dir="../scratch"),
 
 
 def assignment(name, task, spec, facts, tolerate=False):
-    argv = expand(spec["commands"][task["group"]]["argv"], values(task, **PATHS[arch(spec)]))
+    paths = dict(PATHS[arch(spec)])
+    if "input" in task:     # general_worker.input_file: beside the bundle ZIP, under the task's own key.
+        paths["input"] = "../../input-" + key(task["id"])
+    argv = expand(spec["commands"][task["group"]]["argv"], values(task, **paths))
     out = dict(name=name, boot=facts["boot"], task=task["id"], key=key(task["id"]), argv=argv,
                exit_codes=spec["commands"][task["group"]]["exit_codes"],
                limits=task_limits(spec, task), tolerate_power=bool(tolerate))
@@ -466,6 +584,8 @@ def assignment(name, task, spec, facts, tolerate=False):
             out["network"] = "loopback"   # Likewise: a task without it has an unchanged assignment.
     elif network(spec, task) == "loopback":
         out["network"] = "loopback"       # The Pi loopback class; a task without it is unchanged.
+    if "input" in task:
+        out["input"] = dict(task["input"])    # arm64 only (load); a task without one is unchanged.
     return out
 
 
@@ -473,6 +593,8 @@ def options(root, artifact, assignments, bundle, cleanup=False, target=ARM64):
     token = sha(str(root).encode())[:32]
     out = dict(ticket=token, assignments=assignments, artifact=artifact,
                bundle=str(bundle), action="cleanup" if cleanup else "reserve")
+    if any("input" in row for row in assignments.values()):
+        out["inputs"] = str(input_path("x").parent)     # general.yml copies each board its own file from here.
     if target != ARM64:
         out["arch"] = target   # An x86 slot removes its own scratch: nothing to release.
     return out if cleanup else dict(out, run=RUN_ID)
@@ -603,6 +725,13 @@ def network_ok(row, spec_row, expected=X86_NETNS):
     return "network" not in row and "netns" not in row
 
 
+def input_ok(row, spec_row):
+    """The receipt of a task with an input records the hash the board checked; any other records none."""
+    if "input" in spec_row:
+        return row.get("input") == spec_row["input"]["sha256"]
+    return "input" not in row
+
+
 def metrics(row, spec_row, spec):
     if (arch(spec) == X86 and row.get("failure") and row.get("reason") == "Timeout"
             and row.get("task") == spec_row["task"] and row.get("key") == spec_row["key"]):
@@ -622,6 +751,7 @@ def metrics(row, spec_row, spec):
         require(type(row.get("landlock_abi")) is int and row["landlock_abi"] >= X86_MIN_LANDLOCK
                 and row.get("scope") == X86_SCOPE, "Landlock ABI or signal scope")
     require(network_ok(row, spec_row, X86_NETNS if arch(spec) == X86 else PI_NETNS), "Network namespace")
+    require(input_ok(row, spec_row), "Input hash")
     for s in row["samples"]:
         require(sample_ok(s, spec_row.get("tolerate_power"), arch(spec)), "Operating limits")
 
@@ -679,9 +809,9 @@ def sandbox(stage_dir, spec):
     return code
 
 
-@functools.lru_cache(maxsize=4)
 def staged_bundle(bundle, sha256):
-    """Extract the pinned bundle once into the verifier stage. Read-only by mode."""
+    """Extract the pinned bundle once into the verifier stage. Read-only by mode. Looked for on every call: a
+    clean-up may have removed it, and a verifier without its bundle rejects every attempt (2026-12-24)."""
     dest = STAGE / ("b" + sha256[:31])
     if not dest.is_dir():
         tmp = Path(tempfile.mkdtemp(prefix="t", dir=STAGE))
@@ -704,6 +834,7 @@ def verify(file, spec_row, spec, bundle):
         task = next(t for t in spec["tasks"] if t["id"] == spec_row["task"])
         require(spec_row["limits"] == task_limits(spec, task), "Limits differ from the manifest")
         require(spec_row.get("network", "none") == network(spec, task), "Network differs from the manifest")
+        require(same(spec_row.get("input"), task.get("input")), "Input differs from the manifest")
         metrics(row, spec_row, spec)
         names = [n for n in z.namelist() if n.startswith("attempt/")]
         require("attempt/exit" in names and z.read("attempt/exit").strip() == str(row["exit"]).encode(),
@@ -1528,5 +1659,10 @@ if __name__ == "__main__":
         print(json.dumps(dict(sha256=sha(Path(sys.argv[2]).read_bytes()), tasks=len(spec["tasks"]))))
     elif len(sys.argv) == 4 and sys.argv[1] == "stage":
         print(stage(sys.argv[2], Path(sys.argv[3])))
+    elif len(sys.argv) >= 4 and sys.argv[1] == "stage-input":
+        sys.exit(stage_inputs(sys.argv[2], sys.argv[3:]))
+    elif len(sys.argv) >= 3 and sys.argv[1] == "delete-input":
+        print("deleted", delete_inputs(sys.argv[2:]))
     else:
-        sys.exit("usage: general_job.py check JOB.yaml | stage PROJECT/JOB BUNDLE.zip")
+        sys.exit("usage: general_job.py check JOB.yaml | stage PROJECT/JOB BUNDLE.zip | "
+                 "stage-input PROJECT/JOB FILE... | delete-input --all|PROJECT/JOB|SHA256...")

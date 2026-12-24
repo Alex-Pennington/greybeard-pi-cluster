@@ -127,7 +127,7 @@ class PinsExcludeX86(Pool):
     def reads(self):
         """Compute every Pi pin and return {pin: resolved paths it read}. Keeps the values too."""
         original, found, self.pin_values = Path.read_bytes, {}, {}
-        spec = dict(bundle=dict(sha256="b" * 64))
+        spec = dict(bundle=dict(sha256="b" * 64), tasks=[])
 
         def staged(path):
             return matrix_job.BUNDLE if path.name == "matrix.zip" else matrix_job.REFERENCE
@@ -206,7 +206,7 @@ class PinsExcludeX86(Pool):
         the launcher, the gate and the slot-side task runner. An arm64 manifest's pin reads none."""
         import x86_general
         original, seen = Path.read_bytes, set()
-        spec = dict(bundle=dict(sha256="b" * 64), target=dict(architecture="x86_64"))
+        spec = dict(bundle=dict(sha256="b" * 64), target=dict(architecture="x86_64"), tasks=[])
 
         def recording(path):
             seen.add(Path(path).resolve())
@@ -824,8 +824,6 @@ class MainRoutesNeverSelectX86(Pool):
             override.start()
             self.addCleanup(override.stop)
         general_job.stage(staged_job.NAME, bundle)
-        general_job.staged_bundle.cache_clear()
-        self.addCleanup(general_job.staged_bundle.cache_clear)
         self.plays, self.audited = [], []
         # Two Pis: a request runs with both, and one Pi alone is below the dispatch floor, so an
         # x86 row that leaked into the selection would be dispatched or would unblock a wait.

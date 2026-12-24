@@ -2,12 +2,59 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 · End-report timer posts nothing about private workloads (`fix/endreport-private`)
+
+- Observed: the timer asked on a public thread for detailed reports of three `recording-segments` requests, a job class whose inputs are private recordings.
+- Change, written by the cloud session and checked here: [private workloads](MANAGEMENT.md#end-reports) get no end comment and no question. `./fleet reports status` counts them under `private`.
+- Pin effects: none. `endreport.py` is in no pin list, so no request moves and no service restarts; the timer reads the new code at its next poll.
+- Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
+- Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
+
+## 2026-12-24 · Off-line decoder: the big brain's new system, private, on the NAS
+
+- Decision (Alex): the off-line decoder will use the newer big-brain system from `mARScom-station` (`tools/bigbrain.py`, `verification/bigbrain_queue.py`), modified.
+- Decision (Alex): all of it stays private and local. Storage and reporting are on the local NAS, in a work folder made today on its temp share. Its recordings, results and reports do not go to GitHub.
+- Not built yet. The work folder exists, and a write and read-back from the controller passed.
+
+## 2026-12-24 · The recording path is the off-line decoder
+
+- Decision (Alex): the record-first, decode-later path stays, is called the **off-line decoder**, and replaces what was called the big brain (munin, which decoded a station's recordings). It is not the real-time work.
+- He had first ordered it undone. That removal was only on the branch `revert/recording-path` and never went live.
+- Names of jobs, folders and commands are unchanged, because the registry and the receipts use them.
+
+## 2026-12-24 · White-noise cases of the x86 reference study, and `fix/stage-cache` live
+
+- `fix/stage-cache` live since 09:53 UTC (main `dd2bcba`). Both x86 studies requeued and credit their receipts.
+- `m110a-study-ref-x86`: 1,551 rejections, all from its 576 white-noise cases, where its verifier requires `paths` 1 and the simulator reports 0, as in the ARM64 job. All 1,940 `d` receipts with fading passed. About 57 slot hours. The host rule dropped two healthy hosts for it.
+- `m110a-study-ref-fix-x86` holds accepted receipts for all 576. Decision (Alex): stop the request when only these cases are left. Reported on [#31](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/31#issuecomment-8028914010).
+- Limit: the host rule cannot tell a host that fails from a task that can never pass.
+
+## 2026-12-24 · First batch of the ALE lead, and a removed verifier copy
+
+- 99 segments, one of each mode, from the bench rehearsal with a simulated radio and receiver: 99 of 99 exact on 72 boards, 6,044,296 bits, 345 s. Longest task 38.7 s, largest 190 MiB resident. No unconfirmed cleanup.
+- Its first run failed at the smoke task, `Verifier rejected the attempt` three times, on perfect results. Every arm64 segment job has the same bundle since the recordings left it. The clean-up of the job before removed the verifier's unpacked copy, and the running controller remembered having made it. Repair: the copy made again with `general_job.staged_bundle`, and the batch queued again.
+- `pack.py` now leaves that copy for arm64, where it holds no recording. The controller now looks for the copy on every call (`general_job.staged_bundle`, `fix/stage-cache`) and makes it again when it is gone. `general_job.py` is a request pin input: running general requests requeue at rollout and keep their receipts; worker digests do not move.
+- `limits.py` refused Appendix D's ultra-short interleaver (D1U to D13U). It now takes every mode of the decoder.
+
+## 2026-12-24 · Private task input on the Pi lane (`feat/private-input`)
+
+- Assigned to the cluster session by Alex. First draft by a worker of the ALE lead, untested; reviewed, corrected and tested here. [How it works](MANAGEMENT.md#private-task-input).
+- Changed in review: a killed worker's folder can hold a copy of the input, so every reserve now clears it, also for a task without an input.
+- `pack.py` sends each segment to one board as its input. The arm64 bundle no longer holds recordings. x86 is unchanged: every host still gets every segment of its bundle.
+- Pin effects: `general_job.py`, `general.yml` and `general_worker.py` change, so every running and queued general request is requeued at rollout, and earlier Pi receipts stop crediting.
+- Live since 2026-12-24 07:55 UTC (main `1dc3ee4`), after `m110a-study-arm64` had completed, as Alex ruled, so no Pi receipt lost its credit. The running x86 requests requeued and credit their receipts.
+- Checked on the boards with 19 synthetic segments of nine modes, one of them 16 minutes long: 20 of 20 tasks accepted in 377 s, 38 of 38 bursts, no wrong, missing or extra bit. The long segment took 117 s and 226 MiB resident, and left at least 310 MiB free. No unconfirmed cleanup, and a search of the 15 boards used found no input, segment or slot folder.
+- Not tested: a real recording, a board lost for good.
+- `mars-suite/recording-decode-x86` with the repaired bundle: 99 of 99 tasks on 18 slots, 396 of 396 bursts, 24,177,184 bits, no error. Longest task 62.5 s, largest 178 MiB resident.
+
 ## 2026-12-24 · x86 lane packed by measured CPU (`fix/x86-cpu-packing`)
 
 - Observed (Host health, hourly mean `load_pct`): 29 to 64 % on every x86 host from 21:00 to 02:00 UTC with 17 of 20 slots full.
 - Cause, from 1,500 receipts of `m110a-study-ref-x86`: its tasks used 0.33 (Gangleri), 0.38 (Munin), 0.45 (thridi) and 0.77 (Jafnhar) of a CPU, and a slot stood empty for a median of 24 to 35 s between two tasks. `capacity` held any host with more tasks than CPUs. Jafnhar was set to 2 tasks on 4 CPUs.
 - Change: [CPU packing](MANAGEMENT.md#x86-cpu-packing), up to two tasks per CPU, counted by measured CPU.
 - Limits: the study scores live receivers by wake delay, so the cap is bounded by timing, not by CPU alone. The controller hands out work for all hosts from one thread, so the gap between two tasks grows with the slots.
+- Result: two study tasks per CPU spoil the study's timing ([figures](MANAGEMENT.md#x86-cpu-packing)). Alex ruled one per CPU while the study runs, so the caps are Gangleri 6, Munin 8, thridi 4 and Jafnhar 2, and the rule does nothing until a light workload that is not fed in real time is queued. A core-sharing bench on Saga did not separate a neighbour's effect from the host's own noise: 4 of 6 feeders with no neighbour were late too.
+- Not deployed, on Alex's word: the tending of `fix/x86-handout`, merged onto this code in `fix/x86-cpu-packing`. Its expected gain is 5 to 10 % more tasks an hour (an estimate from the simulation of 2026-12-22, never measured on a host).
 - Pin effects: `x86_book.py` and `x86_lane.py` are request pin inputs, so running and queued x86 requests are requeued at rollout and resume by crediting. The worker digests do not move.
 
 ## 2026-12-23 · First live autoqueue ticket (`mars-suite/receiver-timing-arm64`, #67)
