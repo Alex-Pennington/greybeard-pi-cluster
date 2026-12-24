@@ -4,7 +4,7 @@
 
 What a task does, the segment format, the record, the verifier and the build are described in [`../recording-decode/`](../recording-decode/README.md). `job.yaml` is written by its `gen_job.py`. Bundle: [CI run 51482052535](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51482052535).
 
-**Not yet run on a Pi 4 board.** Measured on a hosted arm64 runner, one CPU:
+**Ran on 76 Pi 4 boards on 2026-12-24:** 99 of 99 tasks accepted, 396 of 396 bursts, no wrong, missing or extra bit. Longest task `2400L`, 153 s. Largest `75L`, 234 MiB resident. The limits were set beforehand from these figures, measured on a hosted arm64 runner, one CPU:
 
 - **Memory:** measured peak of the largest task (`75L`): 238 MiB resident, the sum of all its processes, sampled every 20 ms from `/proc`. The largest address space of one process was 379 MiB. Limit: `peak_ram_mib` 320, 1.2 times the measurement rounded up to 64.
 - **Time:** the longest task (`2400L`) took 40 s, so 280 s on a node 7 times slower. The whole job is about 2.3 board-hours at that factor. The factor is the upper end of the 5 to 7 stated for a Pi 4. It was not measured here.

@@ -4,7 +4,7 @@ Decodes recorded test signals on both kinds of node, the Pi 4 boards (arm64) and
 
 Two public demonstration jobs share this directory: [`recording-decode-arm64`](../recording-decode-arm64/) and [`recording-decode-x86`](../recording-decode-x86/). Their recordings are synthetic and made inside each task. Modem: [mARScom-modem](https://github.com/Alex-Pennington/mARScom-modem) `60b761e02412290ef3103170ef14234890f1d859`.
 
-**No result yet from a Pi 4 board, a cluster host or a real recording.** The first x86 bundle failed on every x86 host at its smoke task ([why](#no-program-from-outside-the-bundle)). The present one has not run there. All results below are synthetic signals on GitHub's hosted runners.
+**Pi 4 boards: all 99 tasks passed on 2026-12-24.** 76 boards decoded 396 of 396 bursts, 24,177,184 bits, without a wrong, missing or extra bit. The longest task (`2400L`) took 153 s and the largest (`75L`) held 234 MiB resident. The first x86 bundle failed on every x86 host at its smoke task ([why](#no-program-from-outside-the-bundle)). **No real recording has been decoded.** The figures below, unless they say otherwise, are from synthetic signals on GitHub's hosted runners.
 
 ## Segment format
 
@@ -115,7 +115,7 @@ The noise was lowered together with the signal, so a receiver's own noise at low
 - **Small receivers.** A new program's measured peak starts at the size of the Python process that started it. A receiver smaller than that shows the Python process instead, about 38 MiB, unless `/proc` shows the receiver's own figure. This was so before the steps were forked, and the number changes from run to run. Of 198 segments per architecture, these were more than 2 MiB above their lowest reading: 16 and 30 on x86 and 0 and 1 on arm64 in two runs before the fork, 2 and 0 on x86 and 0 and 6 on arm64 in two runs after it.
 - **In an x86 slot** `/proc` is hidden, so every `peak_mib` up to about 44 MiB is only an upper bound, also where the record says `maxrss`. Larger figures are the receiver's own.
 - **`peak_ram_mib`** is 1.2 times the largest measurement, rounded up to 64 and at least 256: 320 MiB for all arm64 tasks, 256 or 320 MiB per task on x86. A worker caps a process at that plus 256 MiB of address space.
-- **Time.** The longest task took 40 s on arm64 (`2400L`) and 41 s on x86 (`1200L`). On a Pi 4 that is 7 times slower: 280 s. On an x86 host 8 times slower: 327 s. Neither factor was measured here. Both figures are under the 10 minutes allowed.
+- **Time.** On hosted runners the longest task took 40 s on arm64 (`2400L`) and 41 s on x86 (`1200L`). The limits assume a Pi 4 is 7 times slower (280 s) and an x86 host 8 times (327 s). On the boards `2400L` took 153 s, 3.8 times the hosted figure. The x86 factor was not measured here. All of these are under the 10 minutes allowed.
 - **Cores:** 1. **Scratch:** 20 MiB at most, limit 64. **Output:** 390 kB at most, limit 1 MiB.
 - **Longer recordings.** The receivers' memory grows with the length of a burst or segment, 75 bps most. [receiver-timing](../receiver-timing/README.md#results-so-far-githubs-hosted-runners) has the figures for choosing segment lengths.
 
@@ -142,7 +142,7 @@ It prints one table per kind of node: bursts found, EOM, bits, errors, the recei
 
 The artifacts expire 90 days after the run.
 
-**The decodes are the same as before the fork.** Run 51490572613 compared every line of all 198 records and 99 `demo.json` per architecture with run 51483303719, leaving out processor time, memory and how long a decode took: no bit, count or other result differs. What varies is when a serial receiver notices the end of a burst: `150S` and `300S` `noisy` can end up to 1.2 s earlier or later, on `EOM` or on `signal gone`. Runs of the unchanged code differ from each other in the same way, and the bits are the same.
+**The decodes are the same as before the fork.** `ci_run.py ARCH OLD NEW compare`, run by hand on 2026-12-24 on the artifacts of runs 51483303719 (before) and 51487088111 (after), compared every line of all 198 records and 99 `demo.json` per architecture, leaving out processor time, memory and how long a decode took: no bit, count or other result differs. What varies is when a serial receiver notices the end of a burst: `150S` and `300S` `noisy` can end up to 1.2 s earlier or later, on `EOM` or on `signal gone`. Runs of the unchanged code differ from each other in the same way, and the bits are the same.
 
 To compare with an earlier run again, start the workflow by hand with that run's number as `compare`. It fails if any line of any record differs, apart from processor time, memory and how long a decode took. When a burst ended is printed as a note.
 
