@@ -46,7 +46,7 @@ Read every `WARNING`. Exit 0: every burst is in a segment. 3: something was left
     python3 -B .../pack.py arm64 local/cut-1 DECODER.zip local/jobs-1 --decoder-sha256 HEX
     python3 -B .../pack.py x86   local/cut-1 DECODER.zip local/jobs-1 --decoder-sha256 HEX
 
-**5. Stage, run, keep the results, delete.** Each job folder has a `COMMANDS.txt` with the exact lines, which `pack.py` also prints. They are for the cluster agent: a restricted bundle is registered by a reviewed change and never through CI. `ci_bundle.REFUSE` must cover the job names first.
+**5. Stage, run, keep the results, delete.** Each job folder has a `COMMANDS.txt` with the exact lines, which `pack.py` also prints. They are for the cluster agent: a restricted bundle is registered by a reviewed change and never through CI. `ci_bundle.REFUSE` covers the job names, numbers 1 to 99, so none can come from CI.
 
 **6. Read the result.** `results/seg-000001.txt` is the record of one segment: the bits, the receiver's own quality lines and, with known data, the errors. `PRIVATE-map.jsonl` says which recording and moment it was.
 

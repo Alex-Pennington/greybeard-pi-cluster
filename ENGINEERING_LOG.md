@@ -1134,3 +1134,10 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - Corrected after review (branch pool/host-health-fix-1223): a held reason now follows `manage.state()` with power tolerance, so a tolerated board held for swap or heat no longer reads as a power warning, here and in `/api/status` holds. A power hold with no voltage drop in its boot's log says it will not return by itself; the Cluster watch promise of readmission after five minutes is gone.
 - Also: a hung request is given up after 8 s and shown as old data, a hold older than the day shown is "not known", swap drains read as automatic, and power holds of one kind group.
 - Browser check (Firefox, open and signed-in look, 1400 and 390 px, made-up data): the page works. It found that a host of unknown start read "Held for 0 s"; it now says "for at least" or "not known". The x86 memory chart is in GiB throughout.
+
+## 2026-12-24 · Recording decode: both demonstration jobs, the x86 repair and the recording tools
+
+- `mars-suite/recording-decode-arm64` (#71): 99 of 99 tasks accepted on 76 boards, 396 of 396 bursts, 24,177,184 bits, no error. Longest task 153 s, largest 234 MiB resident. Queued by hand, without a cloud review.
+- `mars-suite/recording-decode-x86`: the first bundle failed its smoke task on three hosts. `demo_task.py` started `/usr/bin/python3`, which an x86 slot refuses; the review before the merge missed it. The new bundle forks its steps, and CI now runs tasks under the slot's own Landlock rules (`slot_check.py`).
+- Tools that cut and pack recordings (#72), synthetic signals only. Changed in review: the generated commands replace `registry.json` in one step, because a running request that reads it half-written can end; `ci_bundle.REFUSE` covers the packed jobs, so none can come from CI.
+- Checked on Saga with the real x86 decoder, outside a slot: one synthetic recording in two files, cut, packed, decoded and verified, every bit right. Not tested: a real recording, a packed job on a board or host, `COMMANDS.txt` against the live controller.

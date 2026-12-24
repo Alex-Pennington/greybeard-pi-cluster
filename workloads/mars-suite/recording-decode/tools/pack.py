@@ -19,7 +19,7 @@ import limits
 from limits import MIB
 
 REPOSITORY = "https://github.com/Alex-Pennington/greybeard-pi-cluster"
-JOB = "recording-segments-%s-%d"             # the pull request's line for ci_bundle.REFUSE covers 1 to 99
+JOB = "recording-segments-%s-%d"             # ci_bundle.REFUSE covers 1 to 99
 STAMP = (2020, 1, 1, 0, 0, 0)
 NEEDED = ("decode_task.py", "demo_task.py", "record.py", "modes.py", "timing_task.py", "modem_commit.txt",
           "build/bM/bin/m110_lan", "build/bM/bin/m110d_rx", "build/dsp/appc_rx")
@@ -207,12 +207,12 @@ COMMANDS = r"""# {name}: {count} segments. For the cluster agent, in the live ch
 # OUT is this folder. The bundle holds the recordings: it goes nowhere but where these lines put it.
 OUT={out}
 
-# 1. Stage. ci_bundle.REFUSE must already cover {name} (tools/README.md).
+# 1. Stage. ci_bundle.REFUSE covers {name}, so it can never come from CI.
 ./fleet autoqueue hold
 mkdir workloads/{full} && cp "$OUT/job.yaml" workloads/{full}/
 python3 -B provision/general_job.py check workloads/{full}/job.yaml
-#    Review job.yaml, then register its pin {pin}:
-python3 -c 'import json,sys; p="provision/registry.json"; r=json.load(open(p)); r[sys.argv[1]]=sys.argv[2]; open(p,"w").write(json.dumps(r,indent=2,sort_keys=True)+"\n")' {full} {pin}
+#    Review job.yaml, then register its pin {pin}. Running requests read registry.json, so it is replaced in one step:
+python3 -c 'import json,os,sys; p="provision/registry.json"; r=json.load(open(p)); r[sys.argv[1]]=sys.argv[2]; open(p+".new","w").write(json.dumps(r,indent=2,sort_keys=True)+"\n"); os.replace(p+".new",p)' {full} {pin}
 python3 -B provision/general_job.py stage {full} "$OUT/bundle.zip"
 
 # 2. Run. Keep the request ID that enqueue prints. A controller restart can queue it again under a new ID (`./fleet jobs`).
@@ -227,7 +227,7 @@ if n in z.namelist(): t=z.read(n).decode(); open(sys.argv[2]+"/"+t.split("\nsegm
 
 # 4. Delete, after the request has ENDED (completed, failed or interrupted: `./fleet jobs`) and the results are read.
 #    Unregister and remove the stored ZIP first: while both are there, the controller unpacks and sends it again.
-python3 -c 'import json,sys; p="provision/registry.json"; r=json.load(open(p)); r.pop(sys.argv[1]); open(p,"w").write(json.dumps(r,indent=2,sort_keys=True)+"\n")' {full}
+python3 -c 'import json,os,sys; p="provision/registry.json"; r=json.load(open(p)); r.pop(sys.argv[1]); open(p+".new","w").write(json.dumps(r,indent=2,sort_keys=True)+"\n"); os.replace(p+".new",p)' {full}
 rm -r workloads/{full} local/controller/workloads/general/{full}
 if [ -d /var/lib/greybeard-verify/stage/{stage} ]; then chmod -R u+w /var/lib/greybeard-verify/stage/{stage} && rm -r /var/lib/greybeard-verify/stage/{stage}; fi
 {delete}
