@@ -258,21 +258,6 @@ MANAGER_ENV_DIFFERENCES = {
                "0750 under setup-x86-account's LAYOUT, which the probe checks (HOME_LAYOUT), so "
                "flatpak/ cannot be created by the account. The fresh manager has no "
                "session-manager flag and no agent socket."),
-    "x86-har": dict(
-        adds={},
-        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "SSH_AUTH_SOCK"),
-        path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
-             "/usr/local/games:/snap/bin",
-        replaces={"XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:"
-                                   "/var/lib/flatpak/exports/share:/usr/local/share/:/usr/share/"},
-        reason="Linux Mint 22.3, the same four differences as x86-gangleri, each narrower or equal. "
-               "PATH is the root-owned /etc/environment line alone: Mint pins snapd out "
-               "(ubuntu-system-adjustments, /etc/apt/preferences.d/nosnap.pref), so no 990-snapd.conf "
-               "lists /snap/bin a second time. XDG_DATA_DIRS is set by flatpak's "
-               "/usr/lib/systemd/user-environment-generators/60-flatpak; it is searched for data "
-               "files, and the account cannot create flatpak/ under its root-owned ~/.local/share. "
-               "The two agent variables are set by gpg-agent's gpg-agent-ssh.socket, which host setup "
-               "masks with a root-owned link before the manager first starts."),
     "x86-thridi": dict(
         adds={},
         omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "GTK_MODULES", "QT_ACCESSIBILITY", "SSH_AUTH_SOCK"),

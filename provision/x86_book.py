@@ -85,6 +85,53 @@ def pack_checks():
 pack_checks()
 
 
+# Reviewed manager environments added without touching x86.py, keyed by record name, in the shape of
+# x86.MANAGER_ENV_DIFFERENCES (Tyr, 2026-12-24). The rule is here for the headroom's reason: x86.py is a
+# worker-digest file. So the role fingerprint does not cover these entries and `x86 activate` does not
+# approve them; review and the request pin do. A test holds each to x86.differences()'s own rules.
+#
+# x86-har (Linux Mint 22.3) differs from Munin's in the same four ways as x86-gangleri. PATH is the
+# root-owned /etc/environment line alone: Mint pins snapd out (ubuntu-system-adjustments, nosnap.pref),
+# so no 990-snapd.conf lists /snap/bin again. XDG_DATA_DIRS is set by flatpak's user environment
+# generator 60-flatpak; it is searched for data, and the account cannot create flatpak/ under its
+# root-owned ~/.local/share. gpg-agent-ssh.socket sets the two agent variables, and host setup masks it
+# with a root-owned link before the manager first starts.
+HOST_ENVIRONMENTS = {
+    "x86-har": dict(
+        adds={},
+        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "SSH_AUTH_SOCK"),
+        path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+             "/usr/local/games:/snap/bin",
+        replaces={"XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:"
+                                   "/var/lib/flatpak/exports/share:/usr/local/share/:/usr/share/"},
+        reason="Linux Mint 22.3: the four differences of x86-gangleri, each narrower or equal."),
+}
+
+
+def pack_environments():
+    """Wrap x86.manager_env, once per process, so a record named in HOST_ENVIRONMENTS expects its
+    own environment. Every other name, and a name x86.py has an entry for, gets x86.py's own answer."""
+    if getattr(x86.manager_env, "packed", False):
+        return
+    real = x86.manager_env
+
+    def manager_env(name):
+        env = real(name)        # Refuses the whole map as before when x86.py's own is invalid.
+        entry = HOST_ENVIRONMENTS.get(name)
+        if entry is None or name in x86.MANAGER_ENV_DIFFERENCES:
+            return env
+        env = {k: v for k, v in env.items() if k not in entry["omits"]}
+        env.update(entry["replaces"])
+        env.update(entry["adds"])
+        env["PATH"] = entry["path"]
+        return env
+    manager_env.packed, manager_env.real = True, real
+    x86.manager_env = manager_env
+
+
+pack_environments()
+
+
 def folder():
     return x86.base() / "bookings"
 

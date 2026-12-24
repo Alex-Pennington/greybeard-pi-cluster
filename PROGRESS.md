@@ -645,6 +645,6 @@ Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is 
 
 ## 2026-12-24: the x86-har entry, on the branch only
 
-- Branch `ops/x86-har-1224`: `MANAGER_ENV_DIFFERENCES["x86-har"]` with its test. Not merged, not activated; `x86-har` stays disabled. [Landing steps](MANAGEMENT.md#x86-har-landing).
+- Branch `ops/x86-har-1224`: `x86_book.HOST_ENVIRONMENTS["x86-har"]` with its tests; `x86.py` is as on main. Not merged, not activated; `x86-har` stays disabled. [Landing steps](MANAGEMENT.md#x86-har-landing).
 - On Munin, from a copy of the worktree (removed after): `python3 -B -m unittest` over the `test_x86*`, `test_stow*` and `test_setup_x86_account` modules: `Ran 1027 tests`, `OK (skipped=4)`. With the entry removed, `test_x86.ManagerEnvironment` fails (12 tests, 1 failure).
 - At 20:32Z `m110a-study-x86` had 1,318 of 26,620 accepted, 84 of them in its first 28 minutes of running (about 180 an hour).

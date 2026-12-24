@@ -29,6 +29,7 @@ import spool
 import test_general_job as staged_job
 import tolerance
 import x86
+import x86_book
 import x86_hosts
 import x86_probe
 import x86_worker
@@ -355,6 +356,7 @@ class ManagerEnvironment(Pool):
         self.assertEqual(x86.expected_hooks("x86-gangleri")["environment"], GANGLERI_ENV)
 
     def test_har_environment_is_exact(self):
+        """The entry lives in x86_book (HOST_ENVIRONMENTS), which every x86 reader imports."""
         self.assertEqual(x86.manager_env("x86-har"), HAR_ENV)
         self.assertEqual(x86.expected_hooks("x86-har")["environment"], HAR_ENV)
         self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=HAR_ENV), GATE_ARGV(), "x86-har"), [])
@@ -364,6 +366,33 @@ class ManagerEnvironment(Pool):
                     dict(HAR_ENV, SSH_AUTH_SOCK=MUNIN_ENV["SSH_AUTH_SOCK"])):
             with self.subTest(env=sorted(set(env.items()) ^ set(HAR_ENV.items()))):
                 self.assertEqual(self.gate_env(env), ["manager_env"])
+
+    def test_har_entry_obeys_the_rules_of_x86s_own_map(self):
+        entry = x86_book.HOST_ENVIRONMENTS["x86-har"]
+        self.assertEqual(list(x86_book.HOST_ENVIRONMENTS), ["x86-har"])
+        self.assertNotIn("x86-har", x86.MANAGER_ENV_DIFFERENCES)
+        with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-har": entry}):
+            x86.differences()                       # Forbidden variables, a widened PATH: refused here.
+            self.assertEqual(x86.manager_env.real("x86-har"), HAR_ENV)
+
+    def test_har_entry_moves_no_other_host_and_not_the_role_fingerprint(self):
+        plain = x86.manager_env.real
+        for name in ("x86-munin", "x86-saga", "x86-gangleri", "x86-thridi", "x86-jafnhar", "x86-other"):
+            self.assertEqual(x86.manager_env(name), plain(name))
+        before = x86.role_fingerprint()
+        with patch.dict(x86_book.HOST_ENVIRONMENTS, clear=True):
+            self.assertEqual(x86.role_fingerprint(), before)
+            self.assertEqual(x86.manager_env("x86-har"), MUNIN_ENV)
+            self.assertEqual(self.gate_env(HAR_ENV), ["manager_env"])
+
+    def test_har_is_refused_by_x86_alone(self):
+        with patch.object(x86, "manager_env", x86.manager_env.real):
+            self.assertEqual(self.gate_env(HAR_ENV), ["manager_env"])
+
+    def test_packing_the_environments_twice_wraps_once(self):
+        wrapped = x86.manager_env
+        x86_book.pack_environments()
+        self.assertIs(x86.manager_env, wrapped)
 
     def gate_env(self, env):
         return x86.gate_faults(dict(GATE_FACTS(), manager_env=env), GATE_ARGV(), "x86-har")

@@ -10,7 +10,7 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - `XDG_DATA_DIRS`: `flatpak`'s `/usr/lib/systemd/user-environment-generators/60-flatpak`.
 - No `SSH_AUTH_SOCK` and no `GSM_SKIP_SSH_AGENT_WORKAROUND`: `gpg-agent`'s `/usr/lib/systemd/user/gpg-agent-ssh.socket` sets both, and `setup-x86-account` masks it with a root-owned link in the slot account's home before the manager first starts.
 
-None comes from a file that `rayven` or `gbx86` can write. The entry has Gangleri's values; `manager_env("x86-har")` with it gives the probe snapshot's expected hooks exactly. Role fingerprint becomes `e8f294a298b8...`. Test: `test_x86.ManagerEnvironment.test_har_environment_is_exact`. Not landed: [steps](MANAGEMENT.md#x86-har-landing).
+None comes from a file that `rayven` or `gbx86` can write. The entry has Gangleri's values and is in `x86_book.HOST_ENVIRONMENTS`, which wraps `x86.manager_env` as `pack_checks` wraps `x86.checks`, because `x86.py` is a worker-digest file. The role fingerprint does not cover it. With it, the probe snapshot's expected hooks match exactly. Pin effects: `x86_book.py` is a request pin input, so running and queued x86 requests are requeued at rollout and resume by crediting. The worker digests and the role fingerprint do not move. Tests: `test_x86.ManagerEnvironment`. Not landed: [steps](MANAGEMENT.md#x86-har-landing).
 
 ## 2026-12-24 · End-report timer posts nothing about private workloads (`fix/endreport-private`)
 
