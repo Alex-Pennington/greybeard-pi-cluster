@@ -529,3 +529,20 @@ Session `tyr-pi-cluster-desk-1224-0900` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-24T08:55:00Z`, exit 0, up to this entry): 10 requests, 20 input, 113,105 cache write, 808,633 cache read, 10,483 output, peak context 123,754, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0900`, second entry.
+
+**What changed**
+
+- Alex's ruling, asked in the question dialog whether results from decoding real radio recordings may be published on this repository: "yes". It replaces the first item under *Next* in this session's entry above. A proposed rule in `AGENTS.md` that made them private is not added.
+- `AGENTS.md`, `MANAGEMENT.md` (end reports), `ENGINEERING_LOG.md` and the recording tools' README state the ruling. No code changes: the end-report timer still posts nothing about `recording-segments` jobs, and the session that ran a batch publishes its reviewed results.
+
+**Verified**
+
+- `git diff --check`: exit 0. Documentation only, so no suite run.
+
+**Next**
+
+- Nothing open from this session.
