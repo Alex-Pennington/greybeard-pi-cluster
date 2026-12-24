@@ -117,6 +117,8 @@
     fill($("pulse"), tiles);
   }
 
+  // A deploy or an operator's stop interrupts work by design: the controller requeues it, so nobody need look.
+  function planned(failure) { return failure === "reviewed build changed" || failure === "operator stop"; }
   function renderAttention(st, rv) {
     const items = [];
     const fleet = st.fleet;
@@ -127,15 +129,16 @@
     }
     (rv.soak_queue.lanes || []).forEach(lane => lane.rows.forEach(row => {
       const tail = (row.passes || []).filter(p => p.status !== "running" && p.status !== "queued").slice(-4);
-      const cut = tail.filter(p => p.status === "interrupted");
+      const cut = tail.filter(p => p.status === "interrupted" && !planned(p.failure));
       if (tail.length === 4 && cut.length >= 3) {
-        items.push(["interrupted", row.workload + " soak: " + (4 - cut.length) + " of its last 4 passes completed; " +
-          cut.length + " were interrupted" + (cut[cut.length - 1].failure ? " (last: " + cut[cut.length - 1].failure + ")" : "") + "."]);
+        items.push(["interrupted", row.workload + " soak: " + cut.length + " of its last 4 passes were interrupted" +
+          (cut[cut.length - 1].failure ? " (last: " + cut[cut.length - 1].failure + ")" : "") + "."]);
       }
     }));
     rv.runs.forEach(r => {
-      if (r.kind !== "soak" && r.status === "running" && r.restarts >= 3) {
-        items.push(["interrupted", r.title + ": " + r.restarts + " restarts since " + when(r.started) +
+      const cuts = r.links.filter(l => l.status === "interrupted" && !planned(l.failure)).length;
+      if (r.kind !== "soak" && r.status === "running" && cuts >= 3) {
+        items.push(["interrupted", r.title + ": " + cuts + " unplanned restarts since " + when(r.started) +
           (r.pin_reset ? ". Its count restarted when its pin or worker changed." : ".")]);
       }
       if (r.kind !== "soak" && r.status === "failed" && finite(r.finished) && now() - r.finished < 86400) {

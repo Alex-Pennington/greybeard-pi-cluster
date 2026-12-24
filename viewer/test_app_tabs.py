@@ -254,6 +254,31 @@ class Attention(unittest.TestCase):
         self.assertNotIn("five minutes", held)
         self.assertIn("Host health", held)
 
+    def test_a_deploy_or_an_operator_stop_is_not_an_item(self):
+        counts = dict(running=0, queued=0, completed=0, interrupted=0, failed=0)
+        status = dict(version=1, generated_at=1, stale=False, queue={}, recent=[], waves=[],
+                      fleet=dict(held=0, holds={}, ready=80, expected=80), x86=dict(available=True, hosts=[], slots_ready=0))
+
+        def cut(*why):
+            return [dict(n=n, status="interrupted", failure=f) for n, f in enumerate(why)]
+        built, stop, real = "reviewed build changed", "operator stop", "controller restart limit"
+
+        def run(title, *why):
+            return dict(kind="primary", key=title, title=title, status="running", started=1, restarts=len(why),
+                        links=cut(*why) + [dict(n=9, status="running", failure=None)])
+        runs = dict(version=1, runs=[run("a/planned", built, built, stop, built), run("a/real", real, built, real, real)],
+                    lanes={}, run_counts=dict(primary=counts, soak=counts),
+                    soak_queue=dict(lanes=[dict(lane="arm64", rows=[
+                        dict(workload="b/planned", passes=cut(built, built, built, stop)),
+                        dict(workload="b/real", passes=cut(real, real, built, real))])]))
+        done = subprocess.run([NODE, "-e", RUNS, str(HERE / "runs.js")],
+                              input=json.dumps({"api/status": status, "api/runs": runs}), capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        text = [t for t, _ in json.loads(done.stdout)]
+        self.assertEqual(len(text), 2, text)
+        self.assertIn("b/real soak: 3 of its last 4 passes were interrupted (last: controller restart limit).", text[0])
+        self.assertIn("a/real: 3 unplanned restarts since", text[1])
+
 
 if __name__ == "__main__":
     unittest.main()
