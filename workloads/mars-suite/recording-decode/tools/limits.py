@@ -47,7 +47,7 @@ def class_of(receiver, mode):
             return "300 to 2400 bps, " + dict(S="short", L="long")[m[3]]
     if receiver == "appc" and n in APPC and m[3] != "U":
         return "App C"
-    if receiver == "appd" and n is not None and n <= 13 and m[3] in "USML" and (n, m[3]) != (0, "U"):
+    if receiver == "appd" and n is not None and n <= 13 and m[3] in tuple("USML") and (n, m[3]) != (0, "U"):
         return "App D"
     raise ValueError(f"mode {mode!r} is not one of receiver {receiver}")
 
