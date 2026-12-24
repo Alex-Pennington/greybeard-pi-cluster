@@ -18,8 +18,8 @@ def status():
     result = manage.status()
     try:
         import x86
+        import x86_book                         # First: it sets how many tasks a CPU may hold (pack_checks).
         result["x86"] = x86.status()
-        import x86_book
         x86_book.annotate(result["x86"])      # Memory bookings: added keys only.
     except Exception as error:  # noqa: BLE001
         # Any x86 failure, including a bad import or deep JSON, must never hide the Pi report.
