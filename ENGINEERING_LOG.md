@@ -8,7 +8,9 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Changed in review: a killed worker's folder can hold a copy of the input, so every reserve now clears it, also for a task without an input.
 - `pack.py` sends each segment to one board as its input. The arm64 bundle no longer holds recordings. x86 is unchanged: every host still gets every segment of its bundle.
 - Pin effects: `general_job.py`, `general.yml` and `general_worker.py` change, so every running and queued general request is requeued at rollout, and earlier Pi receipts stop crediting.
-- Not tested: a real board, a real recording, a board lost for good.
+- Live since 2026-12-24 07:55 UTC (main `1dc3ee4`), after `m110a-study-arm64` had completed, as Alex ruled, so no Pi receipt lost its credit. The running x86 requests requeued and credit their receipts.
+- Checked on the boards with 19 synthetic segments of nine modes, one of them 16 minutes long: 20 of 20 tasks accepted in 377 s, 38 of 38 bursts, no wrong, missing or extra bit. The long segment took 117 s and 226 MiB resident, and left at least 310 MiB free. No unconfirmed cleanup, and a search of the 15 boards used found no input, segment or slot folder.
+- Not tested: a real recording, a board lost for good.
 - `mars-suite/recording-decode-x86` with the repaired bundle: 99 of 99 tasks on 18 slots, 396 of 396 bursts, 24,177,184 bits, no error. Longest task 62.5 s, largest 178 MiB resident.
 
 ## 2026-12-24 · x86 lane packed by measured CPU (`fix/x86-cpu-packing`)
