@@ -1,0 +1,41 @@
+# The controller's and the viewer's offline test suites on hosted runners. No suite runs on Saga (Alex, 2026-12-22).
+# Push a branch named fix/** or start it by hand. `base` runs main beside it: a test that fails in both is not the
+# branch's doing.
+name: tests
+on:
+  workflow_dispatch:
+  push:
+    branches: ["fix/**"]
+    paths: ["provision/**", "viewer/**", "cluster/**", "reference/**", ".github/workflows/tests.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [provision, viewer]
+        side: [branch, base]
+    name: ${{ matrix.suite }} (${{ matrix.side }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.side == 'base' && 'main' || github.sha }}
+      - name: Run
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install -q --disable-pip-version-check -r provision/requirements.txt
+          export GREYBEARD_ANSIBLE="$RUNNER_TEMP/ansible/bin/ansible-playbook"
+          mkdir -p .tmp
+          cd "$SUITE"
+          /usr/bin/python3 -B -m unittest discover -s . > "$RUNNER_TEMP/out" 2>&1 && code=0 || code=$?
+          grep -aE '^(FAIL|ERROR|Ran|OK|FAILED)' "$RUNNER_TEMP/out" || true
+          [ "$code" = 0 ] || tail -n 300 "$RUNNER_TEMP/out"
+          exit "$code"
