@@ -477,3 +477,29 @@ Session `tyr-pi-cluster-desk-1224-0429` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-24T04:29:39Z`, exit 0, up to this entry): 13 requests, 26 input, 132,340 cache write, 1,131,846 cache read, 20,521 output, peak context 142,989, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-desk-1224-0805` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `mars-suite/m110a-study-arm64` posted on [#31](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/31#issuecomment-8026147889), notice on #69. Only this file changes in the repository.
+- Result of this lane: `short` gains 4,179 (MF) and 4,222 (ML) exact deliveries and loses none. It does not keep up with 32 s 2400S messages on a Pi 4 core. The study's verdict stays open.
+- Two tasks closed as failed, `h4585-a` and `t4584`: the live KG7HF receiver hangs on one 75S case until the study's 900 s limit.
+
+**Verified**
+
+- `lane.py /work/archive/110a-matrix-extension OUT --lane BUNDLE ACCEPTED` in the `m110a-study-tools` image, offline: exit 0, 26,618 of 26,618 receipts verified, none invalid, 216,162 observations.
+- A separate count straight from the receipts gives the same exact deliveries for panels H, V and X.
+- `./fleet desk poll`: 0 open questions.
+
+**Next**
+
+- Reports still owed on #31 when they end: `m110a-study-x86` and `m110a-study-ref-x86`. Both were running. Then the combined result goes on #3 with a link from #13.
+- The study's `review.py` rejects the split tasks (`-a`, `-b`, `-c`). For the public lanes use `local/m110a-review/lane.py` in the live checkout; `t.py` beside it makes the tables from its output. The combined report also needs the reference lanes and their supplements, which `lane.py` does not read.
+- No issue filed (burn-down rule). The `review.py` gap and the receiver hang are in the report for the submitting project. #31 stays open: two lanes are out.
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-24T08:04:00Z`, exit 0, up to this entry): 23 requests, 46 input, 229,954 cache write, 3,520,886 cache read, 30,393 output, peak context 240,603, no compaction, no workers.
