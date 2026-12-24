@@ -306,6 +306,18 @@ GANGLERI_ENV = {
     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus"}
 
 
+# Har's fresh slot-account manager, as its probe reported it (hooks.environment, placeholders).
+HAR_ENV = {
+    "HOME": "{home}", "LANG": "en_US.UTF-8", "LOGNAME": "{user}",
+    "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:"
+            "/usr/local/games:/snap/bin",
+    "SHELL": "/bin/sh", "USER": "{user}",
+    "XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:"
+                     "/usr/local/share/:/usr/share/",
+    "XDG_RUNTIME_DIR": "/run/user/{uid}", "GTK_MODULES": "gail:atk-bridge", "QT_ACCESSIBILITY": "1",
+    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus"}
+
+
 class ManagerEnvironment(Pool):
     """The per-host manager environment: MANAGER_ENV plus a reviewed MANAGER_ENV_DIFFERENCES entry."""
 
@@ -341,6 +353,20 @@ class ManagerEnvironment(Pool):
     def test_gangleri_environment_is_exact_and_the_others_are_unchanged(self):
         self.assertEqual(x86.manager_env("x86-gangleri"), GANGLERI_ENV)
         self.assertEqual(x86.expected_hooks("x86-gangleri")["environment"], GANGLERI_ENV)
+
+    def test_har_environment_is_exact(self):
+        self.assertEqual(x86.manager_env("x86-har"), HAR_ENV)
+        self.assertEqual(x86.expected_hooks("x86-har")["environment"], HAR_ENV)
+        self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=HAR_ENV), GATE_ARGV(), "x86-har"), [])
+        for env in (MUNIN_ENV, SAGA_ENV, dict(HAR_ENV, PATH=MUNIN_ENV["PATH"]),
+                    dict(HAR_ENV, PATH="/tmp:" + HAR_ENV["PATH"]),
+                    dict(HAR_ENV, XDG_DATA_DIRS=MUNIN_ENV["XDG_DATA_DIRS"]),
+                    dict(HAR_ENV, SSH_AUTH_SOCK=MUNIN_ENV["SSH_AUTH_SOCK"])):
+            with self.subTest(env=sorted(set(env.items()) ^ set(HAR_ENV.items()))):
+                self.assertEqual(self.gate_env(env), ["manager_env"])
+
+    def gate_env(self, env):
+        return x86.gate_faults(dict(GATE_FACTS(), manager_env=env), GATE_ARGV(), "x86-har")
 
     def test_thridi_only_lacks_desktop_variables(self):
         gone = {"GSM_SKIP_SSH_AGENT_WORKAROUND", "GTK_MODULES", "QT_ACCESSIBILITY", "SSH_AUTH_SOCK"}

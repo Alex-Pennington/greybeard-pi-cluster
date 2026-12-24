@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 UTC · x86-har's manager environment (`ops/x86-har-1224`)
+
+`x86-har` (Linux Mint 22.3) failed the probe's `hooks` check in the same four ways as `x86-gangleri`. Origins, read on the host:
+
+- `PATH`: the one line of `/etc/environment` (no package owns the file). Munin's second `/snap/bin` comes from `snapd`'s `/usr/lib/environment.d/990-snapd.conf`; Har has no `snapd`, pinned out by Mint's `ubuntu-system-adjustments` (`/etc/apt/preferences.d/nosnap.pref`).
+- `XDG_DATA_DIRS`: `flatpak`'s `/usr/lib/systemd/user-environment-generators/60-flatpak`.
+- No `SSH_AUTH_SOCK` and no `GSM_SKIP_SSH_AGENT_WORKAROUND`: `gpg-agent`'s `/usr/lib/systemd/user/gpg-agent-ssh.socket` sets both, and `setup-x86-account` masks it with a root-owned link in the slot account's home before the manager first starts.
+
+None comes from a file that `rayven` or `gbx86` can write. The entry has Gangleri's values; `manager_env("x86-har")` with it gives the probe snapshot's expected hooks exactly. Role fingerprint becomes `e8f294a298b8...`. Test: `test_x86.ManagerEnvironment.test_har_environment_is_exact`. Not landed: [steps](MANAGEMENT.md#x86-har-landing).
+
 ## 2026-12-24 · End-report timer posts nothing about private workloads (`fix/endreport-private`)
 
 - Observed: the timer asked on a public thread for detailed reports of three `recording-segments` requests, a job class whose inputs are private recordings.
