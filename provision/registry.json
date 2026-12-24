@@ -23,6 +23,8 @@
   "mars-suite/modem-turbo-compare-x86": "56983c68b72dea93aa4191b671314e09e71f15efbff361566e48a9fb7a8ee79c",
   "mars-suite/receiver-timing-arm64": "fd13ffd1f569d5dae13713cdc0b30be403ae9e6e12e324abb5944cab83658c61",
   "mars-suite/receiver-timing-x86": "e6785a1d9f7b937fe5f847f972c5d83cb9d0acfe23dad080cf1e9a4691d3c4f9",
+  "mars-suite/recording-decode-arm64": "9e55a9ca063f06fadd7c28f58b87eb3488d4ed5c081f24d1f4700ccba2aaf396",
+  "mars-suite/recording-decode-x86": "69f1f66f2070effec1c0f65e3c6809b1813714b2a47d2e3db2182a70e1ad2b2c",
   "marscom-modem/wid0-endpoint-arm64": "cc80b077dff4d550d6e826bcdea1521976b223a6ac53804935cbd9b36547117d",
   "marscom-modem/wid0-endpoint-x86": "016b24beb7b8cb11e62480a5c66847b5a5cd0afb132ff6fa0cdfd018ab10227b",
   "marscom-modem/wid0-integrity-arm64": "03060f685af8576b8832b9f7975ef0e18acb58e1f3f2e778411fbff43ba2ad3a",

@@ -76,6 +76,16 @@ REFRESH_RETRY_SECONDS = 30      # How long a skipped scheduled refresh retries w
 REFRESH_RETRY_GAP = 3
 EXPECT = {}
 EXPECT_KEEP = 16
+# (workload, host) -> (cpu seconds, wall seconds) of its latest verified receipts there: what share of a CPU
+# one of its tasks uses (cpu_share). Fewer than SHARE_MIN of them say nothing: such a task counts a whole CPU.
+SHARES = {}
+SHARE_KEEP = 32
+SHARE_MIN = 4
+SHARE_FLOOR = 0.25      # A receipt's figures come from the slot: they never make a task count less than this.
+SHARE_LIGHT = 0.7       # A workload that uses more than this counts a whole CPU and never shares one.
+# (workload, host) -> the highest share a full window showed. Tasks that compete for a CPU show less than they
+# need, which would let in more of them, so the share in use never falls below it while the manager runs.
+SHARE_PEAK = {}
 # CLOSED: batch folder -> (identity, plan, results, workers, preempted) of a batch with a `checked` file, which
 # is never written again. A large request has thousands, and every step reads them all.
 CLOSED = {}
@@ -139,6 +149,40 @@ def expected_seconds(workload):
 def observe(workload, wall):
     if type(wall) in (int, float) and 0 <= wall < 1e7:
         EXPECT.setdefault(workload, collections.deque(maxlen=EXPECT_KEEP)).append(wall)
+
+
+def observe_cpu(workload, host, cpu, wall):
+    if not (all(type(v) in (int, float) and 0 <= v < 1e7 for v in (cpu, wall)) and wall > 0):
+        return
+    key = (workload, host)
+    seen = SHARES.setdefault(key, collections.deque(maxlen=SHARE_KEEP))
+    seen.append((cpu, wall))
+    if len(seen) == SHARE_KEEP or (len(seen) >= SHARE_MIN and measured(seen) > SHARE_LIGHT):
+        SHARE_PEAK[key] = max(SHARE_PEAK.get(key, 0.0), measured(seen))
+
+
+def measured(seen):
+    """CPU seconds over wall seconds, so a long task weighs more than a short one."""
+    return sum(c for c, _ in seen) / sum(w for _, w in seen)
+
+
+def cpu_share(workload, host):
+    """The part of one CPU a task of the workload counts for on this host: SHARE_FLOOR to SHARE_LIGHT for a
+    light one, else 1. 1 until SHARE_MIN receipts have come in."""
+    seen = SHARES.get((workload, host), ())
+    if len(seen) < SHARE_MIN:
+        return 1.0
+    share = max(SHARE_FLOOR, measured(seen), SHARE_PEAK.get((workload, host), 0.0))
+    return share if share <= SHARE_LIGHT else 1.0
+
+
+def cpu_fits(shares, share, cpus):
+    """True when a task counting `share` may join running tasks that count `shares` on a host with `cpus`.
+    Below one task per CPU always. Above it only when every one is light and together they fit the CPUs: slot
+    N is pinned to CPU N modulo the CPUs, so a task that needs a whole CPU must not have a neighbour there."""
+    if len(shares) < cpus:
+        return True
+    return max([share, *shares]) < 1 and sum(shares) + share <= cpus + 1e-6
 
 
 def pace(default, clock=time.monotonic):
@@ -264,6 +308,7 @@ class LaneRoute(x86_general.Route):
         super().__init__(name, spec, **kw)
         self.request = request
         self.running = {}
+        self.cpus = {}              # host -> its CPUs, from the last row free() read
         self.memo = MEMO
         self.unsuited = set()       # Hosts this request no longer uses (judge_hosts).
         # None: this request is first in line and plans first. A list: a later primary, or a soak
@@ -275,7 +320,8 @@ class LaneRoute(x86_general.Route):
         self.running = {}
         for entry in inflight().values():
             row = self.running.setdefault(entry["host"], dict(peak=0, disk=0, workers=set(), own_peak=0, own_disk=0,
-                                                              by={}))
+                                                              by={}, cpu=[]))
+            row["cpu"].append(cpu_share(entry.get("workload"), entry["host"]))
             mine = row["by"].setdefault(entry["request"], [0, 0])
             mine[0] += entry["peak"]
             mine[1] += entry["disk"]
@@ -285,6 +331,19 @@ class LaneRoute(x86_general.Route):
             if entry["request"] == self.request:     # this request's own units: what holds_back gives back
                 row["own_peak"] += entry["peak"]
                 row["own_disk"] += entry["disk"]
+
+    def admit(self, worker, task, chosen):
+        """As Route.admit, and the host's CPUs (cpu_fits). With a task cap no higher than the CPUs it never
+        says no."""
+        if not super().admit(worker, task, chosen):
+            return False
+        host = SLOT.fullmatch(worker)[1]
+        cpus = self.cpus.get(host)
+        if cpus is None:
+            return True
+        share = cpu_share(self.name, host)
+        mine = [share] * sum(SLOT.fullmatch(w)[1] == host for w in chosen)
+        return cpu_fits(self.running.get(host, {}).get("cpu", []) + mine, share, cpus)
 
     def rank(self, task):
         """A request behind another takes its shortest tasks first: what it holds is given back soonest when
@@ -326,6 +385,7 @@ class LaneRoute(x86_general.Route):
         they may write, and less the host's booking headroom (x86_book.headroom). The live free memory
         still caps it, so a foreign load is seen."""
         budget, tasks = x86.effective(rec, row)
+        self.cpus[rec["name"]] = row.get("cpus")
         run = self.running.get(rec["name"], {})
         total = int(row["scratch_total_kib"]) >> 10
         disk = max(0, (int(row["scratch_kib"]) >> 10) - max(x86_general.DISK_RESERVE_MIB, total // 10)
@@ -629,6 +689,8 @@ def judge(root, folder, spec, bundle, worker, row, refused, lost=False):
         return result
     result["verified"].append(row["key"])
     observe("%s/%s" % (spec.get("project"), spec.get("job_name")), got.get("wall"))
+    observe_cpu("%s/%s" % (spec.get("project"), spec.get("job_name")), slot_host(worker),
+                got.get("cpu_seconds"), got.get("wall"))
     if general_job.accept(root, folder / (worker + ".zip"), row["key"]):
         result["accepted"].append(row["key"])
     result["tolerated"] += sum(bool(s.get("power_tolerated")) for s in got["samples"])
@@ -1617,6 +1679,8 @@ def room(host, gone, want):
     return (want["peak_ram_mib"] <= free
             and want["scratch_mib"] + want["output_mib"] <= host["disk"] + sum(u["disk"] for u in gone)
             and bool(slots - set(want["tried"]))
+            and ("cpus" not in host or cpu_fits(
+                host["others"] + [u["cpu"] for u in host["units"] if u not in gone], host["share"], host["cpus"]))
             and (want["network"] != "loopback" or host["loopback"])
             and host["available"] + used >= want["min_available_mib"])
 
@@ -1662,6 +1726,8 @@ def choose(wants, hosts):
             leave(host, unit)
         host["slots"].remove(sorted(host["slots"] - set(want["tried"]))[0])
         host["held"] += want["peak_ram_mib"]
+        if "cpus" in host:
+            host["others"].append(host["share"])
         host["disk"] -= want["scratch_mib"] + want["output_mib"]
     return ending
 
@@ -1688,10 +1754,16 @@ def standing(route, rec, row, soaks, used=None):
     here = [e for e in inflight().values() if e["host"] == name]
     info["slots"] -= {e["worker"] for e in here}
     info["budget"] -= sum(e["peak"] for e in here)
+    if row.get("cpus") is not None and all(
+            len(SHARES.get((e.get("workload"), name), ())) >= SHARE_MIN for e in here):
+        # Known shares only: after a restart every unit counts a whole CPU, and none is ended for that.
+        info.update(cpus=row["cpus"], share=cpu_share(route.name, name),
+                    others=[cpu_share(e.get("workload"), name) for e in here if e["request"] not in soaks])
     for entry in here:
         if entry["request"] not in soaks:
             continue
         unit = dict(unit=entry["unit"], worker=entry["worker"], peak=entry["peak"], disk=entry["disk"],
+                    cpu=cpu_share(entry.get("workload"), name),
                     work=max(0, time.time() - entry["started"]),
                     used=entry["peak"] if used is None else min(entry["peak"], used.get(entry["unit"], 0)))
         if interrupted(Path(entry["folder"]), entry["worker"]):

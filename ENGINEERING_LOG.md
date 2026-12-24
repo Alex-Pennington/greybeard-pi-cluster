@@ -2,13 +2,23 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 · x86 lane packed by measured CPU (`fix/x86-cpu-packing`)
+
+- Observed (Host health, hourly mean `load_pct`): 29 to 64 % on every x86 host from 21:00 to 02:00 UTC with 17 of 20 slots full.
+- Cause, from 1,500 receipts of `m110a-study-ref-x86`: its tasks used 0.33 (Gangleri), 0.38 (Munin), 0.45 (thridi) and 0.77 (Jafnhar) of a CPU, and a slot stood empty for a median of 24 to 35 s between two tasks. `capacity` held any host with more tasks than CPUs. Jafnhar was set to 2 tasks on 4 CPUs.
+- Change: [CPU packing](MANAGEMENT.md#x86-cpu-packing), up to two tasks per CPU, counted by measured CPU.
+- Limits: the study scores live receivers by wake delay, so the cap is bounded by timing, not by CPU alone. The controller hands out work for all hosts from one thread, so the gap between two tasks grows with the slots.
+- Pin effects: `x86_book.py` and `x86_lane.py` are request pin inputs, so running and queued x86 requests are requeued at rollout and resume by crediting. The worker digests do not move.
+
 ## 2026-12-23 · First live autoqueue ticket (`mars-suite/receiver-timing-arm64`, #67)
 
 - The submission passed the hourly cloud review and a second read by the cloud session, and was merged with a merge commit. Its ticket went to main alone (#64).
 - The checkout was held, as designed, because #67 adds a CI workflow. The cluster's Tyr updated it by hand. Running requests went on while the registry changed.
 - Reported by Tyr from the controller: at the first try the bundle download and its attestation passed, the three verifier cases gave the expected results in the sandbox, and the request was queued. `AUTOQUEUE: QUEUED` was posted on #67.
 - Smoke task on one Pi 4: 79.4 s, accepted, 0 errors in 384,000 bits, receiver peak 57 MiB. That is 6.6 times the hosted runner's time; the submission assumed 8. One mode only.
-- Not yet seen live: a data-only update that the autoqueue makes by itself (the x86 ticket, #68, is the first), the `ENDED` comment, a refusal or retry, and an end report.
+- The x86 ticket (#68) followed as a data-only update: a timer pass updated the checkout and queued it with nobody at the controller. Both requests ended with every task accepted, and the `ENDED` comments and end reports reached #67.
+- The review relay delivered its first real `CHANGES NEEDED` (#70) to the desk 4 minutes after the review.
+- Not yet seen live: a refused or retried ticket.
 
 ## 2026-12-23 · One lock for a request's `carried` and `progress` (`fix/carried-lock`)
 
@@ -1142,3 +1152,10 @@ A 5 h Poor task kept 10 slots idle behind a wave, and the wave held the x86 lock
 - Corrected after review (branch pool/host-health-fix-1223): a held reason now follows `manage.state()` with power tolerance, so a tolerated board held for swap or heat no longer reads as a power warning, here and in `/api/status` holds. A power hold with no voltage drop in its boot's log says it will not return by itself; the Cluster watch promise of readmission after five minutes is gone.
 - Also: a hung request is given up after 8 s and shown as old data, a hold older than the day shown is "not known", swap drains read as automatic, and power holds of one kind group.
 - Browser check (Firefox, open and signed-in look, 1400 and 390 px, made-up data): the page works. It found that a host of unknown start read "Held for 0 s"; it now says "for at least" or "not known". The x86 memory chart is in GiB throughout.
+
+## 2026-12-24 · Recording decode: both demonstration jobs, the x86 repair and the recording tools
+
+- `mars-suite/recording-decode-arm64` (#71): 99 of 99 tasks accepted on 76 boards, 396 of 396 bursts, 24,177,184 bits, no error. Longest task 153 s, largest 234 MiB resident. Queued by hand, without a cloud review.
+- `mars-suite/recording-decode-x86`: the first bundle failed its smoke task on three hosts. `demo_task.py` started `/usr/bin/python3`, which an x86 slot refuses; the review before the merge missed it. The new bundle forks its steps, and CI now runs tasks under the slot's own Landlock rules (`slot_check.py`).
+- Tools that cut and pack recordings (#72), synthetic signals only. Changed in review: the generated commands replace `registry.json` in one step, because a running request that reads it half-written can end; `ci_bundle.REFUSE` covers the packed jobs, so none can come from CI.
+- Checked on Saga with the real x86 decoder, outside a slot: one synthetic recording in two files, cut, packed, decoded and verified, every bit right. Not tested: a real recording, a packed job on a board or host, `COMMANDS.txt` against the live controller.

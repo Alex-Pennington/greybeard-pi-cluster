@@ -235,6 +235,8 @@ GENERAL_ISSUES = {
     "marscom-modem/wid0-integrity-x86": 34,
     "mars-suite/receiver-timing-arm64": 67,
     "mars-suite/receiver-timing-x86": 67,
+    "mars-suite/recording-decode-arm64": 71,
+    "mars-suite/recording-decode-x86": 71,
 }
 
 
@@ -754,12 +756,15 @@ def x86_group():
     """
     try:
         import x86
+        try:
+            import x86_book     # Before any state is read: it sets how many tasks a CPU may hold (pack_checks).
+        except Exception:  # noqa: BLE001
+            x86_book = None
         now = time.time()
         members = x86.state(now)
         report = x86.status()
         hosts = []
         try:
-            import x86_book
             booked = x86_book.summary(now)      # Aggregate MiB per host; owner names stay on the LAN viewer.
         except Exception:  # noqa: BLE001
             booked = {}

@@ -1,0 +1,597 @@
+# Review manifest, never a shell script. Written by ../recording-decode/gen_job.py; do not edit by hand.
+schema_version: 2
+project: mars-suite
+job_name: recording-decode-arm64
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: 63c9cd7af112a1fd8aedd6f3cc074571e7f422ac
+  working_directory: workloads/mars-suite/recording-decode
+bundle:
+  sha256: 439b828bf8d9fdd3f673c5a7807230bea0a906be7ac524a706f9b823e5f55e30
+build:
+  architecture: arm64
+  binaries:
+    build/bM/bin/m110_lan: 9500c4fbba3c58b9fd614c7293af5eeab8ef036c245e2742f31c802f874f470f
+    build/bM/bin/m110a_rx: d7750d7017a7110d3b363b8e94867cce685fd1972f18fcad7062bf200052d332
+    build/bM/bin/m110d_rx: b6a0492c0d8e1829e38fe198f73fd37d3f95ade0ae5f53b61ae112051e844c7e
+    build/bM/bin/m110d_tx: 34f6a6c60f74b2dbc91fd56de1fc7511a11fb83b70f6d918d288988fff9523b9
+    build/bM/bin/modem_tx_wav: 0c58824fab2b236a2c23bee8b8b14c987f3ad6f9c347397d431c6c41e14eb8fc
+    build/conformance/m110d_chan: 03a85130b00199e9b75a0b96bf437202006d52d9a8e66d05794916e4afd5979f
+    build/dsp/appc_rx: 44b9ef042f7dc5722783a6cce89c22fd349017acb821cea71e77e4036afe68a0
+    build/dsp/appc_tx: 531d04a06d6c65090d7cee9f269d647cb31a76fdd56c537c899b8f50d891b36d
+  command: 'bash workloads/mars-suite/recording-decode/build.sh recording-decode-arm64, run by .github/workflows/recording-decode.yml:
+    Alex-Pennington/mARScom-modem at 60b761e02412290ef3103170ef14234890f1d859, static, g++ 13.3 on Ubuntu 24.04'
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+  - the system's Python 3.13
+  - NumPy 2.1.3, bundled under pylib/
+  - every binary is static
+tasks:
+- id: decode/75S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 75S
+  network: loopback
+- id: decode/75L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 75L
+  network: loopback
+- id: decode/150S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 150S
+  network: loopback
+- id: decode/150L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 150L
+  network: loopback
+- id: decode/300S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 300S
+  network: loopback
+- id: decode/300L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 300L
+  network: loopback
+- id: decode/600S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 600S
+  network: loopback
+- id: decode/600L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 600L
+  network: loopback
+- id: decode/1200S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 1200S
+  network: loopback
+- id: decode/1200L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 1200L
+  network: loopback
+- id: decode/2400S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 2400S
+  network: loopback
+- id: decode/2400L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 2400L
+  network: loopback
+- id: decode/4800S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: 4800S
+  network: loopback
+- id: decode/C3200US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200US
+- id: decode/C3200VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200VS
+- id: decode/C3200S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200S
+- id: decode/C3200M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200M
+- id: decode/C3200L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200L
+- id: decode/C3200VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C3200VL
+- id: decode/C4800US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800US
+- id: decode/C4800VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800VS
+- id: decode/C4800S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800S
+- id: decode/C4800M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800M
+- id: decode/C4800L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800L
+- id: decode/C4800VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C4800VL
+- id: decode/C6400US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400US
+- id: decode/C6400VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400VS
+- id: decode/C6400S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400S
+- id: decode/C6400M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400M
+- id: decode/C6400L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400L
+- id: decode/C6400VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C6400VL
+- id: decode/C8000US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000US
+- id: decode/C8000VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000VS
+- id: decode/C8000S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000S
+- id: decode/C8000M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000M
+- id: decode/C8000L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000L
+- id: decode/C8000VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C8000VL
+- id: decode/C9600US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600US
+- id: decode/C9600VS/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600VS
+- id: decode/C9600S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600S
+- id: decode/C9600M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600M
+- id: decode/C9600L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600L
+- id: decode/C9600VL/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C9600VL
+- id: decode/C12800US/s1
+  group: decode
+  seed: 1
+  params:
+    mode: C12800US
+- id: decode/D0S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D0S
+- id: decode/D0M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D0M
+- id: decode/D0L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D0L
+- id: decode/D1U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1U
+- id: decode/D1S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1S
+- id: decode/D1M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1M
+- id: decode/D1L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D1L
+- id: decode/D2U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2U
+- id: decode/D2S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2S
+- id: decode/D2M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2M
+- id: decode/D2L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D2L
+- id: decode/D3U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3U
+- id: decode/D3S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3S
+- id: decode/D3M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3M
+- id: decode/D3L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D3L
+- id: decode/D4U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4U
+- id: decode/D4S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4S
+- id: decode/D4M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4M
+- id: decode/D4L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D4L
+- id: decode/D5U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5U
+- id: decode/D5S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5S
+- id: decode/D5M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5M
+- id: decode/D5L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D5L
+- id: decode/D6U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6U
+- id: decode/D6S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6S
+- id: decode/D6M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6M
+- id: decode/D6L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D6L
+- id: decode/D7U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7U
+- id: decode/D7S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7S
+- id: decode/D7M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7M
+- id: decode/D7L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D7L
+- id: decode/D8U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8U
+- id: decode/D8S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8S
+- id: decode/D8M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8M
+- id: decode/D8L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D8L
+- id: decode/D9U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9U
+- id: decode/D9S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9S
+- id: decode/D9M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9M
+- id: decode/D9L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D9L
+- id: decode/D10U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10U
+- id: decode/D10S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10S
+- id: decode/D10M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10M
+- id: decode/D10L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D10L
+- id: decode/D11U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11U
+- id: decode/D11S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11S
+- id: decode/D11M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11M
+- id: decode/D11L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D11L
+- id: decode/D12U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12U
+- id: decode/D12S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12S
+- id: decode/D12M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12M
+- id: decode/D12L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D12L
+- id: decode/D13U/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13U
+- id: decode/D13S/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13S
+- id: decode/D13M/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13M
+- id: decode/D13L/s1
+  group: decode
+  seed: 1
+  params:
+    mode: D13L
+commands:
+  decode:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - demo_task.py
+    - --task-id
+    - '{task_id}'
+    - --mode
+    - '{param.mode}'
+    - --seed
+    - '{seed}'
+    - --attempt-dir
+    - '{attempt_dir}'
+    - --work-dir
+    - '{work_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: decode/C3200S/s1
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify_decode.py
+  - --task-id
+  - '{task_id}'
+  - --mode
+  - '{param.mode}'
+  - --seed
+  - '{seed}'
+  - --attempt-dir
+  - '{attempt_dir}'
+  - --exit
+  - '{exit}'
+  - --smoke
+  - decode/C3200S/s1
+  accept_exit:
+  - 0
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  scratch_mib: 64
+  output_mib: 1
+  expected_seconds: 66
+  peak_ram_mib: 320
+  min_available_mib: 640
+  timeout_seconds: 720
+outputs:
+- clean.txt, noisy.txt  (one decode record per recording)
+- demo.json  (how the two recordings were made)
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false

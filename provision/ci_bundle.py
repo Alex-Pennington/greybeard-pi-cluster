@@ -44,6 +44,8 @@ ISSUER = "https://token.actions.githubusercontent.com"
 REFUSE = frozenset({"mars-suite/m110a-study-ref-arm64", "mars-suite/m110a-study-ref-x86",
                     "mars-suite/m110a-study-ref-fix-arm64", "mars-suite/m110a-study-ref-fix-x86",
                     "mars-suite/m110a-study-ref-six-arm64", "mars-suite/m110a-study-ref-six-x86"})
+# Jobs that recording-decode/tools/pack.py makes: their bundles hold private recordings.
+REFUSE |= {f"mars-suite/recording-segments-{node}-{n}" for node in ("arm64", "x86") for n in range(1, 100)}
 REPO = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+?)(?:\.git)?/?")
 RUN_URL = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/actions/runs/([0-9]+)(?:/.*)?")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
