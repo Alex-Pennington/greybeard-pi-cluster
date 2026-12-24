@@ -546,3 +546,43 @@ Session `tyr-pi-cluster-desk-1224-0900`, second entry.
 **Next**
 
 - Nothing open from this session.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster` (named `pi-cluster-1224-9156` until 14:50 UTC), handed off to `tyr-pi-cluster-orchestrator-1224-1456`.
+
+**What changed**
+
+- Roll back the cluster's recording work for the appliance, on Alex's word: both `recording-decode` jobs and their registration, the decoder and its cut and pack tools, private task input (`general.yml`, `general_worker.py`, `general_job.py`), and three workflows. 81 files. Live since 13:29 UTC.
+- Keep the `fix/stage-cache` correction, the x86 CPU packing, `tests.yml` and the end-report filter.
+- Delete the staged bundles of the two removed jobs and their verifier copies from the controller.
+- Hold Pi dispatch from 13:32 to 13:55 UTC while the operator moved the boards into the server rack; resume on his word.
+- Record in `ENGINEERING_LOG.md`: the rollback, the Pi outage and its end, and one measurement on Munin (one unbroken synthetic hour of 110A 2400L through `m110a_rx`: 0 errors in 8,640,000 bits, 5,455 MB peak resident, 2,035 s receiver time).
+- Write the handoff brief `docs/briefs/2026-12-24-tyr-pi-cluster-handoff.md`.
+
+**Verified**
+
+- `gh workflow run tests.yml --ref revert/appliance-cluster-work`: success; provision and viewer suites, branch and base.
+- `python3 -B provision/general_job.py check workloads/mars-suite/m110a-study-ref-x86/job.yaml`: exit 0.
+- `provision/registry.json`: 30 entries, none for a recording job.
+- `./fleet status` at 15:00 UTC: 80 checked in, 79 ready, 1 held, 0 offline, no Pi hold. `./fleet autoqueue status`: not on hold. Live checkout at the merge of `docs/pi-back`.
+- Both x86 studies requeued at the restart and credit their earlier receipts.
+
+**Next** (all in the brief; no issue filed)
+
+- Stop `mars-suite/m110a-study-ref-x86` when only its 576 impossible white-noise cases remain, then post the final counts on issue #31. The successor restarts the watch.
+- Two merged branches on `origin`, `revert/recording-path` and `revert/appliance-cluster-work`: the push guard blocks deletion from a session.
+- The work folder on the local NAS stays until Alex rules on it. Never change its `incoming/`.
+- The x86 hosts drop the removed job's staged bundle at the next role apply.
+- Merge `docs/handoff-tyr-pi-cluster` (the brief and this entry) into `main`.
+
+**Sessions started this day**
+
+| Name | Job | State | Stop |
+|---|---|---|---|
+| `offline-plan-1224-c36d` | `789210c6` | stopped | already stopped |
+| `offline-review-1224-fcd7` | `1a50e710` | finished, no changes | already stopped |
+| `contracts-relay-1224-9649` | `a9226960` | stopped on Alex's word | already stopped |
+| `tyr-pi-cluster-orchestrator-1224-1456` | `17335646` | running on Munin, acknowledged the brief | `bash ~/cc-dispatch-work/scripts/ccd_own.sh stop 17335646` |
+
+**Tokens** (`weekly-tokens.py 2026-12-24T02:00:00Z`): this session 350 requests, 80,766,381 tokens, peak context 367,024, 3 compactions. Workers, one unnamed row: 37 requests, 5,463,802 tokens, peak 226,528, 0 compactions.
