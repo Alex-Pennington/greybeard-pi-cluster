@@ -411,3 +411,27 @@ Session `tyr-pi-cluster-desk-1224-0304` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-24T03:00:00Z`, exit 0, up to this entry): 11 requests, 22 input, 109,598 cache write, 910,559 cache read, 11,224 output, peak context 120,247, no compaction, no workers.
+
+## 2026-12-24
+
+Session `tyr-x86-load-1224` (Tyr, on Saga). Task: raise the CPU use of the x86 hosts.
+
+**What changed**
+
+- Live: x86 tasks can be packed by measured CPU, up to two per CPU ([CPU packing](MANAGEMENT.md#x86-cpu-packing)). It does nothing at the present caps: Gangleri 6, Munin 8, thridi 4, Jafnhar 2, the same as before.
+- `.github/workflows/tests.yml` runs the provision and viewer suites on hosted runners, for `fix/**` branches and by hand.
+- Tried and put back: Gangleri at 12 tasks, Jafnhar at 4. Both made live study receivers late.
+
+**Result**
+
+- The load target (85 %) is not met. The queue is nearly all M110A study, whose receivers mostly wait. Alex ruled: keep the timing clean, one study task per CPU, so 30 to 50 % is expected while it runs. He adjusts the study's priority himself.
+- Hourly `load_pct` before, six hours to 02:15 UTC: Gangleri 31 to 53, Jafnhar 28 to 49, Munin 40 to 83 (one hour read 333), thridi 46 to 61. No full hour was measured after the caps went back at 03:31 UTC.
+- Study runs from the trials (Gangleri about 02:58 to 03:18 UTC, Jafnhar about 02:47 to 03:31 UTC) hold late runs that the study's own rules mark as invalid timing.
+
+**Verified**
+
+- CI on the merged branch: provision 1,858 tests, viewer 742, OK; CI on `main` at 56be933 passed before the deploy. Four hosts `ready` after it, no memory floor breach seen, saved receipts credited.
+
+**Not deployed, on Alex's word**
+
+- `fix/x86-cpu-packing` also holds the merged `fix/x86-handout` (a shorter gap between tasks, estimated at 5 to 10 % more tasks an hour). Its CI run was cancelled; it is untested in this form.
