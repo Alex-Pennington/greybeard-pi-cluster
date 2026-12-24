@@ -664,7 +664,7 @@ Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is 
 
 **Next**
 
-- Add the `x86-har` entry to `MANAGER_ENV_DIFFERENCES` with its test, at a time with no x86 request running. Then `./fleet x86 activate`, `./fleet x86 set x86-har --enable`, `probe`, `status`, `apply` (all hosts: the fingerprint changes).
+- Superseded by the entry below (the entry is in `x86_book.py`): add the `x86-har` entry to `MANAGER_ENV_DIFFERENCES` with its test, at a time with no x86 request running. Then `./fleet x86 activate`, `./fleet x86 set x86-har --enable`, `probe`, `status`, `apply` (all hosts: the fingerprint changes).
 - `pilot` uses every ready host and holds the x86 lock: run it only when the hosts are idle.
 
 **Other hosts:** Munin and Gangleri stayed `ready`, with no host fault; `m110a-study-x86` kept accepting receipts and `requeue-log.jsonl` has no new entry.
