@@ -74,7 +74,38 @@ One task per mode, 99 on each kind of node. A task makes two segments of two bur
 
 Task names carry the station's `C` for Appendix C: `decode/C3200VL/s1`.
 
-@@RESULTS@@
+## Results on hosted runners
+
+[CI run 51482052535](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51482052535), all 99 modes on x86 and arm64, 396 segments: **every mode decoded both segments without a wrong, missing or extra bit**, with the right mode and every EOM found.
+
+| Modes | Number | Bursts found | Bits sent | Wrong, missing, extra | Longest task, arm64 / x86 | Largest task, arm64 / x86 |
+|---|---|---|---|---|---|---|
+| Serial `S` | 7 | 56 of 56 | 609,600 | 0 | 22 s / 24 s | 190 MiB / 192 MiB |
+| Serial `L` | 6 | 48 of 48 | 907,200 | 0 | 40 s / 36 s | 238 MiB / 239 MiB |
+| Appendix C | 31 | 248 of 248 | 19,251,200 | 0 | 14 s / 16 s | 106 MiB / 109 MiB |
+| Appendix D `U`, `S`, `M` | 41 | 328 of 328 | 14,851,968 | 0 | 15 s / 14 s | 98 MiB / 100 MiB |
+| Appendix D `L` | 14 | 112 of 112 | 12,734,400 | 0 | 26 s / 32 s | 145 MiB / 146 MiB |
+
+Both kinds of node are counted together. One line per segment is in [`evidence.tsv`](evidence.tsv). This shows that the chain works. Four bursts per mode are too few to measure an error rate.
+
+The same run also tried 600S, C3200S and D3S under harder conditions, on both architectures:
+
+| Noisy segment | Result |
+|---|---|
+| +75 Hz, +100 ppm, 40 dB lower level | no errors |
+| -75 Hz, -100 ppm, 40 dB lower level | no errors |
+| -20 dB SNR | no burst found, and all bits counted as missing |
+| no known data | both bursts found, `no error count` |
+
+The noise was lowered together with the signal, so a receiver's own noise at low level was not tested.
+
+## Memory, time and limits
+
+- **How memory was measured.** `ci_run.py` adds up the resident memory of a task's processes from `/proc` every 20 ms, on one CPU, in Debian with the node's Python version. The largest task is `75L`: 238 MiB on arm64, 239 MiB on x86. The largest address space of one process was 379 MiB.
+- **`peak_ram_mib`** is 1.2 times that, rounded up to 64 and at least 256: 320 MiB for all arm64 tasks, 256 or 320 MiB per task on x86. A worker caps a process at that plus 256 MiB of address space.
+- **Time.** The longest task took 40 s on arm64 and 36 s on x86, both `2400L`. On a Pi 4 that is 7 times slower: 280 s. On an x86 host 8 times slower: 291 s. Neither factor was measured here. Both figures are under the 10 minutes allowed.
+- **Cores:** 1. **Scratch:** 20 MiB at most, limit 64. **Output:** 390 kB at most, limit 1 MiB.
+- **Longer recordings.** The receivers' memory grows with the length of a burst or segment, 75 bps most. [receiver-timing](../receiver-timing/README.md#results-so-far-githubs-hosted-runners) has the figures for choosing segment lengths.
 
 ## Verifier and summary
 
@@ -90,7 +121,14 @@ It prints one table per kind of node: bursts found, EOM, bits, errors, the recei
 
 [`recording-decode.yml`](../../../.github/workflows/recording-decode.yml) builds both bundles through `build-bundle.yml` (two passes, byte-identical, attested) and runs every task on hosted runners under the job files' limits. `build.sh` takes the bundle of [receiver-timing](../receiver-timing/) and adds the scripts of this directory. The eight modem binaries have the same hashes as in the reviewed receiver-timing jobs.
 
-@@BUNDLES@@
+The bundles in the job files come from run 51482052535, commit `63c9cd7af112a1fd8aedd6f3cc074571e7f422ac`:
+
+| Bundle | SHA-256 | Bytes |
+|---|---|---|
+| `recording-decode-x86.zip` | `bc23e9d31e2a1fb6c7723e40901df2e7f4d25f9b16be81f8ca67508889625af6` | 22,912,786 |
+| `recording-decode-arm64.zip` | `439b828bf8d9fdd3f673c5a7807230bea0a906be7ac524a706f9b823e5f55e30` | 19,639,646 |
+
+The artifacts expire 90 days after the run. @@SECOND@@
 
     python3 -B test_record.py
     python3 -B test_verify.py
