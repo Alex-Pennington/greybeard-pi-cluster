@@ -10,6 +10,13 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
+## 2026-12-24 · White-noise cases of the x86 reference study, and `fix/stage-cache` live
+
+- `fix/stage-cache` live since 09:53 UTC (main `dd2bcba`). Both x86 studies requeued and credit their receipts.
+- `m110a-study-ref-x86`: 1,551 rejections, all from its 576 white-noise cases, where its verifier requires `paths` 1 and the simulator reports 0, as in the ARM64 job. All 1,940 `d` receipts with fading passed. About 57 slot hours. The host rule dropped two healthy hosts for it.
+- `m110a-study-ref-fix-x86` holds accepted receipts for all 576. Decision (Alex): stop the request when only these cases are left. Reported on [#31](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/31#issuecomment-8028914010).
+- Limit: the host rule cannot tell a host that fails from a task that can never pass.
+
 ## 2026-12-24 · First batch of the ALE lead, and a removed verifier copy
 
 - 99 segments, one of each mode, from the bench rehearsal with a simulated radio and receiver: 99 of 99 exact on 72 boards, 6,044,296 bits, 345 s. Longest task 38.7 s, largest 190 MiB resident. No unconfirmed cleanup.
