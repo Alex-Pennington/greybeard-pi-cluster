@@ -675,3 +675,12 @@ Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is 
 - On Munin, from a copy of the worktree (removed after): `python3 -B -m unittest` over the `test_x86*`, `test_stow*` and `test_setup_x86_account` modules: `Ran 1031 tests`, `OK (skipped=4)`.
 - Against main: the x86 worker digest (`bde2d8962758208a`), role fingerprint (`8f393157070bef16`), `code_hash`, arm64 pins and synthetic pin are unchanged; the `m110a-study-x86` request pin moves from `a56a22c82457b6ba` to `3b68f545a1fa0c4a`.
 - At 20:32Z `m110a-study-x86` had 1,318 of 26,620 accepted, 84 of them in its first 28 minutes of running (about 180 an hour).
+
+## 2026-12-24: Har landed, then disabled for heat
+
+- Landed (merge `3887570`); `m110a-study-x86` requeued as `1797978497737146537-9a24a08865ee`. All 1,506 receipts of the old request are in the successor. Munin and Gangleri stayed `ready` with no fault and no failed attempt.
+- First `apply` failed: an earlier `apply` had been killed, its Ansible ran on, and the two staged in one directory. The first removed each upload before the second unpacked it (`FileNotFoundError`, 11 bundles). The stopped services had no part. With nothing left running and all 15 bundles `current`, one `apply` returned `configured 1, failed 0`, and Har was `ready`.
+- Har then took 6 study tasks. 62 of 67 attempts failed on `Health` (90 °C); 5 receipts were accepted. `./fleet x86 set x86-har --disable`.
+- Three study tasks used all three attempts on Har and are closed failed in this request: `h0521-a`, `h0522-b`, `h0528-a`. Submit the workload again after it completes to run them.
+- Load test on Har, nothing else running: 1 busy core peaked at 90 °C, 2 cores at 96 °C.
+- Timing on Har's 5 accepted receipts: `starved` above 0 in 1 of 21 and `timing_valid` false in 1 of 21 (Munin 6 of 241 both, Gangleri 4 of 192 both). Too few to judge.
