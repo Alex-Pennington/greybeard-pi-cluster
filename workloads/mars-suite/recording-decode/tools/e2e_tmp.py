@@ -19,7 +19,7 @@ def burst(receiver, mode, seed, size):
     R.convert_wav(tx, sig, FS); w = R.Wav(sig); x = w.read(0, w.n); on = np.flatnonzero(x)
     return x[on[0]:on[-1] + 1].astype(float)
 
-plan = [("serial", "600S", 11, 900), ("appc", "3200S", 12, 4000), ("appd", "D3S", 13, 600), ("serial", "2400S", 14, 3600), ("serial", "75S", 15, 100), ("serial", "300S", 16, 28000)]
+plan = [("serial", "600S", 11, 900), ("appc", "3200S", 12, 4000), ("appd", "D3S", 13, 600), ("serial", "2400S", 14, 3600), ("serial", "75S", 15, 100), ("appd", "D3S", 16, 9000), ("serial", "300S", 17, 9000)]
 parts, at, sent, truth = [np.zeros(5 * FS)], 5.0, [], []
 for i, (rx, mode, seed, size) in enumerate(plan):
     x = burst(rx, mode, seed, size); n = len(x) / FS
