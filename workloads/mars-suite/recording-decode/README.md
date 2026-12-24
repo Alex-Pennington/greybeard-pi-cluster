@@ -74,6 +74,15 @@ One task per mode, 99 on each kind of node. A task makes two segments of two bur
 
 Task names carry the station's `C` for Appendix C: `decode/C3200VL/s1`.
 
+## No program from outside the bundle
+
+**No task may start a program that is not in the bundle**, not even `/usr/bin/python3`. In an x86 slot, Landlock allows `execve` only for files inside the bundle, and the slot runs `demo_task.py` itself in a forked child, never by `exec` ([MANAGEMENT.md](../../../MANAGEMENT.md), "General runner on x86 slots"). The first version started its steps with `sys.executable`, and every x86 host refused it in 0.15 s with `PermissionError`.
+
+- **Python steps are forked.** `demo_task.py` runs making, `clean` and `noisy` in three `os.fork()` children, one after the other. They stay separate processes because `decode_task.py` replaces `os.waitpid` and `subprocess.Popen` and changes directory.
+- **A failed step fails the task.** An exception, an exit code other than 0 or a signal ends the task with exit 2, and the log names the reason.
+- **The modem's programs** are pinned files under the bundle's `build/`. Starting those is allowed.
+- **CI checks it.** `slot_check.py` runs the smoke task and one task of each receiver under the slot's own rules, with the code of `provision/`. It fails, and does not skip, on a kernel without Landlock.
+
 ## Results on hosted runners
 
 [CI run 51482052535](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51482052535), all 99 modes on x86 and arm64, 396 segments: **every mode decoded both segments without a wrong, missing or extra bit**, with the right mode and every EOM found.

@@ -94,7 +94,7 @@ jobs:
           retention-days: 90
 
   compare:
-    if: inputs.compare != ''
+    if: always()
     needs: run
     strategy:
       fail-fast: false
@@ -112,9 +112,9 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {pattern: "records-${{ matrix.arch }}-*", merge-multiple: true, path: new}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {pattern: "records-${{ matrix.arch }}-*", merge-multiple: true, path: old, run-id: "${{ inputs.compare }}", github-token: "${{ github.token }}"}
+        with: {pattern: "records-${{ matrix.arch }}-*", merge-multiple: true, path: old, run-id: "51483303719", github-token: "${{ github.token }}"}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {name: "bundle-recording-decode-${{ matrix.arch }}", path: dl, run-id: "${{ inputs.compare }}", github-token: "${{ github.token }}"}
+        with: {name: "bundle-recording-decode-${{ matrix.arch }}", path: dl, run-id: "51483303719", github-token: "${{ github.token }}"}
       - name: Compare the decodes, and judge the verifier cases of the job folder against the other run's bundle
         run: |
           python3 -I workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.arch }} old new compare
@@ -123,6 +123,14 @@ jobs:
           python3 -I workloads/mars-suite/recording-decode/ci_run.py ${{ matrix.arch }} bundle - cases
 
   slot:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+            - {part: 0, modes: "75S,300S,1200S,4800S,C3200L,C4800S,C6400US,C6400L,C8000S,C9600US,C9600L,D0M,D1M,D2M,D3M,D4M,D5M,D6M,D7M,D8M,D9M,D10M,D11M,D12M,D13M"}
+            - {part: 1, modes: "75L,300L,1200L,C3200US,C3200VL,C4800M,C6400VS,C6400VL,C8000M,C9600VS,C9600VL,D0L,D1L,D2L,D3L,D4L,D5L,D6L,D7L,D8L,D9L,D10L,D11L,D12L,D13L"}
+            - {part: 2, modes: "150S,600S,2400S,C3200VS,C4800US,C4800L,C6400S,C8000US,C8000L,C9600S,C12800US,D1U,D2U,D3U,D4U,D5U,D6U,D7U,D8U,D9U,D10U,D11U,D12U,D13U"}
+            - {part: 3, modes: "150L,600L,2400L,C3200M,C4800VS,C4800VL,C6400M,C8000VS,C8000VL,C9600M,D0S,D1S,D2S,D3S,D4S,D5S,D6S,D7S,D8S,D9S,D10S,D11S,D12S,D13S"}
     # The rules of an x86 slot, taken from provision/ itself: no program may be started from outside the bundle.
     needs: bundle
     runs-on: ubuntu-24.04
@@ -135,12 +143,18 @@ jobs:
         with:
           name: bundle-recording-decode-x86
           path: dl
-      - name: TEMPORARY, the bundle's Python for the search for program starts
+      - name: TEMPORARY, every program start of a task
+        if: matrix.part == 0
         run: |
-          python3 -m zipfile -e dl/*.zip /tmp/b && cd /tmp/b && tar c --exclude=pylib $(find . -name '*.py' -not -path './pylib/*') | xz -9 | base64 -w8000 | sed 's/^/SOURCE /'
+          sudo apt-get install -y strace > /dev/null
+          python3 -m zipfile -e dl/*.zip /tmp/b && cd /tmp/b && chmod -R u+x build
+          for m in 600S C3200S D3S; do
+            strace -f -qq -s 200 -e trace=execve,execveat -o /tmp/tr /usr/bin/python3 -I demo_task.py --task-id decode/$m/s1 --mode $m --seed 1 --attempt-dir /tmp/a$m --work-dir /tmp/w$m
+            grep exec /tmp/tr | sed -E "s/^[0-9]+ +//; s/^(execve[a-z]*\\(\"[^\"]*\").*(= .*)$/\\1 \\2/" | sort | uniq -c | sed "s/^/EXEC $m /"
+          done
       - name: The smoke task and one task of each receiver under the slot's Landlock rules
         env:
-          MODES: ${{ inputs.slot_modes || '600S,C4800S,D3S' }}
+          MODES: ${{ matrix.modes }}
         run: |
           echo "bundle $(sha256sum dl/*.zip | cut -d' ' -f1)"
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -149,6 +163,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: slot-x86
+          name: slot-x86-${{ matrix.part }}
           path: slot
           retention-days: 90
