@@ -10,6 +10,14 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Ruling (Alex, 2026-12-24, after this went live): results from decoding real recordings may be published. The timer stays silent on these jobs; the session that ran a batch publishes its reviewed results.
 - Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
 
+## 2026-12-24 · Pi boards back from the move to the rack; Pi dispatch resumed
+
+- The operator powered the boards on again and said so (all 80). This closes the outage of the entry below.
+- By 13:54 UTC, 79 of 80 had checked in and passed the automatic start checks: root confirmed, workload verified, red LED off, none held. That is two more ready than before the move (77).
+- One board has not checked in. It is the board that was already offline before the move, last seen more than a day ago. Not a new fault of the move.
+- Pi dispatch resumed at 13:55 UTC (`./fleet resume-pi`), on the operator's word. The first Pi soak task was accepted within a minute.
+- The hold was on from 13:32 to 13:55 UTC. No Pi task was outstanding during it.
+
 ## 2026-12-24 · Rollback live; Pi boards powered down for the move to the rack
 
 - The rollback below is live since 13:29 UTC (main `7b9a1b8`). The provision and viewer suites passed on the hosted runner before the merge.
