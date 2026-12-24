@@ -256,7 +256,7 @@ class Cut(unittest.TestCase):
         self.assertEqual((self.dir / "out/x86.txt").read_text(), "seg-000001\n")
         long, short = "300 to 2400 bps, long", "300 to 2400 bps, short"
         for seconds, classes, node in ((1000, [long], "arm64"), (1000, [short], "x86"), (1300, [long], "x86"), (1500, [long], None),
-                                       (1500, ["App D"], "arm64"), (1340, ["4800 bps"], None), (100, ["75 bps", "4800 bps"], "arm64")):
+                                       (1390, ["App D"], "arm64"), (1500, ["App D"], None), (1340, ["4800 bps"], None), (100, ["75 bps", "4800 bps"], "arm64")):
             self.assertEqual(cut.place(seconds, classes), node)
 
     def test_too_long_for_every_node_is_left_out_loudly(self):

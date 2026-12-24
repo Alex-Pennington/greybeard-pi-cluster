@@ -54,8 +54,8 @@ def class_of(receiver, mode):
 
 def longest_s(node, cls):
     """The longest segment of one task, seconds."""
-    if node == "arm64":
-        return TABLE[cls][0] * 60
+    if node == "arm64":                      # a task's private input is at most 128 MiB (general_job.INPUT_BYTES)
+        return min(TABLE[cls][0] * 60, (X86_FILE - 4096) / (2 * RATE))
     # On x86 memory never ends it first: one bundle file does, or the hour.
     return min((X86_FILE - 44) / (2 * RATE), HOUR / (SLOWER * TABLE[cls][5]))
 
@@ -85,7 +85,7 @@ def up(x, step):
 def main():
     print(f"{'class':24}{'Pi 4, min':>10}{'MiB there':>10}{'x86, min':>10}{'x86 MiB/min':>12}  Pi 4 basis")
     for cls, row in TABLE.items():
-        print(f"{cls:24}{row[0]:>10}{row[1]:>10}{longest_s('x86', cls) / 60:>10.1f}{row[3]:>12}  {row[6]}")
+        print(f"{cls:24}{longest_s('arm64', cls) / 60:>10.1f}{row[1]:>10}{longest_s('x86', cls) / 60:>10.1f}{row[3]:>12}  {row[6]}")
 
 
 if __name__ == "__main__":
