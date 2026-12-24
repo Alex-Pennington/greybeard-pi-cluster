@@ -2,6 +2,13 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 · End-report timer posts nothing about private workloads (`fix/endreport-private`)
+
+- Observed: the timer asked on a public thread for detailed reports of three `recording-segments` requests, a job class whose inputs are private recordings.
+- Change, written by the cloud session and checked here: [private workloads](MANAGEMENT.md#end-reports) get no end comment and no question. `./fleet reports status` counts them under `private`.
+- Pin effects: none. `endreport.py` is in no pin list, so no request moves and no service restarts; the timer reads the new code at its next poll.
+- Limit: only the timer changes. The autoqueue still names a workload it queued from a ticket; `ci_bundle.REFUSE` keeps these jobs out of that route.
+
 ## 2026-12-24 · First batch of the ALE lead, and a removed verifier copy
 
 - 99 segments, one of each mode, from the bench rehearsal with a simulated radio and receiver: 99 of 99 exact on 72 boards, 6,044,296 bits, 345 s. Longest task 38.7 s, largest 190 MiB resident. No unconfirmed cleanup.

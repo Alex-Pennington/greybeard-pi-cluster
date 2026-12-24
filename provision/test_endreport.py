@@ -721,6 +721,52 @@ class Threads(Base):
         self.assertEqual((len(self.asked(8)), len(self.asked(HOME))), (1, 1))
 
 
+class Private(Base):
+    """The repository is public: a workload that holds recordings is never named there."""
+    SEGMENTS, RESTRICTED = "mars-suite/recording-segments-arm64-1", "mars-suite/m110a-study-ref-x86"
+
+    def ends(self, number, name):
+        self.job(number, name=name)
+        self.poll()
+        self.job(number, "completed", name=name)
+
+    def test_packed_recordings_are_never_posted_even_with_an_issue(self):
+        for number, issues in ((1, {}), (2, {self.SEGMENTS: 9})):
+            self.issues = issues
+            self.ends(number, self.SEGMENTS)
+            for _ in range(3):
+                self.poll(3600)
+        self.assertEqual((self.posts, self.tried), ([], []))
+        with mock.patch.object(er, "STATE", self.path):
+            got = er.status(self.path)
+        self.assertEqual((got["private"], got["waiting"], got["questions"]), (2, [], []))
+
+    def test_a_restricted_workload_is_private_only_without_an_issue(self):
+        self.ends(1, self.RESTRICTED)
+        self.poll(3600)
+        self.assertEqual(self.posts, [])
+        self.issues = {self.RESTRICTED: 9}
+        self.ends(2, self.RESTRICTED)
+        self.poll(3600)
+        self.assertEqual((len(self.on(9)), len(self.asked(9))), (1, 1))
+        self.assertNotIn(rid(1), "".join(body for _, body in self.posts))
+
+    def test_an_entry_from_before_the_rule_is_withheld(self):
+        self.ends(1, self.SEGMENTS)
+        with mock.patch.object(er, "withhold"), mock.patch.object(er, "ask"):
+            self.poll()
+        self.assertFalse(self.state()["reports"][rid(1)]["asked"])
+        self.poll(3600)
+        self.assertEqual(self.posts, [])
+
+    def test_other_requests_are_still_asked_about(self):
+        self.job(2)
+        self.ends(1, self.SEGMENTS)
+        self.job(2, "completed")
+        self.poll(3600)
+        self.assertEqual((len(self.on(7)), len(self.asked(7)), len(self.posts)), (1, 1, 2))
+
+
 class Boundaries(Base):
     def test_ledger_and_job_folders_are_never_written(self):
         def tree():
