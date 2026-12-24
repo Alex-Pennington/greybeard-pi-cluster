@@ -2,6 +2,13 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-24 · First batch of the ALE lead, and a removed verifier copy
+
+- 99 segments, one of each mode, from the bench rehearsal with a simulated radio and receiver: 99 of 99 exact on 72 boards, 6,044,296 bits, 345 s. Longest task 38.7 s, largest 190 MiB resident. No unconfirmed cleanup.
+- Its first run failed at the smoke task, `Verifier rejected the attempt` three times, on perfect results. Every arm64 segment job has the same bundle since the recordings left it. The clean-up of the job before removed the verifier's unpacked copy, and the running controller remembered having made it. Repair: the copy made again with `general_job.staged_bundle`, and the batch queued again.
+- `pack.py` now leaves that copy for arm64, where it holds no recording. The controller's side of the fix is on `fix/stage-cache`, not live: it requeues every running general request, so it goes with the next controller rollout. Until then, **do not remove a folder of `/var/lib/greybeard-verify/stage` whose bundle will run again** without restarting the manager.
+- `limits.py` refused Appendix D's ultra-short interleaver (D1U to D13U). It now takes every mode of the decoder.
+
 ## 2026-12-24 · Private task input on the Pi lane (`feat/private-input`)
 
 - Assigned to the cluster session by Alex. First draft by a worker of the ALE lead, untested; reviewed, corrected and tested here. [How it works](MANAGEMENT.md#private-task-input).
