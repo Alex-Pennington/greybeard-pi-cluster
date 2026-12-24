@@ -367,3 +367,25 @@ Session `tyr-pi-cluster-orchestrator-1223-1405` (Tyr, on Saga), launched 14:05Z.
 ## 2026-12-23
 
 **tyr-hanging-1223.** A closed pool job (`finished[].closed` in the Sindri status file) no longer hangs on the Dispatch tab, and Finished words it "did not finish, closed". A job with a recorded problem still hangs. Viewer restarted on this code. Verified on Munin: `python3 -B -m unittest` in `viewer/`, 742 ran, OK, 48 skipped. Next: nothing open here; the full record is in cc-dispatch-work `PROGRESS.md`, same date and session.
+
+## 2026-12-24
+
+Session `tyr-pi-cluster-orchestrator-1223-1405` (Tyr, on Saga). Adds to its 2026-12-23 entry: each path listed there under "Not proven" has now run for real.
+
+**What changed**
+
+- Autoqueue: `mars-suite/receiver-timing-arm64` went through after a hand-made checkout update (#67 adds a CI workflow); `mars-suite/receiver-timing-x86` went through with no manual step, checkout update included. No running request was interrupted by the `registry.json` changes.
+- Both jobs set to priority 99, ahead of the `m110a-study` requests. `m110a-study-arm64` paused and resumed.
+- End-report timer: posted the end of both jobs and asked for both detailed reports on #67. A live Tyr answered; the desk starting a session for such a question is not yet seen.
+- Desk timer: relayed the review of #70 to the desk pull request, now #69.
+- Detailed reports for both jobs posted on #67.
+
+**Verified**
+
+- `python3 -I workloads/mars-suite/receiver-timing/summarize.py ACCEPTED_DIR` for both requests; a separate count of the receipts equals the timer's comments (176 and 84 accepted, all exit 0).
+- `./fleet desk status`: the relay is `sent`, `relays_failed` empty. `./fleet reports status`: 2 reported, none waiting.
+
+**Next**
+
+- Detailed reports still owed when they end: `m110a-study-ref-x86`, `m110a-study-arm64`, `m110a-study-x86` (#31), `wid0-endpoint-x86` (#37, link on #39). The timers ask for them.
+- No issue filed, no session started since the earlier entry.
