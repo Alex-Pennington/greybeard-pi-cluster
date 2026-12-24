@@ -1,4 +1,8 @@
-# Decoding recordings of MIL-STD-188-110 test signals
+# Off-line decoder
+
+**This is the off-line decoder** (Alex, 2026-12-24). It decodes recordings after they are finished. It is not real-time signal processing and does not listen to a live signal. It replaces what was called the "big brain": munin, which decoded a station's recordings.
+
+**Not yet wired like the big brain.** That one found closed recordings on the station's store by itself and wrote its results back beside them. Here a person cuts, packs and queues each batch, and the segment must name its receiver.
 
 Decodes recorded test signals on both kinds of node, the Pi 4 boards (arm64) and the x86 hosts, with the receivers the live stations use. A radio sends known test signals, a receiver records them, and the cluster decodes afterwards. The design comes from [PRIVATE-DECODE.md](../receiver-timing/PRIVATE-DECODE.md).
 

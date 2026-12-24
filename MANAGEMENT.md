@@ -208,7 +208,7 @@ Registering a workload in `provision/registry.json` also adds its entry to `GENE
 <a id="private-task-input"></a>
 ### Private task input
 
-A Pi task can have one input file of its own, for data that must not be public or must not go to every board: a recording. arm64 only; `general_job.py check` refuses it in an x86 job.
+A Pi task can have one input file of its own, for data that must not be public or must not go to every board: a recording for the [off-line decoder](workloads/mars-suite/recording-decode/README.md). arm64 only; `general_job.py check` refuses it in an x86 job.
 
 - **Job file.** `input: {sha256: HEX, bytes: N}` on the task, 1 byte to 128 MiB, and `{input}` in the command of its group. Every task of that group then has one. `min_available_mib` must cover `peak_ram_mib`, the largest input and 128 MiB. The verifier does not see the input: give it the hash as a parameter. The job file is public, so salt a recording before hashing and use task IDs that say nothing ([`pack.py`](workloads/mars-suite/recording-decode/tools/README.md) does both).
 - **Controller.** `python3 -B provision/general_job.py stage-input PROJECT/JOB FILE...` copies files that the registered job file declares to `local/controller/workloads/inputs/SHA256`, readable by the owner only. It names a refused file by its position, never by name. Nothing is queued while an input is missing. `delete-input PROJECT/JOB`, `delete-input SHA256...` or `delete-input --all` removes them. **Delete only after the request has ended:** a request that lacks an input ends as a changed build.
