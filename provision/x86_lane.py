@@ -394,14 +394,15 @@ class LaneRoute(x86_general.Route):
                 - x86_book.booked(rec["name"]))     # The booking headroom is never the lane's to fill.
         return budget, tasks, max(0, free), disk
 
-    def usable(self):
+    def usable(self, answering=False):
         """[(MiB, loopback, slot names)] of each enabled host with this bundle that the request still uses:
         what the lane may fill there (its budget less its booking headroom), whether it takes a loopback
         task, and the slots it has. A host that does not answer counts by its record (x86_general.offer),
-        with every slot name when the record sets no task cap."""
+        with every slot name when the record sets no task cap; answering leaves such hosts out."""
         out = []
         for name, (status, rec, row, _) in x86.state().items():
-            if rec["enabled"] and name not in self.unsuited and self.staged_on(name):
+            if rec["enabled"] and name not in self.unsuited and self.staged_on(name) and not (
+                    answering and status == "offline"):
                 budget, loop = x86_general.offer(status, rec, row)
                 tasks = x86.effective(rec, row)[1]
                 if status == "offline" and rec.get("max_tasks") is None:
@@ -418,10 +419,11 @@ class LaneRoute(x86_general.Route):
         """Route.fits, then the same test against what the lane may fill: a host's budget less its booking
         headroom. A task no host can hold beside the headroom fails the request at once instead of waiting
         for ever (./fleet x86 set NAME --booking-headroom MIB lowers it). With a host dropped, stranded()
-        makes this test instead, over the hosts left and the tasks still to run. Returns what Route.fits does."""
-        why = super().fits()
+        makes this test instead, over the hosts left and the tasks still to run. Returns why the request
+        waits, as Route.fits does, over what the lane may fill on the hosts it still uses."""
+        super().fits()
         if self.unsuited:
-            return why
+            return self.silent()
         hosts = self.usable()
         top = max((room for room, _, _ in hosts), default=0)
         top_loop = max((room for room, loop, _ in hosts if loop), default=0)
@@ -433,7 +435,23 @@ class LaneRoute(x86_general.Route):
                     "Task %s declares peak_ram_mib %d, above every enabled x86 host's budget less its booking "
                     "headroom (the largest is %d MiB; ./fleet x86 set NAME --booking-headroom MIB)"
                     % (task["id"], peak, most))
-        return why
+        return self.silent()
+
+    def silent(self):
+        """Why a task of the request must wait for a host that does not answer, None when none must."""
+        able, here = self.usable(), self.usable(answering=True)
+        if len(able) == len(here):
+            return None
+        for task in self.spec["tasks"]:
+            peak, loop = self.limits[task["id"]]["peak_ram_mib"], self.networks.get(task["id"]) == "loopback"
+            fits_on = [sum(room >= peak and (has or not loop) for room, has, _ in hosts) for hosts in (able, here)]
+            if fits_on[0] and not fits_on[1]:
+                return "task %s (%d MiB%s) fits no x86 host that answers; waiting for %s" % (
+                    task["id"], peak, ", loopback" if loop else "", ", ".join(sorted(
+                        name for name, (status, rec, _, _) in x86.state().items()
+                        if status == "offline" and rec["enabled"] and name not in self.unsuited
+                        and self.staged_on(name))))
+        return None
 
     def stranded(self, waiting, previous):
         """With a host dropped: which of the waiting tasks the hosts left can never run. Raises Unplaceable
@@ -1477,6 +1495,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     broken = whole_failed(waves, route.unsuited, proven, known)
     if (not pending and smoke_done and not running and not crediting and not broken
             and not general_job.systemic(outcomes, failed, proven, known)):
+        waits(root, None)
         route.sync_reservations()
         return general_job.complete(name, pin, spec, root, bundle, None, waves, used, None, general_job.X86,
                                     failed=general_job.failure_reasons(outcomes, failed))
@@ -1490,12 +1509,13 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     # A task with no slot left ends the request only once nothing else can run.
     if stranded and not running and (len(stranded) == len(runnable) or (not smoke_done and smoke in stranded)):
         fault = general_job.Unplaceable(stranded[min(stranded)])
-    if fault:
-        pass
-    elif (smoke in runnable and attempts[smoke] >= general_job.ATTEMPTS) or (
+    # First: evidence judged invalid is never credited later, whatever else is wrong with the request.
+    if (smoke in runnable and attempts[smoke] >= general_job.ATTEMPTS) or (
             not smoke_done and attempts[smoke] - verified[key(smoke)] >= general_job.ATTEMPTS) or (
             general_job.systemic(outcomes, failed, proven, known)):
         fault = general_job.InvalidEvidence("Repeated invalid evidence, retained for review")
+    elif fault:
+        pass
     elif any(refusals[t] >= general_job.REFUSALS for t in pending):
         fault = general_job.BoardRefusals("Repeated board refusals: boards busy, short of memory or not ready; "
                                           "resume by submitting the workload again")
@@ -1508,6 +1528,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
             return None
         raise fault
     if not smoke_done and flying:
+        waits(root, None)
         route.sync_reservations()
         want()          # The tasks the smoke holds back still have the first claim on the room.
         return None     # The smoke task qualifies the build alone, before anything else starts.
@@ -1519,7 +1540,12 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     if not staged_here(route, root, name):
         route.sync_reservations()
         return None         # Registered but not yet staged on any host: the request waits for the stage.
-    waits(root, route.fits())       # Tasks that fit a host that answers still go out below.
+    try:
+        why = route.fits()
+    except general_job.Unplaceable:
+        waits(root, None)
+        raise
+    waits(root, why)                # Tasks that fit a host that answers still go out below.
     facts = route.ready()
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = route.order([n for n in facts if facts[n].get("available", 0) >= floor])

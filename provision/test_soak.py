@@ -227,6 +227,13 @@ class Soaks(Staged):
         self.approve(self.entry(stop="forever"))
         self.assertIsNone(spool.soak_due("policy"))
 
+    def test_a_pass_no_host_could_hold_halts_the_entry(self):
+        self.finish_primary()
+        self.approve(self.entry())
+        ticket = spool.start_soak("policy")
+        spool.save(dict(ticket, status=spool.stop_status(ticket, "Unplaceable"), failure="Unplaceable"))
+        self.assertIsNone(spool.soak_due("policy"))
+
     # Round robin (Alex, 2026-12-21): priority orders each entry's first pass only; then the lane rotates.
     clock = 1000.0
 

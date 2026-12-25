@@ -2029,6 +2029,8 @@ class Unplaceable(base.X86Staged):
     def test_an_unplaceable_request_is_failed_and_its_receipts_still_count(self):
         from stow import eligible
         self.assertEqual(spool.stop_status(dict(runner="general"), "Unplaceable"), "failed")
+        self.assertEqual(spool.stop_status(dict(runner="general"), "InvalidEvidence"), "failed")
+        self.assertEqual(spool.stop_status(dict(runner="general"), "operator stop"), "interrupted")
         self.assertNotIn("Unplaceable", spool.REQUEUE)          # Nobody queues it again by itself.
         self.assertTrue(eligible(dict(runner="general", id="b", workload="w/x", status="failed",
                                        failure="Unplaceable"), "a", "w/x"))
