@@ -92,7 +92,7 @@ def gguf_tensors(path):
 class Servers:
     """Stock RPC servers, each in its own unit with a hard memory limit and its own cache folder."""
 
-    def __init__(self, args, cache, count=SERVERS, limits=None):
+    def __init__(self, args, cache, count=SERVERS, limits=None, extra=()):
         self.units = []
         for i in range(count):
             folder = args.work / cache / f"s{i:02d}"
@@ -100,7 +100,7 @@ class Servers:
             limit = (limits or {}).get(i, LIMIT_MIB)
             unit = f"llama-rpc-test-{i:02d}"
             subprocess.run(["systemctl", "reset-failed", unit], capture_output=True)
-            sh("systemd-run", f"--unit={unit}", "-p", f"MemoryMax={limit}M", "-p", "MemorySwapMax=0",
+            sh("systemd-run", f"--unit={unit}", "-p", f"MemoryMax={limit}M", "-p", "MemorySwapMax=0", *extra,
                "-p", f"StandardOutput=append:{folder}/log", "-p", f"StandardError=append:{folder}/log",
                f"--setenv=LLAMA_CACHE={folder}", str(args.bin / "ggml-rpc-server"),
                "--host", "127.0.0.1", "--port", str(PORT + i), "--threads", "1", "--cache")
@@ -141,6 +141,13 @@ class Servers:
 def drop_cache(args, cache):
     for folder in (args.work / cache).glob("s*/rpc"):
         shutil.rmtree(folder)
+
+
+def last_oom():
+    """What the kernel counted at the last kill under a memory limit."""
+    text = sh("dmesg")
+    found = re.findall(r"\] ((?:anon|file|file_dirty|file_writeback|kernel) \d+)", text[text.rfind("Memory cgroup stats for"):])
+    return ", ".join(f"{k} {int(v) / MIB:.1f} MiB" for k, v in (x.split() for x in found))
 
 
 def cache_files(args, cache):
@@ -202,8 +209,9 @@ def compare(name, reference, reply):
     want, got = essence(reference), essence(reply)
     first = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), None)
     same = want == got and reference["tokens"] == reply["tokens"] and len(got) >= 32
-    check(name, same, f"{len(got)} tokens, {len(set(reply['tokens']))} distinct, prompt {reply['tokens_evaluated']} tokens, "
-          f"{sum(len(p[2]) for p in got)} logprobs" + ("" if first is None else f"; FIRST DIFFERENCE at token {first}: {want[first]} {got[first]}"))
+    # the server reports no logprobs for a token that ends inside a UTF-8 character
+    check(name, same, f"{len(reply['tokens'])} tokens, {len(set(reply['tokens']))} distinct, prompt {reply['tokens_evaluated']} tokens; "
+          f"logprobs for {len(got)} of them, {sum(len(p[2]) for p in got)} values" + ("" if first is None else f"; FIRST DIFFERENCE at token {first}: {want[first]} {got[first]}"))
 
 
 def verify_memory(name, args, servers):
@@ -331,7 +339,7 @@ def main():
               f"exit {code}, " + (re.findall(r"GGML_ASSERT[^\n]+", text) or ["no assertion in the log"])[0])
         running = [x for x in servers.peak_mib() if x != float("inf")]
         print(f"      whole-tensor uploads: {len(running)} of {count} servers still running, VmHWM up to {max(running, default=0):.1f} MiB; "
-              f"ended: {servers.ended()}")
+              f"last kill: {last_oom()}")
         servers.stop()
     drop_cache(args, "cache-stock")
 
@@ -386,6 +394,24 @@ def main():
     compare("one upload at a time, identical to the local run", reference, single.complete(prompt, 48))
     single.stop()
     servers.stop()
+
+    # a slow card: cache files leave memory only as fast as they are written. 8 MiB less room than above, for the larger
+    # work buffers of the real model. A measurement, and a failure if any server is killed
+    slow = 48 + 64
+    servers = Servers(args, "cache-slow", limits=dict.fromkeys(range(SERVERS), slow),
+                      extra=("-p", f"IOWriteBandwidthMax={args.work} 10M"))
+    card = Coordinator(args, "llama-server-moe", "slow.log", SERVERS, extra=["--verbosity", "4"])
+    seconds = card.ready()
+    ended = servers.ended()
+    check("cold load with cache writes at 10 MB/s", seconds is not None and not ended,
+          f"{seconds and round(seconds, 1)} s, MemoryMax {slow} MiB, {len(ended)} servers killed"
+          + (f", last kill: {last_oom()}" if ended else f", VmHWM up to {max(servers.peak_mib()):.1f} MiB"))
+    print("     ", re.findall(r"upload_mapped_data: [^\n]+", card.text()))
+    if seconds is not None:
+        compare("slow card, identical to the local run", reference, card.complete(prompt, 48))
+    card.stop()
+    servers.stop()
+    drop_cache(args, "cache-slow")
 
     # a server that dies during the upload must fail the load
     servers = Servers(args, "cache-oom", limits={40: 30})
