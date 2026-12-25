@@ -1,0 +1,38 @@
+[
+ {
+  "name": "good",
+  "task": "flops/portable/r001",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "good-tuned",
+  "task": "flops/tuned/r001",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "other-task",
+  "task": "flops/portable/r002",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "wrong-checksum",
+  "task": "flops/portable/r001",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "wrong-value",
+  "task": "flops/portable/r001",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "other-build",
+  "task": "flops/portable/r001",
+  "exit": 0,
+  "expect": "reject"
+ }
+]

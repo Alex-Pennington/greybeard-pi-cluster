@@ -1,0 +1,718 @@
+# Review manifest, never a shell script. Written by ../flops/gen_job.py; do not edit by hand.
+schema_version: 2
+project: cluster
+job_name: flops-x86
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: a6e07e6f764d7aca441a73742e0c9a2e956afc00
+  working_directory: workloads/cluster/flops
+bundle:
+  sha256: e2ffc9985ed59655e18f163250e87d745a7687c0dccdf8973eed1a7d1c0f26cd
+build:
+  architecture: x86_64
+  binaries:
+    build/flops: ccdd32b5423e5f5c1bae36cb9e2fd586ac05287e5504b6e3838949b32da0ff21
+  command: 'bash workloads/cluster/flops/build.sh flops-x86, run by .github/workflows/flops.yml: static, gcc 13.3 on Ubuntu
+    24.04, natively on each architecture'
+  static_only: true
+target:
+  architecture: x86_64
+  os: Ubuntu 24.04 LTS x86_64
+  dependencies:
+  - 'none on the worker: the one binary is static'
+  - the controller's Python 3 for the verifier, standard library only
+tasks:
+- id: flops/portable/r001
+  group: flops
+  seed: 1
+  params:
+    variant: portable
+- id: flops/tuned/r001
+  group: flops
+  seed: 1
+  params:
+    variant: tuned
+- id: flops/portable/r002
+  group: flops
+  seed: 2
+  params:
+    variant: portable
+- id: flops/tuned/r002
+  group: flops
+  seed: 2
+  params:
+    variant: tuned
+- id: flops/portable/r003
+  group: flops
+  seed: 3
+  params:
+    variant: portable
+- id: flops/tuned/r003
+  group: flops
+  seed: 3
+  params:
+    variant: tuned
+- id: flops/portable/r004
+  group: flops
+  seed: 4
+  params:
+    variant: portable
+- id: flops/tuned/r004
+  group: flops
+  seed: 4
+  params:
+    variant: tuned
+- id: flops/portable/r005
+  group: flops
+  seed: 5
+  params:
+    variant: portable
+- id: flops/tuned/r005
+  group: flops
+  seed: 5
+  params:
+    variant: tuned
+- id: flops/portable/r006
+  group: flops
+  seed: 6
+  params:
+    variant: portable
+- id: flops/tuned/r006
+  group: flops
+  seed: 6
+  params:
+    variant: tuned
+- id: flops/portable/r007
+  group: flops
+  seed: 7
+  params:
+    variant: portable
+- id: flops/tuned/r007
+  group: flops
+  seed: 7
+  params:
+    variant: tuned
+- id: flops/portable/r008
+  group: flops
+  seed: 8
+  params:
+    variant: portable
+- id: flops/tuned/r008
+  group: flops
+  seed: 8
+  params:
+    variant: tuned
+- id: flops/portable/r009
+  group: flops
+  seed: 9
+  params:
+    variant: portable
+- id: flops/tuned/r009
+  group: flops
+  seed: 9
+  params:
+    variant: tuned
+- id: flops/portable/r010
+  group: flops
+  seed: 10
+  params:
+    variant: portable
+- id: flops/tuned/r010
+  group: flops
+  seed: 10
+  params:
+    variant: tuned
+- id: flops/portable/r011
+  group: flops
+  seed: 11
+  params:
+    variant: portable
+- id: flops/tuned/r011
+  group: flops
+  seed: 11
+  params:
+    variant: tuned
+- id: flops/portable/r012
+  group: flops
+  seed: 12
+  params:
+    variant: portable
+- id: flops/tuned/r012
+  group: flops
+  seed: 12
+  params:
+    variant: tuned
+- id: flops/portable/r013
+  group: flops
+  seed: 13
+  params:
+    variant: portable
+- id: flops/tuned/r013
+  group: flops
+  seed: 13
+  params:
+    variant: tuned
+- id: flops/portable/r014
+  group: flops
+  seed: 14
+  params:
+    variant: portable
+- id: flops/tuned/r014
+  group: flops
+  seed: 14
+  params:
+    variant: tuned
+- id: flops/portable/r015
+  group: flops
+  seed: 15
+  params:
+    variant: portable
+- id: flops/tuned/r015
+  group: flops
+  seed: 15
+  params:
+    variant: tuned
+- id: flops/portable/r016
+  group: flops
+  seed: 16
+  params:
+    variant: portable
+- id: flops/tuned/r016
+  group: flops
+  seed: 16
+  params:
+    variant: tuned
+- id: flops/portable/r017
+  group: flops
+  seed: 17
+  params:
+    variant: portable
+- id: flops/tuned/r017
+  group: flops
+  seed: 17
+  params:
+    variant: tuned
+- id: flops/portable/r018
+  group: flops
+  seed: 18
+  params:
+    variant: portable
+- id: flops/tuned/r018
+  group: flops
+  seed: 18
+  params:
+    variant: tuned
+- id: flops/portable/r019
+  group: flops
+  seed: 19
+  params:
+    variant: portable
+- id: flops/tuned/r019
+  group: flops
+  seed: 19
+  params:
+    variant: tuned
+- id: flops/portable/r020
+  group: flops
+  seed: 20
+  params:
+    variant: portable
+- id: flops/tuned/r020
+  group: flops
+  seed: 20
+  params:
+    variant: tuned
+- id: flops/portable/r021
+  group: flops
+  seed: 21
+  params:
+    variant: portable
+- id: flops/tuned/r021
+  group: flops
+  seed: 21
+  params:
+    variant: tuned
+- id: flops/portable/r022
+  group: flops
+  seed: 22
+  params:
+    variant: portable
+- id: flops/tuned/r022
+  group: flops
+  seed: 22
+  params:
+    variant: tuned
+- id: flops/portable/r023
+  group: flops
+  seed: 23
+  params:
+    variant: portable
+- id: flops/tuned/r023
+  group: flops
+  seed: 23
+  params:
+    variant: tuned
+- id: flops/portable/r024
+  group: flops
+  seed: 24
+  params:
+    variant: portable
+- id: flops/tuned/r024
+  group: flops
+  seed: 24
+  params:
+    variant: tuned
+- id: flops/portable/r025
+  group: flops
+  seed: 25
+  params:
+    variant: portable
+- id: flops/tuned/r025
+  group: flops
+  seed: 25
+  params:
+    variant: tuned
+- id: flops/portable/r026
+  group: flops
+  seed: 26
+  params:
+    variant: portable
+- id: flops/tuned/r026
+  group: flops
+  seed: 26
+  params:
+    variant: tuned
+- id: flops/portable/r027
+  group: flops
+  seed: 27
+  params:
+    variant: portable
+- id: flops/tuned/r027
+  group: flops
+  seed: 27
+  params:
+    variant: tuned
+- id: flops/portable/r028
+  group: flops
+  seed: 28
+  params:
+    variant: portable
+- id: flops/tuned/r028
+  group: flops
+  seed: 28
+  params:
+    variant: tuned
+- id: flops/portable/r029
+  group: flops
+  seed: 29
+  params:
+    variant: portable
+- id: flops/tuned/r029
+  group: flops
+  seed: 29
+  params:
+    variant: tuned
+- id: flops/portable/r030
+  group: flops
+  seed: 30
+  params:
+    variant: portable
+- id: flops/tuned/r030
+  group: flops
+  seed: 30
+  params:
+    variant: tuned
+- id: flops/portable/r031
+  group: flops
+  seed: 31
+  params:
+    variant: portable
+- id: flops/tuned/r031
+  group: flops
+  seed: 31
+  params:
+    variant: tuned
+- id: flops/portable/r032
+  group: flops
+  seed: 32
+  params:
+    variant: portable
+- id: flops/tuned/r032
+  group: flops
+  seed: 32
+  params:
+    variant: tuned
+- id: flops/portable/r033
+  group: flops
+  seed: 33
+  params:
+    variant: portable
+- id: flops/tuned/r033
+  group: flops
+  seed: 33
+  params:
+    variant: tuned
+- id: flops/portable/r034
+  group: flops
+  seed: 34
+  params:
+    variant: portable
+- id: flops/tuned/r034
+  group: flops
+  seed: 34
+  params:
+    variant: tuned
+- id: flops/portable/r035
+  group: flops
+  seed: 35
+  params:
+    variant: portable
+- id: flops/tuned/r035
+  group: flops
+  seed: 35
+  params:
+    variant: tuned
+- id: flops/portable/r036
+  group: flops
+  seed: 36
+  params:
+    variant: portable
+- id: flops/tuned/r036
+  group: flops
+  seed: 36
+  params:
+    variant: tuned
+- id: flops/portable/r037
+  group: flops
+  seed: 37
+  params:
+    variant: portable
+- id: flops/tuned/r037
+  group: flops
+  seed: 37
+  params:
+    variant: tuned
+- id: flops/portable/r038
+  group: flops
+  seed: 38
+  params:
+    variant: portable
+- id: flops/tuned/r038
+  group: flops
+  seed: 38
+  params:
+    variant: tuned
+- id: flops/portable/r039
+  group: flops
+  seed: 39
+  params:
+    variant: portable
+- id: flops/tuned/r039
+  group: flops
+  seed: 39
+  params:
+    variant: tuned
+- id: flops/portable/r040
+  group: flops
+  seed: 40
+  params:
+    variant: portable
+- id: flops/tuned/r040
+  group: flops
+  seed: 40
+  params:
+    variant: tuned
+- id: flops/portable/r041
+  group: flops
+  seed: 41
+  params:
+    variant: portable
+- id: flops/tuned/r041
+  group: flops
+  seed: 41
+  params:
+    variant: tuned
+- id: flops/portable/r042
+  group: flops
+  seed: 42
+  params:
+    variant: portable
+- id: flops/tuned/r042
+  group: flops
+  seed: 42
+  params:
+    variant: tuned
+- id: flops/portable/r043
+  group: flops
+  seed: 43
+  params:
+    variant: portable
+- id: flops/tuned/r043
+  group: flops
+  seed: 43
+  params:
+    variant: tuned
+- id: flops/portable/r044
+  group: flops
+  seed: 44
+  params:
+    variant: portable
+- id: flops/tuned/r044
+  group: flops
+  seed: 44
+  params:
+    variant: tuned
+- id: flops/portable/r045
+  group: flops
+  seed: 45
+  params:
+    variant: portable
+- id: flops/tuned/r045
+  group: flops
+  seed: 45
+  params:
+    variant: tuned
+- id: flops/portable/r046
+  group: flops
+  seed: 46
+  params:
+    variant: portable
+- id: flops/tuned/r046
+  group: flops
+  seed: 46
+  params:
+    variant: tuned
+- id: flops/portable/r047
+  group: flops
+  seed: 47
+  params:
+    variant: portable
+- id: flops/tuned/r047
+  group: flops
+  seed: 47
+  params:
+    variant: tuned
+- id: flops/portable/r048
+  group: flops
+  seed: 48
+  params:
+    variant: portable
+- id: flops/tuned/r048
+  group: flops
+  seed: 48
+  params:
+    variant: tuned
+- id: flops/portable/r049
+  group: flops
+  seed: 49
+  params:
+    variant: portable
+- id: flops/tuned/r049
+  group: flops
+  seed: 49
+  params:
+    variant: tuned
+- id: flops/portable/r050
+  group: flops
+  seed: 50
+  params:
+    variant: portable
+- id: flops/tuned/r050
+  group: flops
+  seed: 50
+  params:
+    variant: tuned
+- id: flops/portable/r051
+  group: flops
+  seed: 51
+  params:
+    variant: portable
+- id: flops/tuned/r051
+  group: flops
+  seed: 51
+  params:
+    variant: tuned
+- id: flops/portable/r052
+  group: flops
+  seed: 52
+  params:
+    variant: portable
+- id: flops/tuned/r052
+  group: flops
+  seed: 52
+  params:
+    variant: tuned
+- id: flops/portable/r053
+  group: flops
+  seed: 53
+  params:
+    variant: portable
+- id: flops/tuned/r053
+  group: flops
+  seed: 53
+  params:
+    variant: tuned
+- id: flops/portable/r054
+  group: flops
+  seed: 54
+  params:
+    variant: portable
+- id: flops/tuned/r054
+  group: flops
+  seed: 54
+  params:
+    variant: tuned
+- id: flops/portable/r055
+  group: flops
+  seed: 55
+  params:
+    variant: portable
+- id: flops/tuned/r055
+  group: flops
+  seed: 55
+  params:
+    variant: tuned
+- id: flops/portable/r056
+  group: flops
+  seed: 56
+  params:
+    variant: portable
+- id: flops/tuned/r056
+  group: flops
+  seed: 56
+  params:
+    variant: tuned
+- id: flops/portable/r057
+  group: flops
+  seed: 57
+  params:
+    variant: portable
+- id: flops/tuned/r057
+  group: flops
+  seed: 57
+  params:
+    variant: tuned
+- id: flops/portable/r058
+  group: flops
+  seed: 58
+  params:
+    variant: portable
+- id: flops/tuned/r058
+  group: flops
+  seed: 58
+  params:
+    variant: tuned
+- id: flops/portable/r059
+  group: flops
+  seed: 59
+  params:
+    variant: portable
+- id: flops/tuned/r059
+  group: flops
+  seed: 59
+  params:
+    variant: tuned
+- id: flops/portable/r060
+  group: flops
+  seed: 60
+  params:
+    variant: portable
+- id: flops/tuned/r060
+  group: flops
+  seed: 60
+  params:
+    variant: tuned
+- id: flops/portable/r061
+  group: flops
+  seed: 61
+  params:
+    variant: portable
+- id: flops/tuned/r061
+  group: flops
+  seed: 61
+  params:
+    variant: tuned
+- id: flops/portable/r062
+  group: flops
+  seed: 62
+  params:
+    variant: portable
+- id: flops/tuned/r062
+  group: flops
+  seed: 62
+  params:
+    variant: tuned
+- id: flops/portable/r063
+  group: flops
+  seed: 63
+  params:
+    variant: portable
+- id: flops/tuned/r063
+  group: flops
+  seed: 63
+  params:
+    variant: tuned
+- id: flops/portable/r064
+  group: flops
+  seed: 64
+  params:
+    variant: portable
+- id: flops/tuned/r064
+  group: flops
+  seed: 64
+  params:
+    variant: tuned
+commands:
+  flops:
+    argv:
+    - build/flops
+    - --task-id
+    - '{task_id}'
+    - --variant
+    - '{param.variant}'
+    - --seed
+    - '{seed}'
+    - --attempt-dir
+    - '{attempt_dir}'
+    exit_codes:
+    - 0
+smoke:
+  task: flops/portable/r001
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv:
+  - /usr/bin/python3
+  - -I
+  - verify.py
+  - --task-id
+  - '{task_id}'
+  - --variant
+  - '{param.variant}'
+  - --seed
+  - '{seed}'
+  - --attempt-dir
+  - '{attempt_dir}'
+  - --exit
+  - '{exit}'
+  - --smoke
+  - flops/portable/r001
+  accept_exit:
+  - 0
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 160
+  scratch_mib: 8
+  timeout_seconds: 600
+  output_mib: 1
+  min_available_mib: 512
+  expected_seconds: 60
+outputs:
+- 'flops.json  (per kernel: times, counted operations, checksum, residual; the host facts)'
+- runner.log  (the same rates as text)
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
