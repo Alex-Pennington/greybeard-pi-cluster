@@ -9,8 +9,8 @@ V panel (m110a-study/render.py). Receivers: MF is m110a_rx on 96 kHz analytic IQ
 receiver, fed 48 kHz PCM as fast as it reads, its delivery read through the Appendix A DTE on loopback. Each
 gets M110_STUDY and nothing else: no payload, mode or channel setting.
 
-Each observation runs in a forked child, so its children's resource usage is that receiver's alone: cpu_s is
-the receiver process's user + system time, peak_kib its peak resident memory. cpu_s compares cells on one
+Each observation runs in a forked child: cpu_s is the receiver process's user + system time, peak_kib its peak
+resident memory. cpu_s compares cells on one
 board; it is not a real-time figure for any machine.
 Written to the attempt directory: result.json and receipt.sha256.
 Exit 0: every observation ran, whatever was decoded. Any other exit: no result.
@@ -107,18 +107,37 @@ def diagnostics(log):
     return out
 
 
-def mf(work):
-    import runner_lib as R
-    with open(work / "rx.out", "wb") as so, open(work / "rx.err", "wb") as se:
-        p = subprocess.Popen([str(ROOT / BIN["m110a_rx"]), "--format", "cf32", "--rate", "96000", "--offset", "10000",
-                              "--dial", "0", "--max-secs", "180", "-"], cwd=work, stdin=subprocess.PIPE, stdout=so, stderr=se)
+def in_child(fn):
+    """Run fn in a forked child and wait for it; True if it returned."""
+    child = os.fork()
+    if not child:
         try:
+            fn()
+        except BaseException:
+            traceback.print_exc()
+            os._exit(2)
+        os._exit(0)
+    return os.waitpid(child, 0)[1] == 0
+
+
+def mf(work):
+    """The recording receiver on the IQ of audio.wav. The IQ is written by a child that has exited before the
+    receiver starts, so the two are never resident together. Returns the messages, the log, and the receiver's own
+    CPU seconds and peak resident kB."""
+    def write_iq():
+        import runner_lib as R
+        with open(work / "iq.bin", "wb") as f:
             for block in R.iq_blocks(work / "audio.wav"):
-                p.stdin.write(block)
-            p.stdin.close()
-        except (BrokenPipeError, OSError):
-            pass
-        p.wait(timeout=900)
+                f.write(block)
+    need(in_child(write_iq), "the IQ could not be made")
+    feeder = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    with open(work / "iq.bin", "rb") as si, open(work / "rx.out", "wb") as so, open(work / "rx.err", "wb") as se:
+        p = subprocess.Popen([str(ROOT / BIN["m110a_rx"]), "--format", "cf32", "--rate", "96000", "--offset", "10000",
+                              "--dial", "0", "--max-secs", "180", "-"], cwd=work, stdin=si, stdout=so, stderr=se)
+        _, status, ru = os.wait4(p.pid, 0)
+    p.returncode = os.waitstatus_to_exitcode(status)
+    (work / "iq.bin").unlink()
+    cost = dict(cpu_s=ru.ru_utime + ru.ru_stime, peak_kib=int(ru.ru_maxrss), beside_kib=int(max(feeder, ru.ru_maxrss)))
     need(p.returncode in (0, 1), f"m110a_rx exit {p.returncode}")
     text, log = (work / "rx.out").read_text(errors="replace"), (work / "rx.err").read_text(errors="replace")
     heads = [dict(re.findall(r"(?:^|\s)([a-z0-9_]+)=(\S+)", h)) for h in re.findall(r"^msg=.*$", text, re.M)]
@@ -126,7 +145,7 @@ def mf(work):
     need(len(heads) == len(bodies), "recording message count")
     msgs = [dict(data=bytes.fromhex(b), mode=h["mode"], complete=h["eom"] == "1", accepted=h["success"] == "1",
                  quality=h["quality_db"]) for h, b in zip(heads, bodies)]
-    return msgs, log
+    return msgs, log, cost
 
 
 class Tools:
@@ -155,13 +174,16 @@ def observe(profile, cell, work, out):
     began = time.monotonic()
     extra = {}
     if profile == "MF":
-        msgs, log = mf(work)
+        msgs, log, cost = mf(work)
     else:
         msgs, log, extra = ml(work)
-    u = resource.getrusage(resource.RUSAGE_CHILDREN)
+        u = resource.getrusage(resource.RUSAGE_CHILDREN)       # the live receiver runs beside this process
+        cost = dict(cpu_s=u.ru_utime + u.ru_stime, peak_kib=int(u.ru_maxrss), beside_kib=int(u.ru_maxrss))
+    # what was resident at once at most: this process and the largest process it ran
+    bound = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + cost["beside_kib"])
     best = max(msgs, key=lambda m: len(m["data"]), default=None)      # the first of the longest, as the modem's runner
-    rec = dict(profile=profile, cell=cell, messages=len(msgs), cpu_s=round(u.ru_utime + u.ru_stime, 3),
-               peak_kib=int(u.ru_maxrss), wall_s=round(time.monotonic() - began, 3), **diagnostics(log), **extra)
+    rec = dict(profile=profile, cell=cell, messages=len(msgs), cpu_s=round(cost["cpu_s"], 3),
+               peak_kib=cost["peak_kib"], bound_kib=bound, wall_s=round(time.monotonic() - began, 3), **diagnostics(log), **extra)
     if best is None:
         rec.update(delivered_bytes=0, delivered_sha256=S.sha(b""), mode=None, complete=False, accepted=None, quality=None)
     else:
@@ -181,16 +203,7 @@ def one(profile, cell, work, i):
     for name in ("audio.wav",):
         os.link(work / name, scratch / name)
     out = scratch / "reading.json"
-    child = os.fork()
-    if not child:
-        try:
-            observe(profile, cell, scratch, out)
-        except BaseException:
-            traceback.print_exc()
-            os._exit(2)
-        os._exit(0)
-    _, status = os.waitpid(child, 0)
-    need(status == 0 and out.is_file(), f"{profile} {cell}: receiver or harness failed")
+    need(in_child(lambda: observe(profile, cell, scratch, out)) and out.is_file(), f"{profile} {cell}: receiver or harness failed")
     rec = json.loads(out.read_bytes())
     import shutil
     shutil.rmtree(scratch, ignore_errors=True)
@@ -224,16 +237,13 @@ def main(argv):
     msg = S.payload(t["payload_seed"], t["bytes"])
     # Rendered in a child, as each observation is: NumPy and the audio arrays never sit in this process, so the
     # task's memory is this small process plus one child at a time.
-    child = os.fork()
-    if not child:
-        try:
-            (work / "meta.json").write_bytes(S.encode(render(t, msg, work)))
-        except BaseException:
-            traceback.print_exc()
-            os._exit(2)
-        os._exit(0)
-    need(os.waitpid(child, 0)[1] == 0, "the signal could not be made")
+    def make():
+        meta = render(t, msg, work)
+        meta["bound_kib"] = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+        (work / "meta.json").write_bytes(S.encode(meta))
+    need(in_child(make), "the signal could not be made")
     meta = json.loads((work / "meta.json").read_bytes())
+    render_kib = meta.pop("bound_kib")
     binaries = {name: S.sha((ROOT / path).read_bytes()) for name, path in BIN.items()}
     rows = []
     for i, (profile, cell) in enumerate(t["observations"]):
@@ -247,9 +257,9 @@ def main(argv):
                   patch_sha256=S.sha((ROOT / "modem.patch").read_bytes()),
                   plan_sha256=S.sha((ROOT / "plan.json").read_bytes()), binaries=binaries,
                   payload_sha256=S.sha(msg), signal=meta, observations=rows, host=host(),
-                  # this process's peak plus its largest child's plus the largest receiver's: more than was ever resident
+                  # this process plus the largest of its children, each with the largest process it ran beside it
                   peak_bound_kib=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-                                     + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss + max(r["peak_kib"] for r in rows)),
+                                     + max([render_kib] + [r.pop("bound_kib") for r in rows])),
                   task_wall_s=round(time.monotonic() - began, 1))
     data = S.encode(result)
     (attempt / "result.json").write_bytes(data)
