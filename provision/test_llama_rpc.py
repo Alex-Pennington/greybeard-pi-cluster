@@ -262,7 +262,8 @@ class Route(unittest.TestCase):
                 memory_max=control.MEMORY_MAX if active else None,
                 memory_current=300 * 2**20 if active else None, memory_peak=400 * 2**20 if active else None,
                 swap_current=0 if active else None, anon=280 * 2**20 if active else None,
-                file=20 * 2**20 if active else None, oom_kills=0 if active else None, link_mbps="100", swap_total_kib=0, available_kib=400000,
+                file=20 * 2**20 if active else None, oom_kills=0 if active else None, link_mbps="100",
+                swap_total_kib=0, available_kib=400000,
                 sysctl={}, sysctl_saved=active or name in self.dirty, binary_sha256=SHA, temp="52000",
                 flags="throttled=0x0", port=control.PORT, disk_free=self.free.get(name, 8 * 2**30))))
         return {n: 0 for n in names}
