@@ -238,6 +238,8 @@ GENERAL_ISSUES = {
     "mars-suite/m110a-screen-arm64": 74,
     "cluster/flops-arm64": 75,
     "cluster/flops-x86": 75,
+    "mars-suite/m110a-confirm-arm64": 79,
+    "mars-suite/m110a-confirm-x86": 79,
 }
 
 

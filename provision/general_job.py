@@ -453,7 +453,8 @@ def slot_cost(limits, unpacked):
 
 class Unplaceable(ValueError):
     """A task no enabled x86 host can ever hold (its peak_ram_mib is above every host's memory budget).
-    A refusal, not an interruption: stow.py never resumes it, and the request ends failed."""
+    A refusal, not an interruption: the request ends failed and is not queued again by itself. Its receipts
+    stay creditable (stow.eligible). A host that only does not answer is waited for (x86_general.offer)."""
 
 
 class InvalidEvidence(ValueError):

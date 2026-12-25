@@ -31,12 +31,13 @@ BUILD_STOPS = ("reviewed build changed", "controller restart limit")
 def stop_status(job, failure):
     """"interrupted" for a stop the work can resume from, "failed" for a refusal or a genuine fault.
 
-    A general request is interrupted by anything stow.py would credit, which is everything except
-    evidence the controller judged invalid. The other runners are interrupted by a build change or
+    A general request is interrupted by anything except evidence the controller judged invalid and a task no
+    enabled x86 host could ever hold (its receipts count all the same: stow.eligible). As a failure, the
+    second halts a soak's entry; interrupted, its next pass would start and end the same way for ever. The other runners are interrupted by a build change or
     the restart limit only; any other error on them stays failed.
     """
     if job.get("runner") == "general":
-        return "failed" if failure in stow.REFUSED else INTERRUPTED
+        return "failed" if failure in stow.REFUSED | {general_job.Unplaceable.__name__} else INTERRUPTED
     return INTERRUPTED if failure in BUILD_STOPS else "failed"
 SYNTHETIC = "synthetic-BPSK-AWGN-1024-v1"
 

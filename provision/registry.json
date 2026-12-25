@@ -9,6 +9,8 @@
   "mars-suite/hf-phase4-x86": "37aa10e4c4b412148231a33869950ba8bd2479032352490c7df9dba356a34b27",
   "mars-suite/hf-primer": "5882480905bd9053380f806414bd590c27fa716af539bbf263728bc19c31775b",
   "mars-suite/kg7hf-110a-x86": "f9664300fa8366b82e4572e2b0608ebb0f56968f6c67b127c65e369b3385e2f4",
+  "mars-suite/m110a-confirm-arm64": "d7059350aa8513b6162a2fdc5a1ebcfef18ca6a10365ea68f1a0c8ada0077f9a",
+  "mars-suite/m110a-confirm-x86": "c1c2bc7215ef5b0a5a45104220ec6fd782d251271883d7aed69f0e9b63d532d0",
   "mars-suite/m110a-screen-arm64": "827acf2287470d0241abec7a8cc1616f914292fb23503cc8be58e19def4ee99a",
   "mars-suite/m110a-study-arm64": "7f8244ba4eb2fd9e6c230777ea0ba6c29bec70262752007c399a397fa59d5556",
   "mars-suite/m110a-study-ref-arm64": "0da6ef9fbdb638e00bb92b7cc0fe98a5259b364e23f6a4e0cab2d3da04f4b121",

@@ -206,6 +206,18 @@ class Lost(OSError):
 KNOWN_STATUS = (0, 2, 70, x86.REFUSED, x86.GATED, SCRATCH_EXCEEDED, x86.RELAY_FAILED, 255)
 
 
+def offer(status, rec, row):
+    """(memory budget in MiB, takes a loopback task) of an enabled host, for whether it could ever hold a
+    task. A host whose last probe did not answer ("offline": a cable, a restart) has no readings: its record
+    speaks for it, and a budget the record does not set is unknown, so any task may fit."""
+    if status != "offline":
+        return x86.effective(rec, row)[0], bool(x86.loopback_ready(rec, row))
+    budget = rec.get("mem_budget_mib")
+    if budget is None:
+        budget = 0 if rec.get("controller") else x86_hosts.BUDGET_MAX_MIB
+    return budget, bool(rec.get("loopback"))
+
+
 class Route:
     """general_job.submit's view of the x86 class for one request: ready slots, a live audit
     under the x86 lock, and dispatch through the gate. Slots are named HOST.INDEX for INDEX below
@@ -255,16 +267,25 @@ class Route:
 
     def fits(self):
         """Fail the request when a task's peak_ram_mib is above the memory budget of every enabled
-        host that has this bundle. Nothing could ever run it, so it never waits."""
-        top, top_loop = 0, 0
-        for name, (status, rec, row, _) in x86.state().items():
+        host that has this bundle. Nothing could ever run it, so it never waits. A host that does not
+        answer counts by its record (offer): the request waits for it. Returns why, None when every task
+        fits a host that answers."""
+        top, top_loop, seen, seen_loop, silent, why = 0, 0, 0, 0, [], None
+        for name, (status, rec, row, _) in sorted(x86.state().items()):
             if rec["enabled"] and self.staged_on(name):
-                budget = x86.effective(rec, row)[0]
-                top = max(top, budget)
-                top_loop = max(top_loop, budget if x86.loopback_ready(rec, row) else 0)
+                budget, loop = offer(status, rec, row)
+                top, top_loop = max(top, budget), max(top_loop, budget if loop else 0)
+                if status == "offline":
+                    silent.append(name)
+                else:
+                    seen, seen_loop = max(seen, budget), max(seen_loop, budget if loop else 0)
         for task in self.spec["tasks"]:
             peak = self.limits[task["id"]]["peak_ram_mib"]
-            if getattr(self, "networks", {}).get(task["id"]) == "loopback":
+            loop = getattr(self, "networks", {}).get(task["id"]) == "loopback"
+            if why is None and (seen_loop if loop else seen) < peak <= (top_loop if loop else top):
+                why = "task %s (%d MiB%s) fits no x86 host that answers; waiting for %s" % (
+                    task["id"], peak, ", loopback" if loop else "", ", ".join(silent))
+            if loop:
                 if peak > top_loop:
                     raise general_job.Unplaceable(
                         "Task %s needs a loopback network and declares peak_ram_mib %d; no enabled "
@@ -275,6 +296,7 @@ class Route:
                 raise general_job.Unplaceable(
                     "Task %s declares peak_ram_mib %d, above the memory budget of every enabled "
                     "x86 host (the largest is %d MiB; ./fleet x86 set NAME --mem-budget MIB)" % (task["id"], peak, top))
+        return why
 
     def ready(self):
         """{slot: facts} for every slot of a ready host whose role receipt lists this bundle. A
