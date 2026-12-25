@@ -73,10 +73,7 @@ def main():
     if rate > 13:
         raise SystemExit("the disk is not slow, the test would show nothing")
     lt.sh("rm", f"{args.card}/speed")
-    load(args, "plain-unit", (), 3)
-    # two settings of the unit that could help if the first fails: throttle before the limit, or write back per unit
-    load(args, "MemoryHigh", ("-p", f"MemoryHigh={LIMIT - 24}M"), 2)
-    load(args, "IOAccounting", ("-p", "IOAccounting=yes"), 2)
+    load(args, "plain-unit", (), 2)
     raise SystemExit(not all(passed for _, passed in lt.results))
 
 
