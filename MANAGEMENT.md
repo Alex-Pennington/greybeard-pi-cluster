@@ -118,7 +118,7 @@ No service restart is needed: each maintenance run starts a new process. [setup-
 <a id="llama-rpc"></a>
 ## llama.cpp RPC window
 
-An opt-in maintenance state in which a few healthy boards each serve layers of a language model to one coordinator over llama.cpp's RPC backend. It is not a workload: no request, no receipt, no soak, nothing the autoqueue or the viewer counts. The build, the audit of llama.cpp, the limits and the pilot steps are in [workloads/cluster/llama-rpc](workloads/cluster/llama-rpc/README.md). **No board has run it** (2026-12-25).
+An opt-in maintenance state in which a few healthy boards each serve layers of a language model to one coordinator over llama.cpp's RPC backend. It is not a workload: no request, no receipt, no soak, nothing the autoqueue or the viewer counts. The build, the audit of llama.cpp, the limits and the pilot steps are in [workloads/cluster/llama-rpc](workloads/cluster/llama-rpc/README.md). It [ran on 4 and on 13 boards](workloads/cluster/llama-rpc/README.md#pilot) on 2026-12-25.
 
 **Order of use.**
 
@@ -126,24 +126,24 @@ An opt-in maintenance state in which a few healthy boards each serve layers of a
     ./fleet llama-rpc start --coordinator ADDRESS --count 2
     ./fleet llama-rpc plan --summary summary.json --model /models/MODEL.gguf
     ./fleet llama-rpc status
-    ./fleet llama-rpc stop
-    ./fleet resume-pi
+    ./fleet llama-rpc stop                                   # waits for running Pi tasks if the lane was resumed
+    ./fleet resume-pi                                        # or right after start: the window's boards stay drained
     ./fleet status
 
 **What `start` requires.** The operator's [hold on Pi dispatch](#operator-commands), so no request starts a task while boards serve. The pinned server hash in `workloads/cluster/llama-rpc/rpc_server_sha256.txt`. Protected copies under `/opt/greybeard-admin` equal to this checkout, and the binary there equal to the pin. A coordinator address on the management LAN that is no worker's. Each board `ready`, with the PWR-off proof for this boot, no power or throttle flag on this boot, not admitted by power tolerance, under 70 °C, 640 MiB available, and in no unfinished wave. Without `--boards` it takes the boards with the most available memory.
 
 **What it changes.** It writes the drain `Ansible maintenance: llama-rpc window` for each board, so the board is `drained` in `./fleet status` and no plan, configuration run or other maintenance command takes it. Through the protected root play it installs `/usr/local/lib/greybeard/llama-rpc/ggml-rpc-server` and runs [llama_rpc_control.py](provision/llama_rpc_control.py), which starts the transient unit `greybeard-llama-rpc` with `MemoryMax=512M`, `MemorySwapMax=0` and `OOMPolicy=stop`, reachable from the coordinator only, and sets three network settings after saving their values. The private record is `local/controller/llama-rpc/window.json`. A board that refuses changes nothing. If any board fails, every started server is stopped and the window is not opened.
 
-**The boards have no memory cgroup controller**, so a board refuses until it is enabled there: the limit would not be enforced.
+**The image boots without the memory cgroup controller**, so a board refuses until it is enabled there: the limit would not be enforced. 15 boards have it (2026-12-25).
 
-**Enable the memory controller on a pilot board** (Alex, 2026-12-25: the pilot boards only). One board at a time, on a healthy idle board:
+**Enable the memory controller on a pilot board** (Alex, 2026-12-25: the bank of up to 15 boards). One board at a time, on a healthy idle board:
 
     ./fleet maintain BOARD cgroup-memory-on      # drains the board; adds two words to /boot/firmware/cmdline.txt
     ./fleet maintain BOARD reboot
     ./fleet llama-rpc status --boards BOARD      # memory_controller must read true
     ./fleet maintain BOARD release
 
-[cgroup_control.py](provision/cgroup_control.py) appends `cgroup_memory=1 cgroup_enable=memory`, the pair [K3s documents for Raspberry Pi OS](https://docs.k3s.io/installation/requirements?os=pi), in one flushed rename, and refuses a file that is not one line with a `root=` word or that itself carries `cgroup_disable=`. Nothing changes until the reboot. **Not proven on a Pi 4 with Trixie:** if `memory_controller` still reads false after the reboot, stop, run `cgroup-memory-off` and the reboot again, and report it. `cgroup-memory-off` removes exactly those two words and gives back the same bytes; a file that already holds one of them is refused. The Raspberry Pi kernel acts on `cgroup_enable=memory` alone; the other word is harmless. `release` does not check the controller, so read `status` before it. The controller costs the kernel a few MiB of bookkeeping on the board; `release` runs the ordinary admission controls on the new boot, so a board that no longer clears them stays drained. If the reboot brings a power warning, `release` removes only the drain and leaves the power hold to automatic recovery. A reflashed card boots without the setting.
+[cgroup_control.py](provision/cgroup_control.py) appends `cgroup_memory=1 cgroup_enable=memory`, the pair [K3s documents for Raspberry Pi OS](https://docs.k3s.io/installation/requirements?os=pi), in one flushed rename, and refuses a file that is not one line with a `root=` word or that itself carries `cgroup_disable=`. Nothing changes until the reboot. It worked on 15 of 15 boards. If `memory_controller` still reads false after the reboot, stop, run `cgroup-memory-off` and the reboot again, and report it. `cgroup-memory-off` removes exactly those two words and gives back the same bytes; a file that already holds one of them is refused. The Raspberry Pi kernel acts on `cgroup_enable=memory` alone; the other word is harmless. `release` does not check the controller, so read `status` before it. The controller costs the kernel a few MiB of bookkeeping on the board; `release` runs the ordinary admission controls on the new boot, so a board that no longer clears them stays drained. If the reboot brings a power warning, `release` removes only the drain and leaves the power hold to automatic recovery. A reflashed card boots without the setting.
 
 **What `stop` restores.** It stops and resets the unit, writes the saved network settings back, then reads each board again over the unprivileged account. A board's drain is removed only when the unit is gone, the settings are restored and no swap is configured. Anything else keeps that drain and `stop` exits 1: run it again. The tensor cache stays under `/var/lib/greybeard-llama-rpc` on the card unless `--purge-cache` is given. `stop` works on a board with a power hold or a warm board too; the power hold stays for automatic recovery. `stop` never removes the Pi hold or a drain it did not write. The unit also ends by itself after 12 hours, and a reboot leaves nothing but the cache and the binary; `stop` is still what removes the drains.
 

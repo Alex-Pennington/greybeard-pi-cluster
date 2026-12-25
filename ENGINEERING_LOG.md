@@ -2,6 +2,19 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-25 · llama.cpp RPC window run on 4 and on 13 boards
+
+- Request: Alex, 2026-12-25, first the pilot boards, then a bank of up to 15 beside the running batch job.
+- The memory controller works: `cgroup_enable=memory` took effect on 15 of 15 boards at the first reboot, each back in under two minutes with no power flag. All 15 keep it.
+- 4 boards, 3B model: load 110 s cold, 27 s warm; 2.0 to 2.1 tokens/s. 13 boards, 8B model: load 319 s cold, 57 to 64 s warm; 0.78 tokens/s undisturbed. The coordinator alone runs the same 8B model at 2.9 tokens/s. All links were 100 Mb/s. [Tables](workloads/cluster/llama-rpc/README.md#pilot).
+- Memory the kernel cannot drop stayed at 347 MiB or less per board under the 512 MiB limit, with no kill, no swap and no throttle flag; 45.8 °C at most. `memory.peak` reaches the limit through file cache, so it is no test.
+- The packet filter holds: another LAN host timed out on the server port.
+- Found on the boards and fixed: `plan` gave `--override-tensor` twice and llama.cpp keeps only the last, which would have put an 8B model's output matrix on a board. `status` now reports unreclaimable memory, kills and link speed.
+- A manager restart with the window open left all 13 servers running.
+- Limits: one prompt, one coordinator host that was busy with other work, two unsampled completions. The 3B figures were sampled during the run. Nothing was measured on a 1000 Mb/s link.
+- Two of the 15 prepared boards had swap from the image; 4 of 80 in the fleet do. `start` refused them and they were left as found.
+- Next: the same runs once the bank has 1000 Mb/s links.
+
 ## 2026-12-25 · Board slots, second version after the canary (cloud session, not deployed)
 
 - Request: Alex, 2026-12-25, after the canary result: build the second version and see it through.
