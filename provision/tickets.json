@@ -1,4 +1,22 @@
 {
+  "cluster/flops-arm64": {
+    "manifest": "cbab974cb8e8b3a2d9764ef759fab65dcdbc5c975cdd6e1c5d959de56df2ae79",
+    "pr": 75,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51764062636",
+    "try": 1
+  },
+  "cluster/flops-x86": {
+    "manifest": "90e7ec9f3dfdaa131f813bb12eaa1fe092b4e3bea28f957ee5352bd71c1b2593",
+    "pr": 75,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51764062636",
+    "try": 1
+  },
+  "mars-suite/m110a-screen-arm64": {
+    "manifest": "827acf2287470d0241abec7a8cc1616f914292fb23503cc8be58e19def4ee99a",
+    "pr": 74,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51762972490",
+    "try": 1
+  },
   "mars-suite/receiver-timing-arm64": {
     "manifest": "fd13ffd1f569d5dae13713cdc0b30be403ae9e6e12e324abb5944cab83658c61",
     "pr": 67,
