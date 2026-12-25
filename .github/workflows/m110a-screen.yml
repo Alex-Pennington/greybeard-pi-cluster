@@ -1,0 +1,66 @@
+# Build the m110a-screen bundle (workloads/mars-suite/m110a-screen) at the pinned modem commit with its patch, and run
+# a sample of its tasks on a hosted arm64 runner: memory and time for the job file's limits, and the smoke task's
+# attempt for the committed verifier cases. Synthetic signals only.
+name: m110a-screen
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - workloads/mars-suite/m110a-screen/**
+      - "!workloads/mars-suite/m110a-screen/*.md"
+      - .github/workflows/m110a-screen.yml
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-bundle.yml
+    with:
+      job-name: m110a-screen-arm64
+      architecture: arm64
+      source-commit: ${{ github.sha }}
+      build-command: bash workloads/mars-suite/m110a-screen/build.sh m110a-screen-arm64
+      bundle: m110a-screen-arm64.zip
+      retention-days: 90
+
+  measure:
+    needs: bundle
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        tasks:
+          - "smoke 2400S/clean/00/p00 2400S/awgn-lo/00/p00 2400S/awgn-lo/00/p01 2400S/awgn-lo/00/p02"
+          - "2400S/f5ms2hz-hi/00/p00 2400S/f5ms2hz-hi/00/p01 2400S/f5ms2hz-hi/00/p02"
+          - "1200S/f2ms2hz-lo/00/p00 1200S/f2ms2hz-lo/00/p01 1200S/f2ms2hz-lo/00/p02"
+          - "600S/f5ms2hz-hi/00/p00 600S/f5ms2hz-hi/00/p01 600S/f5ms2hz-hi/00/p02"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle-m110a-screen-arm64
+          path: dl
+      - name: Measure
+        run: |
+          python3 -m zipfile -e dl/*.zip bundle && chmod -R u+x bundle/build
+          echo "bundle $(sha256sum dl/*.zip | cut -d' ' -f1)"
+          docker run --rm -v "$PWD:/w" -w /w python:3.13-slim-trixie \
+            bash workloads/mars-suite/m110a-screen/ci_measure.sh bundle out ${{ matrix.tasks }}
+      - name: Show the smoke task's attempt, the source of the committed verifier cases
+        if: startsWith(matrix.tasks, 'smoke')
+        run: cd out/smoke/attempt && tar cz result.json receipt.sha256 | base64 -w0 | sed 's/^/FIXTURE /'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: measure-${{ strategy.job-index }}
+          path: out
+          retention-days: 90

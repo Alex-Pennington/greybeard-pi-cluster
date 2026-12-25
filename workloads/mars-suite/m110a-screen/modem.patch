@@ -1,0 +1,258 @@
+diff --git a/third_party/m110-modem/src/equalizer/mmse_turbo.h b/third_party/m110-modem/src/equalizer/mmse_turbo.h
+index ba74840..795f7a1 100644
+--- a/third_party/m110-modem/src/equalizer/mmse_turbo.h
++++ b/third_party/m110-modem/src/equalizer/mmse_turbo.h
+@@ -202,6 +202,15 @@ public:
+     bool segment = false;
+     bool reduced = false;
+     double diagonal = 1.0, feedback = 1.0;
++    bool early = false, track = false, averaged = false, wide = false;
++    // screening study diagnostics: passes run, blocks, and the equaliser's summed tap span
++    struct PassStats {
++        size_t blocks = 0, passes = 0, spans = 0, span_sum = 0, solves = 0;
++        ~PassStats() {
++            if (blocks)
++                std::fprintf(stderr, "passes %zu %zu %zu %zu %zu\n", blocks, passes, spans, span_sum, solves);
++        }
++    } pstats;
+     MmseTurbo(ModeId mode, int block_frames, const Options& o)
+         : cfg_(ModeDatabase::get(mode)), il_(cfg_.interleaver), o_(o), bf_(block_frames) {
+         u_ = cfg_.unknown_data_len;
+@@ -235,6 +244,14 @@ public:
+             if (v == "brief") reduced = true;
+             if (v == "damp" || v == "joint") feedback = 0.75;
+             if (v == "split" || v == "joint") segment = true;
++            if (study::has("p2")) o_.iterations = 2;
++            if (study::has("p6")) o_.iterations = 6;
++            if (study::has("d50")) diagonal = 0.5;
++            if (study::has("d25")) diagonal = 0.25;
++            early = study::has("stop");
++            track = study::has("track");
++            averaged = study::has("avg");
++            wide = study::has("wide");
+         }
+     }
+ 
+@@ -275,8 +292,10 @@ public:
+         sigma2_ = 0.02 * rxpow_;
+         cfo_hz_ = 0;
+         if (o_.adapt) choose_span();
++        if (o_.adapt && wide) ensure_span(o_.stream_min_pre, o_.stream_min_post);
+         if (o_.derotate) derotate_passes();
+         out.eq.assign(N_, cf(0, 0));
++        ++pstats.blocks;
+         for (int it = 0; it < o_.iterations; it++) {
+             if (o_.genie_est && truth) {
+                 const auto sm = sm_;
+@@ -328,6 +347,7 @@ public:
+                             ext[i] = std::max(-20.0f, std::min(20.0f, ext_c[2 * p + c] + comb[2 * p + c] - dil[i]));
+                         }
+             }
++            ++pstats.passes;
+             if (it + 1 == o_.iterations) {
+                 out.bits.resize(app.size());
+                 for (size_t i = 0; i < app.size(); i++) out.bits[i] = app[i] < 0 ? 1 : 0;
+@@ -481,7 +501,10 @@ public:
+         // Keep 48 trellis steps after repetition combining.
+         const size_t guard_len = 96 * (study::variant() == "repeat" ? rep : 1);   // coded-bit LLRs: 48 trellis steps (detail::bcjr's guard)
+         std::vector<float> dil;
++        std::vector<uint8_t> hard, last_hard;
++        ++pstats.blocks;
+         for (int it = 0; it < o_.iterations; it++) {
++            ++pstats.passes;
+             fit_channel(fa1, fb1);
+             if (it == 0) {
+                 for (int p = 0; p < o_.profile_passes; p++) {
+@@ -524,6 +547,16 @@ public:
+             auto e = il_.interleave_float(eb);
+             std::copy(e.begin(), e.begin() + (lfb - lfa) * per, ext_il.begin() + lfa * per);
+             update_priors(ext_il, lfa, lfb);
++            if (early) {
++                // stop: the block's coded bits' a-posteriori signs repeat, so another pass would feed
++                // back the same symbols. The whole-record run() has no such test: its record ends in
++                // noise, whose decisions never settle.
++                hard.resize(dil.size());
++                for (size_t i = 0; i < dil.size(); i++) hard[i] = dil[i] + eb[i] < 0 ? 1 : 0;
++                const bool settled = it > 0 && hard == last_hard;
++                last_hard.swap(hard);
++                if (settled) break;
++            }
+         }
+         out.index = sblock_;
+         out.frames = fb - fa;
+@@ -838,8 +871,27 @@ private:
+     // ---- equaliser ---------------------------------------------------------------------
+     void equalise(std::vector<float>& chan, std::vector<cf>& eq, size_t fa = 0, size_t fb = 0) {
+         if (fb == 0 || fb > Nf_) fb = Nf_;
+-        const int T = T_;
+-        const int Q = post_, Pp = pre_;
++        // track: only the taps that hold power in these frames (floor and margin as choose_span, at
++        // least 4 either side of the cursor). The power left out counts as noise.
++        int k_lo = 0, k_hi = T_ - 1;
++        double left_out = 0;
++        if (selected && track) {
++            std::vector<double> p(T_, 0.0);
++            double tot = 0;
++            for (size_t f = fa; f < fb; f++) for (int k = 0; k < T_; k++) p[k] += std::norm(hf_[f][k]);
++            for (int k = 0; k < T_; k++) { p[k] /= double(fb - fa); tot += p[k]; }
++            int kmin = pre_, kmax = pre_;
++            for (int k = 0; k < T_; k++)
++                if (p[k] >= o_.span_floor * tot) { kmin = std::min(kmin, k); kmax = std::max(kmax, k); }
++            k_lo = std::max(0, std::min(kmin - o_.margin, pre_ - 4));
++            k_hi = std::min(T_ - 1, std::max(kmax + o_.margin, pre_ + 4));
++            for (int k = 0; k < T_; k++) if (k < k_lo || k > k_hi) left_out += p[k];
++        }
++        const int T = k_hi - k_lo + 1;
++        const int Q = k_hi - pre_, Pp = pre_ - k_lo;
++        const double noise = diagonal * sigma2_ + left_out;
++        ++pstats.spans;
++        pstats.span_sum += static_cast<size_t>(T);
+         const int j0 = -(Pp + o_.e1);
+         const int Nw = T + o_.e1 + o_.e2;
+         const int K = Nw + T - 1;
+@@ -851,10 +903,17 @@ private:
+         std::fill(chan.begin(), chan.end(), 0.0f);
+         double mu_sum = 0, mu_cnt = 0;
+         fnoise_.assign(Nf_, 0.0);
++        // avg: one filter per frame. R0 = vbar H H^H + noise I at the frame's centre; the symbol's own
++        // unit variance is a rank-one term, so x = R0^-1 h / (1 + (1 - vbar) h^H R0^-1 h)
++        // (Tuchler, Singer and Koetter 2002, the time-averaged approximation).
++        long avg_frame = -1;
++        bool avg_ok = false;
++        std::vector<cd> ax(Nw), ahc(Nw);
++        double amu = 0;
+         for (size_t n = fa * P_; n < fb * P_; n++) {
+             // A probe symbol is known: nothing is decided or scored there, so it is not equalised
+             if (n % P_ >= size_t(u_)) continue;
+-            for (int t = 0; t < T; t++) g[t] = interp_tap(n, T - 1 - t);   // g[t] = h_{Q-t}
++            for (int t = 0; t < T; t++) g[t] = interp_tap(n, k_hi - t);   // g[t] = h_{Q-t}
+             for (int c = 0; c < K; c++) {
+                 const long m = long(n) + c + c0;
+                 if (m < 0 || m >= long(N_)) { Lam[c] = 0; mean[c] = 0; }
+@@ -870,23 +929,66 @@ private:
+                 const int t = cn - i;
+                 hc[i] = (t >= 0 && t < T) ? g[t] : cd(0, 0);
+             }
+-            // g[t] conj(g[t + dd]), the same product for every row of R
+-            for (int dd = 0; dd < T; dd++)
+-                for (int t = 0; t + dd < T; t++) gg[static_cast<size_t>(dd) * T + t] = g[t] * std::conj(g[t + dd]);
+-            for (int i = 0; i < Nw; i++) {
+-                for (int i2 = 0; i2 <= i; i2++) {
+-                    cd acc = 0;
+-                    const int dd = i - i2;
+-                    if (dd < T) {
+-                        const cd* c = &gg[static_cast<size_t>(dd) * T];
+-                        for (int t = 0; t + dd < T; t++) acc += c[t] * Lam[i + t];
++            bool solved;
++            if (selected && averaged) {
++                const long f = static_cast<long>(n / P_);
++                if (f != avg_frame) {
++                    avg_frame = f;
++                    const size_t nc = static_cast<size_t>(f) * P_ + static_cast<size_t>(u_) / 2;
++                    std::vector<cd> gc(T);
++                    for (int t = 0; t < T; t++) gc[t] = interp_tap(nc, k_hi - t);
++                    const long m0 = std::max<long>(0, f * long(P_) + c0);
++                    const long m1 = std::min<long>(long(N_), (f + 1) * long(P_) + c0 + K);
++                    double vbar = 0;
++                    for (long m = m0; m < m1; m++) vbar += sv_[m];
++                    vbar = m1 > m0 ? vbar / double(m1 - m0) : 1.0;
++                    for (int i = 0; i < Nw; i++) {
++                        for (int i2 = 0; i2 <= i; i2++) {
++                            cd acc = 0;
++                            const int dd = i - i2;
++                            // row i sees symbols c = i .. i + T - 1 through g[c - i]
++                            for (int t = 0; t + dd < T; t++) acc += gc[t] * std::conj(gc[t + dd]);
++                            acc *= vbar;
++                            if (i == i2) acc += noise;
++                            R[i * Nw + i2] = acc;
++                            R[i2 * Nw + i] = std::conj(acc);
++                        }
++                        const int t = cn - i;
++                        ahc[i] = (t >= 0 && t < T) ? gc[t] : cd(0, 0);
++                    }
++                    ++pstats.solves;
++                    avg_ok = chol_solve(R, ahc, Nw, ax);
++                    if (avg_ok) {
++                        cd q = 0;
++                        for (int i = 0; i < Nw; i++) q += std::conj(ahc[i]) * ax[i];
++                        const double scale = 1.0 / (1.0 + (1.0 - vbar) * q.real());
++                        for (int i = 0; i < Nw; i++) ax[i] *= scale;
++                        amu = q.real() * scale;
++                    }
++                }
++                solved = avg_ok;
++                if (solved) { x = ax; hc = ahc; }
++            } else {
++                // g[t] conj(g[t + dd]), the same product for every row of R
++                for (int dd = 0; dd < T; dd++)
++                    for (int t = 0; t + dd < T; t++) gg[static_cast<size_t>(dd) * T + t] = g[t] * std::conj(g[t + dd]);
++                for (int i = 0; i < Nw; i++) {
++                    for (int i2 = 0; i2 <= i; i2++) {
++                        cd acc = 0;
++                        const int dd = i - i2;
++                        if (dd < T) {
++                            const cd* c = &gg[static_cast<size_t>(dd) * T];
++                            for (int t = 0; t + dd < T; t++) acc += c[t] * Lam[i + t];
++                        }
++                        if (i == i2) acc += noise;
++                        R[i * Nw + i2] = acc;
++                        R[i2 * Nw + i] = std::conj(acc);
+                     }
+-                    if (i == i2) acc += diagonal * sigma2_;
+-                    R[i * Nw + i2] = acc;
+-                    R[i2 * Nw + i] = std::conj(acc);
+                 }
++                ++pstats.solves;
++                solved = chol_solve(R, hc, Nw, x);
+             }
+-            if (!chol_solve(R, hc, Nw, x)) {
++            if (!solved) {
+                 ++stats.singular;
+                 eq[n] = cf(0, 0);
+                 if (n % P_ < size_t(u_)) fnoise_[n / P_] += 1.0 / double(u_);
+@@ -894,7 +996,7 @@ private:
+             }
+             cd mu_c = 0, z = 0;
+             for (int i = 0; i < Nw; i++) { mu_c += std::conj(hc[i]) * x[i]; z += std::conj(x[i]) * y[i]; }
+-            double mu = mu_c.real();
++            double mu = (selected && averaged) ? amu : mu_c.real();
+             mu = std::max(1e-4, std::min(1.0 - 1e-6, mu));
+             const cd zn = z / mu;
+             eq[n] = cf(float(zn.real()), float(zn.imag()));
+diff --git a/third_party/m110-modem/src/study.h b/third_party/m110-modem/src/study.h
+index 3bb821b..ce7de41 100644
+--- a/third_party/m110-modem/src/study.h
++++ b/third_party/m110-modem/src/study.h
+@@ -5,10 +5,31 @@
+ 
+ // The worker supplies a technique only. Selection uses detected modes.
+ namespace study {
+-inline std::string_view variant() {
++// M110_STUDY is one technique name, then optional "+flag" parts (screening study, m110a-c5):
++//   p2      two equalise and decode passes instead of four
++//   p6      six passes
++//   stop    live path: up to four passes; a block ends when the decoder's hard decisions repeat
++//   track   the equaliser uses only the taps that hold power in the frames it equalises
++//   avg     one equaliser solve per frame, from the frame's mean symbol variance
++//   d50, d25  multiply the equaliser's noise diagonal by 0.5 or 0.25
++//   wide    the recording path keeps the live path's minimum tap span
++inline std::string_view whole() {
+     static const char* v = std::getenv("M110_STUDY");
+     return v ? v : "";
+ }
++inline std::string_view variant() {
++    const auto w = whole();
++    return w.substr(0, w.find('+'));
++}
++inline bool has(std::string_view flag) {
++    auto w = whole();
++    for (size_t at = w.find('+'); at != std::string_view::npos;) {
++        const size_t next = w.find('+', at + 1);
++        if (w.substr(at + 1, next == std::string_view::npos ? next : next - at - 1) == flag) return true;
++        at = next;
++    }
++    return false;
++}
+ inline bool short_path() {
+     auto v = variant();
+     return v == "short" || v == "one" || v == "light" || v == "heavy"
