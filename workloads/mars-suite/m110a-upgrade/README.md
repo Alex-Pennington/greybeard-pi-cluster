@@ -22,7 +22,7 @@ A bundle is the registered study bundle of the same lane and architecture with a
 - `bin/candidate_rx` and `bin/candidate_lan`, the upgrade's `m110a_rx` and `m110_lan`, built with the study's compiler and flags;
 - a new `lock.json`. The study's lock is kept as `study-lock.json`.
 
-The worker ([up_worker.py](up_worker.py)) uses the study's renderer, receiver harness and byte scorer from the bundle. [candidate.py](candidate.py) with [up_arms.csv](up_arms.csv) is the only place that knows how an arm is started.
+The worker ([up_worker.py](up_worker.py)) uses the study's renderer, receiver harness and byte scorer from the bundle. The render and each receiver run in a child process, and the task's own process does not import NumPy, because the cluster's memory ceiling is the summed resident memory of the process tree. [candidate.py](candidate.py) with [up_arms.csv](up_arms.csv) is the only place that knows how an arm is started.
 
 ### Set the pin
 
@@ -110,4 +110,16 @@ With one task per board, the public lane is about 3.6 hours on 80 boards and 9.5
 
 **These are planning figures, not measurements.** The model is in `upgrade.estimate()`. A live receiver takes the length of the audio plus about 8 s, because it is paced at 1×: that part cannot go faster on any host, and it is about half of the planned Pi total. The CPU parts use the study's Pi 4 medians, rounded up; x86_64 is taken as a third of them. For comparison, the study's median Pi task was 136 s. The split keeps the planned longest task below 8 minutes. The study's longest Pi parts were 945 to 1,447 s; a split task here has at most three paced receivers.
 
-Memory, time limits and what ran before submission are in each job's README.
+Memory and time limits are in each job's README.
+
+## What ran before submission
+
+On a Linux x86_64 development host, with local builds of the study's sources, a reconstruction of the study's renderer and an in-flux build of the upgrade (not a pinned commit):
+
+- 41 different tasks end to end (render, receive, score, verify), each accepted by the verifier: qualification in both lanes; the named cases V-Q543.kg7hf, V-Q401.mars, D-D048.mars, D-D416.mars, D-D272.brain and D-D416.brain; panel L 2400S clean and fading and 150L clean, both parts; cut-off 2400S and 150S; silence, noise and tone; panel D white and fading with 75L; panel T with PathSim and HFChanSim in fading and in white noise; panel S clean, white and fading; the Brain transmitter with BF and BL in a private stand-in of the licensed lane.
+- Each simulator and condition pair but the two of `signal_lab`, with negative controls on the channel metadata, the seed, the cut point, the payload digest and the outcome. All were rejected.
+- The qualification task also with the study's own experimental build in the place of the upgrade, through a changed `up_arms.csv`.
+- The review on both lanes, from folders and from receipt ZIPs.
+- `up_package.py compile x86_64`, `build` on a stand-in study ZIP, `repin` with and without `--bundles`.
+
+Not run: a registered-format bundle, ARM64, the `Dockerfile`, panel X and any other `signal_lab` input (no renderer on that host), and the stratum B inputs with their real payloads (Paul Decker's payload files could not be downloaded there; stand-in bytes were used, so the third target is not reproduced locally). The comparison of the offline ledger with the pinned `plan.jsonl` runs first at build time.

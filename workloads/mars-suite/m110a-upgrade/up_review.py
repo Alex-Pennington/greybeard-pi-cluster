@@ -50,19 +50,24 @@ def study_interval():
     return module.interval
 
 
-def use_scorer(folder):
-    """The byte scorer a lane's worker used: the study's public score.py, or the provider's for
-    the licensed lane. up_score.outcome() imports `score` when it is called."""
-    for name in ("score", "external", "receivers"):
+def use_scorer(provider):
+    """The byte scorer a lane's worker used: the study's public score.py, or the provider's (with
+    its external.py) for the licensed lane, after the study's own digest check of the provider
+    files. up_score.outcome() imports `score` when it is called."""
+    folder = HERE.parent / "m110a-study"
+    if provider is not None:
+        import provider_runtime          # the study's: pins the provider's five runtime files
+
+        provider_runtime.checked_files(provider)
+        folder = provider.resolve() / "runtime"
+    for name in ("score", "external"):
         sys.modules.pop(name, None)
-    spec = importlib.util.spec_from_file_location("score", folder / "score.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(folder))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(folder))
-    sys.modules["score"] = module
+    for name in ("external", "score"):
+        if (folder / (name + ".py")).is_file():
+            spec = importlib.util.spec_from_file_location(name, folder / (name + ".py"))
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            spec.loader.exec_module(module)
 
 
 def attempts(folder):
@@ -112,7 +117,7 @@ def ingest(bundle, receipts, temp, provider, problems):
     if lane == "reference" and provider is None:
         stats["not_read_no_provider"] = sum(1 for _ in attempts(receipts))
         return arch, lane, stats, inputs, rows
-    use_scorer(provider.resolve() / "runtime" if lane == "reference" else HERE.parent / "m110a-study")
+    use_scorer(provider if lane == "reference" else None)
     cached = (sha(raw), lock)
     for task, head, data, digest, metrics, error in attempts(receipts):
         stats["attempts"] += 1

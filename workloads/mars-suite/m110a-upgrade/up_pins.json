@@ -2,7 +2,6 @@
   "design": "m110a-upgrade-v1",
   "candidate": {
     "repo": "Alex-Pennington/mARScom-modem",
-    "branch": "claude/quirky-thompson-0z2pjp",
     "commit": "0000000000000000000000000000000000000000",
     "status": "PLACEHOLDER: the upgrade has no final commit yet. Set it with up_package.py repin, never by hand."
   },
