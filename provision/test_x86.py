@@ -285,6 +285,8 @@ MUNIN_ENV = {
     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus",
     "GSM_SKIP_SSH_AGENT_WORKAROUND": "true",
     "SSH_AUTH_SOCK": "/run/user/{uid}/gnupg/S.gpg-agent.ssh"}
+# What Munin's manager sets since its first reboot after host setup (x86_book.HOST_ENVIRONMENTS).
+MUNIN_BOOTED_ENV = {k: v for k, v in MUNIN_ENV.items() if k not in ("GSM_SKIP_SSH_AGENT_WORKAROUND", "SSH_AUTH_SOCK")}
 # Saga's fresh slot-account manager, as its probe reported it (hooks.environment, placeholders).
 SAGA_ENV = {
     "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/{uid}/bus", "HOME": "{home}",
@@ -327,12 +329,22 @@ class ManagerEnvironment(Pool):
         self.admit("x86-saga", hooks=dict(x86.expected_hooks("x86-munin"), environment=env))
         return x86.state()["x86-saga"]
 
-    def test_munin_is_unchanged(self):
+    def test_munin_lacks_only_the_two_agent_variables(self):
+        """The baseline keeps them. A manager that first starts with the agent units masked sets neither."""
         self.assertEqual(x86.MANAGER_ENV, MUNIN_ENV)
-        self.assertEqual(x86.manager_env("x86-munin"), MUNIN_ENV)
+        self.assertEqual(x86.manager_env.real("x86-munin"), MUNIN_ENV)
+        self.assertEqual(x86.manager_env("x86-munin"), MUNIN_BOOTED_ENV)
         self.assertNotIn("x86-munin", x86.MANAGER_ENV_DIFFERENCES)
         self.admit()
         self.assertEqual(x86.state()["x86-munin"][0], "ready")
+        for env in (MUNIN_ENV, dict(MUNIN_BOOTED_ENV, SSH_AUTH_SOCK=MUNIN_ENV["SSH_AUTH_SOCK"]),
+                    dict(MUNIN_BOOTED_ENV, LD_PRELOAD="/x.so"),
+                    dict(MUNIN_BOOTED_ENV, PATH="/tmp:" + MUNIN_ENV["PATH"])):
+            with self.subTest(env=sorted(set(env.items()) ^ set(MUNIN_BOOTED_ENV.items()))):
+                self.admit(hooks=dict(x86.expected_hooks("x86-munin"), environment=env))
+                self.assertEqual(x86.state()["x86-munin"][0], "held")
+                self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=env), GATE_ARGV(), "x86-munin"),
+                                 ["manager_env"])
 
     def test_saga_passes_with_its_map_and_fails_without(self):
         self.assertEqual(x86.manager_env("x86-saga"), SAGA_ENV)
@@ -367,17 +379,19 @@ class ManagerEnvironment(Pool):
             with self.subTest(env=sorted(set(env.items()) ^ set(HAR_ENV.items()))):
                 self.assertEqual(self.gate_env(env), ["manager_env"])
 
-    def test_har_entry_obeys_the_rules_of_x86s_own_map(self):
-        entry = x86_book.HOST_ENVIRONMENTS["x86-har"]
-        self.assertEqual(list(x86_book.HOST_ENVIRONMENTS), ["x86-har"])
-        self.assertNotIn("x86-har", x86.MANAGER_ENV_DIFFERENCES)
-        with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {"x86-har": entry}):
-            x86.differences()                       # Forbidden variables, a widened PATH: refused here.
-            self.assertEqual(x86.manager_env.real("x86-har"), HAR_ENV)
+    def test_the_entries_obey_the_rules_of_x86s_own_map(self):
+        want = {"x86-har": HAR_ENV, "x86-munin": MUNIN_BOOTED_ENV}
+        self.assertEqual(set(x86_book.HOST_ENVIRONMENTS), set(want))
+        for name, env in want.items():
+            with self.subTest(name):
+                self.assertNotIn(name, x86.MANAGER_ENV_DIFFERENCES)
+                with patch.dict(x86.MANAGER_ENV_DIFFERENCES, {name: x86_book.HOST_ENVIRONMENTS[name]}):
+                    x86.differences()               # Forbidden variables, a widened PATH: refused here.
+                    self.assertEqual(x86.manager_env.real(name), env)
 
-    def test_har_entry_moves_no_other_host_and_not_the_role_fingerprint(self):
+    def test_the_entries_move_no_other_host_and_not_the_role_fingerprint(self):
         plain = x86.manager_env.real
-        for name in ("x86-munin", "x86-saga", "x86-gangleri", "x86-thridi", "x86-jafnhar", "x86-other"):
+        for name in ("x86-saga", "x86-gangleri", "x86-thridi", "x86-jafnhar", "x86-other"):
             self.assertEqual(x86.manager_env(name), plain(name))
         before = x86.role_fingerprint()
         with patch.dict(x86_book.HOST_ENVIRONMENTS, clear=True):
@@ -402,7 +416,7 @@ class ManagerEnvironment(Pool):
         self.assertEqual(x86.manager_env("x86-thridi"),
                          {k: v for k, v in x86.MANAGER_ENV.items() if k not in gone})
         self.assertEqual(x86.manager_env("x86-saga"), SAGA_ENV)
-        self.assertEqual(x86.manager_env("x86-munin"), MUNIN_ENV)
+        self.assertEqual(x86.manager_env("x86-munin"), MUNIN_BOOTED_ENV)
         self.assertEqual(x86.gate_faults(dict(GATE_FACTS(), manager_env=GANGLERI_ENV), GATE_ARGV(),
                                          "x86-gangleri"), [])
         for env in (MUNIN_ENV, SAGA_ENV, dict(GANGLERI_ENV, PATH=MUNIN_ENV["PATH"]),

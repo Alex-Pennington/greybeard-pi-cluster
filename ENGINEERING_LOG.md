@@ -17,6 +17,13 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Known limits: a memory refusal caps the board until the manager pass ends, even if memory frees later. A refusal for a reason other than memory still cools the whole board for 5 minutes. Each extra task is still a wave of its own.
 - Next: the cluster agent reviews and deploys under `./fleet autoqueue hold`, then reruns the canary at 4 with a measured figure for the workload.
 
+## 2026-12-25 · Munin after its first reboot since host setup
+
+- Alex cleaned Munin. SpeedStep was off in its BIOS, which kept turbo off (`no_turbo` 1, 3.0 GHz) although TurboMode read Enabled. SpeedStep and FanCtrlOvrd are now on.
+- Eight busy loops for 10 minutes at the 65 W limit: 78 °C settled, 80 °C peak, about 3.7 GHz. At 75 W for 4 minutes: 87 °C, 3.8 GHz. A test at 80 W reached 90 °C and ran at 65 W. The limit stays at 65 W.
+- The manager of the slot account no longer sets `GSM_SKIP_SSH_AGENT_WORKAROUND` and `SSH_AUTH_SOCK`, so admission held the host on `hooks`. `x86_book.HOST_ENVIRONMENTS` now has an `x86-munin` entry that omits the two. The role fingerprint does not move; x86 requests requeue.
+- m110a-study-x86 timings after this date come from a faster clock than those before it.
+
 ## 2026-12-25 · llama.cpp RPC window, opt-in (cloud session, not deployed, no board has run it)
 
 - Request: Alex, 2026-12-25: an opt-in, reversible llama.cpp RPC inference mode on a subset of the boards, coordinator on the gigabit development Pi.

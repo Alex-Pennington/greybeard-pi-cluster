@@ -299,7 +299,7 @@ class Hooks(unittest.TestCase):
             self.addCleanup(override.stop)
         uid = os.getuid()
         self.env = "\n".join(k + "=" + v.replace("{home}", str(self.home)).replace("{user}", "gbx86")
-                             .replace("{uid}", str(uid)) for k, v in x86.MANAGER_ENV.items())
+                             .replace("{uid}", str(uid)) for k, v in x86.manager_env("x86-munin").items())
         self.dropin_paths = ""
         self.units = "dbus.service loaded active running D-Bus\ndbus.socket loaded active running x\n"
         self.cron = subprocess.CompletedProcess([], 1, "", "You (gbx86) are not allowed to use this program (crontab)\n")
