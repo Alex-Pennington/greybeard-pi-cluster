@@ -6,7 +6,7 @@
 
 A designated Pi can run several one-CPU tasks of one named workload at once ([board slots](MANAGEMENT.md#board-slots)), admitted by memory on the board and by the controller. It is off without a private file on the controller, and the plain worker and its digest are unchanged.
 
-Evidence is offline: `test_board_slots.py` (27 tests: the real slot worker in child processes, the dispatch against a fake play, and the new play run by Ansible against the local machine with two waves on one stand-in board). **Nothing has run on the fleet.** No board has held two tasks, and no memory, heat, power or timing figure exists for it. Done requires the canary on one board at 2, 3 and 4 tasks, with its receipts reviewed.
+Evidence is offline: `test_board_slots.py` (27 tests: the real slot worker in child processes, the dispatch against a fake play, and the new play run by Ansible against the local machine with two waves on one stand-in board). **The [canary](MANAGEMENT.md#board-slots-canary) ran on one board:** 2 and 3 tasks at once with no fault, up to 59.4 °C. A fourth was refused, so nothing is known about four busy cores. Not qualified: any other board, any other workload, and any run longer than about an hour.
 
 ## Pi loopback class · 2026-12-22 UTC
 
