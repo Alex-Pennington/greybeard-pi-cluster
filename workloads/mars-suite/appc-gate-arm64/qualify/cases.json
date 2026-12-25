@@ -1,0 +1,26 @@
+[
+ {
+  "name": "good",
+  "task": "smoke",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "other-task",
+  "task": "repeat/0000",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "other-build",
+  "task": "smoke",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "missing-record",
+  "task": "smoke",
+  "exit": 0,
+  "expect": "reject"
+ }
+]
