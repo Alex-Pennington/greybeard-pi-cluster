@@ -35,11 +35,20 @@ WRAPPER = Path("/usr/local/libexec/greybeard-verify")
 STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
         "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py",
-        "general_stop.py", "general_stop.yml", "general_flow.py", "dispatch.cfg")
+        "general_stop.py", "general_stop.yml", "general_flow.py", "dispatch.cfg",
+        "general_slots.yml", "general_slot_worker.py")
 # The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
 # and the health checks. A request records this digest so stow.py credits a receipt only to a request
 # whose worker code is the same. A controller-only change leaves it unchanged.
 WORKER = ("general.yml", "general_worker.py", "power_window.py", "worker_health.py")
+# Board slots, a canary (MANAGEMENT.md, "Board slots"): the one workload named in the private SLOTS_FILE runs
+# through general_slots.yml, which sends the worker above unchanged and SLOT_FILES after it, and the boards
+# that file lists take that many of its tasks at once. Such a request records slot_worker_digest(), so its
+# receipts and those of a request run by the plain worker are never credited to each other. Without the
+# file nothing here is used and WORKER's digest does not move.
+SLOT_FILES = ("general_slots.yml", "general_slot_worker.py")
+SLOTS_FILE = POOL / "slots.json"
+MAX_SLOTS = 4       # general_slot_worker.MAX_SLOTS: a Pi 4 has four cores.
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -386,6 +395,60 @@ def worker_digest(target=ARM64):
     for filename in (WORKER if target == ARM64 else x86_class().WORKER_FILES):
         h.update(filename.encode() + b"\0" + hashlib.sha256((HERE / filename).read_bytes()).digest())
     return h.hexdigest()
+
+
+_SLOTS_SAID = []    # The bad slots file last reported.
+
+
+def slot_boards(name):
+    """{board: tasks at once} when SLOTS_FILE names this workload, None when it does not or there is no
+    such file. The file is {"workload": "PROJECT/JOB", "boards": {"BOARD": 2 to MAX_SLOTS}}; one that is
+    anything else is reported and counts as absent, so a bad edit turns slots off and stops nothing."""
+    try:
+        raw = SLOTS_FILE.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        body = json.loads(raw)
+        require(isinstance(body, dict) and set(body) == {"workload", "boards"}
+                and type(body["workload"]) is str and NAME.fullmatch(body["workload"])
+                and isinstance(body["boards"], dict)
+                and all(type(k) is str and type(v) is int and 2 <= v <= MAX_SLOTS
+                        for k, v in body["boards"].items()), "Slots file")
+    except ValueError:
+        if _SLOTS_SAID[:] != [raw]:     # Once for each bad content: the dispatch reads the file every few seconds.
+            _SLOTS_SAID[:] = [raw]
+            print("Slots file ignored: it is not a workload and its boards, each with 2 to %d slots" % MAX_SLOTS,
+                  flush=True)
+        return None
+    return dict(body["boards"]) if body["workload"] == name else None
+
+
+def slot_worker_digest():
+    """worker_digest() for a request that runs in board slots: the same worker files and SLOT_FILES."""
+    h = hashlib.sha256(b"slots\0")
+    for filename in WORKER + SLOT_FILES:
+        h.update(filename.encode() + b"\0" + hashlib.sha256((HERE / filename).read_bytes()).digest())
+    return h.hexdigest()
+
+
+def request_worker(name, spec):
+    """The worker digest a request of this workload records now, and stow.py credits under."""
+    if arch(spec) == ARM64 and slot_boards(name) is not None:
+        return slot_worker_digest()
+    return worker_digest(arch(spec))
+
+
+def unpacked_mib(bundle):
+    """MiB the bundle takes unpacked, rounded up: each task unpacks its own copy into the board's RAM."""
+    with zipfile.ZipFile(bundle) as z:
+        return -(-sum(i.file_size for i in z.infolist()) // MIB)
+
+
+def slot_cost(limits, unpacked):
+    """MiB one more task of these limits may take on a board (general_slot_worker.py): its resident
+    ceiling, its scratch and its own unpacked bundle, all of them RAM on a Pi."""
+    return limits["peak_ram_mib"] + limits["scratch_mib"] + unpacked
 
 
 class Unplaceable(ValueError):
@@ -1164,9 +1227,11 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         atomic(root / "context", json.dumps(dict(started=time.time(), revision=revision, workload=name,
                                                  manifest=pin, bundle=spec["bundle"]["sha256"],
-                                                 worker=worker_digest(arch(spec)))))
+                                                 worker=request_worker(name, spec))))
     context = read(root / "context")
     require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"], "Workload changed")
+    # A slot request stays one for its whole life, whatever the slots file says later (slotted()).
+    require(not slotted(context) or flow is not None, "A request in board slots needs continuous dispatch")
     (root / "paused").unlink(missing_ok=True)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
     target = arch(spec)
@@ -1251,6 +1316,11 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
                              root, folder, sorted(plan), preempt, play)
     return wave(spec, root, bundle, waves, accepted, attempts, previous, smoke_done, facts, audit, dispatch,
                 tolerated, target, skip=frozenset(failed), carried=carried, admit=admit)
+
+
+def slotted(context):
+    """True for a request that began as the slot canary: every wave of it goes through general_slots.yml."""
+    return context.get("worker") == slot_worker_digest()
 
 
 def no_unused_board(facts, previous, required, loop):

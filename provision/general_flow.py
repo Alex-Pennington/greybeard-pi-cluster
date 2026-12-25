@@ -73,6 +73,7 @@ class Wave:
         self.error = self.thread = self.hold = None
         self.started = 0.0
         self.shrink = None          # gives back the storage hold of receipts already landed
+        self.slots = {}             # board -> its slot number, for a request in board slots
 
     def busy(self):
         """The boards this wave still occupies: every board until its own receipt is judged."""
@@ -126,6 +127,12 @@ class Flow:
                 if record:
                     self.losses.append(record)
         self.fault_drained = False
+        # Board slots (general_job.slot_boards): only for a request that began as the slot canary.
+        try:
+            self.slotted = job.slotted(job.read(root / "context"))
+        except FileNotFoundError:
+            self.slotted = False
+        self.unpacked = job.unpacked_mib(bundle) if self.slotted else 0
         existing = [int(p.name[5:]) for p in root.glob("wave-[0-9][0-9][0-9][0-9]")]
         self.next_index = max(existing, default=-1) + 1
         self.last_failed = 0
@@ -165,8 +172,34 @@ class Flow:
         return True
 
     def busy(self):
+        """The boards with a task of this request on them."""
         with self.lock:
             return set().union(*(w.busy() for w in self.open)) if self.open else set()
+
+    def load(self):
+        """{board: its tasks in flight}. Above one only on a board with slots."""
+        with self.lock:
+            return collections.Counter(n for w in self.open for n in w.busy())
+
+    def room(self):
+        """{board: tasks it may hold at once}: the slots file's number for the boards it lists, while it
+        still names this workload; one for every other board, and for every board of any other request."""
+        boards = job.slot_boards(self.name) if self.slotted else None
+        return collections.defaultdict(lambda: 1, boards or {})
+
+    def cost(self, task):
+        return job.slot_cost(job.task_limits(self.spec, self.by_id[task]), self.unpacked)
+
+    def fits(self, board, task, facts, load):
+        """A further task on a board that already runs some: the board's last reported available memory,
+        less the whole cost of each task in flight there, must clear this task's floor. The board's own
+        reserve step decides (general_slot_worker.py); this keeps a task it would refuse from being sent."""
+        if not load[board]:
+            return True
+        with self.lock:
+            owed = sum(self.cost(t) for w in self.open for n, t in w.tasks.items() if n == board and n in w.busy())
+        floor = job.task_limits(self.spec, self.by_id[task])["min_available_mib"]
+        return facts.get("available", 0) - owed * 1024 >= floor * 1024
 
     def pending(self, failed):
         return [t for t, k in self.keys.items() if k not in self.accepted and t not in failed]
@@ -359,11 +392,12 @@ class Flow:
         self.cooling = False
         probing = self.probing()        # Read before the claims: a probe that ends now still defers below.
         state = self.hooks.state()
+        room = self.room()
         with self.lock:
-            busy, claimed = self.busy(), set(self.claimed)
+            busy, claimed, load = self.busy(), set(self.claimed), self.load()
         now = self.clock()
         ready = {n for n, (s, _) in state.items() if s == "ready"}
-        free = {n for n in ready - busy - claimed if self.cooldown.get(n, 0) <= now}
+        free = {n for n in ready - claimed if load[n] < room[n] and self.cooldown.get(n, 0) <= now}
         if free & self.dirty:
             self.stop_silent(sorted(free & self.dirty))
         lost = {n for n, count in self.silent.items() if count >= SILENT_LIMIT}
@@ -381,19 +415,21 @@ class Flow:
             # Boards there are, all waiting out a cooldown: stay, so that a repeating fault is counted.
             self.cooling = bool(ready - busy - claimed - self.dirty - lost) or self.stopping()
             return False
-        inflight = len(busy)
+        inflight = sum(load.values())
+        seats = sum(room[n] for n in ready | busy)
         if not self.smoke_done():
             if self.open:
                 return False
-            room = 1
+            size = 1
         else:
             settled = len({t for t, why in self.outcomes if why is not None and self.keys[t] not in self.accepted})
             with self.lock:     # A long ramp task holds its board, not the rest of the ramp.
                 slow = sum(len(w.busy()) for w in self.open if now - w.started >= RAMP_PATIENCE)
-            room = job.ramp_size(len(self.accepted) + settled, len(ready | busy)) - (inflight - slow)
-            if room <= 0:
+            size = job.ramp_size(len(self.accepted) + settled, seats) - (inflight - slow)
+            if size <= 0:
                 return False
-            if not (len(facts) >= MIN_BATCH or not self.open or len(facts) >= room
+            # A board with a slot to fill does not wait for others: a wave gives a board one task.
+            if not (len(facts) >= MIN_BATCH or not self.open or len(facts) >= size or busy & set(facts)
                     or now - min(self.free_since.values()) >= COALESCE):
                 return False
         waiting = {t for t, k in self.keys.items() if k in self.crediting}
@@ -417,8 +453,12 @@ class Flow:
         previous = self.previous.copy()
         for task, boards in job.lost_boards(self.losses).items():
             previous[task] = previous[task] | boards
+        if busy & set(facts):      # Only where a board has slots: the memory its tasks in flight are owed.
+            loop_admit = admit or (lambda worker, task, chosen: True)
+            admit = lambda worker, task, chosen: (loop_admit(worker, task, chosen)      # noqa: E731
+                                                  and self.fits(worker, task, facts[worker], load))
         tasks = job.plan_wave(self.spec, self.accepted, self.attempts, previous, sorted(facts),
-                              self.smoke_done(), None, skip, admit=admit, size=room, last=self.known)
+                              self.smoke_done(), None, skip, admit=admit, size=size, last=self.known)
         if not tasks:
             required = pending if self.smoke_done() else [self.smoke]
             if not self.open and job.no_unused_board(
@@ -518,6 +558,12 @@ class Flow:
                 return False            # Otherwise wait for the waves in flight.
             wave = Wave(None, tasks)
             wave.hold, wave.shrink, wave.started = hold, shrink, self.clock()
+            if self.slotted:    # The lowest slot of each board that no task in flight holds.
+                held = collections.defaultdict(set)
+                for other in self.open:
+                    for name in other.busy():
+                        held[name].add(other.slots.get(name))
+                wave.slots = {n: min(set(range(job.MAX_SLOTS)) - held[n]) for n in tasks}
             self.waves_started += 1
             wave.thread = threading.Thread(target=self.work, args=(wave, facts, tolerated),
                                            name="wave-%d" % self.waves_started, daemon=True)
@@ -563,6 +609,8 @@ class Flow:
                     return
                 plan = {n: job.assignment(n, self.by_id[t], self.spec, facts[n], n in tolerated)
                         for n, t in live.items()}
+                for name, row in plan.items() if self.slotted else ():
+                    row["slot"] = dict(index=wave.slots[name], cost_mib=self.cost(row["task"]))
                 body = json.dumps(job.options(self.root, self.spec["bundle"]["sha256"], plan, self.bundle))
                 # The folder is made only now: a wave that dispatches nothing uses no number.
                 folder = self.root / f"wave-{self.next_index:04d}"
@@ -573,10 +621,11 @@ class Flow:
                 wave.shrink(job.write_budget(live, self.spec))
                 self.waves.append(folder)
             extra = ("-e", "@" + str(wave.folder / "plan"))
+            what = "general_slots" if self.slotted else "general"
             if self.preempt is None:
-                self.play("general", sorted(plan), wave.folder, extra)
+                self.play(what, sorted(plan), wave.folder, extra)
             else:
-                self.play("general", sorted(plan), wave.folder, extra, halt=wave.halt)
+                self.play(what, sorted(plan), wave.folder, extra, halt=wave.halt)
         except BaseException as error:  # noqa: BLE001  raised again by run() once nothing is in flight
             wave.error = error
         finally:

@@ -1,6 +1,12 @@
-# Readiness review · updated 2026-12-22 UTC
+# Readiness review · updated 2026-12-25 UTC
 
 **80 worker cards released.** The five trays supplied 32 stock cards and 47 earlier copies. One of the earlier 48 copies was missing. Its original board checked in with a different card. The operator supplied a separate replacement for worker 80. The original development pilot was preserved. The [commissioning guide](COMMISSIONING.md) covers management and first-boot status. The section headed “Earlier headless fleet” records the superseded image. Each returning worker needs fresh enrollment and its own current-boot evidence.
+
+## Pi board slots · 2026-12-25 UTC
+
+A designated Pi can run several one-CPU tasks of one named workload at once ([board slots](MANAGEMENT.md#board-slots)), admitted by memory on the board and by the controller. It is off without a private file on the controller, and the plain worker and its digest are unchanged.
+
+Evidence is offline: `test_board_slots.py` (27 tests: the real slot worker in child processes, the dispatch against a fake play, and the new play run by Ansible against the local machine with two waves on one stand-in board). **Nothing has run on the fleet.** No board has held two tasks, and no memory, heat, power or timing figure exists for it. Done requires the canary on one board at 2, 3 and 4 tasks, with its receipts reviewed.
 
 ## Pi loopback class · 2026-12-22 UTC
 
