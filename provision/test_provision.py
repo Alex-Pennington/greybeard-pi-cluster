@@ -234,6 +234,20 @@ class Workload(unittest.TestCase):
             self.assertIn("'=1+1", text)
             self.assertNotIn(rec["ssh"], text)
 
+    def test_a_board_is_admitted_on_a_100_or_a_1000_link_at_full_duplex_only(self):
+        rec, now = device(), time.time()
+        row = dict(name=rec["name"], mac=rec["mac"], boot="b", model="Raspberry Pi 4 Model B Rev 1.5", arch="aarch64",
+                   cpus=4, kib=927316, available=700000, swap=0, flags="throttled=0x0", power={}, temp="40000",
+                   synced="yes", speed="100", duplex="full", carrier="1", worker="inactive", checkin="active",
+                   linger="yes", ready="verified", gpio=True, free=20 * 2**30, root=29 * 2**30, cloud="done",
+                   code=manage.pilot.build(), now=now,
+                   versions={pkg: "install ok installed|arm64|" + ver for pkg, ver in manage.PACKAGES.items()})
+        for change, admitted in (({}, True), (dict(speed="1000"), True), (dict(speed="10"), False),
+                                 (dict(speed="2500"), False), (dict(speed=""), False), (dict(speed="-1"), False),
+                                 (dict(speed="1000", duplex="half"), False), (dict(speed="1000", carrier="0"), False)):
+            with self.subTest(change=change):
+                self.assertEqual(manage.valid(rec, dict(row, **change), now), admitted)
+
     def test_incomplete_facts_never_admit(self):
         self.assertFalse(manage.valid(device(), {}, time.time()))
         self.assertFalse(manage.valid(device(), {"name": device()["name"]}, time.time()))

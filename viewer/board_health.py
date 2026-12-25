@@ -177,8 +177,8 @@ def fault(row, now):
         return host_usage._number(row.get(key), 0, 2**50)
     if row.get("synced") != "yes":
         return "Clock not synced"
-    if (row.get("speed"), row.get("duplex"), row.get("carrier")) != ("100", "full", "1"):
-        return "Network link is not 100 Mb/s full duplex"
+    if row.get("speed") not in ("100", "1000") or (row.get("duplex"), row.get("carrier")) != ("full", "1"):
+        return "Network link is not 100 or 1000 Mb/s full duplex"
     if number("free") is not None and number("free") <= 2**30:
         return "Less than 1 GiB free on its SD card"
     if number("now") is None or now - number("now") >= 1000:
