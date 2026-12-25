@@ -692,3 +692,13 @@ Task: add Har to the x86 compute pool. Har is **not** in the pool: `x86-har` is 
 - Late runs, receipts of tasks started after 21:52:30 (`starved` above 0 and `timing_valid` false give the same counts): Har 2 of 140, Munin 10 of 181, Gangleri 4 of 171. Receipts with any late run: Har 2 of 32, Munin 9 of 42, Gangleri 4 of 40. Har shows no more late runs than the others. The sample cannot tell them apart (Fisher exact p against Munin 0.07, against Gangleri 0.69).
 - **To do after the request completes:** submit the workload again. `h0521-a`, `h0522-b` and `h0528-a` used all three attempts on the overheating Har and are closed failed. As a request with failed tasks does not start its nominated soak, the soak waits for that resubmit too.
 - The cooling still needs a physical check, and the turbo cap is untested across a reboot.
+
+## 2026-12-25: Har and Gangleri drained and disabled
+
+Task (Alex): drain Har and Gangleri and disable them from the cluster, for now.
+
+- At 08:25:22 UTC: `./fleet x86 set x86-har --disable` and `./fleet x86 set x86-gangleri --disable`. Slot caps, memory budgets, keys and loopback flags are unchanged. Nothing was stopped on either host.
+- The 12 `m110a-study-x86` units in flight (6 on each host) finished by 08:28:30 UTC and all 12 receipts were accepted. No slot process is left on either host. There were no memory bookings.
+- Munin is the only x86 host taking tasks: `x86-jafnhar` is enabled but offline, `x86-thridi` and `x86-saga` are disabled. Do not disable Munin while an x86 request runs. The study returned 837 receipts in the hour before the change, 332 of them from Munin.
+- Agent jobs cannot book memory on a disabled host (`./fleet x86 book` refuses it).
+- To put them back: `./fleet x86 set x86-har --enable`, `./fleet x86 set x86-gangleri --enable`, then `./fleet x86 probe` and `./fleet x86 status`. A host that restarted, or a changed role or bundle, also needs `./fleet x86 apply`.
