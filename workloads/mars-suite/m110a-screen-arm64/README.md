@@ -83,7 +83,7 @@ receiver's (`getrusage`), which is more than was ever resident at once.
 | Memory bound | 218.5 MiB (receiver alone: 67.4 MiB) |
 | Wall time | 73.7 s |
 
-`peak_ram_mib` 448 is twice that bound. No Pi 4 time of these tasks exists. The job file assumes a Pi 4 is 8 times
+Measured peak per task: at most 218.5 MiB by that bound; `peak_ram_mib` 448 is twice it. No Pi 4 time of these tasks exists. The job file assumes a Pi 4 is 8 times
 slower than the hosted runner, as `../receiver-timing` does: 590 s for the slowest task, 354 s for the median, a
 1,320 s timeout. If the smoke task takes more than 110 s on a board, that assumption is wrong and the job should not
 be queued as it is.
