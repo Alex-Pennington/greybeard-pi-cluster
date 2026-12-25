@@ -312,6 +312,7 @@ class Route(unittest.TestCase):
         self.assertFalse((self.root/"llama-rpc/window.json").exists())
         self.assertEqual(manage.state()["e"][0], "ready")
         self.assertIn("0 boards restored", self.invoke("stop"))          # a second stop finds nothing
+        self.assertEqual(json.loads(self.invoke("status", "--boards", "a"))["window"], "none")
         self.start()
         self.ran.clear()
         self.assertIn("cache was removed", self.invoke("stop", "--purge-cache"))

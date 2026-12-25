@@ -252,13 +252,14 @@ def figures(row):
 def status(args):
     db, record = manage.roster(), window()
     names = sorted(set(marked(db)) | {b["name"] for b in record.get("boards", []) if b["name"] in db})
+    state = "open" if record else "half closed" if names else "none"
     if args.boards:         # Any enrolled boards: is the memory controller there after a reboot?
         if not set(args.boards) <= db.keys():
             raise SystemExit("Expected enrolled board names.")
         names = sorted(set(args.boards))
     seen = probe(names)
     print(json.dumps(dict(
-        window="open" if record else "half closed" if names else "none", pi_dispatch_held=manage.pi_held(),
+        window=state, pi_dispatch_held=manage.pi_held(),
         started=record.get("started"), boards={name: figures(seen[name]) if name in seen else "not reached"
                                                for name in names}), sort_keys=True, indent=1))
 
