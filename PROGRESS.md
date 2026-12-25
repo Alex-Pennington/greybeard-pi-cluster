@@ -822,3 +822,27 @@ Session `tyr-pi-cluster-desk-1225-1352` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T13:35:00Z`, exit 0, up to this entry): 12 requests, 24 input, 149,288 cache write, 1,196,915 cache read, 14,523 output, peak context 159,937, no compaction, no workers.
+
+## 2026-12-25: tyr-pi-cluster-desk-1225-1447
+
+Session `tyr-pi-cluster-desk-1225-1447` (Tyr, job `ef6afd06`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `rhizomatica/mercury-rung-sweep`, request `1798204412632153463-a6e9d57c2a60`, posted on [#7](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/7#issuecomment-8069108105), notice on #69. Only this file changes in the repository.
+- Result: 251 of 251 accepted, all exit 0; 141 run in this request, 110 carried over. This was the 3-slot step of the board-slots canary.
+
+**Verified**
+
+- A read-only script over the receipts: 251 readable, one failed attempt (supply dip on a one-task board, passed on another board). The task outputs are byte-identical to the completed primary pass and to all seven completed soak passes.
+- `./fleet desk poll`: 0 open questions. `./fleet reports status`: no question left to post; two failed requests, `mars-suite/m110a-study-x86` (#31) and `mars-suite/m110a-confirm-x86` (#79), wait for the timer's next round. No test suite ran; no code changed.
+
+**Next**
+
+- The timer asks for the reports of those two requests in a later round, and for the 4-slot request `1798208277984367802-0a68f623d7fd` when it ends. The canary belongs to `tyr-pi-cluster-slots-1225-1002`.
+- Open for the submitting project, in the workload README: whether the ten seeds should sample independent fades.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T14:35:00Z`, exit 0, up to this entry): 9 requests, 18 input, 121,926 cache write, 771,948 cache read, 10,106 output, peak context 132,575, no compaction, no workers.
