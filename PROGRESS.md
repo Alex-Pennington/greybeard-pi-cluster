@@ -702,3 +702,27 @@ Task (Alex): drain Har and Gangleri and disable them from the cluster, for now.
 - Munin is the only x86 host taking tasks: `x86-jafnhar` is enabled but offline, `x86-thridi` and `x86-saga` are disabled. Do not disable Munin while an x86 request runs. The study returned 837 receipts in the hour before the change, 332 of them from Munin.
 - Agent jobs cannot book memory on a disabled host (`./fleet x86 book` refuses it).
 - To put them back: `./fleet x86 set x86-har --enable`, `./fleet x86 set x86-gangleri --enable`, then `./fleet x86 probe` and `./fleet x86 status`. A host that restarted, or a changed role or bundle, also needs `./fleet x86 apply`.
+
+## 2026-12-25: wrap of tyr-pi-cluster-orchestrator-1225-0824
+
+Session: `tyr-pi-cluster-orchestrator-1225-0824`. Task (Alex): drain Har and Gangleri and disable them from the cluster, for now.
+
+**What changed**
+
+- Live state only: `x86-har` and `x86-gangleri` records set `--disable`. No file in the repo moved except the docs entry above and one `MANAGEMENT.md` line (Har is no longer described as "in the pool").
+
+**Verified**
+
+- `./fleet x86 status` after the drain: `x86-gangleri disabled`, `x86-har disabled`, `x86-munin ready`, `x86-jafnhar offline`, `x86-saga disabled`, `x86-thridi disabled`.
+- `ls local/controller/x86/inflight | grep -cE -- '-(har|gangleri)-'`: 0.
+- `m110a-study-x86` (`1797978497737146537-9a24a08865ee-1`) progress read at wrap: 7,127 completed of 26,620, running on Munin.
+- The repo suite did not run: no code changed, and the standing rule keeps suites off Saga.
+
+**Next**
+
+- Re-enable Har and Gangleri when Alex says so: steps are in the entry above. No issue filed: this is a pause, not a defect.
+- Open from the earlier Har entries and not touched here: resubmit the study after it completes for `h0521-a`, `h0522-b` and `h0528-a`.
+
+**Sessions started:** none. No workers.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T08:24:00Z`, exit 0): 16 requests, 32 input, 328,382 cache write, 1,659,717 cache read, 11,282 output, peak context 182,273, no compaction, no workers.
