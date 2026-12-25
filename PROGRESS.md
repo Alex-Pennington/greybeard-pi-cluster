@@ -877,3 +877,34 @@ Session `tyr-pi-cluster-slots-1225-1002` (Tyr, job `fe0582b3`, on Saga). Task (A
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T10:00:00Z`, exit 0, up to this entry): 82 requests, 194 input, 1,031,578 cache write, 20,405,776 cache read, 83,046 output, peak context 364,652, no compaction. Review subagent: 8 requests, 16 input, 178,255 cache write, 714,538 cache read, 13,389 output, peak 178,257.
+
+## 2026-12-25: tyr-pi-cluster-llama-rpc-1225-1620
+
+Session `tyr-pi-cluster-llama-rpc-1225-1620` (Tyr, job `209cc58f`, on Saga). Task: review and land PR #82, enable the memory controller on the pilot boards and run the llama.cpp RPC pilot. Alex widened it the same day, through the window Tyr, to a bank of up to 15 boards beside the running Pi job.
+
+**What changed**
+
+- PR #82 reviewed, four blocking faults fixed on the branch, merged and installed. Then two changes that the boards showed were needed: `plan` gives both tensor overrides in one option, and `status` reports unreclaimable memory, kills and link speed.
+- 15 boards have the memory controller, enabled one at a time. They keep it.
+- [Pilot](workloads/cluster/llama-rpc/README.md#pilot) on 4 boards (3B model) and 13 boards (8B model). It ran clean. The 8B model makes 0.78 tokens/s on the chain and 2.9 on the coordinator alone.
+- Window closed, caches purged, every board released. Results on #69 and #82.
+
+**Verified**
+
+- GitHub `tests.yml` on each code branch before its merge; the last, for the `status` change: `Ran 1940 tests`, `OK (skipped=8)`, and `viewer` `Ran 744 tests`, `OK (skipped=48)`. No suite ran on Saga.
+- The arm64 server rebuilt to the pinned hash; the installed copy has that hash.
+- `./fleet llama-rpc stop`: 13 boards restored and released, 0 left drained. At 19:46 UTC: 77 ready, 3 held, 0 drained, Pi dispatch running, autoqueue not held.
+- `m110a-confirm-arm64`, which ran beside the tests: completed, 2,641 of 2,641 accepted, none missing or invalid.
+
+**Next**
+
+- **Handover: branch `fix/link-1000`, tested, not deployed.** It admits boards on 1000 Mb/s links and carries the log note on Munin's name. The window Tyr sets the time, about 01:05 UTC on 2026-12-26, after the large-model test. Steps: autoqueue hold, `./fleet drain-pi`, merge `--no-ff` and push both remotes, fast-forward, restart `greybeard-manage` and `greybeard-viewer`, `./fleet resume-pi`, autoqueue resume. It requeues every general request: compare the accepted results by name before and after. No root step, no reboot.
+- The 80-board model run belongs to `tyr-pi-cluster-llm80-1225-1910`. Coordinator binary, both models and the run scripts are in the private `local/llama-rpc/` on the controller.
+- Measure again once the bank has 1000 Mb/s links.
+- 4 of 80 boards have swap active from the image; `llama-rpc start` refuses such a board. Left as found.
+- The public feed reads `STALE` in `./fleet status`, as it did when this session started. Not looked into.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T16:15:00Z`, exit 0, up to this entry): 113 requests, 290 input, 306,869 cache write, 25,931,112 cache read, 83,956 output, peak context 318,330, no compaction. Review subagent: 7 requests, 14 input, 145,470 cache write, 520,593 cache read, 22,512 output, peak 145,472.
