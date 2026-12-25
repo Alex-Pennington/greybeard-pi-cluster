@@ -346,7 +346,7 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None, 
     found = SOURCES.get(str(root))
     if found is None:
         found = SOURCES[str(root)] = sources(job["id"], name, pin, bundle_sha, arch,
-                                             general_job.worker_digest(general_job.arch(spec)))
+                                             general_job.request_worker(name, spec))
     keys = {general_job.key(t["id"]): t for t in spec["tasks"]}
     candidates = record.get("candidates")
     if candidates is None:      # The smoke task always runs fresh.
