@@ -933,3 +933,31 @@ Session `tyr-pi-cluster-desk-1225-2028` (Tyr, job `9ba1524b`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T20:27:00Z`, exit 0, up to this entry): 11 requests, 22 input, 131,929 cache write, 987,873 cache read, 12,013 output, peak context 142,578, no compaction, no workers.
+
+## 2026-12-25: tyr-pi-cluster-slots2-1225-1625
+
+Session `tyr-pi-cluster-slots2-1225-1625` (Tyr, on Saga). Task from the window Tyr: review PR #81, deploy it, rerun the board-slots canary at 4 tasks.
+
+**What changed**
+
+- PR #81, board slots second version: reviewed, three faults fixed on the branch with tests (the declared bound counted the shared bundle as free memory; it applied without a measured figure; a memory refusal cleared another refusal's cooldown), merged.
+- Deployed 18:44 UTC together with `fix/munin-environment`, in one restart after a drain of the Pi lane. `./fleet x86 activate` was not needed: the role fingerprint did not move.
+- [Canary at 4](MANAGEMENT.md#board-slots-canary) ran clean on one board for 24 minutes; [figures](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/81#issuecomment-8076285054). `slots.json` is removed. The request was stopped on schedule at 20:35 UTC.
+- `ENGINEERING_LOG.md`, `MANAGEMENT.md` and `READINESS.md` carry the result.
+
+**Verified**
+
+- GitHub `tests.yml` on the PR head: provisioning suite `Ran 1954 tests`, `OK (skipped=8)`, viewer suite passed. On the combined tree, run by the window Tyr on Munin: 1,954 tests, OK, 4 skipped, with the same `provision` tree hash as the deployed one. No suite ran on Saga.
+- Accepted results by name across the deploy: 2,479 of `m110a-confirm-arm64` and 8,285 of `m110a-study-x86`, none missing, none refused.
+- Manager, viewer and enrollment active on the new code; the 13 llama.cpp servers of the open window kept running.
+
+**Next**
+
+- Not seen on a board: a refusal by the second version, a slot refilled at 4, a settled temperature at 4. A longer run at 4 comes before any second board.
+- Extending slots beyond one board is Alex's decision.
+- The end-report timer will ask for a report on the stopped `rhizomatica/mercury-rung-sweep` request.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. No workers.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T16:20:00Z`, exit 0, up to this entry): 88 requests, 240 input, 302,069 cache write, 19,814,220 cache read, 66,722 output, peak context 312,718, no compaction, no workers.
