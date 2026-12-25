@@ -317,17 +317,19 @@ class Socket(unittest.TestCase):
             manage.play(what, ["a"], Path(tmp))
         return seen
 
-    def test_the_setting_is_given_to_the_general_play_only(self):
+    def test_the_setting_is_given_to_the_two_general_plays_only(self):
+        waves = ("general", "general_slots")        # Each play has its own folder: two on one board share nothing.
         with tempfile.TemporaryDirectory(prefix="t", dir=manage.SOCKET_HOME) as home:
-            cmd, folder, env = self.command("general", home)
-            self.assertEqual(folder, (0o700, os.geteuid()))
-            self.assertEqual(env["PYTHONUNBUFFERED"], "1")
-            args = json.loads(cmd[-1])["ansible_ssh_args"]
-            self.assertIn("-oControlMaster=auto -oControlPersist=60 -oControlPath=" + home + "/gb-ssh-", args)
-            self.assertTrue(args.endswith("/%r@%k"))
-            self.assertEqual(os.listdir(home), [])
+            for what in waves:
+                cmd, folder, env = self.command(what, home)
+                self.assertEqual(folder, (0o700, os.geteuid()))
+                self.assertEqual(env["PYTHONUNBUFFERED"], "1")
+                args = json.loads(cmd[-1])["ansible_ssh_args"]
+                self.assertIn("-oControlMaster=auto -oControlPersist=60 -oControlPath=" + home + "/gb-ssh-", args)
+                self.assertTrue(args.endswith("/%r@%k"))
+                self.assertEqual(os.listdir(home), [])
             for file in HERE.glob("*.yml"):
-                if file.stem != "general":
+                if file.stem not in waves:
                     self.assertNotIn("Control", " ".join(self.command(file.stem, home)[0]), file.stem)
 
     def test_it_starts_with_the_inventorys_own_arguments(self):
