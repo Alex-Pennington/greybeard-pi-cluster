@@ -32,7 +32,7 @@ MOST = planner.MAX_RPC_DEVICES      # llama.cpp at the pinned commit aborts with
 FORKS = 16
 TIMEOUT = 300
 INSTALLED = swap_off.INSTALLED
-FILES = swap_off.FILES + ("llama_rpc_control.py",)
+FILES = swap_off.FILES + ("llama_rpc_control.py", "cgroup_control.py")
 BINARY = "llama-rpc/ggml-rpc-server"
 PIN = manage.HERE.parent / "workloads/cluster/llama-rpc/rpc_server_sha256.txt"
 NEED_KIB = control.MEMORY_MAX // 1024 + control.RESERVE_KIB
@@ -240,7 +240,8 @@ def stop(args):
 def figures(row):
     def mib(value):
         return None if value is None else round(value / 2**20, 1)
-    return dict(unit=row["unit"], result=row["result"], limit_mib=mib(row["memory_max"]),
+    return dict(unit=row["unit"], result=row["result"], memory_controller=row["memory_controller"],
+                limit_mib=mib(row["memory_max"]),
                 rss_mib=mib(row["memory_current"]), peak_mib=mib(row["memory_peak"]),
                 unit_swap_bytes=row["swap_current"], swap_total_kib=row["swap_total_kib"],
                 available_mib=round((row["available_kib"] or 0) / 1024), settings_changed=row["sysctl_saved"],
@@ -251,6 +252,10 @@ def figures(row):
 def status(args):
     db, record = manage.roster(), window()
     names = sorted(set(marked(db)) | {b["name"] for b in record.get("boards", []) if b["name"] in db})
+    if args.boards:         # Any enrolled boards: is the memory controller there after a reboot?
+        if not set(args.boards) <= db.keys():
+            raise SystemExit("Expected enrolled board names.")
+        names = sorted(set(args.boards))
     seen = probe(names)
     print(json.dumps(dict(
         window="open" if record else "half closed" if names else "none", pi_dispatch_held=manage.pi_held(),
@@ -287,7 +292,8 @@ def plan(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="action", required=True)
-    sub.add_parser("status")
+    show = sub.add_parser("status")
+    show.add_argument("--boards", nargs="+", metavar="NAME", help="these boards instead of the open window's")
     end = sub.add_parser("stop")
     end.add_argument("--purge-cache", action="store_true", help="also remove the cached tensors from each card")
     begin = sub.add_parser("start")

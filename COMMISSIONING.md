@@ -29,6 +29,8 @@ The maintenance commands drain exactly one healthy board. Specify the intended p
     ./fleet maintain BOARD refresh
     ./fleet maintain BOARD install PACKAGE
     ./fleet maintain BOARD upgrade PACKAGE
+    ./fleet maintain BOARD cgroup-memory-on
+    ./fleet maintain BOARD cgroup-memory-off
     ./fleet maintain BOARD reboot
     ./fleet maintain BOARD release
 

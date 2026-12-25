@@ -130,7 +130,8 @@ def main():
     parser.add_argument("target")
     parser.add_argument("operation", choices=("probe", "refresh", "install", "upgrade",
                                               "restore-pv", "reboot", "release", "power-inspected",
-                                              "clear-swap", "swap-status", "swap-off", "swap-on"))
+                                              "clear-swap", "swap-status", "swap-off", "swap-on",
+                                              "cgroup-memory-on", "cgroup-memory-off"))
     parser.add_argument("packages", nargs="*")
     args = parser.parse_args()
     if (bool(args.packages) != (args.operation in ("install", "upgrade")) or

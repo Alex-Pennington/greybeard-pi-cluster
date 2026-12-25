@@ -11,6 +11,7 @@ import types
 import unittest
 from unittest.mock import patch
 
+import cgroup_control as cgroup
 import indicators
 import llama_rpc
 import llama_rpc_control as control
@@ -272,6 +273,8 @@ class Route(unittest.TestCase):
                           shown["boards"]["e"]["limit_mib"]), ("open", 300.0, 400.0, 512.0))
         with self.assertRaisesRegex(SystemExit, "open or half closed"):
             self.start()
+        other = json.loads(self.invoke("status", "--boards", "a"))["boards"]     # any board, window or not
+        self.assertEqual((list(other), other["a"]["memory_controller"], other["a"]["unit"]), (["a"], True, "inactive"))
         out = self.invoke("stop")
         self.assertIn("2 boards restored and released, 0 left drained", out)
         self.assertEqual(self.drains(), [])
@@ -479,11 +482,64 @@ class Plan(unittest.TestCase):
         self.assertEqual((most["workers"], most["blocks_on_workers"]), (15, 30))
 
 
+class MemoryController(unittest.TestCase):
+    LINE = "console=serial0,115200 console=tty1 root=PARTUUID=0a1b2c3d-02 rootfstype=ext4 fsck.repair=yes rootwait"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("boot/firmware", "sys/fs/cgroup", "proc"):
+            (self.root/name).mkdir(parents=True)
+        self.file = self.root/cgroup.CMDLINE
+        self.file.write_text(self.LINE + "\n")
+        (self.root/"sys/fs/cgroup/cgroup.controllers").write_text("cpuset cpu io pids\n")
+        (self.root/"proc/cmdline").write_text("cgroup_disable=memory " + self.LINE + "\n")
+
+    def test_on_adds_one_word_for_the_next_boot_and_off_removes_only_it(self):
+        self.assertEqual(cgroup.status(self.root), dict(active=False, configured=False, running=False))
+        result = cgroup.change(self.root, True)
+        self.assertEqual((result["changed"], result["reboot_needed"], result["configured"], result["active"]),
+                         (True, True, True, False))
+        self.assertEqual(self.file.read_text(), self.LINE + " cgroup_memory=1 cgroup_enable=memory\n")
+        self.assertEqual(sorted(f.name for f in self.file.parent.iterdir()), ["cmdline.txt"])
+        again = cgroup.change(self.root, True)
+        self.assertEqual((again["changed"], again["reboot_needed"]), (False, True))      # not booted yet
+        (self.root/"sys/fs/cgroup/cgroup.controllers").write_text("cpuset cpu io memory pids\n")
+        self.assertEqual(cgroup.change(self.root, True)["reboot_needed"], False)           # after the reboot
+        self.assertEqual(cgroup.change(self.root, False)["changed"], True)
+        self.assertEqual(self.file.read_text(), self.LINE + "\n")
+
+    def test_refuses_a_file_it_does_not_understand_and_changes_nothing(self):
+        for content, why in ((self.LINE + "\nsecond line\n", "not one line"), ("", "not one line"),
+                             ("console=tty1  rootwait root=/dev/mmcblk0p2\n", "repeated spaces"),
+                             ("console=tty1 rootwait\n", "no root="),
+                             (self.LINE + " cgroup_disable=memory\n", "itself disables")):
+            with self.subTest(why=why):
+                self.file.write_text(content)
+                with self.assertRaisesRegex(cgroup.Refused, why):
+                    cgroup.change(self.root, True)
+                self.assertEqual(self.file.read_text(), content)
+        self.file.unlink()
+        with self.assertRaisesRegex(SystemExit, "CGROUP-REFUSED"), patch.object(cgroup.os, "geteuid", return_value=0):
+            cgroup.main("memory-on", self.root)
+
+    def test_fixed_operations_only(self):
+        with self.assertRaisesRegex(SystemExit, "CGROUP-FAILED"):
+            cgroup.main("reboot", self.root)
+        with patch.object(cgroup.os, "geteuid", return_value=1000):
+            with self.assertRaisesRegex(SystemExit, "CGROUP-FAILED"):
+                cgroup.main("memory-on", self.root)
+        self.assertEqual(cgroup.main("status", self.root)["configured"], False)
+
+
 class Wiring(unittest.TestCase):
     def test_the_protected_route_takes_the_two_operations_and_checks_the_start_arguments(self):
         import run_maintenance
         text = (manage.HERE/"maintenance.yml").read_text()
         self.assertEqual(text.count("'llama-start', 'llama-stop', 'llama-purge'"), 4)
+        self.assertEqual(text.count("'cgroup-memory-on', 'cgroup-memory-off'"), 4)
+        self.assertIn("cgroup-memory-on", (manage.HERE/"maintenance_cli.py").read_text())
         self.assertIn("llama_rpc_control.py", text)
         self.assertIn("llama-rpc", (manage.HERE.parent/"fleet").read_text())
         with patch.object(run_maintenance, "read", return_value=dict(lan="192.0.2.0/24")):

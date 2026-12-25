@@ -10,7 +10,7 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Pin effects: none. No file of `manage.POLICY`, `general_job.CODE` or `general_job.WORKER` changed.
 - Tested, offline only: `test_llama_rpc.py` (18 tests) on a fake root and a fake controller. Both plays ran with ansible-core 2.20.12 against the local machine, where `start` refused for want of the memory controller and the controller parsed that refusal. An x86 loopback run with four real servers and a 3B model matched the plan within 9 MiB a server. The ARM64 recipe cross-built twice to the same bytes and ran `--help` under emulation.
 - Not tested: anything on a board. No unit has started under a Pi's cgroup, no Pi memory, heat, power or token rate exists, the packet filter and the 100 Mb/s behaviour are unproven. The pilot is not run.
-- Next decision, Alex's: whether to enable the memory cgroup controller on the pilot boards (a boot setting and a reboot each). Until then `start` refuses every board.
+- Decided, Alex, 2026-12-25: "enable the memory cgroup controller on the pilot boards". Added `./fleet maintain BOARD cgroup-memory-on | cgroup-memory-off` (`cgroup_control.py`): two words on the firmware's kernel command line, then the ordinary reboot and release. The cloud session cannot reach the controller, so no board is changed yet; the cluster agent runs it on the 2 to 4 pilot boards. Whether the two words are enough on a Pi 4 with Trixie is unproven until the first board reboots.
 
 ## 2026-12-25 UTC · Board slots deployed, and x86 requests lost to a silent host
 

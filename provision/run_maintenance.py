@@ -16,7 +16,7 @@ from indicator_controller import HERE, PRIVATE, PINS, HOME, check, inventory, re
 def run(name, operation, packages):
     require(re.fullmatch(r"gb-[0-9a-f]{12}", name))
     require(operation in ("probe", "refresh", "install", "upgrade", "reboot", "restore-pv", "swap-off", "swap-on",
-                          "llama-start", "llama-stop", "llama-purge"))
+                          "llama-start", "llama-stop", "llama-purge", "cgroup-memory-on", "cgroup-memory-off"))
     scope = read(HERE/"scope.json")
     llama = {}
     if operation == "llama-start":

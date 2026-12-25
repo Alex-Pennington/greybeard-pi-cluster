@@ -15,7 +15,7 @@ The pinned source and a build of it were read and run before anything was writte
 | Assumed | Found at the pinned commit | Effect |
 |---|---|---|
 | The server is `rpc-server` and takes a memory limit | The target and binary are `ggml-rpc-server`. Its only options are `-t/--threads`, `-d/--device`, `-H/--host`, `-p/--port` and `-c/--cache` ([help text](#verified-flags)). There is no memory option. Its CPU device reports all physical memory as free. | The limit must come from the cgroup, and the coordinator must be told how many layers each server gets. |
-| Each board enforces `MemoryMax=512M` | The boards [have no memory cgroup controller](../../../MANAGEMENT.md#no-swap) ([readiness](../../../READINESS.md)). systemd would accept the property and the kernel would not hold it. | **`start` refuses a board without the controller.** Enabling it is a boot setting and a reboot per board, which nobody has authorized. This blocks the pilot until Alex decides. |
+| Each board enforces `MemoryMax=512M` | The boards [have no memory cgroup controller](../../../MANAGEMENT.md#no-swap) ([readiness](../../../READINESS.md)). systemd would accept the property and the kernel would not hold it. | **`start` refuses a board without the controller.** Alex approved enabling it on the pilot boards (2026-12-25): [`./fleet maintain BOARD cgroup-memory-on`](../../../MANAGEMENT.md#llama-rpc), a reboot and a release, one board at a time. Not yet run on a board. |
 | 36 to 42 boards, or 77 to 80, in one chain | `GGML_SCHED_MAX_BACKENDS` is 16 and the coordinator's CPU takes one place. Run here: 15 servers work, a 16th aborts llama.cpp (`GGML_ASSERT(n_backends <= GGML_SCHED_MAX_BACKENDS)`). `--tensor-split` also takes 16 entries at most. | **A window is 1 to 15 boards.** More needs a patched llama.cpp, which is a different build and a different review. |
 | A 32B model at Q4_K_M across the boards | Layers are placed whole. Such a model has about 64 blocks of about 300 MiB, so a board holds one, and 15 boards hold 15. The other 49 blocks, about 15 GB, stay on the coordinator. | Not possible with 15 boards of 512 MiB and a Pi coordinator. What fits is a model whose blocks fit about 5 GiB in all: 7B to 8B at Q4_K_M nearly (30 of 32 blocks of 140 MiB on 15 boards), smaller models fully. A 70B model is further out of reach. |
 | The key/value cache stays on the coordinator | The cache of an offloaded block lives on that block's server. Keeping it on the coordinator (`--no-kv-offload`) would move it over the network at every step. | The plan budgets each board's cache with its blocks. |
@@ -106,9 +106,9 @@ No Pi figure exists. The unit's limit is 512 MiB, enforced by the kernel or the 
 <a id="pilot"></a>
 ## Pilot
 
-Not run. Blocked on the memory controller (above) and on the ARM64 pin. For the cluster agent, once both are settled:
+Not run. For the cluster agent, once the ARM64 pin is committed:
 
-1. `./fleet autoqueue hold`, install the protected copies and the pinned binary ([MANAGEMENT.md](../../../MANAGEMENT.md#llama-rpc)), `./fleet autoqueue resume`.
+1. `./fleet autoqueue hold`, install the protected copies and the pinned binary ([MANAGEMENT.md](../../../MANAGEMENT.md#llama-rpc)), `./fleet autoqueue resume`. Then enable the memory controller on the 2 to 4 pilot boards, one at a time, as described there, and confirm `memory_controller` reads true on each.
 2. `./fleet drain-pi`, then `./fleet llama-rpc start --coordinator ADDRESS --count 2`. Four at most without `--beyond-pilot`.
 3. `./fleet llama-rpc plan ...` and run the printed command on the coordinator with a model that has tensors over 10 MiB. Load it twice.
 4. `./fleet llama-rpc status` during each load and during generation.
@@ -118,6 +118,7 @@ Record, per board, without labels or addresses:
 
 | Measurement | Pass | Result |
 |---|---|---|
+| `memory_controller` after `cgroup-memory-on` and the reboot | true | not run |
 | `limit_mib` | 512.0 | not run |
 | `peak_mib` | under 512 | not run |
 | `unit_swap_bytes`, `swap_total_kib` | 0 and 0 | not run |

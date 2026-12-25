@@ -47,6 +47,15 @@
       changed_when: "'\"changed\": true' in swap.stdout"
       when: operation in ['swap-off', 'swap-on']
 
+    - name: Enable the memory cgroup controller at the next boot, or undo that
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-", "{{ operation | replace('cgroup-', '') }}"]
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/cgroup_control.py') }}
+      register: cgroup
+      changed_when: "'\"changed\": true' in cgroup.stdout"
+      when: operation in ['cgroup-memory-on', 'cgroup-memory-off']
+
     - name: Create the folder of the pinned llama.cpp RPC server
       ansible.builtin.file:
         path: /usr/local/lib/greybeard/llama-rpc
@@ -115,7 +124,7 @@
     - name: Check package database integrity
       ansible.builtin.command: /usr/bin/dpkg --audit
       register: audit
-      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge']
+      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge', 'cgroup-memory-on', 'cgroup-memory-off']
       changed_when: false
       failed_when: audit.rc != 0 or audit.stdout != ''
 
@@ -131,10 +140,10 @@
       ansible.builtin.command:
         argv: [/usr/bin/apt-get, -s, --no-remove, upgrade]
       register: simulate
-      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge']
+      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge', 'cgroup-memory-on', 'cgroup-memory-off']
       changed_when: false
 
     - name: Report pending updates
       ansible.builtin.debug:
         msg: "{{ simulate.stdout_lines | select('match', '^Inst ') | list }}"
-      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge']
+      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge', 'cgroup-memory-on', 'cgroup-memory-off']
