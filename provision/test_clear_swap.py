@@ -161,6 +161,20 @@ class ClearSwap(unittest.TestCase):
         # Automatic power recovery can now archive the power hold on its own schedule.
         self.assertEqual(indicators.release_markers("board", dict(self.row, boot="second")), [self.power])
 
+    def test_a_power_hold_after_the_memory_controller_change_is_handed_over_too(self):
+        self.set_boot(dict(self.row, swap=0))
+
+        def passed(argv, stdout, **kwargs):
+            stdout.write(b"board : ok=5 changed=1 unreachable=0 failed=0\n")
+            return types.SimpleNamespace(returncode=0)
+        self.run.side_effect = passed
+        self.invoke("cgroup-memory-on")
+        self.assertEqual(self.drain.read_text(), cli.CGROUP)
+        self.power.write_bytes(b"Power warning requiring inspection\n")
+        self.assertIn("power hold stays", self.invoke("release"))
+        self.assertFalse(self.drain.exists())
+        self.assertTrue(self.power.exists())
+
     def test_handover_only_for_clear_swaps_own_drain(self):
         self.power.write_bytes(b"Power warning requiring inspection\n")
         for content in (cli.OWN, "Operator hold\n", "Previous power or maintenance hold. Retest after inspection.\n"):

@@ -25,7 +25,7 @@ The pinned source and a build of it were read and run before anything was writte
 | The cache avoids re-sending the model | Only weight tensors over 10 MiB are cached (`HASH_THRESHOLD`). In the loopback run below 68 % of a server's weights were cached. A tiny test model has no such tensor: its cold and warm loads are the same. | Pilot with a model that has tensors over 10 MiB, or the cache test shows nothing. |
 | The output layer is on the coordinator | With any offload the output layer goes to the last server. On a model with a large vocabulary that matrix alone is over 400 MiB. | The plan keeps it on the coordinator with `--override-tensor`. Checked in the loopback run. |
 
-The protocol has no authentication and the server prints a warning when bound to anything but loopback. The unit therefore accepts packets from the coordinator's address only (`IPAddressDeny=any`, `IPAddressAllow=`). That filter is not yet proven on a board's kernel.
+The protocol has no authentication and the server prints a warning when bound to anything but loopback. The unit therefore accepts packets from the coordinator's address only (`IPAddressDeny=any`, `IPAddressAllow=`). That filter is not yet proven on a board's kernel. It refuses the board itself as well, so `start` reads the kernel's socket table to see the server listening.
 
 ## Build
 
@@ -110,7 +110,7 @@ Not run. For the cluster agent, once the ARM64 pin is committed:
 
 1. `./fleet autoqueue hold`, install the protected copies and the pinned binary ([MANAGEMENT.md](../../../MANAGEMENT.md#llama-rpc)), `./fleet autoqueue resume`. Then enable the memory controller on the 2 to 4 pilot boards, one at a time, as described there, and confirm `memory_controller` reads true on each.
 2. `./fleet drain-pi`, then `./fleet llama-rpc start --coordinator ADDRESS --count 2`. Four at most without `--beyond-pilot`.
-3. `./fleet llama-rpc plan ...` and run the printed command on the coordinator with a model that has tensors over 10 MiB. Load it twice.
+3. `./fleet llama-rpc plan ...` and run the printed command (`llama-server` is the artifact `llama-server-x86-64` of the same workflow, same commit) on the coordinator with a model that has tensors over 10 MiB. Load it twice.
 4. `./fleet llama-rpc status` during each load and during generation.
 5. `./fleet llama-rpc stop`, `./fleet resume-pi`, `./fleet status`.
 

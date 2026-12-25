@@ -32,6 +32,7 @@
                                           text=True, timeout=5).strip()
           if not power_ok(dict(flags=flags, power=power_sample(flags))):
               raise SystemExit("Power check failed. Maintenance drain retained.")
+      when: operation not in ['llama-stop', 'llama-purge']
       changed_when: false
 
     - name: Verify effective administrative login is valid before maintenance

@@ -28,11 +28,14 @@ def text(root, name):
 
 def words(root):
     """The one line of the command line file, as words. Anything else is refused."""
-    raw = text(root, CMDLINE)
-    lines = raw.split("\n")
-    if not raw.strip() or len(lines) > 2 or (len(lines) == 2 and lines[1]) or not raw.isascii():
+    try:
+        raw = (root / CMDLINE).read_bytes().decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        raw = ""
+    line = raw.removesuffix("\n")
+    if not line.strip() or not line.isprintable():      # isprintable refuses a newline, a CR and a tab.
         raise Refused("unsupported kernel command line file: not one line of ASCII")
-    found = lines[0].split(" ")
+    found = line.split(" ")
     if "" in found or not any(word.startswith("root=") for word in found):
         raise Refused("unsupported kernel command line file: no root= or repeated spaces")
     return found
@@ -51,8 +54,9 @@ def write(root, found):
     """Replace the file in one rename and flush it: a board that loses power mid-write must still boot."""
     path = root / CMDLINE
     temp = path.with_name("cmdline.greybeard-new")
-    with temp.open("w") as out:
-        out.write(" ".join(found) + "\n")
+    end = b"\n" if path.read_bytes().endswith(b"\n") else b""      # memory-off gives back the same bytes.
+    with temp.open("wb") as out:
+        out.write(" ".join(found).encode("ascii") + end)
         out.flush()
         os.fsync(out.fileno())
     os.replace(temp, path)
@@ -61,12 +65,15 @@ def write(root, found):
         os.fsync(folder)
     finally:
         os.close(folder)
+    os.sync()       # FAT: fsync leaves the renamed entry's new start cluster dirty for up to 30 s. This writes it.
 
 
 def change(root, on):
     found = words(root)
     if any(word.startswith("cgroup_disable=") for word in found):
         raise Refused("the command line file itself disables a controller: review it by hand")
+    if on and len(set(WORDS) & set(found)) == 1:
+        raise Refused("the file already holds one of the two words: memory-off could not give it back")
     after = [word for word in found if word not in WORDS] + (list(WORDS) if on else [])
     if after == found:
         return dict(status(root), changed=False, reboot_needed=status(root)["active"] != on)

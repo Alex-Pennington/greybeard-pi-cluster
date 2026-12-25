@@ -16,7 +16,10 @@ OWN = "Ansible maintenance\n"
 SWAP = "Ansible maintenance: swap-only hold drained for reboot\n"
 # A drain swap_off.py holds while it changes a board. Success removes it; a failure keeps it.
 SWAPOFF = "Ansible maintenance: changing swap\n"
-CREATED = (OWN, SWAP, SWAPOFF)
+# The kernel command line change and its reboot. A boot-time power warning must not strand the board.
+CGROUP = "Ansible maintenance: memory controller change\n"
+CREATED = (OWN, SWAP, SWAPOFF, CGROUP)
+HANDED_OVER = (SWAP, SWAPOFF, CGROUP)
 
 
 def inspected_holds(target, rec, status, row):
@@ -100,28 +103,28 @@ def unfinished_wave(name):
 
 
 def power_held_swap_drain(name):
-    """Clear-swap's own drain on a board a later power warning has held.
+    """Clear-swap's or the memory controller change's own drain on a board a later power warning has held.
 
-    After clear-swap's reboot a boot-time under-voltage can write a power hold. Release
+    After such a reboot a boot-time under-voltage can write a power hold. Release
     refuses a power-held board and automatic power recovery skips a drained one, so
-    neither would move. Only the exact SWAP or SWAPOFF drain qualifies; the power hold is never touched.
+    neither would move. Only the exact drains in HANDED_OVER qualify; the power hold is never touched.
     """
     drain, power = POOL/"drain"/name, POOL/"power-hold"/name
     return (power.is_file() and drain.is_file() and not drain.is_symlink()
-            and drain.read_text() in (SWAP, SWAPOFF))
+            and drain.read_text() in HANDED_OVER)
 
 
 def hand_over_to_power_recovery(name):
-    """Archive only clear-swap's drain, record why, and leave the power hold to recovery."""
+    """Archive only that drain, record why, and leave the power hold to recovery."""
     import json
     folder = new_dir("maintenance")
     drain = POOL/"drain"/name
     atomic(folder/"swap-drain-handover", json.dumps(dict(
         board=name, utc=time.time(), drain=drain.read_text(), power_hold=(POOL/"power-hold"/name).read_text(),
-        reason="power hold written after clear-swap; the power hold stays for automatic recovery")))
+        reason="power hold written after the drain; the power hold stays for automatic recovery")))
     drain.rename(folder/"drain")
     atomic(POOL/"latest-maintenance", str(folder))
-    print("Removed clear-swap's own drain. The power hold stays; automatic power recovery "
+    print("Removed this route's own drain. The power hold stays; automatic power recovery "
           "readmits the board after five minutes of good power and verified controls.")
 
 
@@ -164,6 +167,8 @@ def locked(args, held=False, detach=False):
         own = OWN
         inspected = args.operation == "power-inspected"
         clear = args.operation == "clear-swap"
+        if args.operation.startswith("cgroup-memory-"):
+            own = CGROUP
         if inspected:
             holds = inspected_holds(args.target, db[name], st, row)
         elif clear:

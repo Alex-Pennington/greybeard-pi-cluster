@@ -84,13 +84,15 @@ def source_address(coordinator):
         return probe.getsockname()[0]
 
 
-def listening(address):
-    for _ in range(40):
-        try:
-            socket.create_connection((address, PORT), timeout=1).close()
+def listening(address, root=Path("/"), tries=40):
+    """Read the kernel's socket table. A test connection would come from the board's own address, which the
+    unit's packet filter refuses: only the coordinator may connect."""
+    local = "%08X:%04X" % (int.from_bytes(socket.inet_aton(address), sys.byteorder), PORT)
+    for _ in range(tries):
+        rows = (line.split() for line in text(root, "proc/net/tcp").splitlines()[1:])
+        if any(row[1] == local and row[3] == "0A" for row in rows):     # 0A: listening
             return True
-        except OSError:
-            time.sleep(0.25)
+        time.sleep(0.25)
     return False
 
 
@@ -143,7 +145,8 @@ def save_sysctls(root):
     """Record the values found, once: a second start must not record the values the first one wrote."""
     saved = root / SAVED
     if not saved.is_file():
-        saved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.parent.chmod(0o755)       # The unprivileged status must see whether the file is there.
         saved.write_text(json.dumps({name: text(root, "proc/sys/" + name) for name in SYSCTLS}))
     for name, value in SYSCTLS.items():
         (root / "proc/sys" / name).write_text(value + "\n")
@@ -161,6 +164,7 @@ def restore_sysctls(root):
     if wrong:
         raise RuntimeError("could not restore " + ", ".join(wrong))
     saved.unlink()
+    saved.parent.rmdir()
     return True
 
 
@@ -176,7 +180,7 @@ def launch(address, coordinator):
         # The RPC protocol has no authentication: only the coordinator may reach the port.
         "IPAddressDeny=any", "IPAddressAllow=" + coordinator,
     )
-    argv = [SYSTEMD_RUN, "--unit=" + UNIT, "--quiet", "--no-block"]
+    argv = [SYSTEMD_RUN, "--unit=" + UNIT, "--quiet"]     # Returns once the unit has started or failed.
     for item in properties:
         argv += ["-p", item]
     return argv + ["/" + BINARY, "--host", address, "--port", str(PORT), "--threads", str(THREADS), "--cache"]
@@ -218,7 +222,10 @@ def purge(root, run=run):
     """stop, then remove the cached tensors: regular files in the one cache folder, nothing else."""
     result = stop(root, run)
     removed = 0
-    for file in (root / STATE).resolve().joinpath("rpc").glob("*"):
+    cache = (root / STATE).resolve() / "rpc"
+    if cache.is_symlink():      # The service account owns the parent: never follow what it may have left there.
+        raise RuntimeError("the cache folder is a link")
+    for file in cache.glob("*"):
         if file.is_file() and not file.is_symlink():
             file.unlink()
             removed += 1

@@ -156,6 +156,37 @@ class OnBoard(unittest.TestCase):
                 self.assertEqual((board.state, board.sysctls()), ("inactive", before))
                 self.assertFalse((board.root/control.SAVED).exists())
 
+    def test_listening_reads_the_socket_table_and_never_connects(self):
+        root = self.board.root
+        table = root/"proc/net/tcp"
+        table.parent.mkdir()
+        head = "  sl  local_address rem_address   st tx_queue rx_queue\n"
+        row = "   0: %s 00000000:0000 %s 00000000:00000000\n"
+        for local, state, expected in (("0A0200C0:C384", "0A", True), ("0A0200C0:C384", "01", False),
+                                       ("0B0200C0:C384", "0A", False), ("0A0200C0:C385", "0A", False)):
+            table.write_text(head + row % (local, state))
+            with patch.object(control.time, "sleep"):
+                self.assertEqual(control.listening("192.0.2.10", root, tries=1), expected, (local, state))
+
+    def test_the_unprivileged_status_can_see_the_saved_settings_and_stop_leaves_no_folder(self):
+        folder = (self.board.root/control.SAVED).parent
+        old = control.os.umask(0o077)
+        self.addCleanup(control.os.umask, old)
+        self.board.start()
+        self.assertEqual(folder.stat().st_mode & 0o777, 0o755)
+        control.stop(self.board.root, run=self.board.run)
+        self.assertFalse(folder.exists())
+
+    def test_purge_never_follows_a_link_left_in_the_cache_place(self):
+        root = self.board.root
+        (root/control.STATE).mkdir()
+        (root/"etc").mkdir()
+        (root/"etc/passwd").write_text("kept")
+        (root/control.STATE/"rpc").symlink_to(root/"etc")
+        with self.assertRaisesRegex(RuntimeError, "is a link"):
+            control.purge(root, run=self.board.run)
+        self.assertTrue((root/"etc/passwd").exists())
+
     def test_fixed_operations_only(self):
         with self.assertRaisesRegex(SystemExit, "LLAMA-FAILED"):
             control.main(["reboot"], self.board.root)
@@ -510,6 +541,20 @@ class MemoryController(unittest.TestCase):
         self.assertEqual(cgroup.change(self.root, False)["changed"], True)
         self.assertEqual(self.file.read_text(), self.LINE + "\n")
 
+    def test_off_gives_back_the_same_bytes_and_a_cut_write_leaves_the_old_file(self):
+        for raw in (self.LINE.encode(), self.LINE.encode() + b"\n"):
+            self.file.write_bytes(raw)
+            cgroup.change(self.root, True)
+            self.assertEqual(self.file.read_bytes().count(b"cgroup_enable=memory"), 1)
+            cgroup.change(self.root, False)
+            self.assertEqual(self.file.read_bytes(), raw)
+        self.file.with_name("cmdline.greybeard-new").write_text("half a li")         # left by a cut
+        with patch.object(cgroup.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+            cgroup.change(self.root, True)
+        self.assertEqual(self.file.read_bytes(), raw)
+        self.assertEqual(cgroup.change(self.root, True)["configured"], True)
+        self.assertEqual([f.name for f in self.file.parent.iterdir()], ["cmdline.txt"])
+
     def test_refuses_a_file_it_does_not_understand_and_changes_nothing(self):
         for content, why in ((self.LINE + "\nsecond line\n", "not one line"), ("", "not one line"),
                              ("console=tty1  rootwait root=/dev/mmcblk0p2\n", "repeated spaces"),
@@ -520,6 +565,13 @@ class MemoryController(unittest.TestCase):
                 with self.assertRaisesRegex(cgroup.Refused, why):
                     cgroup.change(self.root, True)
                 self.assertEqual(self.file.read_text(), content)
+        for raw in (self.LINE.encode() + b"\r\n", self.LINE.encode() + b" \xe9\n", self.LINE.encode() + b"\tquiet\n",
+                    self.LINE.encode() + b" cgroup_enable=memory\n"):
+            with self.subTest(raw=raw[-12:]):
+                self.file.write_bytes(raw)
+                with self.assertRaises(cgroup.Refused):
+                    cgroup.change(self.root, True)
+                self.assertEqual(self.file.read_bytes(), raw)
         self.file.unlink()
         with self.assertRaisesRegex(SystemExit, "CGROUP-REFUSED"), patch.object(cgroup.os, "geteuid", return_value=0):
             cgroup.main("memory-on", self.root)
@@ -550,6 +602,28 @@ class Wiring(unittest.TestCase):
                 run_maintenance.run("gb-0123456789ab", "llama-stop", [SHA])
             with self.assertRaises(ValueError):
                 run_maintenance.run("gb-0123456789ab", "llama-purge", [])
+
+    def test_only_ending_a_window_accepts_a_lit_indicator(self):
+        import run_maintenance
+        proof = dict.fromkeys(("digest", "boot", "card", "serial", "address"), "x")
+        for mode, operation, passes in (("flash", "llama-stop", True), ("on", "llama-purge", True),
+                                        ("flash", "cgroup-memory-on", False), ("on", "reboot", False),
+                                        ("off", "reboot", True)):
+            seen = dict(proof, verified=True, uid=0, mode=mode, lan="192.0.2.0/24")
+            with (self.subTest(mode=mode, operation=operation), tempfile.TemporaryDirectory() as tmp,
+                  patch.object(run_maintenance, "read", return_value=seen), patch.object(run_maintenance, "check"),
+                  patch.object(run_maintenance, "inventory", return_value={}),
+                  patch.object(run_maintenance, "PRIVATE", Path(tmp)),
+                  patch.dict("os.environ", CREDENTIALS_DIRECTORY=tmp),
+                  patch.object(run_maintenance.subprocess, "call", return_value=0) as call):
+                if passes:
+                    run_maintenance.run("gb-0123456789ab", operation, [])
+                else:
+                    self.assertRaises(ValueError, run_maintenance.run, "gb-0123456789ab", operation, [])
+                self.assertEqual(call.called, passes)
+        text = (manage.HERE/"maintenance.yml").read_text()
+        power = text[text.index("- name: Require good power"):text.index("- name: Verify effective")]
+        self.assertIn("when: operation not in ['llama-stop', 'llama-purge']", power)
 
     def test_constants_agree(self):
         self.assertEqual(planner.MEMORY_MAX_MIB * 2**20, control.MEMORY_MAX)

@@ -29,7 +29,9 @@ def run(name, operation, packages):
     r = read(PINS / (name+".json"))
     check(r, name, scope)
     proof = read(HOME/"verified"/(name+".json"))
-    require(proof["verified"] and proof["uid"] == 0 and proof["mode"] == "off")
+    # Ending a window must work on a board whose power or heat turned its LED on or flashing meanwhile.
+    ending = operation in ("llama-stop", "llama-purge")
+    require(proof["verified"] and proof["uid"] == 0 and (proof["mode"] == "off" or ending))
     require(all(r[k] == proof[k] for k in ("digest", "boot", "card", "serial", "address")))
     key = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "maintenance"
     with tempfile.TemporaryDirectory(dir=PRIVATE) as folder:
