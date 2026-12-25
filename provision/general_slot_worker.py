@@ -12,7 +12,16 @@ run and packed by that code; this file only decides where it runs and whether th
     still grow by, clears the task's own floor (min_available_mib). A neighbour's growth is its cost
     (peak_ram_mib + scratch_mib + the unpacked bundle, from the controller) less what it holds now: the
     resident memory of its task and the files in its folder. A slot reserved but not yet running holds
-    nothing and is owed its whole cost.
+    nothing and is owed its whole cost;
+  - the slots file may state a smaller resident size than the manifest declares (measured_peak_mib), and
+    the controller then also sends expect_mib, the cost by that figure. The floor is then cleared by what
+    the neighbours are expected to grow by. Where that asks for less than their declared growth, a second
+    rule keeps the declared figures in force: the memory available, less every neighbour's growth to its
+    declared cost, this task's own declared cost and the shared bundle if it is not in RAM yet, must not
+    fall below zero. A board admitted this way can reach the 128 MiB stop if every task grows to its
+    declared size, but the declared figures alone do not use it up;
+  - a reserve that turns the task away exits with the reason (REFUSED), which general_slots.yml names in
+    the wave's log.
 
 Nothing here enforces a task's memory: as in general_worker.py, the limit is a sampled resident size and
 the board has no memory cgroup. One task that overruns between two samples can take its neighbours with
@@ -40,6 +49,12 @@ else:                       # Offline, beside it on the controller.
 MAX_SLOTS = 4               # A Pi 4 has four cores; general_job.MAX_SLOTS (a test keeps them equal).
 STATE = "greybeard-slots"   # Under /run/user/UID: K.lock and K.json for slot K.
 RESERVE_SECONDS = 900       # A reservation whose task never started is owed nothing after this.
+# Why reserve turned a task away, as its exit status. general_slots.yml has the same names.
+REFUSED = {3: "memory", 4: "health", 5: "slot in use", 6: "board in use"}
+
+
+def refuse(why):
+    sys.exit(next(code for code, name in REFUSED.items() if name == why))
 
 
 def cached(path):
@@ -98,14 +113,16 @@ def running(folder, index):
 
 
 def neighbours(folder, mine, now):
-    """(slots in use besides mine, KiB they may still grow by)."""
-    count = owed = 0
+    """(slots in use besides mine, KiB they are expected to grow by, KiB they may grow by at their
+    declared cost). The two differ only for a task sent with expect_mib."""
+    count = owed = most = 0
     for index in range(MAX_SLOTS):
         if index == mine:
             continue
         try:
             rec = json.loads((folder / ("%d.json" % index)).read_bytes())
             cost, pid, home = int(rec["cost_kib"]), rec["pid"], rec["folder"]
+            expect = min(cost, int(rec.get("expect_kib", cost)))
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if running(folder, index):
@@ -117,8 +134,9 @@ def neighbours(folder, mine, now):
         else:
             continue        # Ended, or a reservation that was never used.
         count += 1
-        owed += max(0, cost - held)
-    return count, owed
+        owed += max(0, expect - held)
+        most += max(0, cost - held)
+    return count, owed, most
 
 
 def request_folder(token):
@@ -162,38 +180,57 @@ def main():
     check(action in ("reserve", "run"), "Action")
     top = base.RUN / str(os.getuid())
     with (top / "greybeard-batch.lock").open("a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:     # A task of the one-task worker holds the board.
+            if action != "reserve":
+                raise
+            refuse("board in use")
         check(Path("/proc/sys/kernel/random/boot_id").read_text().strip() == boot, "Boot changed")
         check(re.fullmatch("[a-f0-9]{64}", digest), "Assignment")
         spec = json.loads(raw)
         check(spec["name"] == name and spec["boot"] == boot and set(base.KEYS) <= set(spec["limits"]), "Assignment")
         place, limits = spec["slot"], spec["limits"]
         index, cost = place["index"], place["cost_mib"]
+        expect, bundle = place.get("expect_mib", cost), place["bundle_mib"]
         check(type(index) is int and 0 <= index < MAX_SLOTS and type(cost) is int
-              and cost >= limits["peak_ram_mib"] + limits["scratch_mib"], "Slot")
+              and cost >= limits["peak_ram_mib"] + limits["scratch_mib"]
+              and type(expect) is int and 0 < expect <= cost and type(bundle) is int and bundle >= 0, "Slot")
         folder = top / STATE
         folder.mkdir(mode=0o700, exist_ok=True)
         note = folder / ("%d.json" % index)
         with (folder / ("%d.lock" % index)).open("a") as mine:
-            fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if action != "reserve":
+                    raise
+                refuse("slot in use")
             path = request_folder(token)
             home = path / ("slot-%d" % index)
-            record = dict(token=token, cost_kib=cost * 1024, folder=str(home), utc=time.time(), pid=None)
+            record = dict(token=token, cost_kib=cost * 1024, expect_kib=expect * 1024, folder=str(home),
+                          utc=time.time(), pid=None)
             if action == "reserve":
                 # One reservation at a time, from the reading to the note: two waves may reserve at once, and
                 # neither may be admitted into memory the other is about to be owed.
                 with (folder / "reserve.lock").open("a") as turn:
                     fcntl.flock(turn, fcntl.LOCK_EX)
                     point = base.health()
-                    count, owed = neighbours(folder, index, time.time())
-                    credited = point["available"] + cached(path) // 1024
-                    check(base.healthy(point, spec.get("tolerate_power"))
-                          and credited - owed >= limits["min_available_mib"] * 1024, "Health before staging")
+                    count, owed, most = neighbours(folder, index, time.time())
+                    shared = cached(path) // 1024
+                    credited = point["available"] + shared
+                    if not base.healthy(point, spec.get("tolerate_power")):
+                        refuse("health")
+                    # The credit is for the floor, which counts the bundle. The second rule is about what is
+                    # really left, so there the bundle is no credit, and is still to come when it is not staged.
+                    left = point["available"] - max(0, bundle * 1024 - shared) - most - cost * 1024
+                    if credited - owed < limits["min_available_mib"] * 1024 or (most > owed and left < 0):
+                        refuse("memory")
                     note.write_text(json.dumps(record))
                 print(path)
                 return
             check((path / "bundle.zip").is_file(), "Unstaged")
-            count, _ = neighbours(folder, index, record["utc"])
+            count = neighbours(folder, index, record["utc"])[0]
             note.write_text(json.dumps(dict(record, pid=os.getpid())))
             row = dict(name=name, boot=boot, task=spec["task"], key=spec["key"], argv=spec["argv"], bundle=digest,
                        arch=base.platform.machine(), python=base.platform.python_version(),

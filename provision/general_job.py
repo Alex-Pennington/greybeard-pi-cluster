@@ -397,31 +397,48 @@ def worker_digest(target=ARM64):
     return h.hexdigest()
 
 
+SLOT_PEAK = "measured_peak_mib"
 _SLOTS_SAID = []    # The bad slots file last reported.
 
 
-def slot_boards(name):
-    """{board: tasks at once} when SLOTS_FILE names this workload, None when it does not or there is no
-    such file. The file is {"workload": "PROJECT/JOB", "boards": {"BOARD": 2 to MAX_SLOTS}}; one that is
-    anything else is reported and counts as absent, so a bad edit turns slots off and stops nothing."""
+def slots_file(name):
+    """SLOTS_FILE when it names this workload, None when it does not or there is no such file. The file is
+    {"workload": "PROJECT/JOB", "boards": {"BOARD": 2 to MAX_SLOTS}} and may have "measured_peak_mib": a
+    whole number of MiB. One that is anything else is reported and counts as absent, so a bad edit turns
+    slots off and stops nothing."""
     try:
         raw = SLOTS_FILE.read_bytes()
     except FileNotFoundError:
         return None
     try:
         body = json.loads(raw)
-        require(isinstance(body, dict) and set(body) == {"workload", "boards"}
+        require(isinstance(body, dict) and {"workload", "boards"} <= set(body) <= {"workload", "boards", SLOT_PEAK}
                 and type(body["workload"]) is str and NAME.fullmatch(body["workload"])
                 and isinstance(body["boards"], dict)
                 and all(type(k) is str and type(v) is int and 2 <= v <= MAX_SLOTS
-                        for k, v in body["boards"].items()), "Slots file")
+                        for k, v in body["boards"].items())
+                and (SLOT_PEAK not in body or type(body[SLOT_PEAK]) is int and body[SLOT_PEAK] > 0), "Slots file")
     except ValueError:
         if _SLOTS_SAID[:] != [raw]:     # Once for each bad content: the dispatch reads the file every few seconds.
             _SLOTS_SAID[:] = [raw]
             print("Slots file ignored: it is not a workload and its boards, each with 2 to %d slots" % MAX_SLOTS,
                   flush=True)
         return None
-    return dict(body["boards"]) if body["workload"] == name else None
+    return body if body["workload"] == name else None
+
+
+def slot_boards(name):
+    """{board: tasks at once} when SLOTS_FILE names this workload, else None."""
+    body = slots_file(name)
+    return None if body is None else dict(body["boards"])
+
+
+def slot_measured(name):
+    """The resident MiB the slots file states for one task of this workload, or None. It is the operator's
+    figure from completed runs, with their margin. It lowers only what a board expects its tasks to grow
+    by (general_slot_worker.py); a task still runs under the manifest's limits."""
+    body = slots_file(name)
+    return None if body is None else body.get(SLOT_PEAK)
 
 
 def slot_worker_digest():
@@ -449,6 +466,13 @@ def slot_cost(limits, unpacked):
     """MiB one more task of these limits may take on a board (general_slot_worker.py): its resident
     ceiling, its scratch and its own unpacked bundle, all of them RAM on a Pi."""
     return limits["peak_ram_mib"] + limits["scratch_mib"] + unpacked
+
+
+def slot_expect(limits, unpacked, measured):
+    """slot_cost with the slots file's measured resident size in place of the declared one, when it is
+    stated and smaller."""
+    peak = limits["peak_ram_mib"] if measured is None else min(measured, limits["peak_ram_mib"])
+    return peak + limits["scratch_mib"] + unpacked
 
 
 class Unplaceable(ValueError):

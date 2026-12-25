@@ -20,13 +20,21 @@
       - "{{ artifact }}"
       - "{{ assignments[inventory_hostname] | to_json }}"
   tasks:
-    - name: Check live health, identity and the board's room for one more task
-      ansible.builtin.command:
-        argv: "{{ ['/usr/bin/python3','-I','-B','-','reserve'] + worker_args }}"
-        stdin: "{{ runner }}"
-      changed_when: false
-      register: slot
-      no_log: true
+    # A board that turns the task away fails here and in the rescue, with nothing between: ok=0 and
+    # failed=1 in the recap, as general_job.refused reads a refusal. The rescue only names the reason.
+    - name: Reserve a slot
+      block:
+        - name: Check live health, identity and the board's room for one more task
+          ansible.builtin.command:
+            argv: "{{ ['/usr/bin/python3','-I','-B','-','reserve'] + worker_args }}"
+            stdin: "{{ runner }}"
+          changed_when: false
+          register: slot
+          no_log: true
+      rescue:
+        - name: Say why the board turned the task away
+          ansible.builtin.fail:
+            msg: "Board refused the task: {{ {3: 'memory', 4: 'health', 5: 'slot in use', 6: 'board in use'}.get(slot.rc | default(0), 'check failed') }}"
 
     - name: Run one declared task with the reviewed bounds
       block:
