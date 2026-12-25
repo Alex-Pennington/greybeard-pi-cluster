@@ -2,6 +2,16 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-25 · llama.cpp RPC window, opt-in (cloud session, not deployed, no board has run it)
+
+- Request: Alex, 2026-12-25: an opt-in, reversible llama.cpp RPC inference mode on a subset of the boards, coordinator on the gigabit development Pi.
+- Found, by reading and running llama.cpp at `54fa06524ec8853ea2cc82958872346e0e01a293`: the server is `ggml-rpc-server` and has no memory option; 15 RPC servers at most (a 16th aborts); layers are placed whole; a block's key/value cache lives on its server; `TCP_NODELAY` is already set on both ends; only tensors over 10 MiB are cached. The boards have no memory cgroup controller, so `MemoryMax` is not enforced on them today. A 32B model at Q4_K_M does not fit: 15 boards hold 15 of its 64 blocks.
+- Change: [`./fleet llama-rpc`](MANAGEMENT.md#llama-rpc) (`llama_rpc.py`, `llama_rpc_control.py`, `llama_rpc_plan.py`, `llama_rpc_check.yml`), three operations added to the protected maintenance route (`maintenance.yml`, `run_maintenance.py`), the build recipe and its workflow under [workloads/cluster/llama-rpc](workloads/cluster/llama-rpc/README.md). No `job.yaml`: it is a maintenance state, not a workload.
+- Pin effects: none. No file of `manage.POLICY`, `general_job.CODE` or `general_job.WORKER` changed.
+- Tested, offline only: `test_llama_rpc.py` (18 tests) on a fake root and a fake controller. Both plays ran with ansible-core 2.20.12 against the local machine, where `start` refused for want of the memory controller and the controller parsed that refusal. An x86 loopback run with four real servers and a 3B model matched the plan within 9 MiB a server. The ARM64 recipe cross-built twice to the same bytes and ran `--help` under emulation.
+- Not tested: anything on a board. No unit has started under a Pi's cgroup, no Pi memory, heat, power or token rate exists, the packet filter and the 100 Mb/s behaviour are unproven. The pilot is not run.
+- Next decision, Alex's: whether to enable the memory cgroup controller on the pilot boards (a boot setting and a reboot each). Until then `start` refuses every board.
+
 ## 2026-12-25 · Board slots for the Pi lane, a canary (cloud session, not deployed)
 
 - Request: Alex, 2026-12-25, after an investigation of the idle cores: "Build canary slots".

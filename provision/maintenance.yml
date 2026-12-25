@@ -47,6 +47,40 @@
       changed_when: "'\"changed\": true' in swap.stdout"
       when: operation in ['swap-off', 'swap-on']
 
+    - name: Create the folder of the pinned llama.cpp RPC server
+      ansible.builtin.file:
+        path: /usr/local/lib/greybeard/llama-rpc
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: operation == 'llama-start'
+
+    - name: Install the pinned llama.cpp RPC server from the protected controller copy
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/llama-rpc/ggml-rpc-server"
+        dest: /usr/local/lib/greybeard/llama-rpc/ggml-rpc-server
+        owner: root
+        group: root
+        mode: '0755'
+      when: operation == 'llama-start'
+
+    - name: Start the llama.cpp RPC window under its memory limit, or end it, restore the board and optionally clear its cache
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - -B
+          - "-"
+          - "{{ operation | replace('llama-', '') }}"
+          - "{{ llama_sha256 | default('') }}"
+          - "{{ llama_coordinator | default('') }}"
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/llama_rpc_control.py') }}
+      register: llama
+      changed_when: "'\"changed\": true' in llama.stdout"
+      when: operation in ['llama-start', 'llama-stop', 'llama-purge']
+
     - name: Update signed APT indexes
       ansible.builtin.apt:
         update_cache: true
@@ -81,7 +115,7 @@
     - name: Check package database integrity
       ansible.builtin.command: /usr/bin/dpkg --audit
       register: audit
-      when: operation not in ['swap-off', 'swap-on']
+      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge']
       changed_when: false
       failed_when: audit.rc != 0 or audit.stdout != ''
 
@@ -97,10 +131,10 @@
       ansible.builtin.command:
         argv: [/usr/bin/apt-get, -s, --no-remove, upgrade]
       register: simulate
-      when: operation not in ['swap-off', 'swap-on']
+      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge']
       changed_when: false
 
     - name: Report pending updates
       ansible.builtin.debug:
         msg: "{{ simulate.stdout_lines | select('match', '^Inst ') | list }}"
-      when: operation not in ['swap-off', 'swap-on']
+      when: operation not in ['swap-off', 'swap-on', 'llama-start', 'llama-stop', 'llama-purge']
