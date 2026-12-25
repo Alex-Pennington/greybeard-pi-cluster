@@ -150,6 +150,7 @@ class Flow:
         except FileNotFoundError:
             self.slotted = False
         self.unpacked = job.unpacked_mib(bundle) if self.slotted else 0
+        self.packed = -(-bundle.stat().st_size // job.MIB) if self.slotted else 0
         self.cap = {}       # board -> the tasks it held when it turned one more away for memory
         existing = [int(p.name[5:]) for p in root.glob("wave-[0-9][0-9][0-9][0-9]")]
         self.next_index = max(existing, default=-1) + 1
@@ -220,10 +221,13 @@ class Flow:
             with self.lock:
                 wave.turned[board] = why
                 held = self.load()[board]
+            waits = self.cooldown.get(board)    # From another refusal, by health for example: it still holds.
             self.account(board, wave.plan[board], None, refused=True)
             if why == "memory" and held:
                 self.cap[board] = min(held, self.cap.get(board, held))
                 self.cooldown.pop(board, None)
+                if waits is not None:
+                    self.cooldown[board] = waits
             print("Board refused", self.root.name, board, why, "with", held, "tasks", flush=True)
             wave.shrink(job.write_budget({n: t for n, t in wave.tasks.items() if n in wave.busy()}, self.spec))
 
@@ -637,7 +641,8 @@ class Flow:
                         for n, t in live.items()}
                 measured = job.slot_measured(self.name) if self.slotted else None
                 for name, row in plan.items() if self.slotted else ():
-                    row["slot"] = dict(index=wave.slots[name], cost_mib=self.cost(row["task"]))
+                    row["slot"] = dict(index=wave.slots[name], cost_mib=self.cost(row["task"]),
+                                       bundle_mib=self.packed)
                     expect = job.slot_expect(row["limits"], self.unpacked, measured)
                     if expect < row["slot"]["cost_mib"]:
                         row["slot"]["expect_mib"] = expect

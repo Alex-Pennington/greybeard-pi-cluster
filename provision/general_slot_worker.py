@@ -15,10 +15,11 @@ run and packed by that code; this file only decides where it runs and whether th
     nothing and is owed its whole cost;
   - the slots file may state a smaller resident size than the manifest declares (measured_peak_mib), and
     the controller then also sends expect_mib, the cost by that figure. The floor is then cleared by what
-    the neighbours are expected to grow by, and a second rule keeps the declared figures in force: the
-    memory available, less every neighbour's growth to its declared cost and this task's own declared
-    cost, must not fall below zero. A board admitted this way can reach the 128 MiB stop if every task
-    grows to its declared size; it cannot run out;
+    the neighbours are expected to grow by. Where that asks for less than their declared growth, a second
+    rule keeps the declared figures in force: the memory available, less every neighbour's growth to its
+    declared cost, this task's own declared cost and the shared bundle if it is not in RAM yet, must not
+    fall below zero. A board admitted this way can reach the 128 MiB stop if every task grows to its
+    declared size, but the declared figures alone do not use it up;
   - a reserve that turns the task away exits with the reason (REFUSED), which general_slots.yml names in
     the wave's log.
 
@@ -191,10 +192,10 @@ def main():
         check(spec["name"] == name and spec["boot"] == boot and set(base.KEYS) <= set(spec["limits"]), "Assignment")
         place, limits = spec["slot"], spec["limits"]
         index, cost = place["index"], place["cost_mib"]
-        expect = place.get("expect_mib", cost)
+        expect, bundle = place.get("expect_mib", cost), place["bundle_mib"]
         check(type(index) is int and 0 <= index < MAX_SLOTS and type(cost) is int
               and cost >= limits["peak_ram_mib"] + limits["scratch_mib"]
-              and type(expect) is int and 0 < expect <= cost, "Slot")
+              and type(expect) is int and 0 < expect <= cost and type(bundle) is int and bundle >= 0, "Slot")
         folder = top / STATE
         folder.mkdir(mode=0o700, exist_ok=True)
         note = folder / ("%d.json" % index)
@@ -216,11 +217,14 @@ def main():
                     fcntl.flock(turn, fcntl.LOCK_EX)
                     point = base.health()
                     count, owed, most = neighbours(folder, index, time.time())
-                    credited = point["available"] + cached(path) // 1024
+                    shared = cached(path) // 1024
+                    credited = point["available"] + shared
                     if not base.healthy(point, spec.get("tolerate_power")):
                         refuse("health")
-                    if (credited - owed < limits["min_available_mib"] * 1024
-                            or credited - most - cost * 1024 < 0):
+                    # The credit is for the floor, which counts the bundle. The second rule is about what is
+                    # really left, so there the bundle is no credit, and is still to come when it is not staged.
+                    left = point["available"] - max(0, bundle * 1024 - shared) - most - cost * 1024
+                    if credited - owed < limits["min_available_mib"] * 1024 or (most > owed and left < 0):
                         refuse("memory")
                     note.write_text(json.dumps(record))
                 print(path)

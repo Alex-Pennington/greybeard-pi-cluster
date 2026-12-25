@@ -48,13 +48,14 @@ class Board(unittest.TestCase):
         self.name = platform.node()
         self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
-    def spec(self, index, cost=40, floor=192, peak=32, exit_codes=(0,), expect=None, **more):
+    def spec(self, index, cost=40, floor=192, peak=32, exit_codes=(0,), expect=None, bundle=0, **more):
         return dict(name=self.name, boot=self.boot, task="t%d" % index, key=job.key("t%d" % index),
                     argv=["/usr/bin/python3", "-I", "run.py", "../attempt"], exit_codes=list(exit_codes),
                     tolerate_power=False,
                     limits=dict(peak_ram_mib=peak, scratch_mib=2, timeout_seconds=60, output_mib=1,
                                 min_available_mib=floor),
-                    slot=dict(index=index, cost_mib=cost, **({} if expect is None else dict(expect_mib=expect))),
+                    slot=dict(index=index, cost_mib=cost, bundle_mib=bundle,
+                              **({} if expect is None else dict(expect_mib=expect))),
                     **more)
 
     @contextlib.contextmanager
@@ -186,6 +187,25 @@ class Reserve(Board):
             self.reserve(648, **spec)       # neighbours sent without it are owed their whole cost
         self.assertEqual(self.reserve(649, **spec), str(self.path))
 
+    def test_the_shared_bundle_is_no_credit_against_the_declared_figures(self):
+        for index in (1, 2, 3):
+            self.note(index, cost_mib=131, expect_kib=67 * 1024)
+        spec = dict(index=0, cost=131, peak=128, floor=256, expect=67, bundle=40)
+        self.assertEqual(self.reserve(564, **spec), str(self.path))     # 4 * 131, and 40 not staged yet
+        with self.refused("memory"):
+            self.reserve(563, **spec)
+        (self.path / "bundle.zip").write_bytes(os.urandom(40 << 20))    # staged: already out of the reading
+        self.assertEqual(self.reserve(524, **spec), str(self.path))
+        with self.refused("memory"):
+            self.reserve(523, **spec)
+
+    def test_without_a_smaller_figure_the_floor_alone_decides(self):
+        # A floor below the task's own declared cost, as a manifest may state: the first version's rule.
+        self.assertEqual(self.reserve(128, cost=600, peak=560, floor=128), str(self.path))
+        self.assertEqual(self.reserve(128, cost=600, peak=560, floor=128, expect=100), str(self.path))
+        self.note(1, cost_mib=100)
+        self.assertEqual(self.reserve(228, cost=600, peak=560, floor=128), str(self.path))
+
     def test_the_floor_rule_is_the_expected_growth_when_it_is_the_tighter_one(self):
         self.note(1, cost_mib=50, expect_kib=45 * 1024)
         # Floor 192 + 45 expected = 237; declared 50 + this task's 40 = 90.
@@ -209,7 +229,7 @@ class Reserve(Board):
 
     def test_the_slot_is_checked(self):
         for bad in (dict(index=4), dict(index=-1), dict(index=True), dict(cost=33), dict(cost=40.0),
-                    dict(expect=41), dict(expect=0), dict(expect=30.0)):
+                    dict(expect=41), dict(expect=0), dict(expect=30.0), dict(bundle=-1), dict(bundle=1.5)):
             with self.subTest(bad), self.assertRaisesRegex(ValueError, "Slot"):
                 self.reserve(600, **bad)
 
@@ -413,7 +433,7 @@ class Play(unittest.TestCase):
         row = dict(name=self.node, boot=boot, task="t%d" % index, key=job.key("t%d" % index),
                    argv=["/usr/bin/python3", "-I", "run.py", "../attempt"], exit_codes=[0], tolerate_power=False,
                    limits=dict(peak_ram_mib=64, scratch_mib=2, timeout_seconds=60, output_mib=1,
-                               min_available_mib=128), slot=dict(index=index, cost_mib=70))
+                               min_available_mib=128), slot=dict(index=index, cost_mib=70, bundle_mib=1))
         (folder / "plan").write_text(json.dumps(dict(ticket=self.token, artifact=job.digest(self.bundle),
                                                      bundle=str(self.bundle), action="reserve",
                                                      assignments={self.node: row})))
@@ -518,6 +538,11 @@ class TurnedAway(unittest.TestCase):
                 self.turn(why, held)
                 self.assertEqual(self.wave.busy(), {"b02", "b03"})
                 self.assertEqual((self.flow.cap, self.flow.cooldown), ({}, {"b01": 300}))
+
+    def test_a_full_board_that_is_already_waiting_goes_on_waiting(self):
+        self.flow.cooldown["b01"] = 120         # another slot of it was refused for health
+        self.turn("memory", 3)
+        self.assertEqual((self.flow.cap, self.flow.cooldown), ({"b01": 3}, {"b01": 120}))
 
     def test_a_lower_cap_is_kept(self):
         self.flow.cap["b01"] = 2
@@ -713,7 +738,7 @@ class Dispatch(SlotCase):
         self.file.write_text(json.dumps(dict(workload=NAME, boards=dict(b01=2), measured_peak_mib=10 ** 6)))
         self.assertEqual(self.submit()["accepted"], self.tasks)
         self.assertEqual({tuple(sorted(row["slot"])) for _, plan in self.plays
-                          for row in plan["assignments"].values()}, {("cost_mib", "index")})
+                          for row in plan["assignments"].values()}, {("bundle_mib", "cost_mib", "index")})
 
     def test_the_file_taken_away_mid_request_ends_the_extra_tasks_and_not_the_request(self):
         self.canary(b01=4)
