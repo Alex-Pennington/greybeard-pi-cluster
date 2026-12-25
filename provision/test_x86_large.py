@@ -1986,6 +1986,27 @@ class Unplaceable(base.X86Staged):
             stub.limits = dict(t=dict(peak_ram_mib=1000))
             x86_general.Route.fits(stub)                 # exactly the budget fits
 
+    def test_a_host_that_does_not_answer_is_waited_for_by_its_record(self):
+        """2026-12-25: a cable moved, the only enabled host in reach missed one probe, and two requests failed."""
+        stub = types.SimpleNamespace(spec=dict(tasks=[dict(id="t")]), limits=dict(t=dict(peak_ram_mib=512)),
+                                     networks=dict(t="loopback"), staged_on=lambda name: True)
+        rec = dict(name="x86-a", enabled=True, loopback=True, mem_budget_mib=24576, max_tasks=8)
+        failed = dict(now=1.0, error="probe failed")
+
+        def fits(rec, status="offline", row=failed):
+            with patch.object(x86, "state", return_value={"x86-a": (status, rec, row, {})}):
+                return x86_general.Route.fits(stub)
+        self.assertIn("waiting for x86-a", fits(rec))
+        self.assertIsNone(fits(rec, "ready", dict(boot="b", loopback=x86.expected_loopback())))
+        free = {k: v for k, v in rec.items() if k != "mem_budget_mib"}
+        self.assertIn("waiting for x86-a", fits(free))          # Its budget comes from a probe: unknown, not zero.
+        for never in (dict(rec, enabled=False), dict(rec, loopback=False), dict(rec, mem_budget_mib=511),
+                      dict(free, controller=True)):
+            with self.subTest(never), self.assertRaises(job.Unplaceable):
+                fits(never)
+        with self.assertRaises(job.Unplaceable):                # It answered, and its loopback class is broken.
+            fits(rec, "ready", dict(boot="b", loopback=dict(x86.expected_loopback(), helper=False)))
+
     def test_it_is_refused_at_submit_once_a_host_has_the_bundle(self):
         class Route(base.FakeRoute):
             def fits(self):
@@ -2005,10 +2026,13 @@ class Unplaceable(base.X86Staged):
             key = spool.enqueue("policy", workload=NAME)["id"]
         self.assertEqual(spool.get(key)["status"], "queued")
 
-    def test_an_unplaceable_request_is_failed_and_never_resumed(self):
+    def test_an_unplaceable_request_is_failed_and_its_receipts_still_count(self):
         from stow import eligible
         self.assertEqual(spool.stop_status(dict(runner="general"), "Unplaceable"), "failed")
-        self.assertFalse(eligible(dict(runner="general", id="b", workload="w/x", status="failed",
+        self.assertEqual(spool.stop_status(dict(runner="general"), "InvalidEvidence"), "failed")
+        self.assertEqual(spool.stop_status(dict(runner="general"), "operator stop"), "interrupted")
+        self.assertNotIn("Unplaceable", spool.REQUEUE)          # Nobody queues it again by itself.
+        self.assertTrue(eligible(dict(runner="general", id="b", workload="w/x", status="failed",
                                        failure="Unplaceable"), "a", "w/x"))
 
 

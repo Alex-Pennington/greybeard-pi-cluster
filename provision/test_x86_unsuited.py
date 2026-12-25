@@ -380,6 +380,54 @@ class NoSlotLeft(Two):
         self.assertEqual(len(self.accepted()), 3)
 
 
+class Silent(Two):
+    """Every host misses a probe for a while, as when the controller's own link is down."""
+
+    def members(self, now=None):
+        if not getattr(self, "down", False):
+            return super().members(now)
+        return {r["name"]: ("offline", r, dict(now=1.0, error="probe failed"), {}) for r in x86_hosts.records()}
+
+    def test_the_request_waits_says_why_and_goes_on(self):
+        marker = self.root_() / "waiting"
+        self.down = True
+        self.assertIsNone(self.step())
+        self.assertEqual(self.sim.running(), [])
+        self.assertIn("waiting for x86-munin, x86-thridi", json.loads(marker.read_bytes())["reason"])
+        self.down = False
+        self.step()
+        self.assertEqual(len(self.sim.running()), 1)            # The smoke task.
+        self.assertFalse(marker.exists())
+
+    def silent(self, **change):
+        """The two hosts, munin silent; its record changed by `change`."""
+        munin, thridi = (r for r in x86_hosts.records())
+        munin = {k: v for k, v in {**munin, "loopback": True, **change}.items() if v is not None}
+        return patch.object(x86, "state", lambda now=None: {
+            MUNIN: ("offline", munin, dict(now=1.0, error="probe failed"), {}),
+            THRIDI: ("ready", thridi, self.row(THRIDI), {})})
+
+    def test_a_dropped_host_leaves_a_silent_one_that_is_waited_for(self):
+        route, task = self.route(), self.ids[1]
+        route.unsuited = {THRIDI}
+        route.networks[task] = "loopback"                       # Only a probe shows it ready: the record says it has it.
+        used = {task: {MUNIN + ".0"}}
+        for change in ({}, dict(mem_budget_mib=None, max_tasks=None)):      # And a budget and cap only a probe gives.
+            with self.subTest(change), self.silent(**change):
+                self.assertEqual(route.stranded([task], used), {})
+                self.assertIn("waiting for x86-munin", route.fits())
+        with self.silent(loopback=False), self.assertRaises(job.Unplaceable):
+            route.stranded([task], {})
+
+    def test_the_wait_is_for_what_the_lane_may_fill(self):
+        route, task = self.route(), self.ids[1]
+        route.limits[task] = dict(route.limits[task], peak_ram_mib=16000)
+        with self.silent():
+            self.assertIsNone(route.fits())                     # Thridi answers and holds it.
+            x86_book.set_headroom(THRIDI, 1000)
+            self.assertIn("waiting for x86-munin", route.fits())
+
+
 class Placement(Two):
     def test_loopback_class_left_nowhere(self):
         route = self.route()
