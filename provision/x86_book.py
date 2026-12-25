@@ -96,6 +96,8 @@ pack_checks()
 # generator 60-flatpak; it is searched for data, and the account cannot create flatpak/ under its
 # root-owned ~/.local/share. gpg-agent-ssh.socket sets the two agent variables, and host setup masks it
 # with a root-owned link before the manager first starts.
+#
+# x86-munin lost the same two agent variables at its first reboot after host setup. Nothing else changed.
 HOST_ENVIRONMENTS = {
     "x86-har": dict(
         adds={},
@@ -105,6 +107,13 @@ HOST_ENVIRONMENTS = {
         replaces={"XDG_DATA_DIRS": "/home/gbx86/.local/share/flatpak/exports/share:"
                                    "/var/lib/flatpak/exports/share:/usr/local/share/:/usr/share/"},
         reason="Linux Mint 22.3: the four differences of x86-gangleri, each narrower or equal."),
+    "x86-munin": dict(
+        adds={},
+        omits=("GSM_SKIP_SSH_AGENT_WORKAROUND", "SSH_AUTH_SOCK"),
+        path=x86.MANAGER_ENV["PATH"],
+        replaces={},
+        reason="MANAGER_ENV was read from the manager that ran before host setup masked the agent units. "
+               "A manager started with the masks in place sets neither variable (measured 2026-12-25)."),
 }
 
 
