@@ -149,7 +149,9 @@ jobs:
   card:
     # One server with a board's weights and limit, its cache on a disk held to 10 MB/s.
     name: Cold load on a slow card
-    needs: coordinator
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -159,20 +161,26 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: loopback-binaries
+          run-id: 51840227339
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bin
       - name: Make a slow disk
+        # nbdkit limits the rate, nbdfuse shows its disk as a file, a loop device makes that a disk again. A write to it
+        # ends only when nbdkit has taken it, so written-back pages leave memory at that rate
         run: |
           sudo apt-get update -q
-          sudo apt-get install -qy nbdkit nbd-client "linux-modules-extra-$(uname -r)"
-          sudo modprobe nbd
+          sudo apt-get install -qy nbdkit libnbd-bin
           truncate -s 8G "$RUNNER_TEMP/card.img"
-          sudo mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "$RUNNER_TEMP/card.img"
+          mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "$RUNNER_TEMP/card.img"
+          mkdir "$RUNNER_TEMP/fuse" "$RUNNER_TEMP/card"
           sudo nbdkit --filter=rate file "$RUNNER_TEMP/card.img" rate=80M
-          sudo nbd-client 127.0.0.1 /dev/nbd0
-          mkdir "$RUNNER_TEMP/card"
-          sudo mount /dev/nbd0 "$RUNNER_TEMP/card"
+          sudo sh -c "nohup nbdfuse '$RUNNER_TEMP/fuse/disk' nbd://localhost > '$RUNNER_TEMP/nbdfuse.log' 2>&1 &"
+          sleep 3
+          sudo mount "$(sudo losetup --find --show "$RUNNER_TEMP/fuse/disk")" "$RUNNER_TEMP/card"
+          df -h "$RUNNER_TEMP/card"
       - name: Test
         run: |
+          echo "2212d2520fc092569a30572900e82cad73cde8b96020b1832873d4d6f0da29de  $RUNNER_TEMP/bin/llama-server-moe" | sha256sum --check
           chmod +x "$RUNNER_TEMP"/bin/*server*
           python3 -I workloads/cluster/llama-rpc/make_test_model.py "$RUNNER_TEMP/model.gguf"
           sudo python3 -I workloads/cluster/llama-rpc/card_test.py --bin "$RUNNER_TEMP/bin" \

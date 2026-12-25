@@ -68,7 +68,10 @@ def main():
     args.bin, args.model, args.work, args.card = (p.resolve() for p in (args.bin, args.model, args.work, args.card))
     began = time.monotonic()
     lt.sh("dd", "if=/dev/zero", f"of={args.card}/speed", "bs=1M", "count=100", "conv=fsync")
-    print(f"the slow disk writes {100 / (time.monotonic() - began):.1f} MiB/s", flush=True)
+    rate = 100 / (time.monotonic() - began)
+    print(f"the slow disk writes {rate:.1f} MiB/s", flush=True)
+    if rate > 13:
+        raise SystemExit("the disk is not slow, the test would show nothing")
     lt.sh("rm", f"{args.card}/speed")
     load(args, "plain-unit", (), 3)
     # two settings of the unit that could help if the first fails: throttle before the limit, or write back per unit
