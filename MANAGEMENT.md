@@ -144,7 +144,7 @@ An opt-in maintenance state in which a few healthy boards each serve layers of a
 
 **The image boots without the memory cgroup controller**, so a board refuses until it is enabled there: the limit would not be enforced. 15 boards have it (2026-12-25).
 
-**Enable the memory controller.** Alex approved it on 2026-12-25 for the bank of up to 15 boards. `./fleet llama-rpc prepare --boards NAME... [--group N]` runs the steps below on each board that lacks it. Boards already prepared are counted and skipped. One `prepare` runs at a time, with Pi dispatch held or beside running work.
+**Enable the memory controller.** Alex approved it on 2026-12-25, first for a bank of up to 15 boards and then for all 80. `./fleet llama-rpc prepare --boards NAME... [--group N]` runs the steps below on each board that lacks it. Boards already prepared are counted and skipped. One `prepare` runs at a time, with Pi dispatch held or beside running work.
 
 - **A lost board stops everything.** Before it changes anything, and again before each group, it reads the fleet. If any enrolled board carries this change's drain, or any named board is offline or does not answer, it names that board and touches no other.
 - **Left out, with the reason:** a board that is not ready and idle, has a power flag or hold, another drain, a running server, an unfinished wave or admission by power tolerance. The others go on.

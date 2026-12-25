@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import pty
 import re
 import shutil
 import signal
@@ -930,6 +931,36 @@ class Fleet(Route):
             "LoadCredential=maintenance:/etc/greybeard-admin/maintenance", "/usr/bin/python3", "-I", "-B",
             "/opt/greybeard-admin/run_maintenance.py", "b", "cgroup-memory-on"])
         self.assertIsNone(self.run.call_args.kwargs["timeout"])
+
+    def test_ctrl_c_on_a_real_terminal_waits_for_the_root_play(self):
+        """A pty, a stand-in sudo that works for a second, Ctrl-C at once: nothing may return before it ends."""
+        bin, done = self.root/"bin", self.root/"done"
+        bin.mkdir()
+        (bin/"sudo").write_text("#!/bin/sh\ntouch %s/began\nsleep 1\ntouch %s\n" % (self.root, done))
+        (bin/"sudo").chmod(0o755)
+        for call in ('llama_rpc.each(["a", "b"], "llama-start")',
+                     'llama_rpc.Prepare({}, ["a"], []).together(["a"], "reboot", 900, 2)'):
+            for file in (done, self.root/"began"):
+                file.unlink(missing_ok=True)
+            code = ("import sys; sys.path.insert(0, %r)\nfrom pathlib import Path\n"
+                    "import llama_rpc, manage, maintenance_cli as cli\n"
+                    "for m in (llama_rpc, manage, cli): m.POOL = Path(%r)\n"
+                    "try:\n    %s\nexcept (KeyboardInterrupt, SystemExit): pass\n" % (
+                        str(manage.HERE), str(self.root), call))
+            pid, terminal = pty.fork()
+            if not pid:
+                os.environ["PATH"] = str(bin) + ":" + os.environ["PATH"]
+                os.execv("/usr/bin/python3", ["python3", "-B", "-c", code])
+            deadline = time.monotonic() + 20
+            while not (self.root/"began").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            os.write(terminal, b"\x03")
+            if "each" in call:              # start and stop also hold back a second one.
+                time.sleep(0.3)
+                os.write(terminal, b"\x03")
+            os.waitpid(pid, 0)              # The locks are held until this returns.
+            self.assertTrue(done.exists(), call)
+            os.close(terminal)
 
     def test_an_interrupt_waits_until_the_threads_have_started(self):
         submit = llama_rpc.ThreadPoolExecutor.submit

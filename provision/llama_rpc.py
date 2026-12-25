@@ -222,7 +222,8 @@ def apply_one(name, operation, extra=()):
             "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
             "/usr/bin/python3", "-I", "-B", str(INSTALLED / "run_maintenance.py"), name, operation, *extra]
     with (folder / "log").open("wb") as log:
-        proc = subprocess.run(argv, stdout=log, stderr=log, stdin=subprocess.DEVNULL)
+        # Its own session: Ctrl-C or a closed terminal must not end the wait while root still works.
+        proc = subprocess.run(argv, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
     atomic(POOL / "latest-maintenance", str(folder))
     logged = (folder / "log").read_text(errors="replace")
     recap = next((v for v in reversed(logged.splitlines())
@@ -237,7 +238,9 @@ def apply_one(name, operation, extra=()):
 
 
 def each(names, operation, extra=()):
-    with ThreadPoolExecutor(FORKS) as pool:
+    """One root play on each board. An interrupt is held back until every play has ended, so the locks
+    are never dropped under a running one."""
+    with deferred(), ThreadPoolExecutor(FORKS) as pool:
         return dict(zip(names, pool.map(lambda n: apply_one(n, operation, extra), names)))
 
 

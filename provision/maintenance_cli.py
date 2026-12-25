@@ -259,6 +259,7 @@ def maintain(name, operation, packages, folder, limit=None):
     with (folder/"log").open("wb") as log:
         try:
             proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                                  start_new_session=True,   # Ctrl-C must not drop the locks under a root play.
                                   timeout=REBOOT_TIMEOUT if operation == "reboot" else None)
         except subprocess.TimeoutExpired:
             raise SystemExit("Maintenance timed out. Private log saved. Drain retained.") from None
