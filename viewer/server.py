@@ -235,6 +235,9 @@ GENERAL_ISSUES = {
     "marscom-modem/wid0-integrity-x86": 34,
     "mars-suite/receiver-timing-arm64": 67,
     "mars-suite/receiver-timing-x86": 67,
+    "mars-suite/m110a-screen-arm64": 74,
+    "cluster/flops-arm64": 75,
+    "cluster/flops-x86": 75,
 }
 
 

@@ -1,0 +1,71 @@
+---
+# general.yml for a request that uses board slots (general_slot_worker.py). The reviewed worker goes to the
+# board as text in BASE, unchanged, and the slot worker after it. Cleanup and the loopback probe stay with
+# general.yml. The step names are general.yml's: general_flow reads the last one from the log.
+- name: Dispatch one wave of a registered general workload into board slots
+  hosts: workers
+  gather_facts: false
+  become: false
+  strategy: free
+  vars:
+    reviewed: "{{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}\n{{ lookup('ansible.builtin.file', playbook_dir + '/general_worker.py') }}\n"
+    runner: |
+      BASE = {{ reviewed | to_json }}
+      {{ lookup('ansible.builtin.file', playbook_dir + '/general_slot_worker.py') }}
+    receipt: "receipt-{{ assignments[inventory_hostname].slot.index | int }}.zip"
+    worker_args:
+      - "{{ ticket }}"
+      - "{{ inventory_hostname }}"
+      - "{{ assignments[inventory_hostname].boot }}"
+      - "{{ artifact }}"
+      - "{{ assignments[inventory_hostname] | to_json }}"
+  tasks:
+    - name: Check live health, identity and the board's room for one more task
+      ansible.builtin.command:
+        argv: "{{ ['/usr/bin/python3','-I','-B','-','reserve'] + worker_args }}"
+        stdin: "{{ runner }}"
+      changed_when: false
+      register: slot
+      no_log: true
+
+    - name: Run one declared task with the reviewed bounds
+      block:
+        - name: Cache the pinned bundle once per board on executable tmpfs
+          ansible.builtin.copy:
+            src: "{{ bundle }}"
+            dest: "{{ slot.stdout }}/bundle.zip"
+            mode: '0600'
+          vars:
+            ansible_remote_tmp: "{{ slot.stdout }}"
+          throttle: 12
+          no_log: true
+
+        - name: Execute the task on one CPU
+          ansible.builtin.command:
+            argv: "{{ ['/usr/bin/python3','-I','-B','-','run'] + worker_args }}"
+            stdin: "{{ runner }}"
+          changed_when: false
+          register: job
+          failed_when: false
+          no_log: true
+
+        - name: Return the attempt directory, log and resource evidence
+          ansible.builtin.fetch:
+            src: "{{ slot.stdout }}/{{ receipt }}"
+            dest: "{{ evidence_dir }}/{{ inventory_hostname }}.zip"
+            flat: true
+            validate_checksum: true
+          throttle: 12
+          no_log: true
+
+        - name: Remove only the fetched copy from RAM
+          ansible.builtin.file:
+            path: "{{ slot.stdout }}/{{ receipt }}"
+            state: absent
+          when: slot.stdout is match('^(/tmp|/dev/shm|/run/user/[0-9]+)/gb-general-[a-f0-9]{32}$')
+          no_log: true
+
+        - name: Require a completed worker process
+          ansible.builtin.assert:
+            that: job.rc == 0
+          no_log: true

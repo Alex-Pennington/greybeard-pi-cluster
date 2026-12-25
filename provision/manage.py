@@ -261,21 +261,22 @@ def play(what, names, folder, extra=(), halt=None):
     # A general wave waits up to an hour. By default Ansible asks every 1 ms whether a task has ended, which
     # cost Saga 3 of its 6 cores with 14 waves open. dispatch.cfg is ansible.cfg with a slower interval;
     # ansible.cfg itself is inside the policy digest.
-    config = "dispatch.cfg" if what == "general" else "ansible.cfg"
+    wave = what in ("general", "general_slots")     # general_slots.yml: the same wave, into board slots.
+    config = "dispatch.cfg" if wave else "ansible.cfg"
     env = dict(os.environ, ANSIBLE_CONFIG=str(HERE / config),
                ANSIBLE_HOME=str(POOL / "ansible-home"),
                ANSIBLE_LOCAL_TEMP=str(POOL / "ansible-home/tmp"),
                ANSIBLE_NOCOLOR="1", ANSIBLE_FORCE_COLOR="0")
     env["PATH"] = str(POOL / "venv/bin") + os.pathsep + env["PATH"]
     cmd = [str(POOL / "venv/bin/ansible-playbook"), str(HERE / (what + ".yml")),
-           "--limit", "@" + str(selected), "--forks", str(min(80 if what in ("matrix", "general", "general_stop") else 16, len(names))),
+           "--limit", "@" + str(selected), "--forks", str(min(80 if wave or what in ("matrix", "general_stop") else 16, len(names))),
            "-e", "evidence_dir=" + str(folder), *extra]
     # A board that loses power ends its session after a minute, not at the play's timeout. Given here and
     # not in ansible.cfg or inventory.py, which are inside the policy digest.
     # About five minutes: a switch that reboots must not end every session.
     env["ANSIBLE_SSH_EXTRA_ARGS"] = env["ANSIBLE_SFTP_EXTRA_ARGS"] = KEEPALIVE
     sockets = None
-    if what == "general":
+    if wave:
         env["PYTHONUNBUFFERED"] = "1"   # Each line reaches the log at once: general_flow.Flow.land reads it.
         sockets = socket_folder()
     if sockets:
@@ -285,7 +286,7 @@ def play(what, names, folder, extra=(), halt=None):
     try:
         (folder / "start").write_text(str(start))
         with (folder / "log").open("wb") as log:
-            timeout = (1500 if what == "matrix" else 4500 if what == "general" else 120 if what == "general_stop" else
+            timeout = (1500 if what == "matrix" else 4500 if wave else 120 if what == "general_stop" else
                        360 + 20 * len(names) + (1200 * ((len(names) + 15) // 16) if what == "kg7hf" else 0))
             if halt is None:
                 child = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=log, timeout=timeout)

@@ -2,6 +2,17 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-25 · Board slots for the Pi lane, a canary (cloud session, not deployed)
+
+- Request: Alex, 2026-12-25, after an investigation of the idle cores: "Build canary slots".
+- Found: four rules hold a board to one task, not memory alone: the worker's exclusive board lock, its pin to the lowest core, a planner that gives a board one task per wave, and a reserve check that knows nothing of a task already running. By the declared limits only four small registered ARM64 jobs fit more than once on a board (`hf-phase2-arm64`, `mercury-rung-sweep`, `hf-primer`, the two `wid0` jobs); the M110A study and every 384 to 512 MiB job stay at one.
+- Change: [board slots](MANAGEMENT.md#board-slots), off unless `local/controller/slots.json` names a workload and boards. New `general_slot_worker.py` and `general_slots.yml`; `general_flow.py` counts a board's tasks against its slots and gives each a slot number; `general_job.py` reads the file and has the slot worker digest; `manage.play` treats the new play as a general wave; `stow.py` credits under the digest the request records.
+- Pin effects: `general_worker.py` and `general.yml` are unchanged, so the ARM64 worker digest does not move and earlier Pi receipts keep crediting. `general_job.py`, `general_flow.py`, `manage.py`, `stow.py` and the two new files are in `general_job.CODE`, so every general request's fingerprint moves at deploy: a running or queued one is requeued as `reviewed build changed` and resumes by crediting.
+- Tested, offline only: `test_board_slots.py` (27 tests). The real slot worker ran two tasks at once in child processes on their own cores, refused a second task in a taken slot, and the plain worker and the slot worker refused each other's board. The dispatch tests use the fake play of `test_general_flow.py`. Two tests run `general_slots.yml` itself with ansible-core 2.20.12 against the local machine, with a stand-in for the Pi's name, health reading and folders: two waves at once put two tasks on one board, each receipt was fetched and removed, and a board held by the one-task worker read as a refusal. The provisioning suites give the same results with and without the change.
+- Not tested: anything on a board. No memory, heat, power or timing figure exists for two or more tasks on a Pi under this runner. The real health reading, the real request folder on a board's tmpfs and the memory rule against real figures have not run. No mutation pass was made.
+- Known limits: each extra task is a wave of its own (16 open waves); a refusal cools the whole board for 5 minutes; no memory cgroup on the Pis, so a neighbour's overrun is not contained.
+- Next, for the cluster agent: review, deploy under `./fleet autoqueue hold`, and run the [canary steps](MANAGEMENT.md#board-slots) on one board at 2, 3 and 4.
+
 ## 2026-12-24 UTC · x86-har's manager environment (`ops/x86-har-1224`)
 
 `x86-har` (Linux Mint 22.3) failed the probe's `hooks` check in the same four ways as `x86-gangleri`. Origins, read on the host:
