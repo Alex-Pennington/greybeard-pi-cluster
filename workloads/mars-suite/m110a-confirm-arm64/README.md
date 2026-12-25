@@ -30,9 +30,11 @@ the largest of its children with the largest process that child ran beside it (`
 | Wall time | 68.8 s |
 
 Measured peak per task: at most 249.0 MiB by that bound. The screening run's bound was 1.5 times larger on a Pi than
-in CI (328 against 218.5 MiB, under an older and looser bound). Allowing that ratio and 1.2 on top gives 448 MiB, so
-`peak_ram_mib` is 512 and `min_available_mib` 768, above the screening run's 448 and 675. **A board with less than
-768 MiB available will not take these tasks**; if too few boards qualify, shorten the long messages and rebuild.
+in CI (328 against 218.5 MiB, under an older and looser bound). Allowing that ratio gives about 375 MiB on a Pi, and
+1.2 on top gives 448, so `peak_ram_mib` is 512. `min_available_mib` stays at the screening run's 675: the controller's
+reading of the 80 boards on 2026-12-25 found none with 720 MiB available and 77 with 675 or more. A board at that
+floor keeps about 300 MiB beyond the projected peak. If that proves too little, the long messages get shorter; the
+floor does not go up.
 
 The job file assumes a Pi 4 is 8 times slower than the hosted runner. The screening run measured about 6 (447 s
 against 73.7 s for its longest task). That projects 550 s for the slowest task here and a 1,260 s timeout.

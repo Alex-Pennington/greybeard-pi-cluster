@@ -10633,7 +10633,7 @@ resources:
   output_mib: 1
   expected_seconds: 412
   peak_ram_mib: 512
-  min_available_mib: 768
+  min_available_mib: 675
   timeout_seconds: 1260
 outputs:
 - result.json  (what each receiver cell delivered and cost)
