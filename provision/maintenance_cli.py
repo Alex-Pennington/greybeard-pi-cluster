@@ -248,15 +248,18 @@ def locked(args, held=False, detach=False):
 REBOOT_TIMEOUT = 1800    # A reboot that has not returned by then is left drained for the operator.
 
 
-def maintain(name, operation, packages, folder):
+def maintain(name, operation, packages, folder, limit=None):
+    """limit: seconds after which systemd itself ends the play. The operator's route sets none."""
     args_list = ["sudo", "-n", "systemd-run", "--collect", "--quiet", "--wait", "--pipe",
                  "--uid=greybeard-admin", "--gid=greybeard-admin", "-p", "NoNewPrivileges=yes",
+                 *(["-p", "RuntimeMaxSec=%d" % limit] if limit else []),
                  "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
                  "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
                  name, operation, *packages]
     with (folder/"log").open("wb") as log:
         try:
             proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
+                                  start_new_session=True,   # Ctrl-C must not drop the locks under a root play.
                                   timeout=REBOOT_TIMEOUT if operation == "reboot" else None)
         except subprocess.TimeoutExpired:
             raise SystemExit("Maintenance timed out. Private log saved. Drain retained.") from None
