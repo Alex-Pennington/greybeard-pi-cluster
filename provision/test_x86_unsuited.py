@@ -380,6 +380,32 @@ class NoSlotLeft(Two):
         self.assertEqual(len(self.accepted()), 3)
 
 
+class Silent(Two):
+    """Every host misses a probe for a while, as when the controller's own link is down."""
+
+    def members(self, now=None):
+        if not getattr(self, "down", False):
+            return super().members(now)
+        return {r["name"]: ("offline", r, dict(now=1.0, error="probe failed"), {}) for r in x86_hosts.records()}
+
+    def test_the_request_waits_says_why_and_goes_on(self):
+        marker = self.root_() / "waiting"
+        self.down = True
+        self.assertIsNone(self.step())
+        self.assertEqual(self.sim.running(), [])
+        self.assertIn("waiting for x86-munin, x86-thridi", json.loads(marker.read_bytes())["reason"])
+        self.down = False
+        self.step()
+        self.assertEqual(len(self.sim.running()), 1)            # The smoke task.
+        self.assertFalse(marker.exists())
+
+    def test_a_dropped_host_leaves_a_silent_one_that_is_waited_for(self):
+        self.down = True
+        route = self.route()
+        route.unsuited = {THRIDI}
+        self.assertEqual(route.stranded([self.ids[1]], {}), {})
+
+
 class Placement(Two):
     def test_loopback_class_left_nowhere(self):
         route = self.route()

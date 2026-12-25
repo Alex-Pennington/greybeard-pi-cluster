@@ -397,12 +397,16 @@ class LaneRoute(x86_general.Route):
     def usable(self):
         """[(MiB, loopback, slot names)] of each enabled host with this bundle that the request still uses:
         what the lane may fill there (its budget less its booking headroom), whether it takes a loopback
-        task, and the slots it has."""
+        task, and the slots it has. A host that does not answer counts by its record (x86_general.offer),
+        with every slot name when the record sets no task cap."""
         out = []
-        for name, (_, rec, row, _) in x86.state().items():
+        for name, (status, rec, row, _) in x86.state().items():
             if rec["enabled"] and name not in self.unsuited and self.staged_on(name):
-                budget, tasks = x86.effective(rec, row)
-                out.append((max(0, budget - x86_book.headroom(name)), bool(x86.loopback_ready(rec, row)),
+                budget, loop = x86_general.offer(status, rec, row)
+                tasks = x86.effective(rec, row)[1]
+                if status == "offline" and rec.get("max_tasks") is None:
+                    tasks = x86_hosts.MAX_SLOTS
+                out.append((max(0, budget - x86_book.headroom(name)), loop,
                             {"%s.%d" % (name, i) for i in range(tasks)}))
         return out
 
@@ -414,10 +418,10 @@ class LaneRoute(x86_general.Route):
         """Route.fits, then the same test against what the lane may fill: a host's budget less its booking
         headroom. A task no host can hold beside the headroom fails the request at once instead of waiting
         for ever (./fleet x86 set NAME --booking-headroom MIB lowers it). With a host dropped, stranded()
-        makes this test instead, over the hosts left and the tasks still to run."""
-        super().fits()
+        makes this test instead, over the hosts left and the tasks still to run. Returns what Route.fits does."""
+        why = super().fits()
         if self.unsuited:
-            return
+            return why
         hosts = self.usable()
         top = max((room for room, _, _ in hosts), default=0)
         top_loop = max((room for room, loop, _ in hosts if loop), default=0)
@@ -429,6 +433,7 @@ class LaneRoute(x86_general.Route):
                     "Task %s declares peak_ram_mib %d, above every enabled x86 host's budget less its booking "
                     "headroom (the largest is %d MiB; ./fleet x86 set NAME --booking-headroom MIB)"
                     % (task["id"], peak, most))
+        return why
 
     def stranded(self, waiting, previous):
         """With a host dropped: which of the waiting tasks the hosts left can never run. Raises Unplaceable
@@ -1514,7 +1519,7 @@ def step(route, spec, pin, bundle, root, name, low=None, wants=None):
     if not staged_here(route, root, name):
         route.sync_reservations()
         return None         # Registered but not yet staged on any host: the request waits for the stage.
-    route.fits()
+    waits(root, route.fits())       # Tasks that fit a host that answers still go out below.
     facts = route.ready()
     floor = spec["resources"]["min_available_mib"] * 1024
     ready = route.order([n for n in facts if facts[n].get("available", 0) >= floor])
@@ -1997,19 +2002,26 @@ def staged_here(route, root, name):
             stage_missing([bundle_entry(name, route.spec)])
         except Exception as exc:    # noqa: BLE001  the next step tries again
             deferred("stage " + name, exc)
-    marker = root / "waiting"
     if route.staged_anywhere():
-        marker.unlink(missing_ok=True)
-        WAITING.pop(root.name, None)
-        return True
+        return True             # step() clears the marker, or says what else the request waits for.
     why = "bundle not staged on any enabled x86 host yet; staged automatically on the next ready host"
     if route.unsuited:
         why = "no host left for this request has the bundle (unsuited: %s)" % ",".join(sorted(route.unsuited))
+    waits(root, why)
+    return False
+
+
+def waits(root, why):
+    """Say in the request's folder (`waiting`), and once in the log, what it waits for. None: nothing."""
+    marker = root / "waiting"
+    if why is None:
+        marker.unlink(missing_ok=True)
+        WAITING.pop(root.name, None)
+        return
     if WAITING.get(root.name) != why:
         print("Lane waiting", root.name, why, flush=True)
         WAITING[root.name] = why
     general_job.atomic(marker, json.dumps(dict(utc=time.time(), reason=why)))
-    return False
 
 
 # ---------------------------------------------------------------- operator commands
