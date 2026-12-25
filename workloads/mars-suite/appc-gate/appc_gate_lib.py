@@ -48,7 +48,7 @@ SMOKE_TIMING = dict(set="smoke", channel="awgn", mode="3200S", snr=33, seed=9000
 
 PI_FACTOR = 5.5             # Pi 4 CPU seconds per hosted arm64 runner second: measured 4.0 to 5.0, with a margin
 TARGET_S = 900              # projected Pi seconds of a task
-SPLIT_ABOVE_S = 1800        # a point projected above this is split into seed ranges
+SPLIT_ABOVE_S = 1500        # a point projected above this is split into seed ranges
 SIM_OVERHEAD_S = 1.0        # projected Pi seconds of one appc_sim start and its task bookkeeping
 JOB_SETS = {"gate1": ("calib", "heldout1", "calib_other", "repeat", "timing"), "gate2": ("heldout3", "heldout4")}
 

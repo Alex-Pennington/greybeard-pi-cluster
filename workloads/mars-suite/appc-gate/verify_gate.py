@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE))
 import appc_gate_lib as G
 
 BIN = {name: f"build/{name}" for name in ("appc_sim", "appc_tx", "appc_rx")}
-SMOKE_WALL_S = 120
+SMOKE_WALL_S = 20
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KEYS = {"schema", "task_id", "seed", "modem_commit", "plan_sha256", "binaries", "items", "host", "task_wall_s",
         "peak_bound_kib"}
