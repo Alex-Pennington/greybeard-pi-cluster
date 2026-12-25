@@ -201,10 +201,13 @@ class Reserve(Board):
 
     def test_without_a_smaller_figure_the_floor_alone_decides(self):
         # A floor below the task's own declared cost, as a manifest may state: the first version's rule.
-        self.assertEqual(self.reserve(128, cost=600, peak=560, floor=128), str(self.path))
-        self.assertEqual(self.reserve(128, cost=600, peak=560, floor=128, expect=100), str(self.path))
+        # The floor is 130, not 128: at 128 MiB available or less the board is unhealthy, whatever the floor.
+        self.assertEqual(self.reserve(130, cost=600, peak=560, floor=130), str(self.path))
+        self.assertEqual(self.reserve(130, cost=600, peak=560, floor=130, expect=100), str(self.path))
+        with self.refused("memory"):
+            self.reserve(129, cost=600, peak=560, floor=130)
         self.note(1, cost_mib=100)
-        self.assertEqual(self.reserve(228, cost=600, peak=560, floor=128), str(self.path))
+        self.assertEqual(self.reserve(230, cost=600, peak=560, floor=130), str(self.path))
 
     def test_the_floor_rule_is_the_expected_growth_when_it_is_the_tighter_one(self):
         self.note(1, cost_mib=50, expect_kib=45 * 1024)
