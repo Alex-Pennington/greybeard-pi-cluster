@@ -69,6 +69,24 @@ def task_rss(pid):
     return total
 
 
+def files_kib(home):
+    """KiB of files a neighbour's task holds in its folder: its unpacked bundle and scratch, as its cost counts
+    them. Not its link to the shared bundle, which is no part of that cost. The task is alive, so a file or a
+    folder may go while it is read: what is gone holds nothing."""
+    total = 0
+    for root, _, files in os.walk(home):
+        for name in files:
+            if name == "bundle.zip" and Path(root) == home:
+                continue
+            try:
+                info = os.lstat(os.path.join(root, name))
+            except OSError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total // 1024
+
+
 def running(folder, index):
     """True while a worker holds slot index's lock."""
     try:
@@ -93,7 +111,7 @@ def neighbours(folder, mine, now):
         if running(folder, index):
             held = 0
             if type(pid) is int and type(home) is str and Path(home).is_dir():
-                held = task_rss(pid) + base.used(Path(home)) // 1024
+                held = task_rss(pid) + files_kib(Path(home))
         elif pid is None and now - rec.get("utc", 0) < RESERVE_SECONDS:
             held = 0        # Reserved: its bundle is being staged and its task starts next.
         else:
@@ -162,12 +180,16 @@ def main():
             home = path / ("slot-%d" % index)
             record = dict(token=token, cost_kib=cost * 1024, folder=str(home), utc=time.time(), pid=None)
             if action == "reserve":
-                point = base.health()
-                count, owed = neighbours(folder, index, record["utc"])
-                credited = point["available"] + cached(path) // 1024
-                check(base.healthy(point, spec.get("tolerate_power"))
-                      and credited - owed >= limits["min_available_mib"] * 1024, "Health before staging")
-                note.write_text(json.dumps(record))
+                # One reservation at a time, from the reading to the note: two waves may reserve at once, and
+                # neither may be admitted into memory the other is about to be owed.
+                with (folder / "reserve.lock").open("a") as turn:
+                    fcntl.flock(turn, fcntl.LOCK_EX)
+                    point = base.health()
+                    count, owed = neighbours(folder, index, time.time())
+                    credited = point["available"] + cached(path) // 1024
+                    check(base.healthy(point, spec.get("tolerate_power"))
+                          and credited - owed >= limits["min_available_mib"] * 1024, "Health before staging")
+                    note.write_text(json.dumps(record))
                 print(path)
                 return
             check((path / "bundle.zip").is_file(), "Unstaged")

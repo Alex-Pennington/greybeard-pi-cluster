@@ -102,6 +102,41 @@ class Reserve(Board):
         # One that holds more than its cost is owed nothing, and gives nothing back.
         self.assertEqual(self.reserve(192, running={1}, held_kib=500 * 1024), str(self.path))
 
+    def test_a_neighbours_link_to_the_shared_bundle_is_not_memory_it_has_taken(self):
+        home = self.path / "slot-1"
+        home.mkdir()
+        (self.path / "bundle.zip").write_bytes(b"x" * (8 << 20))
+        os.link(self.path / "bundle.zip", home / "bundle.zip")
+        (home / "file").write_bytes(b"x" * (10 << 20))
+        self.assertEqual(slots.files_kib(home), 10 * 1024)
+
+    def test_a_file_a_neighbour_removes_while_it_is_read_holds_nothing(self):
+        home = self.path / "slot-1"
+        home.mkdir()
+        (home / "file").write_bytes(b"x" * 4096)
+        real = os.walk
+
+        def walk(top):
+            for root, dirs, files in real(top):
+                yield root, dirs, files + ["gone"]
+        with patch.object(slots.os, "walk", side_effect=walk):
+            self.assertEqual(slots.files_kib(home), 4)
+        self.assertEqual(slots.files_kib(self.path / "slot-3"), 0)
+
+    def test_two_reservations_do_not_read_the_board_at_once(self):
+        self.state.mkdir(mode=0o700, exist_ok=True)
+        done = []
+        with (self.state / "reserve.lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            late = threading.Thread(target=lambda: done.append(self.reserve(292)))
+            late.start()
+            time.sleep(.3)
+            self.assertEqual(done, [])
+            self.assertFalse((self.state / "0.json").exists())
+            self.note(1, cost_mib=100)      # The other reservation's note, written before it lets go.
+        late.join(30)
+        self.assertEqual(done, [str(self.path)])
+
     def test_every_neighbour_counts(self):
         for index in (1, 2, 3):
             self.note(index, cost_mib=50)
@@ -197,7 +232,7 @@ class Run(Board):
             job.metrics(row, self.spec(index), dict(bundle=dict(sha256=digest), smoke=dict(task="-")))
         self.assertEqual(sorted(r["slot"]["neighbours"] for r, _ in rows), [1, 1])     # each saw the other reserved
         self.assertEqual(sorted(p.name for p in self.path.iterdir()), ["bundle.zip", "receipt-0.zip", "receipt-1.zip"])
-        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["0.lock", "1.lock"])
+        self.assertEqual(sorted(p.name for p in self.state.iterdir()), ["0.lock", "1.lock", "reserve.lock"])
 
     def test_a_slot_task_and_a_task_of_the_one_task_worker_never_share_a_board(self):
         digest = self.bundle(seconds=1.5)
