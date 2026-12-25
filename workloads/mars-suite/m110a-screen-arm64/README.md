@@ -74,7 +74,7 @@ One task, from the unpacked bundle:
 
 ## Measured memory and time
 
-CI run 51761238558 ran 14 tasks on a hosted arm64 runner, one at a time on one CPU (`evidence.tsv`). Each task records
+CI run 51761238558 (the build before the final one; same binaries and plan) ran 14 tasks on a hosted arm64 runner, one at a time on one CPU (`evidence.tsv`). Each task records
 its own bound on resident memory: the task process's peak plus its largest observation child's plus that child's
 receiver's (`getrusage`), which is more than was ever resident at once.
 
@@ -85,8 +85,8 @@ receiver's (`getrusage`), which is more than was ever resident at once.
 
 Measured peak per task: at most 218.5 MiB by that bound; `peak_ram_mib` 448 is twice it. No Pi 4 time of these tasks exists. The job file assumes a Pi 4 is 8 times
 slower than the hosted runner, as `../receiver-timing` does: 590 s for the slowest task, 354 s for the median, a
-1,320 s timeout. If the smoke task takes more than 110 s on a board, that assumption is wrong and the job should not
-be queued as it is.
+1,320 s timeout. `verify_screen.py` rejects a smoke task that takes more than 110 s (8 times the runner's 13.7 s), so on a slower
+board the smoke task fails and the other tasks are not handed out.
 
 ## Verify
 

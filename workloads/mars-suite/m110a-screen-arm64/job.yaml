@@ -4,10 +4,10 @@ project: mars-suite
 job_name: m110a-screen-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: 421e5bd3d5c9266ae8c80eb53621113511b13862
+  git_commit: 1f83bc6e247a93bc3b043dcddde4d2afd20cb2d1
   working_directory: workloads/mars-suite/m110a-screen
 bundle:
-  sha256: 338c4dbfd1b8fbd1fe024c70dd86a00e664bc7febf46a39aa8ee40ca959ab0a6
+  sha256: d005108720ffebd7c7f08b3a2d4e00cfe86c9e54300adffd4af383878a59c2c1
 build:
   architecture: arm64
   binaries:
