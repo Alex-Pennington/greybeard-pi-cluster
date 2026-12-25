@@ -487,8 +487,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(argv[argv.index("--rpc") + 1], ",".join(self.ends[:4]))
         self.assertEqual((argv[argv.index("--n-gpu-layers") + 1], argv[argv.index("--tensor-split") + 1]),
                          ("9", "2,2,2,3"))
-        self.assertEqual(argv.count("--override-tensor"), 2)
-        self.assertIn(r"output\.weight=CPU", argv)
+        self.assertEqual(argv.count("--override-tensor"), 1)             # llama.cpp keeps only the last one given
+        self.assertEqual(argv[argv.index("--override-tensor") + 1], r"output\.weight=CPU,token_embd\.weight=CPU")
 
     def test_a_small_model_uses_only_the_workers_it_needs(self):
         plan = planner.plan(self.summary(100, layers=4), self.ends[:4])
