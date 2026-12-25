@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-25 · Boards on 1000 Mb/s links are admitted, and Munin's name on Saga
+
+- Request: Alex, 2026-12-25: some Pis are to get gigabit ports. All 80 ran at 100 Mb/s at 19:03 UTC: each offers 1000 itself, and no port they were on offered it.
+- Change: `manage.valid()` and the viewer's board health accept 100 or 1000 Mb/s, full duplex only. Before, a board that came up at 1000 was held.
+- Pin effects: `manage.py` is in `general_job.CODE`, so the deploy requeues every general request. The worker digest and the role fingerprint do not move.
+- Tested on GitHub: `provision` 1,955 tests, `viewer` 744, OK. Not tested on a board: none has a 1000 Mb/s link yet.
+- Munin's name (reported by the window Tyr, who made the change): since 19:11 UTC `/etc/hosts` on Saga sends `munin.internal` to Munin's LAN address. Before, the name went through the VPN hub on the internet: 74 ms, against 0.3 ms now, and it failed when the internet link did. Slot account, key and pin are unchanged; Munin's `from=` list already allowed Saga's LAN address.
+- The LAN address comes from DHCP. **If Munin goes offline after a lease change, check that line first.** Gangleri, Har and Thridi have the same detour; it is not changed, because they are disabled.
+
 ## 2026-12-25 · llama.cpp RPC window run on 4 and on 13 boards
 
 - Request: Alex, 2026-12-25, first the pilot boards, then a bank of up to 15 beside the running batch job.
