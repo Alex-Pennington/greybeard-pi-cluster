@@ -1,0 +1,30 @@
+{
+  "design": "m110a-upgrade-v1",
+  "candidate": {
+    "repo": "Alex-Pennington/mARScom-modem",
+    "branch": "claude/quirky-thompson-0z2pjp",
+    "commit": "0000000000000000000000000000000000000000",
+    "status": "PLACEHOLDER: the upgrade has no final commit yet. Set it with up_package.py repin, never by hand."
+  },
+  "study": {
+    "plan_sha256": "00f5aad8caba82e629a280d9adf9bf2f8f5f87927217fcbbac950c7311773dc5",
+    "public": {
+      "arm64": "m110a-study-arm64",
+      "x86_64": "m110a-study-x86"
+    },
+    "reference": {
+      "arm64": "m110a-study-ref-arm64",
+      "x86_64": "m110a-study-ref-x86"
+    }
+  },
+  "jobs": {
+    "public": {
+      "arm64": "m110a-upgrade-arm64",
+      "x86_64": "m110a-upgrade-x86"
+    },
+    "reference": {
+      "arm64": "m110a-upgrade-ref-arm64",
+      "x86_64": "m110a-upgrade-ref-x86"
+    }
+  }
+}

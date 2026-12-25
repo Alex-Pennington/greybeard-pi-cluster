@@ -1,0 +1,29 @@
+# M110A upgrade check on ARM64 · licensed reference
+
+> **PENDING PIN.** [job.yaml](job.yaml) holds zero hashes for the upgrade's commit, its two executables and the bundle. It loads and cannot be staged. [One command](../m110a-upgrade/README.md#set-the-pin) sets them.
+
+## Question and scope
+
+Does the upgraded mARScom receiver keep the gains of the four-core study and remove its three faults? This part covers the 3,285 selected inputs of the licensed lane: each `brain` transmission with all six profiles (the upgrade's MF and ML arms, KF, KL, BF, BL), and BF and BL on the six named cases from the public transmitters. See the [protocol](../m110a-upgrade/PROTOCOL.md) for the groups, the arms and the five pass or fail goals. Offline primary only. One pass. No soak.
+
+## Reproduce one task
+
+[Schema v2 manifest](job.yaml) · Raspberry Pi OS Lite 64-bit Trixie and CPython 3.13 · NumPy 2.2.6 · the study's receivers at their [pins](../m110a-study/pins.json) · the upgrade at the [candidate pin](../m110a-upgrade/up_pins.json).
+
+Build the [licensed overlay](../m110a-upgrade/README.md#licensed-lane) on the registered `m110a-study-ref-arm64` bundle, on an authorized host. Keep the bundle, the provider kit and all receipts private. The registering change adds this job to `REFUSE` in `provision/ci_bundle.py`. Then use the [local commands](../m110a-upgrade/README.md#local-qualification) with `JOB=m110a-upgrade-ref-arm64`, a fresh attempt directory and a fresh scratch directory.
+
+## Verify the result
+
+Use `qualification` with seed `990001`. BF, BL and the upgrade's MF and ML must deliver the 64 bytes. The reference transmitter must emit its pinned native samples. The verifier computes each outcome again from `input.json`, `observations.jsonl` and `receipt.sha256` plus the task exit code. It checks the channel metadata of each simulator and condition pair; white noise from `m110d_chan` is `awgn` with `paths=0`.
+
+A receiver's behaviour is an observation, never a task failure: a miss, a wrong delivery, an unexpected trace marker, refused evidence (`unscored`) and a receiver that failed or reached its 900 s limit (`failed`) are all recorded and the task exits 0. A task fails only when no receiver gave evidence, when the render fails, or when the bundle or runtime is not the pinned one.
+
+## Scale and recover
+
+4,114 primary tasks plus qualification cover 3,285 inputs and 37,212 observations. One CPU, 640 MiB minimum available memory before staging, 512 MiB process-tree RSS ceiling, 320 MiB scratch, 3,600 second ceiling and at most 8 MiB returned. The native executables are static. ML needs the isolated loopback class for its local DTE. No RF, remote service or worker download.
+
+Planned time: about 330 s for a task at the 90th percentile, median 143 s, longest 475 s, 188 core-hours in all. These come from a planning model ([totals](../m110a-upgrade/README.md#totals)), not from a run of this bundle. No receiver starts later than 2,400 s into a task and one receiver has at most 900 s, so a task ends before 3,300 s in the worst case and records what it did not start as `skipped`.
+
+Memory: we measured a peak of 000 MiB RSS, summed over the worker and all its child processes and sampled every 0.1 s from `/proc`, on a Linux x86_64 development host with local builds of the same sources (largest of the local tasks, `pending`). The study bundle itself, which supplies every executable here but the two of the upgrade, was measured at 377.1 MiB on ARM64 for a 75L input ([study README](../m110a-study-arm64/README.md#scale-and-recover)). This bundle on its target has not been measured. The maximum across all tasks is unknown.
+
+An input with 15 s of audio or more is two tasks: `ID-a` has the reference columns and the stock and study arms, `ID-b` has the upgrade's arms and BF and BL. Each renders the whole input from the same seed. The base ID is the study's ledger ID (panel letter and four-digit index); `s0000` to `s0009` are the 4800 bps rows of panel S. A retry keeps the task, the seed and the bundle and uses a fresh directory. The [review](../m110a-upgrade/README.md#review) joins the parts of an input only when their input digests are equal, counts equal outcomes once and holds conflicts. The cluster team owns distribution and recovery.
