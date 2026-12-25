@@ -158,9 +158,7 @@ jobs:
   card:
     # One server with a board's weights and limit, its cache on a slow disk.
     name: Cold load on a slow card
-    permissions:
-      contents: read
-      actions: read
+    needs: coordinator
     strategy:
       fail-fast: false
       matrix:
@@ -178,9 +176,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: llama-rpc-moe-x86-64
-          run-id: 51842715479
-          github-token: ${{ github.token }}
+          name: loopback-binaries
           path: ${{ runner.temp }}/bin
       - name: Make a slow disk
         # nbdkit limits the rate, nbdfuse shows its disk as a file, a loop device makes that a disk again. A write to it
@@ -198,7 +194,6 @@ jobs:
           df -h "$RUNNER_TEMP/card"
       - name: Test
         run: |
-          echo "2212d2520fc092569a30572900e82cad73cde8b96020b1832873d4d6f0da29de  $RUNNER_TEMP/bin/llama-server-moe" | sha256sum --check
           chmod +x "$RUNNER_TEMP"/bin/*server*
           python3 -I workloads/cluster/llama-rpc/make_test_model.py "$RUNNER_TEMP/model.gguf"
           sudo python3 -I workloads/cluster/llama-rpc/card_test.py --bin "$RUNNER_TEMP/bin" \
