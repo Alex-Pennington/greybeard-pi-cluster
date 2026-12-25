@@ -2,6 +2,14 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-25 UTC · Board slots, second version: deployed, and four tasks at once
+
+- Deployed 18:44 UTC in one restart with the Munin environment fix, after a drain of the Pi lane. `tests.yml` on the pull request's head: 1,954 provisioning tests, OK. The same count passed on the combined tree on a pool host. No role fingerprint moved.
+- Accepted results listed by name before and after: 2,479 of `m110a-confirm-arm64` and 8,285 of `m110a-study-x86`, none missing, none refused.
+- Canary: one board, `rhizomatica/mercury-rung-sweep`, `measured_peak_mib` 48. [Figures](MANAGEMENT.md#board-slots-canary): four tasks at once for 24 minutes, wall time 1.14 times that of the same tasks alone (about 3.5 times the work of a one-task board), 65.7 °C at most, no power flag, outputs byte-identical.
+- Limits: four tasks on one board. The temperature still rose slowly at the end, so its settled value is unknown. No refusal happened, so the new refusal path has not run on a board. The request was stopped on schedule for the next user of the lane.
+- Next decision, for the operator: whether to list more boards, and for which workload. A longer run at 4 on a warm board comes first.
+
 ## 2026-12-25 · llama.cpp RPC window run on 4 and on 13 boards
 
 - Request: Alex, 2026-12-25, first the pilot boards, then a bank of up to 15 beside the running batch job.
