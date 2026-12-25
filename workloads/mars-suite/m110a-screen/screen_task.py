@@ -222,20 +222,32 @@ def main(argv):
     work.mkdir(parents=True)
     began = time.monotonic()
     msg = S.payload(t["payload_seed"], t["bytes"])
-    meta = render(t, msg, work)
+    # Rendered in a child, as each observation is: NumPy and the audio arrays never sit in this process, so the
+    # task's memory is this small process plus one child at a time.
+    child = os.fork()
+    if not child:
+        try:
+            (work / "meta.json").write_bytes(S.encode(render(t, msg, work)))
+        except BaseException:
+            traceback.print_exc()
+            os._exit(2)
+        os._exit(0)
+    need(os.waitpid(child, 0)[1] == 0, "the signal could not be made")
+    meta = json.loads((work / "meta.json").read_bytes())
     binaries = {name: S.sha((ROOT / path).read_bytes()) for name, path in BIN.items()}
     rows = []
     for i, (profile, cell) in enumerate(t["observations"]):
         rec = one(profile, cell, work, i)
         rec["exact"] = rec["delivered_sha256"] == S.sha(msg) and rec["delivered_bytes"] == len(msg)
         rows.append(rec)
-    need(S.sha(read_wav(work / "audio.wav", 48000).tobytes()) == meta["audio_sha256"], "a receiver changed the audio")
+    with wave.open(str(work / "audio.wav"), "rb") as w:
+        need(S.sha(w.readframes(w.getnframes())) == meta["audio_sha256"], "a receiver changed the audio")
     result = dict(schema=S.SCHEMA, design=S.DESIGN, task_id=a.task_id, seed=a.seed, input=t["input"],
                   modem_commit=(ROOT / "modem_commit.txt").read_text().strip(),
                   patch_sha256=S.sha((ROOT / "modem.patch").read_bytes()),
                   plan_sha256=S.sha((ROOT / "plan.json").read_bytes()), binaries=binaries,
                   payload_sha256=S.sha(msg), signal=meta, observations=rows, host=host(),
-                  # this process's peak plus the largest observation child with its receiver: never both at once more
+                  # this process's peak plus its largest child's plus the largest receiver's: more than was ever resident
                   peak_bound_kib=int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
                                      + resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss + max(r["peak_kib"] for r in rows)),
                   task_wall_s=round(time.monotonic() - began, 1))
