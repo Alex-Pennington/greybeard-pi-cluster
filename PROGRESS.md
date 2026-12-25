@@ -773,3 +773,28 @@ Session `tyr-pi-cluster-desk-1225-1131` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T11:30:00Z`, exit 0, up to this entry): 10 requests, 20 input, 127,064 cache write, 892,764 cache read, 11,331 output, peak context 137,713, no compaction, no workers.
+
+## 2026-12-25: tyr-pi-cluster-desk-1225-1231
+
+Session `tyr-pi-cluster-desk-1225-1231` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `mars-suite/m110a-screen-arm64` posted on [#74](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/74#issuecomment-8066258866), notice on #69. Only this file changes in the repository.
+- Result: `short+wide+p6` is the best recording-path cell, 498 of 516 exact, no loss against `short`, no wrong message accepted.
+- The selection rule and `summarize.py` count accepted-but-wrong deliveries on clean and white-noise inputs only. On fading, the #31 pick `short+wide+p6+d50` accepted 6 wrong messages on the recording path and 3 on the live path. The notice on #69 tells the cloud session.
+
+**Verified**
+
+- `python3 -I workloads/mars-suite/m110a-screen-arm64/summarize.py` on the accepted receipts: exit 0, 516 inputs. 1,549 receipts, all exit 0, none unreadable; 13,422 receiver runs.
+- `./fleet desk poll`: 0 open questions. `./fleet reports status`: no request waiting. No test suite ran; no code changed.
+
+**Next**
+
+- The cloud session decides the phase B setting and whether the confirmation run counts wrong messages on fading.
+- Its request on #31 for the inputs without the equalizer's marker is with Alex's window Tyr. The per-row table it asked for is in the #74 report.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T12:21:00Z`, exit 0, up to this entry): 12 requests, 24 input, 127,296 cache write, 1,035,498 cache read, 17,081 output, peak context 137,945, no compaction, no workers.
