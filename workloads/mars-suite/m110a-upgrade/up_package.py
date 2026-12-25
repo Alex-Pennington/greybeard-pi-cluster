@@ -43,7 +43,7 @@ OVERLAY = ("upgrade.py", "candidate.py", "up_score.py", "up_worker.py", "up_veri
 CANDIDATE = {"candidate_rx": "m110a_rx", "candidate_lan": "m110_lan"}
 ZERO40, ZERO64 = "0" * 40, "0" * 64
 # Planning figures (upgrade.estimate): about the 90th percentile of a task on each class.
-EXPECTED = {("public", "arm64"): 300, ("public", "x86_64"): 200,
+EXPECTED = {("public", "arm64"): 300, ("public", "x86_64"): 180,
             ("reference", "arm64"): 330, ("reference", "x86_64"): 220}
 
 
@@ -62,9 +62,9 @@ def study_job(lane, arch):
     return name, yaml.safe_load((SUITE / name / "job.yaml").read_bytes())
 
 
-def tasks(lane, rows=None):
+def tasks(lane, arch, rows=None):
     rows = upgrade.all_rows(upgrade.offline_rows()) if rows is None else rows
-    return [dict(id=task, seed=row["seed"]) for task, row, _ in upgrade.assignments(rows, lane)]
+    return [dict(id=task, seed=row["seed"]) for task, row, _ in upgrade.assignments(rows, lane, arch)]
 
 
 def check_executable(blob, machine):
@@ -125,7 +125,7 @@ def manifest(lane, arch, commit, digest, candidate_bins):
     if ZERO40 == commit or ZERO64 in (digest, *binaries.values()):
         head = ("# PENDING PIN. The zero hashes below stand for the candidate commit, its two executables\n"
                 "# and the bundle. Written by ../m110a-upgrade/up_package.py repin; do not edit by hand.\n")
-    listed = "".join(f"  - {{id: {t['id']}, group: probe, seed: {t['seed']}}}\n" for t in tasks(lane))
+    listed = "".join(f"  - {{id: {t['id']}, group: probe, seed: {t['seed']}}}\n" for t in tasks(lane, arch))
     return (head + yaml.safe_dump(before, sort_keys=False) + "tasks:\n" + listed
             + yaml.safe_dump(after, sort_keys=False)).encode()
 
@@ -268,7 +268,7 @@ def assemble(lane, arch, study_zips, candidate_dir, dest):
             entry.external_attr = (0o100755 if key in runnable else 0o100644) << 16
             z.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
     digest = sha((dest / (name + ".zip")).read_bytes())
-    print(name, digest, len(tasks(lane)) - 1, "tasks plus qualification")
+    print(name, digest, len(tasks(lane, arch)) - 1, "tasks plus qualification")
     return name, digest
 
 
@@ -284,9 +284,9 @@ def audit(bundles, plan_file):
         print("offline ledger equals the pinned plan.jsonl on every selected row")
     commit = pins()["candidate"]["commit"]
     for lane in LANES:
-        want = tasks(lane, rows)
-        require(len(want) == len({t["id"] for t in want}) and want[0]["id"] == KAT, "task identities")
         for arch, _, machine in ARCHES:
+            want = tasks(lane, arch, rows)
+            require(len(want) == len({t["id"] for t in want}) and want[0]["id"] == KAT, "task identities")
             name = job_name(lane, arch)
             raw = (SUITE / name / "job.yaml").read_bytes()
             spec = general_job.load(raw)

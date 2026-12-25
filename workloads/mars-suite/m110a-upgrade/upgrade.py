@@ -25,6 +25,10 @@ DESIGN = PINS["design"]
 SHORT = ("600S", "1200S", "2400S")              # the study's `short` technique
 REPEAT = ("150S", "300S", "150L", "300L")       # the study's `repeat` technique (150L, 300L: live only)
 LANES = ("public", "reference")
+ARCHES = ("arm64", "x86_64")
+# x86_64 is a cross-check of the Pi lanes, not the whole matrix: an input runs there only when it
+# is in one of these groups. ARM64 runs every selected input.
+X86_GROUPS = ("named", "locked", "timing", "cutoff")
 ORDER = ("stock", "short", "repeat", "cand", "off")
 SIMS = ("pathsim", "signal_lab", "hfchansim")
 
@@ -160,14 +164,19 @@ def arms(row):
     return ["stock", "cand"]            # no technique acts on the mode: `off` would repeat `cand`
 
 
-def observations(row, lane):
+def in_scope(row, arch):
+    require(arch in ARCHES, "unknown architecture")
+    return arch == "arm64" or any(g in X86_GROUPS for g in groups(row))
+
+
+def observations(row, lane, arch="arm64"):
     """Ordered (profile, arm) pairs. The lanes part at the licensed reference boundary, as in the study."""
     require(lane in LANES, "unknown lane")
     if row["id"] == KAT:
         if lane == "reference":
             return [("BF", "stock"), ("BL", "stock"), ("MF", "cand"), ("ML", "cand")]
         return [("KF", "stock"), ("KL", "stock")] + [(p, a) for a in arms(row) for p in ("MF", "ML")]
-    if not groups(row):
+    if not groups(row) or not in_scope(row, arch):
         return []
     obs = []
     if (lane == "reference") == (row["tx"] == "brain"):
@@ -190,11 +199,11 @@ def audio_seconds(row):
     return 1.0 + block + row["payload_bytes"] * 8 / rate + block
 
 
-def parts(row, lane):
+def parts(row, lane, arch="arm64"):
     """The observations of each worker task. A task with 15 s of audio or more is split in two so that
     no task holds more than three paced receivers of it. Each part renders the whole input from the
     same seed; no audio or receiver state is divided."""
-    pairs = observations(row, lane)
+    pairs = observations(row, lane, arch)
     if not pairs:
         return []
     key = row["id"]
@@ -204,14 +213,14 @@ def parts(row, lane):
     return [(key + "-a", [x for x in pairs if x not in late]), (key + "-b", late)]
 
 
-def selected(rows, lane):
-    out = [r for r in rows if observations(r, lane)]
+def selected(rows, lane, arch="arm64"):
+    out = [r for r in rows if observations(r, lane, arch)]
     require(out and out[0]["id"] == KAT, "qualification first")
     return out
 
 
-def assignments(rows, lane):
-    return [(task, row, pairs) for row in selected(rows, lane) for task, pairs in parts(row, lane)]
+def assignments(rows, lane, arch="arm64"):
+    return [(task, row, pairs) for row in selected(rows, lane, arch) for task, pairs in parts(row, lane, arch)]
 
 
 def estimate(row, pairs, arch):
@@ -241,9 +250,9 @@ def task_row(task_id, seed, folder=HERE):
     return row
 
 
-def task(task_id, seed, lane, folder=HERE):
+def task(task_id, seed, lane, folder=HERE, arch="arm64"):
     row = task_row(task_id, seed, folder)
-    for name, pairs in parts(row, lane):
+    for name, pairs in parts(row, lane, arch):
         if name == task_id:
             return row, pairs
     raise ValueError("unassigned task")
@@ -254,22 +263,24 @@ def payload(row, folder=HERE):
 
 
 def coverage(rows, check=True):
-    """(lane, panel, profile, arm) -> observations and group -> inputs per lane, checked against the
-    two CSV files beside this module."""
+    """(arch, lane, panel, profile, arm) -> observations, (arch, lane, group) -> inputs and
+    (arch, lane) -> tasks, checked against the two CSV files beside this module."""
     cells, inputs, tasks = Counter(), Counter(), Counter()
-    for lane in LANES:
-        for row in selected(rows, lane)[1:]:
-            cells.update((lane, row["panel"], p, a) for p, a in observations(row, lane))
-            inputs.update((lane, g) for g in groups(row))
-            inputs[lane, "all"] += 1
-            tasks[lane] += len(parts(row, lane))
+    for arch in ARCHES:
+        for lane in LANES:
+            for row in selected(rows, lane, arch)[1:]:
+                cells.update((arch, lane, row["panel"], p, a) for p, a in observations(row, lane, arch))
+                inputs.update((arch, lane, g) for g in groups(row))
+                inputs[arch, lane, "all"] += 1
+                tasks[arch, lane] += len(parts(row, lane, arch))
     if check:
-        want = {(r["lane"], r["panel"], r["profile"], r["arm"]): int(r["planned"])
+        want = {(r["arch"], r["lane"], r["panel"], r["profile"], r["arm"]): int(r["planned"])
                 for r in csv.DictReader((HERE / "up_coverage.csv").read_text().splitlines())}
         require(dict(cells) == want, "up_coverage.csv")
-        want = {(lane, r["group"]): int(r[lane]) for lane in LANES
-                for r in csv.DictReader((HERE / "up_groups.csv").read_text().splitlines())}
-        require({k: v for k, v in inputs.items()} == {k: v for k, v in want.items() if v}, "up_groups.csv")
+        table = list(csv.DictReader((HERE / "up_groups.csv").read_text().splitlines()))
+        want = {(arch, lane, r["group"]): int(r[lane + ("" if arch == "arm64" else "_x86")])
+                for arch in ARCHES for lane in LANES for r in table}
+        require(dict(inputs) == {k: v for k, v in want.items() if v}, "up_groups.csv")
     return cells, inputs, tasks
 
 
@@ -281,18 +292,17 @@ def all_rows(rows):
 if __name__ == "__main__":
     rows = all_rows(offline_rows())
     cells, inputs, tasks = coverage(rows, "--write" not in sys.argv)
-    for lane in LANES:
-        obs = sum(v for k, v in cells.items() if k[0] == lane)
-        todo = assignments(rows, lane)[1:]
-        print(lane, inputs[lane, "all"], "inputs,", tasks[lane], "tasks plus qualification,", obs,
-              "observations per architecture")
-        for arch in ("arm64", "x86_64"):
-            secs = sorted(estimate(r, p, arch) for _, r, p in todo)
-            print("  %s estimate: %.0f core-hours, median task %.0f s, longest %.0f s"
-                  % (arch, sum(secs) / 3600, secs[len(secs) // 2], secs[-1]))
-        for g in ("named", "locked", "timing", "cutoff", "nosignal", "coverage", "payload-b", "sanity"):
-            print("  %-10s %5d inputs" % (g, inputs[lane, g]))
+    for arch in ARCHES:
+        for lane in LANES:
+            obs = sum(v for k, v in cells.items() if k[:2] == (arch, lane))
+            secs = sorted(estimate(r, p, arch) for _, r, p in assignments(rows, lane, arch)[1:])
+            print("%s %s: %d inputs, %d tasks plus qualification, %d observations; estimate %.0f core-hours, "
+                  "median task %.0f s, p90 %.0f s, longest %.0f s"
+                  % (arch, lane, inputs[arch, lane, "all"], tasks[arch, lane], obs, sum(secs) / 3600,
+                     secs[len(secs) // 2], secs[int(len(secs) * 0.9)], secs[-1]))
+            print("   " + ", ".join("%s %d" % (g, inputs[arch, lane, g]) for g in
+                                    ("named", "locked", "timing", "cutoff", "nosignal", "coverage", "payload-b", "sanity")))
     if "--write" in sys.argv:
-        lines = ["lane,panel,profile,arm,planned"]
-        lines += ["%s,%s,%s,%s,%d" % (*k, v) for k, v in sorted(cells.items())]
+        lines = ["arch,lane,panel,profile,arm,planned"]
+        lines += ["%s,%s,%s,%s,%s,%d" % (*k, v) for k, v in sorted(cells.items())]
         (HERE / "up_coverage.csv").write_text("\n".join(lines) + "\n")

@@ -150,7 +150,7 @@ def task(task_id, seed, attempt, scratch):
     lock_bytes = (HERE / "lock.json").read_bytes()
     lock = json.loads(lock_bytes)
     lane = lock["lane"]
-    row, pairs = upgrade.task(task_id, seed, lane, HERE)
+    row, pairs = upgrade.task(task_id, seed, lane, HERE, lock["arch"])
     msg = upgrade.payload(row, HERE)
     work = Path(scratch).resolve() / "case"
     work.mkdir()

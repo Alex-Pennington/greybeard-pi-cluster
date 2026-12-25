@@ -29,6 +29,13 @@ def plan_checks():
             require(upgrade.estimate(row, pairs, "arm64") < 1800, "a task is planned over 30 minutes: " + task)
             require(row["panel"] != "H", "panel H is not rebuilt offline")
             require(task == KAT or task.partition("-")[0] == row["id"], "task ID and row")
+        # x86_64 is the cross-check: the same tasks with the same observations, for the inputs of
+        # the named, locked, timing and cut-off groups and for no other input.
+        full = {task: (row["id"], pairs) for task, row, pairs in todo}
+        cut = upgrade.assignments(ROWS, lane, "x86_64")
+        require(all(full[task] == (row["id"], pairs) for task, row, pairs in cut), "x86_64 is not a subset")
+        want = {row["id"] for _, row, _ in todo[1:] if set(upgrade.groups(row)) & set(upgrade.X86_GROUPS)}
+        require({row["id"] for _, row, _ in cut[1:]} == want and cut[0][0] == KAT, "x86_64 scope")
     # Each named case is seen by all six profiles and by the candidate, across the two lanes.
     for rid in NAMED:
         row = BY[rid]

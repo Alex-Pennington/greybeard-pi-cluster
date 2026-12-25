@@ -41,6 +41,10 @@ All inputs are rows of the study ledger with their IDs and seeds unchanged, plus
 
 The counts are distinct inputs of both lanes together (9,273 in all). The study's transmitter split applies: `kg7hf` and `mars` transmissions are in the public lane, `brain` transmissions are in the licensed lane. The named cases with a public transmitter also get BF and BL in the licensed lane.
 
+### The two architectures
+
+ARM64 (the Pi boards) runs each selected input. x86_64 is a cross-check and runs only the inputs of the `named`, `locked`, `timing` and `cutoff` groups: 2,996 public and 1,507 licensed inputs. The task IDs, seeds and observations of those inputs are the same on the two architectures. The no-signal, coverage, stratum B and sanity inputs run on ARM64 only (the named cases among them run on both).
+
 Panel H (Paul Decker's 4,752 historical inputs) is not used. Panel T has the same 792 base cases and seeds under the `mars` and `brain` transmitters. The legacy Greybeard transmitter is thus not in this check.
 
 Panel S is new. The study has no 4800 bps transmission. It has ten inputs from the mARScom transmitter: two clean, four with white noise (20 dB) and four with fading (2 ms, 0.5 Hz, 30 dB) from `m110d_chan`. The KG7HF transmitter tool of the study bundle refuses 4800 bps with the short interleaver. It is a smoke test, not a measurement.
@@ -73,6 +77,16 @@ The verifier ([up_verify.py](up_verify.py)) computes each outcome again from the
 | v | No new failure elsewhere | `cand` loses an exact delivery against `stock`, or has a new false complete or wrong delivery against `stock`, or has an observation that is `failed`, `unscored` or `skipped` |
 
 Goal (v) is strict. A single stochastic miss at the edge of a fading range fails it, and the lists of the review show each such input so that a person can judge it. The review also prints, without a verdict: candidate deliveries with no in-scope technique marker in a target mode, `off` observations that show a technique marker in a short mode, and gains of `cand` over `stock` without a technique marker.
+
+### Which architecture decides
+
+The review gives the five verdicts for each architecture on the inputs that the architecture runs, and one overall verdict per goal:
+
+- **FAIL** if the goal fails on ARM64 or on x86_64.
+- **PASS** only if it passes on ARM64 (the whole matrix, both lanes complete) and on x86_64 (its four groups, both lanes complete).
+- **OPEN** in each other case.
+
+So ARM64 decides the goals that need the whole matrix: the size of goal (i), the no-signal and coverage part of goal (v), and goal (iv), which is about the Pi. x86_64 cannot pass a goal alone. It can fail one, and it must not contradict ARM64 on the three targets, the cut-off inputs and panels V, X and L. On x86_64, goal (i) covers the study-exact pairs of panels V, X and L and the named cases only, and goal (v) covers no no-signal input. The review also lists each input on which the upgrade's result (exact, accepted) differs between the architectures; that list has no verdict.
 
 ### The locked rule
 

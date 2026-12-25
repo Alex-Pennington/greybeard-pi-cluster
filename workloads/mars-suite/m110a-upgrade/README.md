@@ -8,8 +8,10 @@ Does the upgraded mARScom receiver keep the gains of the [four-core study](../m1
 |---|---:|---:|---:|---|
 | [m110a-upgrade-arm64](../m110a-upgrade-arm64/) | 5,994 | 7,221 | 58,002 | Raspberry Pi OS 64-bit Trixie |
 | [m110a-upgrade-ref-arm64](../m110a-upgrade-ref-arm64/) | 3,285 | 4,114 | 37,212 | Same, licensed reference |
-| [m110a-upgrade-x86](../m110a-upgrade-x86/) | 5,994 | 7,221 | 58,002 | Ubuntu 24.04 x86_64 |
-| [m110a-upgrade-ref-x86](../m110a-upgrade-ref-x86/) | 3,285 | 4,114 | 37,212 | Same, licensed reference |
+| [m110a-upgrade-x86](../m110a-upgrade-x86/) | 2,996 | 3,328 | 29,240 | Ubuntu 24.04 x86_64, cross-check |
+| [m110a-upgrade-ref-x86](../m110a-upgrade-ref-x86/) | 1,507 | 1,673 | 17,664 | Same, licensed reference |
+
+The ARM64 jobs hold the whole check. The x86_64 jobs are a cross-check: they run only the inputs of the named, locked, timing and cut-off groups, with the same task IDs, seeds and observations as on ARM64.
 
 Each job also has one `qualification` task. The lanes part at the licensed reference boundary exactly as in the study: the public bundle has no Brain code and takes the `kg7hf` and `mars` transmissions; the licensed bundle takes the `brain` transmissions and adds BF and BL. Both lanes are part of this check. Goal (ii) and the locked rule need the Brain transmitter, so a public pass alone leaves them open.
 
@@ -101,12 +103,14 @@ A receipts directory holds the controller's receipt ZIPs or plain `TASK/attempt/
 
 ## Totals
 
-| Lane | Tasks | Planned Pi 4 core-hours | Planned x86_64 core-hours | Planned median / longest task on the Pi |
-|---|---:|---:|---:|---|
-| Public | 7,221 | 284 | 193 | 122 s / 423 s |
-| Licensed | 4,114 | 188 | 127 | 143 s / 475 s |
+| Job | Tasks | Planned core-hours | Planned median / longest task |
+|---|---:|---:|---|
+| Public, ARM64 (Pi 4) | 7,221 | 284 | 122 s / 423 s |
+| Licensed, ARM64 (Pi 4) | 4,114 | 188 | 143 s / 475 s |
+| Public, x86_64 | 3,328 | 85 | 87 s / 243 s |
+| Licensed, x86_64 | 1,673 | 51 | 103 s / 262 s |
 
-With one task per board, the public lane is about 3.6 hours on 80 boards and 9.5 hours on 30 boards. Both lanes together are about 5.9 hours on 80 boards and 15.7 hours on 30. On an x86 host with 4 slots the public lane is about 48 hours and the licensed lane about 32 hours.
+With one task per board, the public Pi lane is about 3.6 hours on 80 boards and 9.5 hours on 30 boards. Both Pi lanes together are about 5.9 hours on 80 boards and 15.7 hours on 30. On an x86 host with 4 slots the public lane is about 21 hours and the licensed lane about 13 hours. The whole matrix on x86_64 would be 193 and 127 core-hours (48 and 32 hours on 4 slots), which is why it is cut.
 
 **These are planning figures, not measurements.** The model is in `upgrade.estimate()`. A live receiver takes the length of the audio plus about 8 s, because it is paced at 1×: that part cannot go faster on any host, and it is about half of the planned Pi total. The CPU parts use the study's Pi 4 medians, rounded up; x86_64 is taken as a third of them. For comparison, the study's median Pi task was 136 s. The split keeps the planned longest task below 8 minutes. The study's longest Pi parts were 945 to 1,447 s; a split task here has at most three paced receivers.
 

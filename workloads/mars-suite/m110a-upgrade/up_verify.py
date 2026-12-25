@@ -76,7 +76,7 @@ def validated(folder, task_id, seed, head, data, receipt, *, cached=None):
     arch, lane = lock["arch"], lock["lane"]
     require(arch in ("x86_64", "arm64") and lane in upgrade.LANES and lock["design"] == PINS["design"]
             and lock["candidate"] == PINS["candidate"]["commit"], "bundle identity")
-    row, pairs = upgrade.task(task_id, seed, lane, folder)
+    row, pairs = upgrade.task(task_id, seed, lane, folder, arch)
     want = dict(schema=1, design=PINS["design"], task=task_id, seed=row["seed"], replay_id=row["replay_id"],
                 case=sha(encode(row)), arch=arch, candidate=lock["candidate"], panel=row["panel"],
                 groups=upgrade.groups(row), lane=lane, lock=pin)

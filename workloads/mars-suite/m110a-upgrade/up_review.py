@@ -112,7 +112,7 @@ def ingest(bundle, receipts, temp, provider, problems):
     rows = {r["id"]: r for r in map(json.loads, (folder / "plan.jsonl").read_bytes().splitlines())}
     rows.update({r["id"]: r for r in upgrade.extra_rows()})
     todo = {task: row for task, row, _ in upgrade.assignments(upgrade.all_rows(
-        [rows[r["id"]] for r in upgrade.offline_rows()]), lane)}
+        [rows[r["id"]] for r in upgrade.offline_rows()]), lane, arch)}
     stats, seen, inputs = Counter(expected=len(todo) - 1), {}, defaultdict(dict)
     if lane == "reference" and provider is None:
         stats["not_read_no_provider"] = sum(1 for _ in attempts(receipts))
@@ -419,8 +419,25 @@ def review(lanes, provider, out):
             if v["verdict"] == "PASS" and not whole:
                 v["verdict"] = "OPEN"
                 v["note"] = "no fault seen in the receipts given; a lane or a task is missing"
+            v["scope"] = ("every selected input" if arch == "arm64"
+                          else "cross-check: the named, locked, timing and cut-off groups")
         goals[arch] = g
+    # ARM64 holds the whole matrix and decides. x86_64 repeats the named, locked, timing and
+    # cut-off groups: it can fail a goal, and a goal passes only when it does not contradict ARM64.
+    overall = {}
+    for name in goals.get("arm64", goals.get("x86_64", {})):
+        both = [goals.get(a, {}).get(name, {}).get("verdict", "OPEN") for a in upgrade.ARCHES]
+        overall[name] = "FAIL" if "FAIL" in both else "PASS" if both == ["PASS", "PASS"] else "OPEN"
+    for key in sorted(set(data.get("arm64", {})) & set(data.get("x86_64", {}))):
+        for p in OWN:
+            a, b = (data[x][key]["obs"].get((p, "cand")) for x in upgrade.ARCHES)
+            if a and b and a["status"] == b["status"] == "scored":
+                tables["both", p, "cand"]["n"] += 1
+                if (a["payload_exact"], a["accepted"]) != (b["payload_exact"], b["accepted"]):
+                    lists["architectures_differ"].append(("both", key, rows[key]["replay_id"], p, a["payload_exact"],
+                                                          a["accepted"], b["payload_exact"], b["accepted"]))
     report.update(
+        overall=overall, compared_on_both_architectures={p: tables["both", p, "cand"]["n"] for p in OWN},
         goals=goals, locked_rule=dict(verdict=verdicts, contrasts=locked),
         pairs={" ".join(k): dict(v) for k, v in sorted(pairs.items())},
         panel_L={" ".join(k): {name: (sum(v) if name in ("n", "timing_valid", "timely", "exact", "backlog_growing",
@@ -439,7 +456,7 @@ def review(lanes, provider, out):
 
     table("arms.csv", ["arch", "profile", "arm", "group", "n", *FIELDS, "failed", "unscored", "skipped"],
           [[*k, *([""] if len(k) == 3 else []), v["n"], *(v[f] for f in FIELDS), v["failed"], v["unscored"],
-            v["skipped"]] for k, v in sorted(tables.items(), key=lambda x: tuple(map(str, x[0])))])
+            v["skipped"]] for k, v in sorted(((k, v) for k, v in tables.items() if k[0] != "both"), key=lambda x: tuple(map(str, x[0])))])
     table("costs.csv", ["arch", "host", "profile", "arm", "modes", "n", "cpu_per_audio_s_p50", "cpu_per_audio_s_p95",
                         "delay_after_end_s_p50", "delay_after_end_s_p95", "delay_after_end_s_max", "peak_rss_mib_max"],
           [[*k, len(v["cpu_per_audio_s"]), pct(v["cpu_per_audio_s"], .5), pct(v["cpu_per_audio_s"], .95),
@@ -451,6 +468,8 @@ def review(lanes, provider, out):
     for arch, g in goals.items():
         for name, v in g.items():
             print(arch, v["verdict"], "-", name)
+    for name, v in overall.items():
+        print("overall", v, "-", name)
     print("locked V/X rule:", verdicts)
     return report
 

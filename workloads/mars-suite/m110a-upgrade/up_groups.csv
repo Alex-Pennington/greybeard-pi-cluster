@@ -1,10 +1,10 @@
-group,public,reference,rule,reason
-all,5994,3285,every selected input once,denominator; an input can be in several groups
-named,6,11,the 11 replay IDs of upgrade.NAMED,the three accepted-wrong targets and every case the study thread names; all six profiles
-locked,2560,1282,panels V and X complete,the study's locked decision rule is defined on V with X as the transfer check
-timing,192,96,panel L complete,32 s messages: on-time delivery and backlog on the live receiver
-cutoff,240,120,panel N truncated inputs,stock ML accepted 140 of 240 cut-off transmissions as complete
-nosignal,721,0,panel N silence noise and tone inputs,false acquisition and false delivery with no signal
-coverage,2032,1620,panel D without 75 bps; panel T 150S to 2400S complete; panel T long modes of stratum B seeds 70000 to 70003,fading and white noise in every mode the upgrade changes or could disturb with the study's seeds
-payload-b,935,935,the stratum B inputs among the panel T selection,inputs made from the payload files of Paul Decker's archive
-sanity,249,167,75 bps of panel D and of panel T stratum B seeds 70000 to 70003 without base B-75S-awgn--6-70002 on PathSim; panel S,modes no technique acts on: 75S 75L and uncoded 4800 bps
+group,public,reference,public_x86,reference_x86,rule,reason
+all,5994,3285,2996,1507,every selected input once,denominator; an input can be in several groups
+named,6,11,6,11,the 11 replay IDs of upgrade.NAMED,the three accepted-wrong targets and every case the study thread names; all six profiles
+locked,2560,1282,2560,1282,panels V and X complete,the study's locked decision rule is defined on V with X as the transfer check
+timing,192,96,192,96,panel L complete,32 s messages: on-time delivery and backlog on the live receiver
+cutoff,240,120,240,120,panel N truncated inputs,stock ML accepted 140 of 240 cut-off transmissions as complete
+nosignal,721,0,0,0,panel N silence noise and tone inputs,false acquisition and false delivery with no signal
+coverage,2032,1620,4,9,panel D without 75 bps; panel T 150S to 2400S complete; panel T long modes of stratum B seeds 70000 to 70003,fading and white noise in every mode the upgrade changes or could disturb with the study's seeds
+payload-b,935,935,0,1,the stratum B inputs among the panel T selection,inputs made from the payload files of Paul Decker's archive
+sanity,249,167,0,0,75 bps of panel D and of panel T stratum B seeds 70000 to 70003 without base B-75S-awgn--6-70002 on PathSim; panel S,modes no technique acts on: 75S 75L and uncoded 4800 bps
