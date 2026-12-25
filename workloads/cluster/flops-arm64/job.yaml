@@ -4,14 +4,14 @@ project: cluster
 job_name: flops-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: a6e07e6f764d7aca441a73742e0c9a2e956afc00
+  git_commit: 7b0cb5ade34bedc71b7c002db4e4b9733e99883f
   working_directory: workloads/cluster/flops
 bundle:
-  sha256: 65fd0bc8e4321aa315b86e11d1146a47505fb69f860cde5ea3372a6e68a75c90
+  sha256: 80b3b8ce8d9963d6f4c9733e93d1dfb9cabe5dc071fecc0569bf5518d2f75207
 build:
   architecture: arm64
   binaries:
-    build/flops: baf53b9154199c6b970d9d35260ab354ac31fb4bfa6158c71d372bd64ed753dd
+    build/flops: e9dc1719c4c291e93eac870421a71457d4a187119d45b71e188f9e299dba55aa
   command: 'bash workloads/cluster/flops/build.sh flops-arm64, run by .github/workflows/flops.yml: static, gcc 13.3 on Ubuntu
     24.04, natively on each architecture'
 target:

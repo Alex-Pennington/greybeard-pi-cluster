@@ -2,8 +2,13 @@
 # x86: the build session's own machine, a shared 4-CPU cloud VM, 2026-12-25. arm64-emulated: the arm64 bundle under
 # qemu-user 8.2.2 on that machine. Its times say nothing about a board; only its results and its memory count.
 # Rates are the best of 7 repeats: GFLOPS, Mcalls/s for trans_*, MB/s for triad_d.
+# x86-ci and arm64-ci: GitHub's hosted runners (ubuntu-24.04, ubuntu-24.04-arm), the attested bundles, run 51764062636, 2026-12-25.
 arch	variant	task_wall_s	peak_rss_mib	lu_d_1000	lu_d_100	fir_cf_64	chol_cd_33	fft_cf_1024	fft_cd_1024	fft_cf_65536	fft_cd_65536	trans_d	trans_f	triad_d	cpu_model
 x86	portable	4.3	100.7	3.753	4.014	7.671	7.104	7.348	7.184	6.131	4.404	150.195	206.290	25963.726	Intel(R) Xeon(R) Processor @ 2.10GHz
 x86	tuned	3.5	100.7	5.425	6.284	12.365	7.532	7.964	6.847	5.943	3.959	136.775	162.691	23854.362	Intel(R) Xeon(R) Processor @ 2.10GHz
 arm64-emulated	portable	69.1	108.0	0.279	0.223	0.431	0.332	0.393	0.245	0.341	0.294	7.627	8.511	2921.555	ARMv8 Processor rev 0 (v8l)
 arm64-emulated	tuned	68.6	108.0	0.353	0.322	0.500	0.333	0.258	0.284	0.218	0.289	6.836	9.758	3693.797	ARMv8 Processor rev 0 (v8l)
+x86-ci	portable	2.6	100.7	7.852	6.174	8.987	11.533	9.265	8.578	6.091	5.357	202.595	378.871	43026.001	AMD EPYC 9V45 96-Core Processor
+x86-ci	tuned	2.0	100.7	11.271	12.058	18.252	14.234	12.612	11.962	7.436	4.547	202.800	379.298	48759.996	AMD EPYC 9V45 96-Core Processor
+arm64-ci	portable	4.4	100.4	3.962	4.172	6.183	6.006	4.195	4.200	4.013	3.584	110.770	139.411	44506.501	ARM (implementer 0x41 part 0xd49)
+arm64-ci	tuned	3.4	100.4	5.832	8.332	7.651	7.355	6.002	4.753	5.287	4.018	111.112	139.238	51724.126	ARM (implementer 0x41 part 0xd49)

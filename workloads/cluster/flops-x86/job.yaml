@@ -4,14 +4,14 @@ project: cluster
 job_name: flops-x86
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: a6e07e6f764d7aca441a73742e0c9a2e956afc00
+  git_commit: 7b0cb5ade34bedc71b7c002db4e4b9733e99883f
   working_directory: workloads/cluster/flops
 bundle:
-  sha256: e2ffc9985ed59655e18f163250e87d745a7687c0dccdf8973eed1a7d1c0f26cd
+  sha256: bcb6d26b616435f7801524d4bba5ae12b03c39af135f7fe26189c9fefc7a0516
 build:
   architecture: x86_64
   binaries:
-    build/flops: ccdd32b5423e5f5c1bae36cb9e2fd586ac05287e5504b6e3838949b32da0ff21
+    build/flops: d801b701f3b1e0876dda8f628e054c1bfc0f15014748711be14f09a9fa6e7746
   command: 'bash workloads/cluster/flops/build.sh flops-x86, run by .github/workflows/flops.yml: static, gcc 13.3 on Ubuntu
     24.04, natively on each architecture'
   static_only: true

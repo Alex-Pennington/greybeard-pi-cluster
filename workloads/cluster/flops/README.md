@@ -6,7 +6,7 @@ How much floating-point work does one CPU of a Pi 4 board do in a second, agains
 
 Two jobs share this directory: [`flops-arm64`](../flops-arm64/) and [`flops-x86`](../flops-x86/). The source is here, in `flops.c`, `kernels.c` and `kernels.h`. Nothing comes from another repository.
 
-**No Pi board and none of the cluster's x86 hosts has run this yet.** The arm64 binary has only run under qemu-user on an x86 machine, which checks its results and its memory and says nothing about its speed. **The pins in the two job files are those of a local build, not of CI** ([Re-pin from CI](#re-pin-from-ci)).
+**No Pi board and none of the cluster's x86 hosts has run this yet.** It has run on the machine that wrote it, under qemu-user, and on GitHub's hosted runners of both architectures, where the arm64 one is real arm64 hardware but not a Pi. The job files pin the bundles that [CI built and attested](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51764062636) at commit `7b0cb5ade34bedc71b7c002db4e4b9733e99883f` ([Pins](#pins)).
 
 ## What one task does
 
@@ -126,7 +126,7 @@ Worker names are not printed. `--names` adds the x86 host labels.
 - Not the speed of a station computer, or of any machine that is not in the table. Cluster timing sizes cluster work only.
 - The cluster total is a sum of medians, not a measurement of the cluster.
 
-## Figures so far: the build machine only
+## Figures so far: no cluster machine
 
 Five tasks of each variant on one CPU of a shared 4-CPU cloud VM (`Intel Xeon Processor @ 2.10GHz`, as it names itself), other work running beside them. Median of the tasks' best repeats, and the range.
 
@@ -146,7 +146,27 @@ Five tasks of each variant on one CPU of a shared 4-CPU cloud VM (`Intel Xeon Pr
 
 The times inside one task varied by under 3 % for most kernels, while whole tasks differed by 25 %: the VM's CPU was not always equally fast. That is why the jobs repeat the task many times. These rates are of that machine and are here to show the counts are of the right size: a few operations per cycle, as plain scalar and SSE2 code gives.
 
-Under qemu-user the arm64 binary gave the portable checksums of x86 bit for bit in all nine kernels that are compared, and `trans_d` as well; `trans_f` differed in the 11th digit. [`evidence.tsv`](evidence.tsv) has the lines.
+Under qemu-user the arm64 binary gave the portable checksums of x86 bit for bit in all nine kernels that are compared, and `trans_d` as well; `trans_f` differed in the 11th digit.
+
+**GitHub's hosted runners, one task of each variant.** The `measure` jobs of the [CI run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51764062636) ran the smoke task and its tuned twin from the attested bundles under the job files' limits, and the bundle's verifier accepted all four. So the portable checksums that the verifier compares bit for bit were accepted on arm64 hardware, not only under emulation. The arm64 runner names its CPU `ARM (implementer 0x41 part 0xd49)`, an Arm Neoverse N2 core; the x86 runner `AMD EPYC 9V45 96-Core Processor`. Both are shared virtual machines. Best of 7 repeats on one CPU:
+
+| Kernel | Unit | arm64 portable | arm64 tuned | x86 portable | x86 tuned | x86 over arm64, portable | tuned |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `lu_d_1000` | GFLOPS | 3.96 | 5.83 | 7.85 | 11.27 | 1.98 | 1.93 |
+| `lu_d_100` | GFLOPS | 4.17 | 8.33 | 6.17 | 12.06 | 1.48 | 1.45 |
+| `fir_cf_64` | GFLOPS | 6.18 | 7.65 | 8.99 | 18.25 | 1.45 | 2.39 |
+| `chol_cd_33` | GFLOPS | 6.01 | 7.36 | 11.53 | 14.23 | 1.92 | 1.94 |
+| `fft_cf_1024` | GFLOPS | 4.20 | 6.00 | 9.27 | 12.61 | 2.21 | 2.10 |
+| `fft_cd_1024` | GFLOPS | 4.20 | 4.75 | 8.58 | 11.96 | 2.04 | 2.52 |
+| `fft_cf_65536` | GFLOPS | 4.01 | 5.29 | 6.09 | 7.44 | 1.52 | 1.41 |
+| `fft_cd_65536` | GFLOPS | 3.58 | 4.02 | 5.36 | 4.55 | 1.49 | 1.13 |
+| `trans_d` | Mcalls/s | 110.8 | 111.1 | 202.6 | 202.8 | 1.83 | 1.83 |
+| `trans_f` | Mcalls/s | 139.4 | 139.2 | 378.9 | 379.3 | 2.72 | 2.72 |
+| `triad_d` | MB/s | 44,507 | 51,724 | 43,026 | 48,760 | 0.97 | 0.94 |
+
+Geometric mean of the eight FLOPS kernels, x86 over arm64: 1.74 portable, 1.80 tuned.
+
+A task took 4.4 s (portable) and 3.4 s (tuned) on the arm64 runner, 2.6 s and 2.0 s on the x86 one, with a peak RSS of 100.4 and 100.7 MiB. **A server-class Arm core is not a Pi 4's Cortex-A72**: these figures show that the program and its checks hold on arm64, and nothing about a board's speed. [`evidence.tsv`](evidence.tsv) has all the lines.
 
 ## Build and check
 
@@ -155,33 +175,37 @@ Under qemu-user the arm64 binary gave the portable checksums of x86 bit for bit 
 
 `build.sh` compiles with the system's gcc, links statically with no build ID, and `make_bundle.py` packs the binary, the three sources and `verify.py` with sorted names and a fixed timestamp. It prints the pins. [`flops.yml`](../../../.github/workflows/flops.yml) builds both bundles through `build-bundle.yml` (two passes on fresh hosted runners, byte-identical, attested), natively on each architecture, and then runs the smoke task and its tuned twin under the job's limits with `ci_measure.py`.
 
-Built here twice from clean exports of the pinned commit at two paths and under two time zones, Ubuntu 24.04, gcc 13.3.0-6ubuntu2~24.04.2, glibc 2.39; the two ZIPs of each architecture were identical:
+The [CI run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51764062636) at commit `7b0cb5ade34bedc71b7c002db4e4b9733e99883f` built each bundle in two passes, found them identical and attested them:
 
-| Bundle | SHA-256 | Bytes |
-|---|---|---:|
-| `flops-x86.zip` | `e2ffc9985ed59655e18f163250e87d745a7687c0dccdf8973eed1a7d1c0f26cd` | 424,488 |
-| `flops-arm64.zip`, cross-compiled | `65fd0bc8e4321aa315b86e11d1146a47505fb69f860cde5ea3372a6e68a75c90` | 345,906 |
+| Bundle | SHA-256 | Bytes | Runner's gcc |
+|---|---|---:|---|
+| `flops-x86.zip` | `bcb6d26b616435f7801524d4bba5ae12b03c39af135f7fe26189c9fefc7a0516` | 424,490 | 13.3.0-6ubuntu2~24.04.1 |
+| `flops-arm64.zip` | `80b3b8ce8d9963d6f4c9733e93d1dfb9cabe5dc071fecc0569bf5518d2f75207` | 347,915 | 13.3.0-6ubuntu2~24.04.2 |
+
+Before that, both were built twice on the writing machine from clean exports at two paths and under two time zones, and the two ZIPs of each architecture were identical. Those hashes are not CI's: the x86 runner had another package revision of gcc, and the arm64 bundle was cross-compiled there.
 
     python3 -I -B test_flops.py            # the verifier, the counts, the committed cases
     python3 -B test_job.py                 # needs PyYAML; the loader, the intake check of the cases, the analysis
     python3 -B provision/general_job.py check workloads/cluster/flops-x86/job.yaml      # and -arm64
     python3 -I ci_measure.py x86 UNPACKED_BUNDLE OUT_DIR                                # one machine's evidence line
 
-## Re-pin from CI
+## Pins
 
-The job files must name the commit that CI built and the hashes CI attested. Neither is true yet.
+`source.git_commit` in both job files is `7b0cb5ade34bedc71b7c002db4e4b9733e99883f`, the commit that [the CI run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51764062636) built, and `bundle.sha256` and the binary's hash are the ones both passes of that run printed and the run attested. The `measure` jobs ran those same bundles.
 
-1. Push the branch. `flops.yml` runs on a `claude/` branch when a file here changes. Its commit is the one to pin.
-2. From the run: `pins.json` is printed by both passes of each `bundle` job, and each `measure` job uploads the two attempts as `measure-flops-x86` and `measure-flops-arm64`.
-3. `python3 -I gen_job.py write x86 PINS.json COMMIT` and the same for `arm64`; then `python3 -I gen_job.py cases arm64 measure-flops-arm64/portable measure-flops-arm64/tuned` and the same for `x86`, so that the committed cases are attempts of real hardware of each architecture.
-4. Run the two test files, commit, and post the run URL on the pull request.
+A change to a file in this folder other than a `.md` file or `evidence.tsv` starts a new run on a `claude/` branch, and then the pins must follow it:
 
-The x86 hash may come out as above, the runner having the same compiler. The arm64 one will not: CI builds natively against the runner's own static glibc, not the cross one. A changed job file or README starts no new run.
+1. Push. The run's commit is the one to pin.
+2. `pins.json` is printed by both passes of each `bundle` job.
+3. `python3 -I gen_job.py write x86 PINS.json COMMIT` and the same for `arm64`.
+4. Run the two test files and commit. A changed job file or README starts no new run.
+
+**The cases in `qualify/` are not CI's attempts.** `gen_job.py cases ARCH PORTABLE_DIR TUNED_DIR` writes them from two attempts, and the run uploaded its attempts as `measure-flops-x86` and `measure-flops-arm64`. They could not be fetched into the session that pinned the job files. The committed cases are therefore still the writing machine's attempts for x86 and qemu-user's for arm64. They are of the same sources, and the verifier that CI bundled gives the expected answer for each.
 
 ## Limits
 
-- No board, no cluster host and no confined slot has run it. The limits are from one x86 machine and an emulator.
-- The arm64 checksums were confirmed under emulation only. The first run on arm64 hardware is CI's `measure` job; if a portable checksum differed there, the verifier would reject it and the reference would be wrong, not the board.
+- No board, no cluster host and no confined slot has run it. The limits are from one x86 machine, an emulator and two hosted runners.
+- The arm64 checksums were confirmed under emulation and on one arm64 hosted runner, a Neoverse N2. A Cortex-A72 runs the same instructions, and IEEE arithmetic gives it the same bits. If a board's portable checksum differed all the same, the verifier would reject the task, and the cause would need a look before any figure is used.
 - A board's worker polls the task's memory from the task's own CPU about 7 times a second. That takes a little of the CPU the kernels are timed on. The best repeat is the least disturbed.
 - Temperature and frequency are read once before and once after. A board that throttles in between shows only as spread.
 - The x86 groups are CPU models, not hosts: two hosts with the same model form one group.
