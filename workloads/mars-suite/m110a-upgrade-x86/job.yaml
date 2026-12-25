@@ -5,7 +5,7 @@ project: mars-suite
 job_name: m110a-upgrade-x86
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: '0000000000000000000000000000000000000000'
+  git_commit: 0756941e67569557872488b9a9a776c9dd163a66
   working_directory: .
 bundle:
   sha256: '0000000000000000000000000000000000000000000000000000000000000000'
@@ -13,7 +13,7 @@ build:
   architecture: x86_64
   command: 'Build the toolchain stage of m110a-study/Dockerfile, then m110a-upgrade/Dockerfile:
     up_package.py build /out --study-zips /study, an overlay on m110a-study-x86 c99dcbe98e062b5c971b5bfe9188744876b4c48b6ee0f5fdd1b61f5ed8f4a7da
-    with candidate 0000000000000000000000000000000000000000'
+    with candidate 0756941e67569557872488b9a9a776c9dd163a66'
   binaries:
     bin/current_tx: bc6eae7ccf7123358d3f1903d1db37efb4720b421039ea383f727387f5195e0d
     bin/hfchansim: 7e0d635decfb1fd2a5362cbd6db1ec27acbfddbcd630e5b6c95cbc20e8e59bf4

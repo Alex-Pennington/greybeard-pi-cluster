@@ -5,7 +5,7 @@ project: mars-suite
 job_name: m110a-upgrade-ref-arm64
 source:
   repository: https://github.com/Alex-Pennington/mARScom-modem
-  git_commit: '0000000000000000000000000000000000000000'
+  git_commit: 0756941e67569557872488b9a9a776c9dd163a66
   working_directory: .
 bundle:
   sha256: '0000000000000000000000000000000000000000000000000000000000000000'
@@ -13,7 +13,7 @@ build:
   architecture: arm64
   command: 'On an authorized host: python3 -I up_package.py build OUT --lane reference
     --study-zips REGISTERED_REFERENCE_ZIPS, an overlay on m110a-study-ref-arm64 36fd373e56602214978f0a1579009fcc8bcff4cfda04e2dce7566d13b1e0e81c
-    with candidate 0000000000000000000000000000000000000000'
+    with candidate 0756941e67569557872488b9a9a776c9dd163a66'
   binaries:
     bin/current_tx: 4c2002d3f5db0141c9c3b45bcb45b3f1739c7c7ecb394a41206204557741b500
     bin/hfchansim: 3eaf7373719dd9c1d8ecfc63e884511aa8cfc20092eb39c5d0ef8e5126e48d70

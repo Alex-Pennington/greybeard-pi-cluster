@@ -2,7 +2,7 @@
 
 Does the upgraded mARScom receiver keep the gains of the [four-core study](../m110a-study/) and remove its three faults? This is one offline primary pass. It runs the upgrade beside the study's own receivers on the study's inputs, with the same seeds. [Protocol, groups and pass or fail rules](PROTOCOL.md) · [Pins](up_pins.json) · [Arms](up_arms.csv) · [Groups](up_groups.csv) · [Exact coverage](up_coverage.csv).
 
-> **PENDING PIN.** The upgrade has no final commit. `up_pins.json` and the four job files hold zero hashes in its place. A job file with a zero hash loads and cannot be staged. [One command](#set-the-pin) sets the pin. Do not register these jobs before that.
+> **Candidate pinned, bundles pending.** The candidate is `Alex-Pennington/mARScom-modem@0756941e67569557872488b9a9a776c9dd163a66`. The four job files still hold zero hashes for the bundles, which need the registered study ZIPs to build. A job file with a zero hash loads and cannot be staged. [`repin COMMIT --bundles DIR`](#set-the-pin) writes the hashes. Do not register these jobs before that.
 
 | Schema v2 workload | Inputs | Tasks | Observations | Target |
 |---|---:|---:|---:|---|

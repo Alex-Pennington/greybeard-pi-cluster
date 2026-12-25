@@ -2,8 +2,8 @@
   "design": "m110a-upgrade-v1",
   "candidate": {
     "repo": "Alex-Pennington/mARScom-modem",
-    "commit": "0000000000000000000000000000000000000000",
-    "status": "PLACEHOLDER: the upgrade has no final commit yet. Set it with up_package.py repin, never by hand."
+    "commit": "0756941e67569557872488b9a9a776c9dd163a66",
+    "status": "pinned by up_package.py repin"
   },
   "study": {
     "plan_sha256": "00f5aad8caba82e629a280d9adf9bf2f8f5f87927217fcbbac950c7311773dc5",
