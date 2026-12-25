@@ -48,6 +48,19 @@ SILENT_LIMIT = job.SILENT_LIMIT        # Tasks lost in a row to an unreachable b
 FAULT_DRAINS = 3        # Drains in a row for a fault that persists, with nothing accepted between: interrupted.
 
 
+TURNED = re.compile(r"fatal: \[([^\]\s]+)\]: FAILED! => .*\"msg\": \"Board refused the task: ([a-z ]+)\"")
+
+
+def turned(log):
+    """{board: reason} for the boards general_slots.yml's reserve step turned away, as soon as the log says
+    so. The play is through with such a board: nothing was staged or run there."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return {}
+    return {m[1]: m[2] for m in TURNED.finditer(text)}
+
+
 def ended(log):
     """The boards a general play is through with: its log has the result of the play's last step for them.
     The receipt was fetched and its checksum compared by then, and the copy on the board is gone."""
@@ -74,16 +87,20 @@ class Wave:
         self.started = 0.0
         self.shrink = None          # gives back the storage hold of receipts already landed
         self.slots = {}             # board -> its slot number, for a request in board slots
+        self.turned = {}            # board -> why its reserve step turned the task away (board slots)
 
     def busy(self):
-        """The boards this wave still occupies: every board until its own receipt is judged."""
+        """The boards this wave still occupies: every board until its own receipt is judged, or until it
+        is known to have turned the task away."""
         names = self.tasks if self.plan is None else self.plan
-        return {n for n in names if n not in self.judged}
+        return {n for n in names if n not in self.judged and n not in self.turned}
 
 
 class Flow:
     """hooks is the manager's live view (spool.PiSession): state(), facts(name), tolerated(),
     yield_reason(), stale(), chores(busy, claim, unclaim), fault_drain(), progressed(). See spool.PiSession."""
+
+    slotted = False     # Board slots: set for a request that began as the slot canary.
 
     def __init__(self, name, pin, spec, root, bundle, waves, hooks, audit, play, preempt=None,
                  clock=time.monotonic):
@@ -133,6 +150,7 @@ class Flow:
         except FileNotFoundError:
             self.slotted = False
         self.unpacked = job.unpacked_mib(bundle) if self.slotted else 0
+        self.cap = {}       # board -> the tasks it held when it turned one more away for memory
         existing = [int(p.name[5:]) for p in root.glob("wave-[0-9][0-9][0-9][0-9]")]
         self.next_index = max(existing, default=-1) + 1
         self.last_failed = 0
@@ -185,21 +203,29 @@ class Flow:
         """{board: tasks it may hold at once}: the slots file's number for the boards it lists, while it
         still names this workload; one for every other board, and for every board of any other request."""
         boards = job.slot_boards(self.name) if self.slotted else None
-        return collections.defaultdict(lambda: 1, boards or {})
+        return collections.defaultdict(lambda: 1, {n: min(v, self.cap.get(n, v)) for n, v in (boards or {}).items()})
 
     def cost(self, task):
         return job.slot_cost(job.task_limits(self.spec, self.by_id[task]), self.unpacked)
 
-    def fits(self, board, task, facts, load):
-        """A further task on a board that already runs some: the board's last reported available memory,
-        less the whole cost of each task in flight there, must clear this task's floor. The board's own
-        reserve step decides (general_slot_worker.py); this keeps a task it would refuse from being sent."""
-        if not load[board]:
-            return True
-        with self.lock:
-            owed = sum(self.cost(t) for w in self.open for n, t in w.tasks.items() if n == board and n in w.busy())
-        floor = job.task_limits(self.spec, self.by_id[task])["min_available_mib"]
-        return facts.get("available", 0) - owed * 1024 >= floor * 1024
+    def turn_away(self, wave):
+        """Free the slots of the boards that turned this wave's task away, without waiting for the wave's
+        other boards. The board decides whether it has memory for one more task (general_slot_worker.py):
+        the controller's last reading of it already includes the tasks running there, so it cannot. A
+        board that says it is full with tasks on it is not offered more than those for the rest of this
+        pass, and is not made to wait: its next task goes out when one of them ends."""
+        for board, why in turned(wave.folder / "log").items():
+            if board not in wave.plan or board in wave.turned or board in wave.judged:
+                continue
+            with self.lock:
+                wave.turned[board] = why
+                held = self.load()[board]
+            self.account(board, wave.plan[board], None, refused=True)
+            if why == "memory" and held:
+                self.cap[board] = min(held, self.cap.get(board, held))
+                self.cooldown.pop(board, None)
+            print("Board refused", self.root.name, board, why, "with", held, "tasks", flush=True)
+            wave.shrink(job.write_budget({n: t for n, t in wave.tasks.items() if n in wave.busy()}, self.spec))
 
     def pending(self, failed):
         return [t for t, k in self.keys.items() if k not in self.accepted and t not in failed]
@@ -276,6 +302,8 @@ class Flow:
         for wave in self.open:
             if wave.plan is None or wave.done.is_set() or (wave.folder / "preempted").exists():
                 continue
+            if self.slotted:
+                self.turn_away(wave)
             through = ended(wave.folder / "log")
             for board in sorted(wave.busy()):
                 file = wave.folder / (board + ".zip")
@@ -288,7 +316,7 @@ class Flow:
                 verdict = job.judge_receipt(self.root, file, wave.plan[board], self.spec, self.bundle)
                 wave.judged[board] = verdict
                 self.account(board, wave.plan[board], verdict[1])
-                wave.shrink(job.write_budget({n: t for n, t in wave.tasks.items() if n not in wave.judged}, self.spec))
+                wave.shrink(job.write_budget({n: t for n, t in wave.tasks.items() if n in wave.busy()}, self.spec))
                 landed = True
         return landed
 
@@ -311,6 +339,8 @@ class Flow:
                 continue
             if error is not None and not timed_out:
                 self.error = self.error or error
+            if self.slotted:
+                self.turn_away(wave)
             result = job.reconcile_wave(self.root, wave.folder, self.spec, self.bundle, seen=wave.judged)
             for board in result.get("unreachable", ()):
                 self.lose(board)
@@ -326,7 +356,7 @@ class Flow:
                 for task in sorted(self.lost_tasks() - before):
                     print("Task lost with", job.TASK_LOSSES, "boards", self.root.name, task, flush=True)
             for board, row in wave.plan.items():
-                if board in wave.judged or board in result["lost"]:
+                if board in wave.judged or board in result["lost"] or board in wave.turned:
                     continue
                 if board in result["refused"]:
                     self.account(board, row, None, refused=True)
@@ -453,10 +483,6 @@ class Flow:
         previous = self.previous.copy()
         for task, boards in job.lost_boards(self.losses).items():
             previous[task] = previous[task] | boards
-        if busy & set(facts):      # Only where a board has slots: the memory its tasks in flight are owed.
-            loop_admit = admit or (lambda worker, task, chosen: True)
-            admit = lambda worker, task, chosen: (loop_admit(worker, task, chosen)      # noqa: E731
-                                                  and self.fits(worker, task, facts[worker], load))
         tasks = job.plan_wave(self.spec, self.accepted, self.attempts, previous, sorted(facts),
                               self.smoke_done(), None, skip, admit=admit, size=size, last=self.known)
         if not tasks:
@@ -609,8 +635,12 @@ class Flow:
                     return
                 plan = {n: job.assignment(n, self.by_id[t], self.spec, facts[n], n in tolerated)
                         for n, t in live.items()}
+                measured = job.slot_measured(self.name) if self.slotted else None
                 for name, row in plan.items() if self.slotted else ():
                     row["slot"] = dict(index=wave.slots[name], cost_mib=self.cost(row["task"]))
+                    expect = job.slot_expect(row["limits"], self.unpacked, measured)
+                    if expect < row["slot"]["cost_mib"]:
+                        row["slot"]["expect_mib"] = expect
                 body = json.dumps(job.options(self.root, self.spec["bundle"]["sha256"], plan, self.bundle))
                 # The folder is made only now: a wave that dispatches nothing uses no number.
                 folder = self.root / f"wave-{self.next_index:04d}"

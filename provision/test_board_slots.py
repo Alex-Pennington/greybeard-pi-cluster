@@ -1,6 +1,8 @@
 """Offline tests for board slots (the canary): general_slot_worker.py on a board, and general_flow.py giving a
 listed board several tasks of the named workload at once. The worker tests run the real worker in child
 processes, as test_general_job.WorkerEndToEnd does; the dispatch tests use test_general_flow's fake play."""
+import collections
+import contextlib
 import fcntl
 import io
 import json
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import time
 import unittest
 from unittest.mock import patch
@@ -45,19 +48,27 @@ class Board(unittest.TestCase):
         self.name = platform.node()
         self.boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
-    def spec(self, index, cost=40, floor=192, peak=32, exit_codes=(0,), **more):
+    def spec(self, index, cost=40, floor=192, peak=32, exit_codes=(0,), expect=None, **more):
         return dict(name=self.name, boot=self.boot, task="t%d" % index, key=job.key("t%d" % index),
                     argv=["/usr/bin/python3", "-I", "run.py", "../attempt"], exit_codes=list(exit_codes),
                     tolerate_power=False,
                     limits=dict(peak_ram_mib=peak, scratch_mib=2, timeout_seconds=60, output_mib=1,
                                 min_available_mib=floor),
-                    slot=dict(index=index, cost_mib=cost), **more)
+                    slot=dict(index=index, cost_mib=cost, **({} if expect is None else dict(expect_mib=expect))),
+                    **more)
 
-    def note(self, index, cost_mib=40, pid=None, age=0.0, folder=None):
+    @contextlib.contextmanager
+    def refused(self, why):
+        """The reserve step turns the task away with this reason as its exit status."""
+        with self.assertRaises(SystemExit) as out:
+            yield
+        self.assertEqual(slots.REFUSED.get(out.exception.code), why)
+
+    def note(self, index, cost_mib=40, pid=None, age=0.0, folder=None, **more):
         self.state.mkdir(mode=0o700, exist_ok=True)
         (self.state / ("%d.json" % index)).write_text(json.dumps(dict(
             token=TOKEN, cost_kib=cost_mib * 1024, folder=str(folder or self.path / ("slot-%d" % index)),
-            utc=time.time() - age, pid=pid)))
+            utc=time.time() - age, pid=pid, **more)))
 
 
 class Reserve(Board):
@@ -79,7 +90,7 @@ class Reserve(Board):
 
     def test_an_empty_board_is_judged_by_the_floor_alone(self):
         self.assertEqual(self.reserve(192), str(self.path))
-        with self.assertRaisesRegex(ValueError, "Health before staging"):
+        with self.refused("memory"):
             self.reserve(191)
         note = json.loads((self.state / "0.json").read_bytes())
         self.assertEqual((note["cost_kib"], note["pid"], note["token"]), (40 * 1024, None, TOKEN))
@@ -87,7 +98,7 @@ class Reserve(Board):
     def test_a_reserved_neighbour_is_owed_its_whole_cost(self):
         self.note(1, cost_mib=100)
         self.assertEqual(self.reserve(292), str(self.path))
-        with self.assertRaisesRegex(ValueError, "Health before staging"):
+        with self.refused("memory"):
             self.reserve(291)
 
     def test_a_running_neighbour_is_owed_what_it_has_not_taken_yet(self):
@@ -97,7 +108,7 @@ class Reserve(Board):
         self.note(1, cost_mib=100, pid=os.getpid(), folder=home)
         # 100 MiB cost, 30 resident and 10 in files: 60 still owed.
         self.assertEqual(self.reserve(252, running={1}, held_kib=30 * 1024), str(self.path))
-        with self.assertRaisesRegex(ValueError, "Health before staging"):
+        with self.refused("memory"):
             self.reserve(251, running={1}, held_kib=30 * 1024)
         # One that holds more than its cost is owed nothing, and gives nothing back.
         self.assertEqual(self.reserve(192, running={1}, held_kib=500 * 1024), str(self.path))
@@ -141,7 +152,7 @@ class Reserve(Board):
         for index in (1, 2, 3):
             self.note(index, cost_mib=50)
         self.assertEqual(self.reserve(342), str(self.path))
-        with self.assertRaisesRegex(ValueError, "Health before staging"):
+        with self.refused("memory"):
             self.reserve(341)
 
     def test_an_ended_task_and_an_unused_reservation_are_owed_nothing(self):
@@ -155,11 +166,50 @@ class Reserve(Board):
         other.mkdir()
         (other / "scratch").write_bytes(os.urandom(8 << 20))                # a neighbour's files: not a cache
         self.assertEqual(self.reserve(184), str(self.path))
-        with self.assertRaisesRegex(ValueError, "Health before staging"):
+        with self.refused("memory"):
             self.reserve(183)
 
+    def test_a_measured_figure_clears_the_floor_and_the_declared_figures_still_bound_the_board(self):
+        # Three neighbours, each declared at 131 MiB and expected to take 67, none resident yet.
+        for index in (1, 2, 3):
+            self.note(index, cost_mib=131, expect_kib=67 * 1024)
+        spec = dict(index=0, cost=131, peak=128, floor=256, expect=67)
+        # By the declared cost the floor needs 256 + 3 * 131 = 649; by the expected one, 256 + 3 * 67 = 457.
+        # The second rule needs the three neighbours and this task at their declared cost: 4 * 131 = 524.
+        self.assertEqual(self.reserve(524, **spec), str(self.path))
+        with self.refused("memory"):
+            self.reserve(523, **spec)
+        self.assertEqual(json.loads((self.state / "0.json").read_bytes())["expect_kib"], 67 * 1024)
+        for index in (1, 2, 3):
+            self.note(index, cost_mib=131)
+        with self.refused("memory"):
+            self.reserve(648, **spec)       # neighbours sent without it are owed their whole cost
+        self.assertEqual(self.reserve(649, **spec), str(self.path))
+
+    def test_the_floor_rule_is_the_expected_growth_when_it_is_the_tighter_one(self):
+        self.note(1, cost_mib=50, expect_kib=45 * 1024)
+        # Floor 192 + 45 expected = 237; declared 50 + this task's 40 = 90.
+        self.assertEqual(self.reserve(237, expect=30), str(self.path))
+        with self.refused("memory"):
+            self.reserve(236, expect=30)
+
+    def test_each_refusal_has_its_reason(self):
+        with patch.object(slots.base, "healthy", return_value=False), self.refused("health"):
+            self.reserve(600)
+        with (self.state / "0.lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.refused("slot in use"):
+                self.reserve(600)
+        with (self.run_dir / str(os.getuid()) / "greybeard-batch.lock").open("a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.refused("board in use"):
+                self.reserve(600)
+        text = (HERE / "general_slots.yml").read_text()
+        self.assertIn(str(slots.REFUSED).replace('"', "'"), text)      # the play names the same reasons
+
     def test_the_slot_is_checked(self):
-        for bad in (dict(index=4), dict(index=-1), dict(index=True), dict(cost=33), dict(cost=40.0)):
+        for bad in (dict(index=4), dict(index=-1), dict(index=True), dict(cost=33), dict(cost=40.0),
+                    dict(expect=41), dict(expect=0), dict(expect=30.0)):
             with self.subTest(bad), self.assertRaisesRegex(ValueError, "Slot"):
                 self.reserve(600, **bad)
 
@@ -260,7 +310,8 @@ class Run(Board):
                 fcntl.flock(lock, fcntl.LOCK_UN)
                 time.sleep(.02)
         refused = self.worker("general_slot_worker", "reserve", self.spec(1), digest)
-        self.assertIn("BlockingIOError", refused.communicate()[1])
+        refused.communicate()
+        self.assertEqual(slots.REFUSED[refused.returncode], "board in use")
         self.assertEqual(one.wait(), 0)
 
     def test_a_task_that_fails_still_leaves_its_receipt_and_frees_its_slot(self):
@@ -403,7 +454,75 @@ class Play(unittest.TestCase):
             folder, proc = self.wave(0)
             self.assertNotEqual(proc.wait(timeout=300), 0)
         self.assertEqual(job.refused(folder), {self.node})
+        self.assertEqual(flow.turned(folder / "log"), {self.node: "board in use"})     # and the log says why
         self.assertFalse((folder / (self.node + ".zip")).exists())
+
+    def test_a_board_short_of_memory_says_so(self):
+        # 600,000 KiB available and a floor of 128 MiB: a reserved neighbour owed 500 MiB leaves too little.
+        state = self.tmp / "run" / str(os.getuid()) / slots.STATE
+        state.mkdir()
+        (state / "1.json").write_text(json.dumps(dict(token="t", cost_kib=500 * 1024, folder="x",
+                                                      utc=time.time(), pid=None)))
+        folder, proc = self.wave(0)
+        self.assertNotEqual(proc.wait(timeout=300), 0)
+        self.assertEqual(job.refused(folder), {self.node})
+        self.assertEqual(flow.turned(folder / "log"), {self.node: "memory"})
+
+
+class TurnedAway(unittest.TestCase):
+    """A board that refuses frees its slot when the log says so, not when its wave's other boards end."""
+    LOG = ('TASK [Check live health, identity and the board\'s room for one more task] ***\n'
+           'fatal: [b01]: FAILED! => {"censored": "the output has been hidden"}\n'
+           'TASK [Say why the board turned the task away] ***\n'
+           'fatal: [b01]: FAILED! => {"changed": false, "msg": "Board refused the task: %s"}\n'
+           'TASK [Execute the task on one CPU] ***\nfatal: [b03]: FAILED! => {"msg": "other"}\n')
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.wave = flow.Wave(self.folder, dict(b01="t1", b02="t2", b03="t3"))
+        self.wave.plan = {n: dict(task=t) for n, t in self.wave.tasks.items()}
+        self.left = []
+        self.wave.shrink = self.left.append
+        self.calls = []
+        self.flow = types.SimpleNamespace(
+            lock=threading.RLock(), cap={}, cooldown={}, root=Path("request"), spec=None,
+            load=lambda: collections.Counter(b01=self.held),
+            account=lambda board, row, why, refused=False: (self.calls.append((board, row["task"], why, refused)),
+                                                            self.flow.cooldown.update({board: 300})))
+
+    def turn(self, why, held):
+        self.held = held
+        (self.folder / "log").write_text(self.LOG % why)
+        with patch.object(job, "write_budget", side_effect=lambda tasks, spec: sorted(tasks)), patch("builtins.print"):
+            flow.Flow.turn_away(self.flow, self.wave)
+
+    def test_the_log_names_the_board_and_the_reason(self):
+        self.assertEqual(flow.turned(self.folder / "log"), {})
+        (self.folder / "log").write_text(self.LOG % "slot in use")
+        self.assertEqual(flow.turned(self.folder / "log"), {"b01": "slot in use"})
+
+    def test_a_full_board_is_free_at_once_capped_and_not_cooled(self):
+        self.turn("memory", 3)
+        self.assertEqual(self.wave.busy(), {"b02", "b03"})
+        self.assertEqual(self.calls, [("b01", "t1", None, True)])
+        self.assertEqual((self.flow.cap, self.flow.cooldown, self.left), ({"b01": 3}, {}, [["b02", "b03"]]))
+        self.turn("memory", 3)                                  # read again on the next tick: counted once
+        self.assertEqual(len(self.calls), 1)
+
+    def test_any_other_refusal_frees_the_slot_and_cools_the_board(self):
+        for why, held in (("health", 2), ("board in use", 0), ("memory", 0)):
+            with self.subTest(why):
+                self.setUp()
+                self.turn(why, held)
+                self.assertEqual(self.wave.busy(), {"b02", "b03"})
+                self.assertEqual((self.flow.cap, self.flow.cooldown), ({}, {"b01": 300}))
+
+    def test_a_lower_cap_is_kept(self):
+        self.flow.cap["b01"] = 2
+        self.turn("memory", 3)
+        self.assertEqual(self.flow.cap, {"b01": 2})
 
 
 class SlotsFile(unittest.TestCase):
@@ -424,7 +543,10 @@ class SlotsFile(unittest.TestCase):
                     json.dumps(dict(workload=NAME, boards=dict(b00=1))),
                     json.dumps(dict(workload=NAME, boards=dict(b00=True))),
                     json.dumps(dict(workload="Not A Name", boards={})),
-                    json.dumps(dict(workload=NAME, boards=dict(b00=2), more=1))):
+                    json.dumps(dict(workload=NAME, boards=dict(b00=2), more=1)),
+                    json.dumps(dict(workload=NAME, boards=dict(b00=2), measured_peak_mib=0)),
+                    json.dumps(dict(workload=NAME, boards=dict(b00=2), measured_peak_mib=1.5)),
+                    json.dumps(dict(workload=NAME, boards=dict(b00=2), measured_peak_mib=True))):
             self.file.write_text(bad)
             with self.subTest(bad), patch("builtins.print") as said:
                 self.assertIsNone(job.slot_boards(NAME))
@@ -439,7 +561,16 @@ class SlotsFile(unittest.TestCase):
             with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as z:
                 z.writestr("a", b"\0" * (3 * job.MIB + 1))
             self.assertEqual(job.unpacked_mib(bundle), 4)
-        self.assertEqual(job.slot_cost(dict(peak_ram_mib=128, scratch_mib=8), 4), 140)
+        limits = dict(peak_ram_mib=128, scratch_mib=8)
+        self.assertEqual(job.slot_cost(limits, 4), 140)
+        self.assertEqual([job.slot_expect(limits, 4, m) for m in (None, 48, 128, 500)], [140, 60, 140, 140])
+
+    def test_the_measured_figure_is_read_for_the_named_workload_only(self):
+        self.file.write_text(json.dumps(dict(workload=NAME, boards=dict(b00=3))))
+        self.assertIsNone(job.slot_measured(NAME))
+        self.file.write_text(json.dumps(dict(workload=NAME, boards=dict(b00=3), measured_peak_mib=48)))
+        self.assertEqual((job.slot_boards(NAME), job.slot_measured(NAME)), (dict(b00=3), 48))
+        self.assertIsNone(job.slot_measured("mars-suite/another"))
 
 
 class SlotCase(Case):
@@ -453,6 +584,7 @@ class SlotCase(Case):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.plays, self.folders, self.most, self.now = [], [], {}, {}
+        self.full, self.turned = {}, []     # full: {board: tasks it has memory for}; turned: (board, tasks there)
         self.hooks.state = lambda: {n: (self.status.get(n, "ready"), dict(boot="boot-" + n, available=self.available))
                                     for n in self.boards}
         patcher = patch.object(manage, "play", self.slot_play)
@@ -470,10 +602,17 @@ class SlotCase(Case):
             return names
         self.plays.append((what, plan))
         self.folders.append(folder.name)
-        rows = plan["assignments"]
+        rows, away = dict(plan["assignments"]), []
         with self.lock:
-            for name, row in rows.items():
+            for name, row in list(rows.items()):
                 held = self.now.setdefault(name, {})
+                if len(held) >= self.full.get(name, 9):     # The board's reserve step: no memory for one more.
+                    self.turned.append((name, len(held)))
+                    away.append(rows.pop(name))
+                    with (folder / "log").open("a") as log:
+                        log.write('TASK [Say why the board turned the task away] ***\nfatal: [%s]: FAILED! => '
+                                  '{"changed": false, "msg": "Board refused the task: memory"}\n' % name)
+                    continue
                 index = row["slot"]["index"] if "slot" in row else None
                 assert index not in held, "two tasks in one slot of " + name
                 held[index] = row["task"]
@@ -487,6 +626,9 @@ class SlotCase(Case):
                     del self.now[name][row["slot"]["index"] if "slot" in row else None]
                 self.receipt(plan, folder, name, row)
             time.sleep(.005)
+        with self.lock, (folder / "log").open("a") as log:
+            for row in away:
+                log.write("%s : ok=0 changed=0 unreachable=0 failed=1 skipped=0 rescued=0 ignored=0\n" % row["name"])
         return names
 
 
@@ -534,17 +676,44 @@ class Dispatch(SlotCase):
         self.submit()
         self.assertEqual((set(self.most.values()), {what for what, _ in self.plays}), ({1}, {"general"}))
 
-    def test_a_board_short_of_memory_for_a_second_task_gets_one(self):
-        self.available = (self.floor + self.cost) * 1024 - 1      # one KiB short of a second task
+    def test_a_board_that_says_it_is_full_keeps_its_tasks_and_is_asked_once(self):
         self.canary(b01=4)
-        self.assertEqual(self.submit()["accepted"], self.tasks)
-        self.assertEqual(self.most["b01"], 1)
-
-    def test_memory_for_two_tasks_is_not_memory_for_three(self):
-        self.available = (self.floor + 2 * self.cost) * 1024 - 1
-        self.canary(b01=4)
-        self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.full = dict(b01=2)
+        with patch("builtins.print") as said:
+            out = self.submit()
+        self.assertEqual(out["accepted"], self.tasks)
         self.assertEqual(self.most["b01"], 2)
+        self.assertEqual(self.turned, [("b01", 2)])         # one refusal, and no third task offered again
+        self.assertIn(("Board refused", FOLDER, "b01", "memory", "with", 2, "tasks"),
+                      [call.args for call in said.call_args_list])
+        # It was not made to wait five minutes: both its slots went on taking tasks.
+        mine = [row["slot"]["index"] for _, plan in self.plays for name, row in plan["assignments"].items()
+                if name == "b01"]
+        self.assertGreater(mine.count(0), 2)
+        self.assertGreater(mine.count(1), 2)
+
+    def test_a_board_with_no_task_that_refuses_waits_like_any_other(self):
+        self.canary(b01=4)
+        self.full = dict(b01=0)
+        self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertEqual(self.turned, [("b01", 0)])
+        self.assertNotIn("b01", self.most)
+
+    def test_the_measured_figure_goes_to_the_board_beside_the_declared_cost(self):
+        peak = self.spec["resources"]["peak_ram_mib"]
+        self.file.write_text(json.dumps(dict(workload=NAME, boards=dict(b01=2), measured_peak_mib=peak - 5)))
+        self.assertEqual(self.submit()["accepted"], self.tasks)
+        rows = [row for _, plan in self.plays for row in plan["assignments"].values()]
+        self.assertEqual({(row["slot"]["cost_mib"], row["slot"].get("expect_mib")) for row in rows},
+                         {(self.cost, self.cost - 5)})
+        self.assertEqual({json.dumps(row["limits"], sort_keys=True) for row in rows},
+                         {json.dumps(job.task_limits(self.spec, self.spec["tasks"][0]), sort_keys=True)})
+
+    def test_a_measured_figure_above_the_declared_one_changes_nothing(self):
+        self.file.write_text(json.dumps(dict(workload=NAME, boards=dict(b01=2), measured_peak_mib=10 ** 6)))
+        self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertEqual({tuple(sorted(row["slot"])) for _, plan in self.plays
+                          for row in plan["assignments"].values()}, {("cost_mib", "index")})
 
     def test_the_file_taken_away_mid_request_ends_the_extra_tasks_and_not_the_request(self):
         self.canary(b01=4)

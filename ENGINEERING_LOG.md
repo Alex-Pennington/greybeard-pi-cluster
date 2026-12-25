@@ -2,6 +2,21 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-25 · Board slots, second version after the canary (cloud session, not deployed)
+
+- Request: Alex, 2026-12-25, after the canary result: build the second version and see it through.
+- Canary, first version (Tyr, one board, `rhizomatica/mercury-rung-sweep`, figures on #76): 2 and 3 tasks at once ran clean, wall time 1.03 and 1.09 times that of the same tasks alone, highest temperature 59.4 °C, lowest available memory 565 MiB, results byte-identical. The fourth task was refused at the reserve step. Tyr named two limits: the controller subtracted the whole declared cost of running tasks from a reading that already includes them, and a refused slot stayed idle until its wave ended, about 29 minutes.
+- Cause of the refusal: the board's rule worked as written. The workload declares 128 MiB a task and uses under 20, so three neighbours were owed about 336 MiB they would never take, which left the fourth about 1 MiB under its 256 MiB floor.
+- Change, controller: `general_flow.py` no longer does a memory sum (`fits` is gone); the board decides. It reads a refusal from the wave's log as it happens (`turned`, `Flow.turn_away`), frees the slot at once, and after a memory refusal by a board with tasks offers that board no more than those for the rest of the pass, without the 5-minute cooldown.
+- Change, board: `general_slot_worker.py` exits with the reason for a refusal (memory, health, slot in use, board in use) and `general_slots.yml` names it in the log through a rescue step, which keeps the recap at ok=0 failed=1 as `general_job.refused` reads it.
+- Change, measured figure: `slots.json` may state `measured_peak_mib`. The board clears the floor by it and keeps a second rule by the declared figures: available memory must not fall below zero with every neighbour and the task at their declared cost. Tasks still run under the manifest's limits, so `general_worker.py` is unchanged and the limits in a plan still equal the manifest's.
+- Pin effects: as for the first version. `general_worker.py` and `general.yml` are unchanged, so the ARM64 worker digest does not move. The slot worker digest moves, so a slot request does not credit receipts of the first version's slot requests. `general_job.py` and `general_flow.py` are in `general_job.CODE`, so general requests requeue at deploy and resume by crediting.
+- Tested, offline only: `test_board_slots.py`, 41 tests. Four run the play under ansible-core 2.20.12 against the local machine: the two earlier ones, and a board held by the one-task worker and a board short of memory each read as a refusal with its reason in the log.
+- Not tested: anything on a board. The measured figure has not admitted a task on a Pi. Four tasks at once have not run, so heat and supply under four busy cores are still not measured.
+- Checked the tests: seven removals of a new rule, one at a time (the cap, the cooldown clear, the early release, the declared bound, the expected figure on the board and in the plan, the check of the stated figure), each made a test fail.
+- Known limits: a memory refusal caps the board until the manager pass ends, even if memory frees later. A refusal for a reason other than memory still cools the whole board for 5 minutes. Each extra task is still a wave of its own.
+- Next: the cluster agent reviews and deploys under `./fleet autoqueue hold`, then reruns the canary at 4 with a measured figure for the workload.
+
 ## 2026-12-25 · Board slots for the Pi lane, a canary (cloud session, not deployed)
 
 - Request: Alex, 2026-12-25, after an investigation of the idle cores: "Build canary slots".
