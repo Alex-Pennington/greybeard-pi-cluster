@@ -7,7 +7,7 @@ Exit 0 accepts, 1 rejects with the reason on stderr. A valid miss is accepted: t
 of this task and of the bundle beside this file (plan, modem commit, patch, the four binaries), that its
 receipt covers it, that it holds exactly the planned observations in order, and that every `exact` agrees
 with the delivered bytes' digest and length. The smoke task also has a known answer: a clean 64-byte 2400S
-message, exact in every cell, the study cells showing their equalizer's marker.
+message, exact in every cell, the study cells showing their equalizer's marker, in at most 110 s.
 """
 import argparse, json, math, re, sys
 from pathlib import Path
@@ -19,6 +19,7 @@ import screen_lib as S
 
 BIN = {"modem_tx_wav": "build/bM/bin/modem_tx_wav", "m110a_rx": "build/bM/bin/m110a_rx",
        "m110_lan": "build/bM/bin/m110_lan", "m110d_chan": "build/conformance/m110d_chan"}
+SMOKE_WALL_S = 110
 HEX64 = re.compile(r"[0-9a-f]{64}")
 KEYS = {"schema", "design", "task_id", "seed", "input", "modem_commit", "patch_sha256", "plan_sha256", "binaries",
         "payload_sha256", "signal", "observations", "host", "task_wall_s", "peak_bound_kib"}
@@ -100,6 +101,9 @@ def verify(a):
                                                         for m in o["markers"]) and count(o.get("fallbacks")), f"{who}: markers")
         need(o["cell"] != "stock" or not o["markers"], f"{who}: a stock receiver shows a study marker")
     if a.task_id == S.SMOKE:
+        # The job file's timeout assumes a board is at most 8 times slower than the CI runner, which ran this task
+        # in 13.7 s. A slower board fails the smoke task here, so the other tasks are not handed out.
+        need(r["task_wall_s"] <= SMOKE_WALL_S, f"smoke: {r['task_wall_s']} s is over {SMOKE_WALL_S} s; the job's time limits do not hold")
         for o in obs:
             who = f"{o['profile']} {o['cell']}"
             need(o["exact"] and o["complete"] and o["mode"] == "2400S", f"smoke: {who} is not exact")
