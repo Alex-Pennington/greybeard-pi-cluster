@@ -750,3 +750,26 @@ Session `tyr-pi-cluster-desk-1225-1031` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T10:30:00Z`, exit 0, up to this entry): 11 requests, 22 input, 119,199 cache write, 962,293 cache read, 11,226 output, peak context 129,848, no compaction, no workers.
+
+## 2026-12-25: tyr-pi-cluster-desk-1225-1131
+
+Session `tyr-pi-cluster-desk-1225-1131` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `cluster/flops-x86` posted on [#75](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/75#issuecomment-8064787775), notice on #69. Only this file changes in the repository.
+- Result: on an i7-9700 core the tuned build is 9 to 45 % faster than the portable one on all eight FLOPS kernels. The comparison in the `flops-arm64` report stands.
+
+**Verified**
+
+- `python3 -I workloads/cluster/flops/analyze.py --x86-slots i=4` on the accepted receipts of both requests: 240 ARM64 and 128 x86 tasks, all measured. The x86 receipts: 128 exit 0, one checksum per kernel and build, at most 4 tasks at once.
+- `./fleet desk poll`: 0 open questions. `./fleet reports status`: no request waiting. No test suite ran; no code changed.
+
+**Next**
+
+- Not confirmed: whether Munin's turbo is off. The receipts read 3.0 GHz, and SSH from Saga failed on host key verification.
+- `workloads/cluster/flops/README.md` and `flops-x86/README.md` still say that no cluster machine has run the job. No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T11:30:00Z`, exit 0, up to this entry): 10 requests, 20 input, 127,064 cache write, 892,764 cache read, 11,331 output, peak context 137,713, no compaction, no workers.
