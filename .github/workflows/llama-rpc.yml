@@ -69,6 +69,15 @@ jobs:
           OUT="$RUNNER_TEMP/one" bash workloads/cluster/llama-rpc/coordinator_build.sh
           PATCHED_ONLY=1 OUT="$RUNNER_TEMP/two" bash workloads/cluster/llama-rpc/coordinator_build.sh
           cmp "$RUNNER_TEMP/one/llama-server-moe" "$RUNNER_TEMP/two/llama-server-moe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: builds-that-differ
+          path: |
+            ${{ runner.temp }}/one/llama-server-moe
+            ${{ runner.temp }}/two/llama-server-moe
+          if-no-files-found: ignore
+          retention-days: 7
       - name: What the binaries need from the host
         run: |
           cd "$RUNNER_TEMP/one"
