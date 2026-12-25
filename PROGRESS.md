@@ -798,3 +798,27 @@ Session `tyr-pi-cluster-desk-1225-1231` (Tyr, on Saga, started by the desk timer
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T12:21:00Z`, exit 0, up to this entry): 12 requests, 24 input, 127,296 cache write, 1,035,498 cache read, 17,081 output, peak context 137,945, no compaction, no workers.
+
+## 2026-12-25: tyr-pi-cluster-desk-1225-1352
+
+Session `tyr-pi-cluster-desk-1225-1352` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `rhizomatica/mercury-rung-sweep`, request `1798193410920085272-d425288aed09`, posted on [#7](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/7#issuecomment-8068008967), notice on #69. Only this file changes in the repository.
+- Result: 111 of 251 accepted, all exit 0. `tyr-pi-cluster-slots-1225-1002` stopped the request on purpose to move the board-slots canary from 2 slots to 3. The other 140 tasks are in the follow-up request `1798204412632153463-a6e9d57c2a60`.
+
+**Verified**
+
+- A read-only script over the receipts: 111 readable, one failed attempt (supply dip on a one-task board, passed on another board). The task outputs are byte-identical to the completed primary pass and to all seven completed soak passes.
+- `./fleet desk poll`: 0 open questions. `./fleet reports status`: no request waiting. No test suite ran; no code changed.
+
+**Next**
+
+- The follow-up request is running; the end-report timer asks for its report when it ends. The canary belongs to `tyr-pi-cluster-slots-1225-1002`.
+- Open for the submitting project, in the workload README: whether the ten seeds should sample independent fades.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T13:35:00Z`, exit 0, up to this entry): 12 requests, 24 input, 149,288 cache write, 1,196,915 cache read, 14,523 output, peak context 159,937, no compaction, no workers.
