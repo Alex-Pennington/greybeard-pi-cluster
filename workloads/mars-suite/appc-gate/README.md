@@ -31,7 +31,7 @@ a Pi task gets. A point runs as one `appc_sim` line unless it is projected above
 
 Every field of a split point's line is rebuilt exactly from its parts except `payload_ber`: a line prints it to three
 digits and prints neither bit errors nor bits. `merge.py` weights the parts by their payload bits, which it derives
-from the seeds as `appc_sim` does, so the figure can differ from a whole run's in the last digit. `summary.txt` names
+from the seeds as `appc_sim` does, so the figure can differ from a whole run's by about 0.5%. `summary.txt` names
 every split point with a nonzero `payload_ber`. The records, which the limits are chosen from, are exact.
 `ci_split.py` compares split against whole on seven points in every CI run.
 

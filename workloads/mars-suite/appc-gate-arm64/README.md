@@ -36,8 +36,9 @@ measured on the cluster's other receivers.
 | Median task | 815 s |
 | Slowest task | 1,499 s |
 
-The projection rests on two trials a point, and sampled tasks ran up to 1.26 times it: the slowest sampled task took
-342 s on the runner, 31 minutes at 5.5. `timeout_seconds` is 3600. The smoke task must end in 20 s (1.1 s on the
+The projection rests on two trials a point. The slowest sampled task took 342 s on the runner, 31 minutes at 5.5 and 1.26
+times its projection. Timing tasks run further over, up to 1.72 times when sampled (1,547 s against 899 s), because
+their projection counts `appc_rx` only, not making the signal. `timeout_seconds` is 3600. The smoke task must end in 20 s (1.1 s on the
 runner).
 
 ## Verify
