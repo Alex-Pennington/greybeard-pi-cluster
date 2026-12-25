@@ -1,7 +1,7 @@
 # m110a-screen: shared scripts
 
 The scripts, patch and CI inputs of the job in [`../m110a-screen-arm64`](../m110a-screen-arm64/README.md), which holds
-the job file, its evidence and the full description. Changing a file here (other than this one) rebuilds the bundle
+the job file, its evidence and the full description. Changing a file here (other than the `.md` files) rebuilds the bundle
 through `.github/workflows/m110a-screen.yml`.
 
 | File | What it is |
@@ -14,3 +14,4 @@ through `.github/workflows/m110a-screen.yml`.
 | `build.sh`, `make_bundle.py` | the CI build and the deterministic bundle |
 | `ci_measure.sh` | runs sample tasks in CI for the job file's limits |
 | `gen_job.py` | writes `../m110a-screen-arm64/job.yaml` |
+| [`RESULTS.md`](RESULTS.md) | what the run of 2026-12-25 found, per cell and per mode and condition |
