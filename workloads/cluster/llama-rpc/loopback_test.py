@@ -188,7 +188,9 @@ class Coordinator:
 
     def complete(self, prompt, tokens, probs=10):
         body = {"prompt": prompt, "n_predict": tokens, "temperature": 0, "n_probs": probs, "cache_prompt": False,
-                "ignore_eos": True, "return_tokens": True}
+                "ignore_eos": True, "return_tokens": True,
+                # tokens 128 to 255 are single bytes that are not UTF-8: no logprobs, and an exception in the debug log
+                "logit_bias": [[token, False] for token in range(128, 256)]}
         request = urllib.request.Request(f"http://127.0.0.1:{HTTP}/completion", json.dumps(body).encode(),
                                          {"Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=900) as reply:
@@ -213,7 +215,6 @@ def compare(name, reference, reply):
     want, got = essence(reference), essence(reply)
     first = next((i for i, (a, b) in enumerate(zip(want, got)) if a != b), None)
     same = want == got and reference["tokens"] == reply["tokens"] and len(got) >= 32
-    # the server reports no logprobs for a token that ends inside a UTF-8 character
     check(name, same, f"{len(reply['tokens'])} tokens, {len(set(reply['tokens']))} distinct, prompt {reply['tokens_evaluated']} tokens; "
           f"logprobs for {len(got)} of them, {sum(len(p[2]) for p in got)} values" + ("" if first is None else f"; FIRST DIFFERENCE at token {first}: {want[first]} {got[first]}"))
 
@@ -406,9 +407,12 @@ def main():
           f"{REQUESTS} requests of 1 to 200 prompt tokens, {len(wrong)} differ {wrong[:5]}")
     check("endurance: the graph caches were cleared and stayed in step", clears >= SERVERS and not wrong,
           f"{clears} clears, {sent / 96 / REQUESTS:.2f} new graphs per server and request")
-    growth = max((b - a) / (REQUESTS - WARMUP) for a, b in zip(readings[0], readings[-1]))
-    check("endurance: 500 requests fit in 40 MiB", growth * 500 <= 40 and not servers.ended(),
-          f"largest growth of a server {growth * 1024:.2f} KiB per request, {growth * 500:.1f} MiB for 500; "
+    # memory rises until the caches are cleared, then the room is used again: compare the peak of the run with its start
+    growth = max(max(later) - first for first, *later in zip(*readings))
+    room = LIMIT_MIB - max(servers.peak_mib())
+    check("endurance: memory stays bounded", growth <= 40 and not servers.ended(),
+          f"largest rise of a server after the first {WARMUP} requests {growth:.1f} MiB, over {clears / SERVERS:.1f} clears per server; "
+          f"{room:.1f} MiB below the limit at the peak; "
           f"MemoryMax {LIMIT_MIB} MiB held: {servers.limits_held}; ended: {servers.ended()}")
     check_memory("endurance: server memory", servers)
     long.stop()
