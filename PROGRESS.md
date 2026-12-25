@@ -726,3 +726,27 @@ Session: `tyr-pi-cluster-orchestrator-1225-0824`. Task (Alex): drain Har and Gan
 **Sessions started:** none. No workers.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T08:24:00Z`, exit 0): 16 requests, 32 input, 328,382 cache write, 1,659,717 cache read, 11,282 output, peak context 182,273, no compaction, no workers.
+
+## 2026-12-25: tyr-pi-cluster-desk-1225-1031
+
+Session `tyr-pi-cluster-desk-1225-1031` (Tyr, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `cluster/flops-arm64`, with the comparison against `cluster/flops-x86`, posted on [#75](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/75#issuecomment-8063590851), notice on #69. Only this file changes in the repository.
+- Result: on the FIR and Cholesky kernels one i7-9700 core does the work of about 3 Pi 4 cores; on large double-precision data, 6 to 15. The tuned build is slower than the portable one on three of the four FFT kernels on a Pi (6 to 28 %). Cause not investigated.
+
+**Verified**
+
+- `analyze.py --x86-slots i=8` on the accepted receipts of both requests: exit 0, 240 ARM64 and 128 x86 tasks, all measured, none unreadable.
+- Do not quote that run's x86 cluster total: the receipts show at most 4 x86 tasks at once, not 8. The report leaves it out.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next**
+
+- The timer had not yet asked for the `cluster/flops-x86` report when this session ended (`./fleet reports status` listed it as waiting). Its comparison and counts are already in the #75 report.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T10:30:00Z`, exit 0, up to this entry): 11 requests, 22 input, 119,199 cache write, 962,293 cache read, 11,226 output, peak context 129,848, no compaction, no workers.
