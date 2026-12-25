@@ -6,7 +6,7 @@ Can a few healthy Pi 4 boards (1 GB, no swap, 100 Mb/s) each serve some layers o
 
 This is an opt-in maintenance state, started and ended by hand with [`./fleet llama-rpc`](../../../MANAGEMENT.md#llama-rpc). It is **not a queued workload**: there is no `job.yaml` here, on purpose. The [general runner's contract](../../_template/job.yaml) is one offline CPU task of at most an hour that returns a receipt. An RPC server is a long-lived network service on every core with no receipt, so it cannot be registered, queued, soaked or autoqueued. Request by Alex, 2026-12-25.
 
-**No Pi board has run this.** Everything below was checked offline, on an x86 machine over loopback, or under emulation, and says so. The [pilot](#pilot) is not run. Do not quote any figure here as a Pi figure.
+**Answer (2026-12-25): it works, and it is slower than the coordinator alone.** The [pilot](#pilot) ran clean on 4 and then 13 boards. An 8B model generated 0.78 tokens/s with 13 boards serving 26 of its 32 blocks, and 2.9 tokens/s on the coordinator by itself. The chain pays only for a model the coordinator cannot hold. Only the figures in the pilot section are Pi figures; the rest is from an x86 machine or emulation and says so.
 
 ## What the audit found
 
@@ -15,7 +15,7 @@ The pinned source and a build of it were read and run before anything was writte
 | Assumed | Found at the pinned commit | Effect |
 |---|---|---|
 | The server is `rpc-server` and takes a memory limit | The target and binary are `ggml-rpc-server`. Its only options are `-t/--threads`, `-d/--device`, `-H/--host`, `-p/--port` and `-c/--cache` ([help text](#verified-flags)). There is no memory option. Its CPU device reports all physical memory as free. | The limit must come from the cgroup, and the coordinator must be told how many layers each server gets. |
-| Each board enforces `MemoryMax=512M` | The boards [have no memory cgroup controller](../../../MANAGEMENT.md#no-swap) ([readiness](../../../READINESS.md)). systemd would accept the property and the kernel would not hold it. | **`start` refuses a board without the controller.** Alex approved enabling it on the pilot boards (2026-12-25): [`./fleet maintain BOARD cgroup-memory-on`](../../../MANAGEMENT.md#llama-rpc), a reboot and a release, one board at a time. Not yet run on a board. |
+| Each board enforces `MemoryMax=512M` | The boards [have no memory cgroup controller](../../../MANAGEMENT.md#no-swap) ([readiness](../../../READINESS.md)). systemd would accept the property and the kernel would not hold it. | **`start` refuses a board without the controller.** Alex approved enabling it on the pilot boards (2026-12-25): [`./fleet maintain BOARD cgroup-memory-on`](../../../MANAGEMENT.md#llama-rpc), a reboot and a release, one board at a time. It works on 15 of 15 boards. |
 | 36 to 42 boards, or 77 to 80, in one chain | `GGML_SCHED_MAX_BACKENDS` is 16 and the coordinator's CPU takes one place. Run here: 15 servers work, a 16th aborts llama.cpp (`GGML_ASSERT(n_backends <= GGML_SCHED_MAX_BACKENDS)`). `--tensor-split` also takes 16 entries at most. | **A window is 1 to 15 boards.** More needs a patched llama.cpp, which is a different build and a different review. |
 | A 32B model at Q4_K_M across the boards | Layers are placed whole. Such a model has about 64 blocks of about 300 MiB, so a board holds one, and 15 boards hold 15. The other 49 blocks, about 15 GB, stay on the coordinator. | Not possible with 15 boards of 512 MiB and a Pi coordinator. What fits is a model whose blocks fit about 5 GiB in all: 7B to 8B at Q4_K_M nearly (30 of 32 blocks of 140 MiB on 15 boards), smaller models fully. A 70B model is further out of reach. |
 | The key/value cache stays on the coordinator | The cache of an offloaded block lives on that block's server. Keeping it on the coordinator (`--no-kv-offload`) would move it over the network at every step. | The plan budgets each board's cache with its blocks. |
@@ -25,7 +25,7 @@ The pinned source and a build of it were read and run before anything was writte
 | The cache avoids re-sending the model | Only weight tensors over 10 MiB are cached (`HASH_THRESHOLD`). In the loopback run below 68 % of a server's weights were cached. A tiny test model has no such tensor: its cold and warm loads are the same. | Pilot with a model that has tensors over 10 MiB, or the cache test shows nothing. |
 | The output layer is on the coordinator | With any offload the output layer goes to the last server. On a model with a large vocabulary that matrix alone is over 400 MiB. | The plan keeps it on the coordinator with `--override-tensor`. Checked in the loopback run. |
 
-The protocol has no authentication and the server prints a warning when bound to anything but loopback. The unit therefore accepts packets from the coordinator's address only (`IPAddressDeny=any`, `IPAddressAllow=`). That filter is not yet proven on a board's kernel. It refuses the board itself as well, so `start` reads the kernel's socket table to see the server listening.
+The protocol has no authentication and the server prints a warning when bound to anything but loopback. The unit therefore accepts packets from the coordinator's address only (`IPAddressDeny=any`, `IPAddressAllow=`). Proven on a board: another LAN host timed out on the port and reached SSH on the same board. The filter refuses the board itself as well, so `start` reads the kernel's socket table to see the server listening.
 
 ## Build
 
@@ -101,29 +101,48 @@ One x86 machine, four servers on loopback, `Llama-3.2-3B-Instruct-Q4_K_M.gguf` (
 
 ## Memory and run time
 
-No Pi figure exists. The unit's limit is 512 MiB, enforced by the kernel or the unit does not start. The window ends itself after 12 hours. Token rate on a Pi 4 through 100 Mb/s links is unknown and will be low: every token crosses every board in turn.
+The unit's limit is 512 MiB, enforced by the kernel or the unit does not start. The window ends itself after 12 hours. Token rates are in the [pilot](#pilot): every token crosses every board in turn, so more boards add memory, not speed.
 
 <a id="pilot"></a>
 ## Pilot
 
-Not run. For the cluster agent, once the ARM64 pin is committed:
+Run on 2026-12-25 on Pi 4 boards with 1 GB, each on a **100 Mb/s** link, beside a running batch job on the other boards. Coordinator: the management host (x86, 6 cores), `llama-server` of the same commit, three threads, `nice 10`, context 2048, batch 64, one greedy completion of a 12-token prompt.
 
-1. `./fleet autoqueue hold`, install the protected copies and the pinned binary ([MANAGEMENT.md](../../../MANAGEMENT.md#llama-rpc)), `./fleet autoqueue resume`. Then enable the memory controller on the 2 to 4 pilot boards, one at a time, as described there, and confirm `memory_controller` reads true on each.
-2. `./fleet drain-pi`, then `./fleet llama-rpc start --coordinator ADDRESS --count 2`. Four at most without `--beyond-pilot`.
-3. `./fleet llama-rpc plan ...` and run the printed command (`llama-server` is the artifact `llama-server-x86-64` of the same workflow, same commit) on the coordinator with a model that has tensors over 10 MiB. Load it twice.
-4. `./fleet llama-rpc status` during each load and during generation.
-5. `./fleet llama-rpc stop`, `./fleet resume-pi`, `./fleet status`.
+| | 3B, 4 boards | 8B, 13 boards |
+|---|---:|---:|
+| Model | Llama 3.2 3B Instruct Q4_K_M | Llama 3.1 8B Instruct Q4_K_M |
+| Blocks on boards, on the coordinator | 20, 8 | 26, 6 |
+| Load, cold cache | 110 s | 319 s |
+| Load, warm cache | 27 and 28 s | 57 and 64 s |
+| Tokens/s, with `status` sampled every 5 s | 2.1, 2.1, 2.0 | 0.65, 0.50 |
+| Tokens/s, nothing else asked of the coordinator | not measured | **0.79, 0.78** |
+| Tokens/s, coordinator alone, same model | not measured | **2.9, 2.9** |
+| Prompt tokens/s, chain; coordinator alone | 3.0; not measured | 1.1; 8 to 10 |
 
-Record, per board, without labels or addresses:
+`status` runs Ansible on the coordinator's own host and slowed it, so compare only the unsampled rows. That host was busy with other work throughout.
 
-| Measurement | Pass | Result |
-|---|---|---|
-| `memory_controller` after `cgroup-memory-on` and the reboot | true | not run |
-| `limit_mib` | 512.0 | not run |
-| `peak_mib` | under 512 | not run |
-| `unit_swap_bytes`, `swap_total_kib` | 0 and 0 | not run |
-| `flags` during generation | `throttled=0x0` | not run |
-| `temp_c` during generation | under 70 | not run |
-| Cold and warm load time on the coordinator | warm shorter | not run |
-| The coordinator cannot be replaced by another host on the port | refused | not run |
-| After `stop`: unit gone, settings restored, drains removed, `./fleet status` as before the window | yes | not run |
+| Measurement | Pass | 4 boards | 13 boards |
+|---|---|---|---|
+| `memory_controller` after `cgroup-memory-on` and the reboot | true | 4 of 4 | 15 of 15 prepared |
+| `limit_mib` | 512.0 | yes | yes |
+| `anon_mib`, the memory the kernel cannot drop | under 512 | 320 to 347 (plan 318 to 345) | 258 to 296 (plan 251 to 281) |
+| `oom_kills` | 0 | 0 | 0 |
+| `unit_swap_bytes`, `swap_total_kib` | 0 and 0 | yes | yes |
+| `flags` during generation | `throttled=0x0` | every sample | every sample |
+| `temp_c` during generation | under 70 | 45.8 at most | 39.4 at most |
+| Another host on the port | refused | timed out | not repeated |
+| After `stop`: unit gone, settings restored, drains removed | yes | yes | yes |
+
+`peak_mib` reached 512 on some boards and is no test: the kernel counts the file cache of the tensors written to the card, and drops it at the limit. Read `anon_mib` and `oom_kills`.
+
+Two of the 15 prepared boards had swap from the image, so `start` refused the window and it was opened with the other 13. They were left as found.
+
+**Next measurement:** the same runs with the bank on 1000 Mb/s links. `status` prints `link_mbps`, so each result names its link. On 2026-12-25 all 80 boards ran at 100 Mb/s: each can do 1000, and no switch port they were on offered it. Once some are on gigabit ports, the bank can be chosen from the boards that read 1000. Until `manage.valid()` accepts 1000, such a board is held and `start` refuses it.
+
+Steps, to run it again:
+
+1. Prepare a board that lacks the controller, one at a time, as in [MANAGEMENT.md](../../../MANAGEMENT.md#llama-rpc). Check `./fleet maintain BOARD swap-status`.
+2. `./fleet drain-pi`, `./fleet llama-rpc start --coordinator ADDRESS --count 2`, `./fleet resume-pi`. The window's boards carry their own drains, so the lane can run on beside them. Four boards at most without `--beyond-pilot`.
+3. `./fleet llama-rpc plan ...` and run the printed command on the coordinator with a model that has tensors over 10 MiB. `llama-server` is the artifact `llama-server-x86-64` of the [workflow](../../../.github/workflows/llama-rpc.yml).
+4. `./fleet llama-rpc status` during a load. Measure token rates without it.
+5. `./fleet llama-rpc stop`, `./fleet status`. `stop` waits for the running Pi tasks.
