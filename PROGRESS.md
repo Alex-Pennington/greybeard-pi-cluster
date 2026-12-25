@@ -908,3 +908,28 @@ Session `tyr-pi-cluster-llama-rpc-1225-1620` (Tyr, job `209cc58f`, on Saga). Tas
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T16:15:00Z`, exit 0, up to this entry): 113 requests, 290 input, 306,869 cache write, 25,931,112 cache read, 83,956 output, peak context 318,330, no compaction. Review subagent: 7 requests, 14 input, 145,470 cache write, 520,593 cache read, 22,512 output, peak 145,472.
+
+## 2026-12-25: tyr-pi-cluster-desk-1225-2028
+
+Session `tyr-pi-cluster-desk-1225-2028` (Tyr, job `9ba1524b`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `rhizomatica/mercury-rung-sweep`, request `1798208277984367802-0a68f623d7fd`, posted on [#7](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/7#issuecomment-8075750387), notice on #69. Only this file changes in the repository.
+- Result: 251 of 251 accepted, all exit 0; 141 run in this request, 110 carried over. This was the 4-slot step of the board-slots canary: the board ran three tasks and refused the fourth.
+
+**Verified**
+
+- A read-only script over the receipts: 251 readable, two failed attempts (supply dips on two one-task boards, both tasks passed on other boards). The task outputs are byte-identical to the completed primary pass of 2026-12-21 and to all seven completed soak passes.
+- `./fleet desk poll`, then `./fleet desk status`: 0 open questions. `./fleet reports status`: no question left to post. No test suite ran; no code changed.
+
+**Next**
+
+- Request `1798225814261311395-98dd5d758bd3` of the same workload is running with 4 slots allowed on one board. The timer asks for its report when it ends.
+- `./fleet desk status` showed 6 of 6 desk sessions used in 24 hours, so the timer may not start another Tyr for that question until the count falls.
+- Open for the submitting project, in the workload README: whether the ten seeds should sample independent fades.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T20:27:00Z`, exit 0, up to this entry): 11 requests, 22 input, 131,929 cache write, 987,873 cache read, 12,013 output, peak context 142,578, no compaction, no workers.
