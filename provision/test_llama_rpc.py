@@ -60,6 +60,8 @@ class Board:
                 (group/"memory.current").write_text("104857600\n")
                 (group/"memory.peak").write_text("209715200\n")
                 (group/"memory.swap.current").write_text("0\n")
+                (group/"memory.stat").write_text("anon 73400320\nfile 31457280\nkernel 0\n")
+                (group/"memory.events").write_text("low 0\nmax 7\noom 0\noom_kill 0\n")
             return ""
         if argv[1] == "stop":
             self.state = "inactive"
@@ -92,6 +94,7 @@ class OnBoard(unittest.TestCase):
         self.assertEqual((result["changed"], result["unit"], result["memory_max"]), (True, "active", 512 * 2**20))
         self.assertEqual((result["memory_current"], result["memory_peak"], result["swap_current"]),
                          (100 * 2**20, 200 * 2**20, 0))
+        self.assertEqual((result["anon"], result["file"], result["oom_kills"]), (70 * 2**20, 30 * 2**20, 0))
         launch = next(c for c in board.calls if c[0] == control.SYSTEMD_RUN)
         for item in ("MemoryMax=512M", "MemorySwapMax=0", "OOMPolicy=stop", "IPAddressDeny=any",
                      "IPAddressAllow=" + COORDINATOR, "DynamicUser=yes"):
@@ -258,7 +261,9 @@ class Route(unittest.TestCase):
                 unit=self.units[name], result="success", memory_controller=True,
                 memory_max=control.MEMORY_MAX if active else None,
                 memory_current=300 * 2**20 if active else None, memory_peak=400 * 2**20 if active else None,
-                swap_current=0 if active else None, swap_total_kib=0, available_kib=400000,
+                swap_current=0 if active else None, anon=280 * 2**20 if active else None,
+                file=20 * 2**20 if active else None, oom_kills=0 if active else None, link_mbps="100",
+                swap_total_kib=0, available_kib=400000,
                 sysctl={}, sysctl_saved=active or name in self.dirty, binary_sha256=SHA, temp="52000",
                 flags="throttled=0x0", port=control.PORT, disk_free=self.free.get(name, 8 * 2**30))))
         return {n: 0 for n in names}
@@ -300,7 +305,7 @@ class Route(unittest.TestCase):
         record = json.loads((self.root/"llama-rpc/window.json").read_text())
         self.assertEqual([b["name"] for b in record["boards"]], ["e", "d"])
         shown = json.loads(self.invoke("status"))
-        self.assertEqual((shown["window"], shown["boards"]["e"]["rss_mib"], shown["boards"]["e"]["peak_mib"],
+        self.assertEqual((shown["window"], shown["boards"]["e"]["current_mib"], shown["boards"]["e"]["peak_mib"],
                           shown["boards"]["e"]["limit_mib"]), ("open", 300.0, 400.0, 512.0))
         with self.assertRaisesRegex(SystemExit, "open or half closed"):
             self.start()
@@ -312,6 +317,7 @@ class Route(unittest.TestCase):
         self.assertFalse((self.root/"llama-rpc/window.json").exists())
         self.assertEqual(manage.state()["e"][0], "ready")
         self.assertIn("0 boards restored", self.invoke("stop"))          # a second stop finds nothing
+        self.assertEqual(json.loads(self.invoke("status", "--boards", "a"))["window"], "none")
         self.start()
         self.ran.clear()
         self.assertIn("cache was removed", self.invoke("stop", "--purge-cache"))
@@ -486,8 +492,8 @@ class Plan(unittest.TestCase):
         self.assertEqual(argv[argv.index("--rpc") + 1], ",".join(self.ends[:4]))
         self.assertEqual((argv[argv.index("--n-gpu-layers") + 1], argv[argv.index("--tensor-split") + 1]),
                          ("9", "2,2,2,3"))
-        self.assertEqual(argv.count("--override-tensor"), 2)
-        self.assertIn(r"output\.weight=CPU", argv)
+        self.assertEqual(argv.count("--override-tensor"), 1)             # llama.cpp keeps only the last one given
+        self.assertEqual(argv[argv.index("--override-tensor") + 1], r"output\.weight=CPU,token_embd\.weight=CPU")
 
     def test_a_small_model_uses_only_the_workers_it_needs(self):
         plan = planner.plan(self.summary(100, layers=4), self.ends[:4])

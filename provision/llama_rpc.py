@@ -242,7 +242,8 @@ def figures(row):
         return None if value is None else round(value / 2**20, 1)
     return dict(unit=row["unit"], result=row["result"], memory_controller=row["memory_controller"],
                 limit_mib=mib(row["memory_max"]),
-                rss_mib=mib(row["memory_current"]), peak_mib=mib(row["memory_peak"]),
+                current_mib=mib(row["memory_current"]), anon_mib=mib(row["anon"]), file_cache_mib=mib(row["file"]),
+                oom_kills=row["oom_kills"], link_mbps=row["link_mbps"], peak_mib=mib(row["memory_peak"]),
                 unit_swap_bytes=row["swap_current"], swap_total_kib=row["swap_total_kib"],
                 available_mib=round((row["available_kib"] or 0) / 1024), settings_changed=row["sysctl_saved"],
                 disk_free_mib=row["disk_free"] // 2**20, flags=row["flags"],
@@ -252,13 +253,14 @@ def figures(row):
 def status(args):
     db, record = manage.roster(), window()
     names = sorted(set(marked(db)) | {b["name"] for b in record.get("boards", []) if b["name"] in db})
+    state = "open" if record else "half closed" if names else "none"
     if args.boards:         # Any enrolled boards: is the memory controller there after a reboot?
         if not set(args.boards) <= db.keys():
             raise SystemExit("Expected enrolled board names.")
         names = sorted(set(args.boards))
     seen = probe(names)
     print(json.dumps(dict(
-        window="open" if record else "half closed" if names else "none", pi_dispatch_held=manage.pi_held(),
+        window=state, pi_dispatch_held=manage.pi_held(),
         started=record.get("started"), boards={name: figures(seen[name]) if name in seen else "not reached"
                                                for name in names}), sort_keys=True, indent=1))
 

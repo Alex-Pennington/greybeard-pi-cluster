@@ -142,8 +142,7 @@ def plan(summary, endpoints, context=2048, batch=64, model="MODEL.gguf", fill=FI
             "--n-gpu-layers", str(sum(counts)), "--tensor-split", ",".join(map(str, counts)),
             "--ctx-size", str(context), "--batch-size", str(batch), "--ubatch-size", str(batch),
             "--parallel", "1", "--host", "127.0.0.1"]
-    for pattern in KEEP_LOCAL:
-        argv += ["--override-tensor", pattern]
+    argv += ["--override-tensor", ",".join(KEEP_LOCAL)]     # Given twice, llama.cpp keeps only the last.
     return dict(argv=argv, workers=len(counts), blocks_on_workers=offloaded, blocks_on_coordinator=kept,
                 per_worker_items=counts, per_worker_mib=[-(-u // 2**20) for u in used],
                 worker_share_mib=budget // 2**20, coordinator_mib=-(-local // 2**20),
