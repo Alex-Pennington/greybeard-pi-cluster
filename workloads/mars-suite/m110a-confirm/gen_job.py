@@ -18,8 +18,10 @@ import screen_lib as S
 # Wall time of the slowest host over that of the CI runner. arm64: the screening run's longest task took 447 s on a
 # Pi 4 and 73.7 s in CI, a ratio of 6.1. x86: as ../receiver-timing, whose slowest host is about 8 times slower.
 SLOWER = {"arm64": 8, "x86": 8}
-# Memory. arm64: the screening run's largest bound was 328 MiB on a Pi against 218.5 in CI, a ratio of 1.5.
-PI = dict(peak_ram_mib=448, min_available_mib=675)      # as ../m110a-screen-arm64
+# Memory. arm64: the screening run's largest bound was 328 MiB on a Pi against 218.5 in CI, a ratio of 1.5. That was
+# under the older, looser bound; it is kept as the allowance, with 1.2 on top. The 32 s messages need 249 MiB in CI,
+# which that puts just over the screening run's 448, so this job reserves 512.
+PI = dict(peak_ram_mib=512, min_available_mib=768)      # the same 1.5 ratio as ../m110a-screen-arm64's 448 and 675
 PI_OVER_CI = 1.5
 X86_PEAK = 768                                           # CI ran every sample task with the address space capped at 1024
 
