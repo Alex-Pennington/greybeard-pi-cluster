@@ -22,6 +22,7 @@ import urllib.request
 MIB = 1024 * 1024
 BLOCKS, SERVERS, PORT, HTTP = 48, 72, 21000, 20999     # ports below the kernel's ephemeral range
 WEIGHTS_MIB, SLACK_MIB, LIMIT_MIB = 48, 40, 48 + 72    # the real board: 440 MiB of weights under 512, so 72 to spare
+REQUESTS, WARMUP = 450, 50                            # the endurance run, and the requests before its first reading
 results = []
 
 
@@ -117,6 +118,9 @@ class Servers:
             found = re.search(r"VmHWM:\s+(\d+)", path.read_text()) if path.exists() else None
             peaks.append(int(found[1]) / 1024 if found else float("inf"))    # a server that ended has failed
         return peaks
+
+    def rss_mib(self):
+        return [int(re.search(r"VmRSS:\s+(\d+)", pathlib.Path(f"/proc/{pid}/status").read_text())[1]) / 1024 for pid in self.pids]
 
     def ended(self):
         """How each server that is no longer running ended, from systemd."""
@@ -327,6 +331,9 @@ def main():
     print(f"local load {local.ready():.1f} s", flush=True)
     reference = local.complete(prompt, 48)
     print("reference tokens:", reference["tokens"])
+    lengths = random.Random(2)
+    asked = [[lengths.randrange(256) for _ in range(lengths.randint(1, 200))] for _ in range(REQUESTS)]
+    answers = [local.complete(tokens, 4) for tokens in asked]
     local.stop()
 
     # (d) the stock binary cannot use more than 15 servers
@@ -373,9 +380,38 @@ def main():
     check("b: warm, every weight piece is a cache hit", hits == pieces and misses == 0 and cache_files(args, "cache") == files,
           f"{hits} hits, {misses} misses, cache files unchanged: {cache_files(args, 'cache') == files}")
     show_block(profile(warm, prompt, SERVERS), 1)
+    graphs = [float(n) * (1024 if unit == "MiB" else 1) for n, unit in re.findall(r"serialized graph: ([\d.]+) (KiB|MiB)", warm.text())]
+    check("graph messages do not grow with block depth", graphs and max(graphs) < 16,
+          f"{len(graphs)} graphs, sizes in KiB: {dict(collections.Counter(graphs))}")
     check_memory("c: warm, server memory", servers)
     print("compute buffers:", collections.Counter(re.findall(r"RPC\S+ compute buffer size = +([\d.]+ MiB)", text)))
     warm.stop()
+    servers.stop()
+
+    # endurance: every request brings new graphs, and the servers keep them until both sides clear their cache at 1024
+    servers = Servers(args, "cache")
+    long = Coordinator(args, "llama-server-moe", "long.log", SERVERS, extra=["--verbosity", "5"], env={"GGML_RPC_DEBUG": "1"}.items())
+    long.ready()
+    wrong, readings = [], []
+    for i, (tokens, answer) in enumerate(zip(asked, answers), 1):
+        reply = long.complete(tokens, 4)
+        if reply["tokens"] != answer["tokens"] or essence(reply) != essence(answer):
+            wrong.append(i)
+        if i % WARMUP == 0:
+            readings.append(servers.rss_mib())
+            print(f"      after {i} requests: server VmRSS {min(readings[-1]):.1f} to {max(readings[-1]):.1f} MiB", flush=True)
+    text = long.text()
+    clears, sent = text.count("clearing graph cache"), text.count("reuse: no")
+    check("endurance: every answer identical to the local run", not wrong,
+          f"{REQUESTS} requests of 1 to 200 prompt tokens, {len(wrong)} differ {wrong[:5]}")
+    check("endurance: the graph caches were cleared and stayed in step", clears >= SERVERS and not wrong,
+          f"{clears} clears, {sent / 96 / REQUESTS:.2f} new graphs per server and request")
+    growth = max((b - a) / (REQUESTS - WARMUP) for a, b in zip(readings[0], readings[-1]))
+    check("endurance: 500 requests fit in 40 MiB", growth * 500 <= 40 and not servers.ended(),
+          f"largest growth of a server {growth * 1024:.2f} KiB per request, {growth * 500:.1f} MiB for 500; "
+          f"MemoryMax {LIMIT_MIB} MiB held: {servers.limits_held}; ended: {servers.ended()}")
+    check_memory("endurance: server memory", servers)
+    long.stop()
     servers.stop()
 
     # fewer servers, for the growth of the round trips

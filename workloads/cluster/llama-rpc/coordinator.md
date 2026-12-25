@@ -9,6 +9,7 @@ The coordinator keeps a model's attention, norms, router and output, and up to 7
 | `GGML_SCHED_MAX_BACKENDS` and `llama_max_devices()` are 96, not 16 | The stock binary aborts with more than 15 servers. |
 | A cacheable weight goes out in pieces of 11 MiB | The server holds each cached message whole, beside the weights. Two 220 MiB tensors would need about 660 MiB under a 512 MiB limit. |
 | Uploads to different servers run in parallel | The stock loader fills one board after another. |
+| A graph goes out without the operations of other backends | The stock client sends a board the history of every earlier block, up to 964 KiB for the last one, and the server keeps every graph it receives, up to 1024. |
 
 **Pieces.** The last piece takes the remainder, so it is 11 to 22 MiB. Every piece is over the 10 MiB below which the server caches nothing. A tensor under 22 MiB goes whole, as before. Cache files written by a stock `llama-server` for tensors of 22 MiB or more are not used and stay on the card.
 
