@@ -16,6 +16,15 @@ Append dated changes, evidence, limitations and the next decision. Keep raw iden
 - Checked the tests: seven removals of a new rule, one at a time (the cap, the cooldown clear, the early release, the declared bound, the expected figure on the board and in the plan, the check of the stated figure), each made a test fail.
 - Known limits: a memory refusal caps the board until the manager pass ends, even if memory frees later. A refusal for a reason other than memory still cools the whole board for 5 minutes. Each extra task is still a wave of its own.
 - Next: the cluster agent reviews and deploys under `./fleet autoqueue hold`, then reruns the canary at 4 with a measured figure for the workload.
+## 2026-12-25 UTC · Board slots deployed, and x86 requests lost to a silent host
+
+- Board slots: reviewed, three faults in the slot worker's admission fixed (a neighbour's deleted file ended another task's step, the shared bundle counted as a neighbour's memory, two reservations could be admitted at once), then deployed and [run on one board](MANAGEMENT.md#board-slots-canary).
+- Deployed before its CI run ended, on the operator's order. One test failed there, `test_ssh_share`: its expectation was out of date, not the code. Corrected on main.
+- From 14:45 UTC the controller's link dropped and then lost packets. Munin, the only enabled x86 host in reach, missed probes, its readings went blank, and `m110a-study-x86` and `m110a-confirm-x86` ended `Unplaceable`. The study's resubmission left out 632 receipts, because `stow.REFUSED` held `Unplaceable`.
+- Change: [a host that does not answer](MANAGEMENT.md#x86-silent) is judged by its record and waited for, and an `Unplaceable` request's receipts are credited. Such a request still ends `failed`, which halts a soak's entry.
+- Pin effects: `general_job.py`, `stow.py`, `x86_general.py` and `x86_lane.py` move every general request's fingerprint. No worker digest moves.
+- Missed at the deploy: `x86_general.py` is also in `x86.ROLE`, so the role fingerprint moved and Munin read `pending` from 15:34 UTC until `./fleet x86 activate` and `./fleet x86 apply` ran. The study started no new task in that time; its saved results went on being credited. The disabled hosts need `apply` when they are enabled again.
+- Known limit: a request whose smoke task only a silent host can take holds room on the others while it waits, as it does for a held host. No registered workload has that shape.
 
 ## 2026-12-25 · Board slots for the Pi lane, a canary (cloud session, not deployed)
 

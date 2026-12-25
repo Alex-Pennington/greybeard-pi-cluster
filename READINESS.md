@@ -6,7 +6,7 @@
 
 A designated Pi can run several one-CPU tasks of one named workload at once ([board slots](MANAGEMENT.md#board-slots)), admitted by memory on the board. It is off without a private file on the controller, and the plain worker and its digest are unchanged.
 
-Measured on one board (Tyr, 2026-12-25, `rhizomatica/mercury-rung-sweep`): 2 and 3 tasks at once ran clean, with 3 at about 2.8 times the work of a one-task board. **Four at once has not run:** the board refused the fourth task for memory by the declared figures. Heat and supply under four busy cores are not measured, and one board with 20 tasks is not evidence for the fleet.
+Measured on one board ([the canary](MANAGEMENT.md#board-slots-canary), Tyr, 2026-12-25): 2 and 3 tasks at once with no fault, up to 59.4 °C. A fourth was refused, so nothing is known about four busy cores. Not qualified: any other board, any other workload, and any run longer than about an hour.
 
 The second version (the board alone decides on memory, a refusal frees its slot at once and gives its reason, and an optional measured figure in the slots file) has offline evidence only: `test_board_slots.py`, 41 tests, four of them the play run by Ansible against the local machine. It is not deployed. Done requires its review and deploy by the cluster agent and the canary at 4 tasks.
 

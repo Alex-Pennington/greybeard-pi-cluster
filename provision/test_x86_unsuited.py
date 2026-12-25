@@ -399,6 +399,27 @@ class Silent(Two):
         self.assertEqual(len(self.sim.running()), 1)            # The smoke task.
         self.assertFalse(marker.exists())
 
+    def test_a_host_that_flaps_for_a_long_time_costs_time_and_no_result(self):
+        """2026-12-25: a lossy link, probes failing in bursts for half an hour. The budget is the probe's to give."""
+        bare = [{k: v for k, v in r.items() if k != "mem_budget_mib"} for r in x86_hosts.records()]
+        steps, waited = [0], 0
+
+        def members(now=None):
+            silent = steps[0] % 7 in (0, 1, 2, 4)               # Bursts, and a single miss.
+            return {r["name"]: ("offline", r, dict(now=1.0, error="probe failed"), {}) if silent
+                    else ("ready", r, self.row(r["name"]), {}) for r in bare}
+        with patch.object(x86, "state", members):
+            for steps[0] in range(80):
+                for unit in self.sim.running():
+                    self.sim.finish(unit)
+                summary = self.step()                           # Unplaceable would be raised here.
+                if summary:
+                    break
+                waited += (self.root_() / "waiting").exists()
+        self.assertEqual((summary or {}).get("accepted"), self.tasks)
+        self.assertGreater(waited, 3)
+        self.assertFalse((self.root_() / "waiting").exists())
+
     def silent(self, **change):
         """The two hosts, munin silent; its record changed by `change`."""
         munin, thridi = (r for r in x86_hosts.records())
