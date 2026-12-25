@@ -113,9 +113,19 @@ class Servers:
     def peak_mib(self):
         peaks = []
         for pid in self.pids:
-            status = pathlib.Path(f"/proc/{pid}/status").read_text()
-            peaks.append(int(re.search(r"VmHWM:\s+(\d+)", status)[1]) / 1024)
+            path = pathlib.Path(f"/proc/{pid}/status")
+            found = re.search(r"VmHWM:\s+(\d+)", path.read_text()) if path.exists() else None
+            peaks.append(int(found[1]) / 1024 if found else float("inf"))    # a server that ended has failed
         return peaks
+
+    def ended(self):
+        """How each server that is no longer running ended, from systemd."""
+        ends = {}
+        for unit in self.units:
+            shown = sh("systemctl", "show", "-p", "ActiveState,Result,ExecMainCode,ExecMainStatus,MemoryPeak", unit)
+            if "ActiveState=active" not in shown:
+                ends[unit] = " ".join(shown.split())
+        return ends
 
     def oom_kills(self):
         total = 0
@@ -126,6 +136,11 @@ class Servers:
 
     def stop(self):
         subprocess.run(["systemctl", "stop", *self.units], check=False, capture_output=True)
+
+
+def drop_cache(args, cache):
+    for folder in (args.work / cache).glob("s*/rpc"):
+        shutil.rmtree(folder)
 
 
 def cache_files(args, cache):
@@ -228,7 +243,7 @@ def check_memory(name, servers):
     peaks = servers.peak_mib()
     check(name, max(peaks) <= WEIGHTS_MIB + SLACK_MIB and servers.oom_kills() == 0 and servers.limits_held,
           f"VmHWM {min(peaks):.1f} to {max(peaks):.1f} MiB for {WEIGHTS_MIB} MiB of weights (at most {WEIGHTS_MIB + SLACK_MIB}); "
-          f"MemoryMax {LIMIT_MIB} MiB held by the kernel: {servers.limits_held}; oom kills {servers.oom_kills()}")
+          f"MemoryMax {LIMIT_MIB} MiB held by the kernel: {servers.limits_held}; oom kills {servers.oom_kills()}; ended: {servers.ended()}")
 
 
 def loopback_bytes():
@@ -284,7 +299,7 @@ def show_block(graph, block):
             continue
         print("SPLIT #" + lines[0])
         for line in lines[1:]:
-            node = re.match(r"node #\s*\d+ \(\s*(\S+)\):\s+(\S+) \(\s*(\S+)\)", line)
+            node = re.search(r"node #\s*\d+ \(\s*(\S+)\):\s+(\S+) \(\s*(\S+)\)", line)
             if node:
                 print(f"    {node[1]:<12} {node[2]:<28} {node[3]}")
 
@@ -314,17 +329,19 @@ def main():
         text = stock.text()
         check(f"d: the stock llama-server aborts with {count} servers", ready is None and code != 0 and "GGML_SCHED_MAX_BACKENDS" in text,
               f"exit {code}, " + (re.findall(r"GGML_ASSERT[^\n]+", text) or ["no assertion in the log"])[0])
-        print(f"      for comparison, whole-tensor uploads: server VmHWM up to {max(servers.peak_mib()):.1f} MiB")
+        running = [x for x in servers.peak_mib() if x != float("inf")]
+        print(f"      whole-tensor uploads: {len(running)} of {count} servers still running, VmHWM up to {max(running, default=0):.1f} MiB; "
+              f"ended: {servers.ended()}")
         servers.stop()
-    shutil.rmtree(args.work / "cache-stock")
+    drop_cache(args, "cache-stock")
 
     # cold
     servers = Servers(args, "cache")
-    cold = Coordinator(args, "llama-server-moe", "cold.log", SERVERS)
+    cold = Coordinator(args, "llama-server-moe", "cold.log", SERVERS, extra=["--verbosity", "4"])
     seconds = cold.ready()
     check("the patched llama-server loads on 72 servers", seconds is not None, f"{seconds and round(seconds, 1)} s cold")
     if seconds is None:
-        print(cold.text()[-6000:])
+        print(cold.text()[-6000:], servers.ended())
         raise SystemExit(1)
     print("     ", re.findall(r"upload_mapped_data: [^\n]+", cold.text()))
     compare("a: cold, identical to the local run", reference, cold.complete(prompt, 48))
@@ -363,7 +380,7 @@ def main():
 
     # one upload at a time must give the same model
     servers = Servers(args, "cache")
-    single = Coordinator(args, "llama-server-moe", "single.log", SERVERS, env={"LLAMA_RPC_UPLOADS": "1"}.items())
+    single = Coordinator(args, "llama-server-moe", "single.log", SERVERS, extra=["--verbosity", "4"], env={"LLAMA_RPC_UPLOADS": "1"}.items())
     single.ready()
     check("LLAMA_RPC_UPLOADS=1 takes the original path", "upload_mapped_data" not in single.text(), "no parallel upload in the log")
     compare("one upload at a time, identical to the local run", reference, single.complete(prompt, 48))
@@ -374,9 +391,9 @@ def main():
     servers = Servers(args, "cache-oom", limits={40: 30})
     broken = Coordinator(args, "llama-server-moe", "broken.log", SERVERS)
     ready, code = broken.ready(), broken.stop()
-    check("a server killed during the upload fails the load", ready is None and code != 0, f"exit {code}")
+    check("a server killed during the upload fails the load", ready is None and code != 0, f"exit {code}; ended: {servers.ended()}")
     servers.stop()
-    shutil.rmtree(args.work / "cache-oom")
+    drop_cache(args, "cache-oom")
 
     # an error inside an upload thread must fail the load: one infinity in one expert tensor. Last: it edits the model
     with open(args.model, "r+b") as f:

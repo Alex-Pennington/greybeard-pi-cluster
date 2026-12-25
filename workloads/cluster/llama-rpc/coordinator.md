@@ -12,7 +12,7 @@ The coordinator keeps a model's attention, norms, router and output, and up to 7
 
 **Pieces.** The last piece takes the remainder, so it is 11 to 22 MiB. Every piece is over the 10 MiB below which the server caches nothing. A tensor under 22 MiB goes whole, as before. Cache files written by a stock `llama-server` for tensors of 22 MiB or more are not used and stay on the card.
 
-**Parallel uploads.** `LLAMA_RPC_UPLOADS` is the number of servers loaded at a time: 10 by default, which fills a 1 Gb/s link with boards of 100 Mb/s. `1` gives the stock order, one server after another. It applies only with `--load-mode mmap`. Any failed upload ends the load: a lost server aborts the process, and an error in an upload thread is reported as a failed load.
+**Parallel uploads.** `LLAMA_RPC_UPLOADS` is the number of servers loaded at a time: 10 by default, which fills a 1 Gb/s link with boards of 100 Mb/s. `1` gives the stock order, one server after another. `--verbosity 4` logs the time and the amount. It applies only with `--load-mode mmap`. Any failed upload ends the load: a lost server aborts the process, and an error in an upload thread is reported as a failed load.
 
 ## Options
 
