@@ -9,6 +9,10 @@ on:
     paths:
       - workloads/cluster/llama-rpc/build.sh
       - workloads/cluster/llama-rpc/llama_commit.txt
+      - workloads/cluster/llama-rpc/coordinator.patch
+      - workloads/cluster/llama-rpc/coordinator_build.sh
+      - workloads/cluster/llama-rpc/make_test_model.py
+      - workloads/cluster/llama-rpc/loopback_test.py
       - .github/workflows/llama-rpc.yml
 
 permissions:
@@ -49,33 +53,95 @@ jobs:
           if-no-files-found: error
           retention-days: 30
   coordinator:
-    # The pilot's coordinator: llama-server from the same commit, for the x86 management host. Not pinned.
-    name: llama-server (x86-64)
+    # The x86-64 side, for either management host: the pilot's stock llama-server, a stock RPC server, and
+    # llama-server with coordinator.patch for the MoE window (coordinator.md).
+    name: llama-server and RPC server (x86-64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build
+      - name: Build, and build the patched one again from a clean tree
         run: |
-          commit="$(cat workloads/cluster/llama-rpc/llama_commit.txt)"
-          git init -q "$RUNNER_TEMP/src"
-          git -C "$RUNNER_TEMP/src" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$commit"
-          git -C "$RUNNER_TEMP/src" checkout -q --detach FETCH_HEAD
-          [ "$(git -C "$RUNNER_TEMP/src" rev-parse HEAD)" = "$commit" ]
-          cmake -S "$RUNNER_TEMP/src" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
-            -DGGML_RPC=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_OPENMP=OFF \
-            -DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" \
-            -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
-          cmake --build "$RUNNER_TEMP/build" --target llama-server -j "$(nproc)"
-          strip "$RUNNER_TEMP/build/bin/llama-server"
-          "$RUNNER_TEMP/build/bin/llama-server" --version
-          ldd "$RUNNER_TEMP/build/bin/llama-server"
-          sha256sum "$RUNNER_TEMP/build/bin/llama-server"
+          gcc --version | head -1
+          OUT="$RUNNER_TEMP/one" bash workloads/cluster/llama-rpc/coordinator_build.sh
+          PATCHED_ONLY=1 OUT="$RUNNER_TEMP/two" bash workloads/cluster/llama-rpc/coordinator_build.sh
+          cmp "$RUNNER_TEMP/one/llama-server-moe" "$RUNNER_TEMP/two/llama-server-moe"
+      - name: What the binaries need from the host
+        run: |
+          cd "$RUNNER_TEMP/one"
+          for name in llama-server llama-server-moe ggml-rpc-server; do
+            echo "== $name"
+            file "$name"
+            ldd "$name" || true
+            echo "newest glibc symbol: $(objdump -T "$name" 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
+            # an i7-9700 or i5-8600 has AVX2, FMA and F16C and no AVX-512
+            echo "instructions with zmm registers: $(objdump -d "$name" | grep -c '%zmm' || true)"
+          done
+          ./llama-server-moe --version
+          ./ggml-rpc-server --help
+          cat SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: llama-server-x86-64
-          path: ${{ runner.temp }}/build/bin/llama-server
+          path: |
+            ${{ runner.temp }}/one/llama-server
+            ${{ runner.temp }}/one/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-rpc-moe-x86-64
+          path: |
+            ${{ runner.temp }}/one/llama-server-moe
+            ${{ runner.temp }}/one/ggml-rpc-server
+            ${{ runner.temp }}/one/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: loopback-binaries
+          path: ${{ runner.temp }}/one
+          if-no-files-found: error
+          retention-days: 1
+  loopback:
+    # 72 stock servers on loopback under a hard memory limit each, against the patched llama-server.
+    name: MoE window on loopback
+    needs: coordinator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: loopback-binaries
+          path: ${{ runner.temp }}/bin
+      - name: Make the model
+        run: |
+          (cd "$RUNNER_TEMP/bin" && sha256sum --check SHA256SUMS)
+          chmod +x "$RUNNER_TEMP"/bin/*server*
+          nproc; free -m; df -h "$RUNNER_TEMP"
+          time python3 -I workloads/cluster/llama-rpc/make_test_model.py "$RUNNER_TEMP/model.gguf"
+      - name: Test
+        run: |
+          sudo python3 -I workloads/cluster/llama-rpc/loopback_test.py \
+            --bin "$RUNNER_TEMP/bin" --model "$RUNNER_TEMP/model.gguf" --work "$RUNNER_TEMP/work"
+      - name: Tails of the logs
+        if: failure()
+        run: |
+          sudo chmod -R a+rX "$RUNNER_TEMP/work"
+          for log in "$RUNNER_TEMP"/work/*.log; do echo "== $log"; tail -n 25 "$log" | cut -c1-400; done
+          tail -n 5 "$RUNNER_TEMP"/work/cache/s00/log || true
+      - name: Pack the logs
+        if: always()
+        run: sudo tar -C "$RUNNER_TEMP/work" -czf "$RUNNER_TEMP/logs.tgz" --wildcards --exclude='cache*' . || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: loopback-logs
+          path: ${{ runner.temp }}/logs.tgz
+          if-no-files-found: warn
+          retention-days: 7

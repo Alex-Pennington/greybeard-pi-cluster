@@ -1,0 +1,196 @@
+diff --git a/ggml/src/ggml-backend.cpp b/ggml/src/ggml-backend.cpp
+index 2e7e0ed..14274e5 100644
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -1177,7 +1177,7 @@ static bool ggml_is_view_op(enum ggml_op op) {
+ // scheduler
+ 
+ #ifndef GGML_SCHED_MAX_BACKENDS
+-#define GGML_SCHED_MAX_BACKENDS 16
++#define GGML_SCHED_MAX_BACKENDS 96
+ #endif
+ 
+ #ifndef GGML_SCHED_MAX_SPLIT_INPUTS
+diff --git a/ggml/src/ggml-rpc/ggml-rpc.cpp b/ggml/src/ggml-rpc/ggml-rpc.cpp
+index 3b110be..b8ae319 100644
+--- a/ggml/src/ggml-rpc/ggml-rpc.cpp
++++ b/ggml/src/ggml-rpc/ggml-rpc.cpp
+@@ -122,6 +122,11 @@ static const char * rpc_cmd_name(enum rpc_cmd cmd) {
+ // Try RPC_CMD_SET_TENSOR_HASH first when data size is larger than this threshold
+ const size_t HASH_THRESHOLD = 10 * 1024 * 1024;
+ 
++// The client sends cacheable weights in pieces of this size: the server holds each cached message whole in memory,
++// beside the weights. It must exceed HASH_THRESHOLD, so that every piece is hashed and cached by itself.
++const size_t WEIGHT_PIECE_SIZE = 11 * 1024 * 1024;
++static_assert(WEIGHT_PIECE_SIZE > HASH_THRESHOLD, "a piece must be large enough to be cached");
++
+ // Maximum number of graphs cached per device; client and server must use the same value
+ // so that both sides clear their caches at the same point in the message stream
+ const size_t GRAPH_CACHE_MAX = 1024;
+@@ -1050,6 +1055,13 @@ static bool rpc_set_tensor_from_cache(rpc_dispatcher & dispatcher, const ggml_te
+ 
+ static void ggml_backend_rpc_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
+     ggml_backend_rpc_buffer_context * ctx = (ggml_backend_rpc_buffer_context *)buffer->context;
++    // the last piece takes the remainder (it is under two pieces), so no piece falls below HASH_THRESHOLD
++    while (size >= 2*WEIGHT_PIECE_SIZE && rpc_use_hash_cache(*ctx->dispatcher, tensor, size)) {
++        ggml_backend_rpc_buffer_set_tensor(buffer, tensor, data, offset, WEIGHT_PIECE_SIZE);
++        data    = (const uint8_t *) data + WEIGHT_PIECE_SIZE;
++        offset += WEIGHT_PIECE_SIZE;
++        size   -= WEIGHT_PIECE_SIZE;
++    }
+     const rpc_tensor wire = serialize_tensor(tensor);
+     LOG_DBG2("[%s] tensor: %s, offset: %zu, size: %s\n", __func__, rpc_log_format_tensor(tensor).c_str(), offset,
+              rpc_log_format_size(size).c_str());
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 43d001b..efff62c 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -8,6 +8,8 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
++#include <chrono>
+ #include <cinttypes>
+ #include <cstdint>
+ #include <cstring>
+@@ -2069,6 +2071,73 @@ bool llama_model_loader::load_all_data(
+     return true;
+ }
+ 
++bool llama_model_loader::upload_mapped_data(
++        const std::vector<ggml_context *> & ctxs,
++        size_t n_threads,
++        llama_progress_callback progress_callback,
++        void * progress_callback_user_data) {
++    GGML_ASSERT(use_mmap && size_data != 0);
++
++    // the threads share only these three; the loader itself is only read until they have all ended
++    std::atomic<size_t> next_ctx { 0 };
++    std::atomic<size_t> uploaded { 0 };
++    std::atomic<bool>   stop     { false };
++
++    auto worker = [&]() {
++        try {
++            for (size_t i = next_ctx++; i < ctxs.size(); i = next_ctx++) {
++                for (ggml_tensor * cur = ggml_get_first_tensor(ctxs[i]); cur != nullptr; cur = ggml_get_next_tensor(ctxs[i], cur)) {
++                    if (stop) {
++                        return;
++                    }
++                    const auto * weight = get_weight(ggml_get_name(cur));
++                    if (weight == nullptr) {
++                        continue; // as in load_all_data
++                    }
++                    const size_t n_size = ggml_nbytes(cur);
++                    // validates the data if check_tensors is set, throws if it is invalid
++                    ggml_backend_tensor_set(cur, load_data_range(*weight, 0, n_size, nullptr), 0, n_size);
++                    uploaded += n_size;
++                }
++            }
++        } catch (...) {
++            stop = true;
++            throw; // kept in the future
++        }
++    };
++
++    const auto t_start = std::chrono::steady_clock::now();
++
++    n_threads = std::min(n_threads, ctxs.size());
++    std::vector<std::future<void>> threads;
++    for (size_t i = 0; i < n_threads; i++) {
++        threads.push_back(std::async(std::launch::async, worker));
++    }
++
++    // the callback runs on this thread only, as in load_all_data
++    bool cancelled = false;
++    for (auto & thread : threads) {
++        while (thread.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
++            if (progress_callback && !cancelled && !progress_callback((float) (size_done + uploaded) / size_data, progress_callback_user_data)) {
++                cancelled = true;
++                stop = true;
++            }
++        }
++    }
++    for (auto & thread : threads) {
++        thread.get(); // rethrows; the destructors of the remaining futures wait for nothing, all have ended
++    }
++    if (cancelled) {
++        return false;
++    }
++    size_done += uploaded;
++
++    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - t_start;
++    LLAMA_LOG_INFO("%s: uploaded %.2f MiB to %zu buffers, %zu at a time, in %.1f s\n", __func__,
++            uploaded / 1024.0 / 1024.0, ctxs.size(), n_threads, elapsed.count());
++    return true;
++}
++
+ std::string llama_model_loader::ftype_name() const {
+     return llama_ftype_name(ftype);
+ }
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index 4fce1ea..faaf857 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -280,6 +280,16 @@ struct llama_model_loader {
+             llama_progress_callback progress_callback,
+             void * progress_callback_user_data);
+ 
++    // Uploads the mapped weights of several contexts, one thread per context, at most n_threads at a time.
++    // Every context must live in its own non-host buffer. Requires mmap. Does not do the final cleanup of
++    // load_all_data, so at least one other context must be loaded with load_all_data afterwards.
++    // Returns false if cancelled by progress_callback, throws if any upload fails
++    bool upload_mapped_data(
++            const std::vector<ggml_context *> & ctxs,
++            size_t n_threads,
++            llama_progress_callback progress_callback,
++            void * progress_callback_user_data);
++
+     std::string ftype_name() const;
+ 
+     void print_info() const;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 1264348..0fc5156 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2215,6 +2215,27 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         });
+     }
+ 
++    // with mmap, upload to the RPC servers in parallel, before the local contexts
++    const char * env_uploads = getenv("LLAMA_RPC_UPLOADS");
++    const int    n_uploads   = env_uploads ? atoi(env_uploads) : 10;
++    if (ml.use_mmap && n_uploads > 1) {
++        const auto first_rpc = std::stable_partition(ctx_bufs.begin(), ctx_bufs.end(), [](const auto & x) {
++            ggml_backend_dev_t dev = x.second.empty() ? nullptr : ggml_backend_buft_get_device(ggml_backend_buffer_get_type(x.second[0]));
++            return !dev || strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "RPC") != 0;
++        });
++        // the last call of load_all_data does the final cleanup, so it needs a local context
++        if (first_rpc != ctx_bufs.begin() && first_rpc != ctx_bufs.end()) {
++            std::vector<ggml_context *> rpc_ctxs;
++            for (auto it = first_rpc; it != ctx_bufs.end(); ++it) {
++                rpc_ctxs.push_back(it->first);
++            }
++            if (!ml.upload_mapped_data(rpc_ctxs, n_uploads, params.progress_callback, params.progress_callback_user_data)) {
++                return false;
++            }
++            ctx_bufs.erase(first_rpc, ctx_bufs.end());
++        }
++    }
++
+     // load tensor data
+     for (auto & [ctx, bufs] : ctx_bufs) {
+         if (!ml.load_all_data(ctx, bufs, use_mlock ? &pimpl->mlock_mmaps : NULL, params.progress_callback, params.progress_callback_user_data)) {
+diff --git a/src/llama.cpp b/src/llama.cpp
+index cee6a7d..e4f052e 100644
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -84,7 +84,7 @@ struct llama_sampler_chain_params llama_sampler_chain_default_params() {
+ }
+ 
+ size_t llama_max_devices(void) {
+-    return 16;
++    return 96;
+ }
+ 
+ size_t llama_max_tensor_buft_overrides() {
