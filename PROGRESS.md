@@ -846,3 +846,34 @@ Session `tyr-pi-cluster-desk-1225-1447` (Tyr, job `ef6afd06`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T14:35:00Z`, exit 0, up to this entry): 9 requests, 18 input, 121,926 cache write, 771,948 cache read, 10,106 output, peak context 132,575, no compaction, no workers.
+
+## 2026-12-25: tyr-pi-cluster-slots-1225-1002
+
+Session `tyr-pi-cluster-slots-1225-1002` (Tyr, job `fe0582b3`, on Saga). Task (Alex): "dispatch a tyr to review and start 76, dont wait on any workflows". The window Tyr added the x86 fix below.
+
+**What changed**
+
+- PR #76, board slots: reviewed, three faults in `general_slot_worker.py` fixed on the branch with tests, merged and deployed about 10:06 UTC.
+- [Canary](MANAGEMENT.md#board-slots-canary) on one board with `rhizomatica/mercury-rung-sweep`: 2 and 3 tasks at once ran clean. With 4 in the file the board refused the fourth task, by the figures for memory, and the canary stopped there. `slots.json` is removed.
+- `test_ssh_share.py`: its expectation now covers `general_slots.yml`.
+- [A silent x86 host is waited for](MANAGEMENT.md#x86-silent), and the receipts of a request that ended `Unplaceable` are credited (`x86_general.py`, `x86_lane.py`, `stow.py`, `spool.py`). Deployed 15:34 UTC.
+- `./fleet x86 activate` and `./fleet x86 apply`, about 15:47 to 15:51 UTC. The deploy moved the role fingerprint, which was missed: Munin was `pending` and started no task for about 17 minutes.
+- `mars-suite/m110a-confirm-x86` queued again (`1798212957579238375-e1420fd30a3e`) after its second `Unplaceable` end, on the old code.
+
+**Verified**
+
+- GitHub `tests.yml`, provisioning suite: `Ran 1913 tests`, `OK (skipped=8)`. No suite ran on Saga. The #76 deploy went live before its CI run had finished; that run then had one failure, the outdated `test_ssh_share` expectation.
+- `m110a-study-x86` across the #76 deploy: all 7,338 accepted results are in the successor. Across the x86 fix: 7,969 before, none missing and none refused after, 8,045 accepted at 16:18 UTC.
+- Canary: 20 results from the canary board, byte-identical to earlier passes.
+- At 16:18 UTC: 79 boards ready and 1 held, Munin `ready`, manager, viewer and enrollment active, autoqueue not held.
+
+**Next**
+
+- Running or queued: `m110a-study-x86`, `m110a-confirm-arm64`, `m110a-confirm-x86`.
+- Hosts that are disabled or offline need `./fleet x86 apply` when they come back: their role receipt is the old one.
+- Board slots, next version: the controller counts running tasks' memory twice when it refills a slot, and a refused slot stays idle until its wave ends. Four busy cores are not measured.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T10:00:00Z`, exit 0, up to this entry): 82 requests, 194 input, 1,031,578 cache write, 20,405,776 cache read, 83,046 output, peak context 364,652, no compaction. Review subagent: 8 requests, 16 input, 178,255 cache write, 714,538 cache read, 13,389 output, peak 178,257.
