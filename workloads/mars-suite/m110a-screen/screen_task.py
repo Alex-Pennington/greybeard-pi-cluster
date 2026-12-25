@@ -83,8 +83,9 @@ def render(t, msg, work):
         paths = ["--preset", "awgn"]
         if t["kind"] == "fading":
             paths = ["--path", f"0:0:{t['spread_hz']}", "--path", f"{t['delay_ms']}:0:{t['spread_hz']}"]
-        text = run("m110d_chan", "--seed", t["channel_seed"], "--snr", t["snr_db"], "--noise-bw", 3000, *paths,
-                   "lo.wav", "hi.wav", cwd=work)
+        # -6 dB: the simulator otherwise peaks at -1 dBFS, which the interpolation back to 48 kHz can exceed
+        text = run("m110d_chan", "--seed", t["channel_seed"], "--snr", t["snr_db"], "--noise-bw", 3000, "--gain", -6,
+                   *paths, "lo.wav", "hi.wav", cwd=work)
         f = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
         need(f["clipped"] == "0" and int(f["seed"]) == t["channel_seed"] and float(f["noise_bw_hz"]) == 3000
              and int(f["paths"]) == (2 if t["kind"] == "fading" else 0), "channel settings")
