@@ -242,7 +242,8 @@ def figures(row):
         return None if value is None else round(value / 2**20, 1)
     return dict(unit=row["unit"], result=row["result"], memory_controller=row["memory_controller"],
                 limit_mib=mib(row["memory_max"]),
-                rss_mib=mib(row["memory_current"]), peak_mib=mib(row["memory_peak"]),
+                current_mib=mib(row["memory_current"]), anon_mib=mib(row["anon"]), file_cache_mib=mib(row["file"]),
+                oom_kills=row["oom_kills"], link_mbps=row["link_mbps"], peak_mib=mib(row["memory_peak"]),
                 unit_swap_bytes=row["swap_current"], swap_total_kib=row["swap_total_kib"],
                 available_mib=round((row["available_kib"] or 0) / 1024), settings_changed=row["sysctl_saved"],
                 disk_free_mib=row["disk_free"] // 2**20, flags=row["flags"],

@@ -77,6 +77,13 @@ def cgroup(root, shown, name):
     return int(value) if value.isdigit() else None
 
 
+def fields(root, shown, name):
+    """A cgroup file of `key value` lines, such as memory.stat."""
+    group = shown.get("ControlGroup", "")
+    rows = text(root, "sys/fs/cgroup" + group + "/" + name).splitlines() if group.startswith("/") else ()
+    return {row.split()[0]: int(row.split()[1]) for row in rows if len(row.split()) == 2 and row.split()[1].isdigit()}
+
+
 def source_address(coordinator):
     """The address this board uses toward the coordinator. Nothing is sent."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -108,11 +115,16 @@ def disk_free(root):
 def status(root, run=run):
     shown, info = unit(run), meminfo(root)
     binary = root / BINARY
+    # memory.current and memory.peak count the file cache of the tensors written to the card, which the kernel
+    # drops when the limit nears. anon is what it cannot drop; an oom_kill means the limit was too small.
+    stat, events = fields(root, shown, "memory.stat"), fields(root, shown, "memory.events")
     return dict(
         unit=shown.get("ActiveState", "inactive"), result=shown.get("Result", ""),
         memory_controller="memory" in text(root, "sys/fs/cgroup/cgroup.controllers").split(),
         memory_max=cgroup(root, shown, "memory.max"), memory_current=cgroup(root, shown, "memory.current"),
         memory_peak=cgroup(root, shown, "memory.peak"), swap_current=cgroup(root, shown, "memory.swap.current"),
+        anon=stat.get("anon"), file=stat.get("file"), oom_kills=events.get("oom_kill"),
+        link_mbps=text(root, "sys/class/net/eth0/speed") or None,
         swap_total_kib=info.get("SwapTotal"), available_kib=info.get("MemAvailable"),
         sysctl={name: text(root, "proc/sys/" + name) for name in SYSCTLS},
         sysctl_saved=(root / SAVED).is_file(),
