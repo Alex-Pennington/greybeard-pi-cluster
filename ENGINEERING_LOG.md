@@ -2,6 +2,15 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-25 UTC · Board slots deployed, and x86 requests lost to a silent host
+
+- Board slots: reviewed, three faults in the slot worker's admission fixed (a neighbour's deleted file ended another task's step, the shared bundle counted as a neighbour's memory, two reservations could be admitted at once), then deployed and [run on one board](MANAGEMENT.md#board-slots-canary).
+- Deployed before its CI run ended, on the operator's order. One test failed there, `test_ssh_share`: its expectation was out of date, not the code. Corrected on main.
+- From 14:45 UTC the controller's link dropped and then lost packets. Munin, the only enabled x86 host in reach, missed probes, its readings went blank, and `m110a-study-x86` and `m110a-confirm-x86` ended `Unplaceable`. The study's resubmission left out 632 receipts, because `stow.REFUSED` held `Unplaceable`.
+- Change: [a host that does not answer](MANAGEMENT.md#x86-silent) is judged by its record and waited for, and an `Unplaceable` request's receipts are credited. Such a request still ends `failed`, which halts a soak's entry.
+- Pin effects: `general_job.py`, `stow.py`, `x86_general.py` and `x86_lane.py` move every general request's fingerprint. No worker digest moves.
+- Known limit: a request whose smoke task only a silent host can take holds room on the others while it waits, as it does for a held host. No registered workload has that shape.
+
 ## 2026-12-25 · Board slots for the Pi lane, a canary (cloud session, not deployed)
 
 - Request: Alex, 2026-12-25, after an investigation of the idle cores: "Build canary slots".
