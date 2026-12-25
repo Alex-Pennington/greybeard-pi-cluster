@@ -1,6 +1,7 @@
 {
   "cluster/flops-arm64": "cbab974cb8e8b3a2d9764ef759fab65dcdbc5c975cdd6e1c5d959de56df2ae79",
   "cluster/flops-x86": "90e7ec9f3dfdaa131f813bb12eaa1fe092b4e3bea28f957ee5352bd71c1b2593",
+  "mars-suite/appc-gate-arm64": "e43fa455d85e68d19da01a950fb6875d68d6e373a7a6aff0d0a9e2f4f9b9167f",
   "mars-suite/hf-phase2-arm64": "3d6fab5559c130c1aefc6b08b91a9ce6ee285b64b67d2bc531dddf175a55fa6d",
   "mars-suite/hf-phase2-x86": "2e38f2427f9c619c68bf7069c744ff808befa13078beff3ef497f9d0918d0ea7",
   "mars-suite/hf-phase3-arm64": "681973062b13ab889f5191a6283161d33f63358089f2902716d17488fee9aac3",

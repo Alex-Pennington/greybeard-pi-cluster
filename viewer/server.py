@@ -240,6 +240,7 @@ GENERAL_ISSUES = {
     "cluster/flops-x86": 75,
     "mars-suite/m110a-confirm-arm64": 79,
     "mars-suite/m110a-confirm-x86": 79,
+    "mars-suite/appc-gate-arm64": 83,
 }
 
 
