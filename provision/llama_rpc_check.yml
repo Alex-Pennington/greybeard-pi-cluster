@@ -1,6 +1,7 @@
 ---
 - name: Report the llama.cpp RPC window on each board
   hosts: workers
+  strategy: free     # Each board's report lands at once: a silent board holds back no other.
   gather_facts: false
   become: false
   tasks:

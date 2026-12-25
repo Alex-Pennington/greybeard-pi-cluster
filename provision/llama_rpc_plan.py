@@ -1,9 +1,10 @@
 """Size a GGUF model against the llama.cpp RPC window and build the coordinator's arguments.
 
-Pure arithmetic, standard library only, no network. Two uses:
+Pure arithmetic, standard library only, no network. Three uses:
 
     python3 -I llama_rpc_plan.py summarize MODEL.gguf > summary.json     # on the host that holds the model
     ./fleet llama-rpc plan --summary summary.json                         # on the controller
+    python3 -I llama_rpc_plan.py experts SUMMARY.json MODEL_PATH --extra ADDRESS:PORT:MIB ...    # no boards
 
 llama.cpp at the pinned commit places whole layers. With `-ngl K` it offloads the last K-1 blocks and the
 output layer, in order, and item k of those K goes to the first device whose cumulative share of
@@ -14,14 +15,15 @@ A mixture-of-experts model has a second plan (`plan --experts`) for a patched co
 servers: only the blk.N.ffn_{gate,up,down}_exps weights leave the coordinator, placed by exact name with
 --override-tensor. The caches stay on the coordinator.
 """
+import argparse
 import ipaddress
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shlex
 import struct
-import sys
 
 MAX_RPC_DEVICES = 15        # GGML_SCHED_MAX_BACKENDS is 16 and the coordinator's CPU takes the last place.
 MEMORY_MAX_MIB = 512        # llama_rpc_control.MEMORY_MAX
@@ -228,19 +230,24 @@ def patterns(endpoint, tensors):
     return out
 
 
+PATCHED_ONLY = ("Safe only with the patched coordinator, llama-server-moe, which sends weights in 11 MiB pieces. "
+                "The stock llama-server would make a board's server hold about 660 MiB under its 512 MiB limit.")
+
+
 def plan_experts(summary, endpoints, context=2048, batch=64, model="MODEL.gguf", extra=()):
     """Expert weights on the boards, then on the extra servers, and the rest on the coordinator.
-    endpoints are the boards in window order; extra is (endpoint, bytes) pairs."""
+    endpoints are the boards in window order, or none when there are extra servers; extra is
+    (endpoint, bytes) pairs."""
     _sizes(context, batch)
     listed = list(endpoints) + [endpoint for endpoint, _ in extra]
-    if not endpoints or len(listed) > MAX_SERVERS:
+    if not listed or len(listed) > MAX_SERVERS:
         raise Unfit("an expert plan takes 1 to %d RPC servers" % MAX_SERVERS)
     if len(set(listed)) != len(listed):
         raise Unfit("a server is listed twice")
     sizes = summary.get("expert_bytes")
     if not sizes or len(sizes) != summary["layers"] or not all(all(block) for block in sizes):
         raise Unfit("the summary does not size the expert tensors of every block; run summarize again")
-    mode, items = expert_items(sizes)
+    mode, items = expert_items(sizes) if endpoints else ("extras", [])      # A board's share binds only boards.
 
     def size(tensor):
         return sizes[tensor[0]][EXPERTS.index(tensor[1])]
@@ -256,6 +263,8 @@ def plan_experts(summary, endpoints, context=2048, batch=64, model="MODEL.gguf",
                 room[index] -= size(tensor)
                 break
     servers = boards + [server for server in others if server[1]]
+    if not servers:
+        raise Unfit("no expert tensor fits an extra server")
     per_board = [sum(map(size, tensors)) for _, tensors in boards]
     per_extra = [sum(map(size, tensors)) for _, tensors in others]
     weights = sum(summary["block_bytes"]) + summary["other_bytes"] + summary["output_bytes"]
@@ -263,7 +272,7 @@ def plan_experts(summary, endpoints, context=2048, batch=64, model="MODEL.gguf",
     cache = summary["kv_bytes_per_token"] * context * summary["layers"]
     tensors_boards = sum(len(tensors) for _, tensors in boards)
     tensors_extra = sum(len(tensors) for _, tensors in others)
-    argv = ["llama-server", "--model", model, "--rpc", ",".join(endpoint for endpoint, _ in servers),
+    argv = ["llama-server-moe", "--model", model, "--rpc", ",".join(endpoint for endpoint, _ in servers),
             "--n-gpu-layers", "0",
             "--override-tensor", ",".join(p for server in servers for p in patterns(*server)),
             "--load-mode", "mmap", "--no-repack", "--no-op-offload", "--fit", "off",
@@ -278,10 +287,29 @@ def plan_experts(summary, endpoints, context=2048, batch=64, model="MODEL.gguf",
                 coordinator_weights_mib=mib(local), coordinator_mib=mib(local + cache))
 
 
-if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "summarize":
-        raise SystemExit("Usage: llama_rpc_plan.py summarize MODEL.gguf")
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("summarize").add_argument("gguf", metavar="MODEL.gguf")
+    experts = sub.add_parser("experts", help="the expert plan on extra servers alone: no window, no fleet state")
+    experts.add_argument("summary", type=Path)
+    experts.add_argument("model", help="the model's path on the coordinator")
+    experts.add_argument("--extra", action="extend", nargs="+", required=True, metavar="ADDRESS:PORT:MIB")
+    experts.add_argument("--context", type=int, default=2048)
+    experts.add_argument("--batch", type=int, default=64, choices=BATCHES)
+    args = parser.parse_args(argv)
     try:
-        print(json.dumps(summarize(sys.argv[2])))
-    except (Unfit, OSError, struct.error, KeyError) as error:
-        raise SystemExit("Not summarized: %s" % error) from None
+        if args.action == "summarize":
+            print(json.dumps(summarize(args.gguf)))
+            return
+        result = plan_experts(json.loads(args.summary.read_text()), [], args.context, args.batch, args.model,
+                              [extra_server(text) for text in args.extra])
+    except (Unfit, OSError, struct.error, KeyError, TypeError, json.JSONDecodeError) as error:
+        raise SystemExit("%s: %s" % ("Not summarized" if args.action == "summarize" else "No plan", error)) from None
+    print(json.dumps({key: value for key, value in result.items() if key != "argv"}, sort_keys=True))
+    print(PATCHED_ONLY)
+    print(shlex.join(result["argv"]))
+
+
+if __name__ == "__main__":
+    main()
