@@ -431,24 +431,6 @@ def main():
     single.stop()
     servers.stop()
 
-    # a slow card: cache files leave memory only as fast as they are written. 8 MiB less room than above, for the larger
-    # work buffers of the real model. A measurement, and a failure if any server is killed
-    slow = 48 + 64
-    servers = Servers(args, "cache-slow", limits=dict.fromkeys(range(SERVERS), slow),
-                      extra=("-p", f"IOWriteBandwidthMax={args.work} 10M"))
-    card = Coordinator(args, "llama-server-moe", "slow.log", SERVERS, extra=["--verbosity", "4"])
-    seconds = card.ready()
-    ended = servers.ended()
-    check("cold load with cache writes at 10 MB/s", seconds is not None and not ended,
-          f"{seconds and round(seconds, 1)} s, MemoryMax {slow} MiB, {len(ended)} servers killed"
-          + (f", last kill: {last_oom()}" if ended else f", VmHWM up to {max(servers.peak_mib()):.1f} MiB"))
-    print("     ", re.findall(r"upload_mapped_data: [^\n]+", card.text()))
-    if seconds is not None:
-        compare("slow card, identical to the local run", reference, card.complete(prompt, 48))
-    card.stop()
-    servers.stop()
-    drop_cache(args, "cache-slow")
-
     # a server that dies during the upload must fail the load
     servers = Servers(args, "cache-oom", limits={40: 30})
     broken = Coordinator(args, "llama-server-moe", "broken.log", SERVERS)

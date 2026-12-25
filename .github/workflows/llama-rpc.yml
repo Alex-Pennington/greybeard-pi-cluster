@@ -13,6 +13,7 @@ on:
       - workloads/cluster/llama-rpc/coordinator_build.sh
       - workloads/cluster/llama-rpc/make_test_model.py
       - workloads/cluster/llama-rpc/loopback_test.py
+      - workloads/cluster/llama-rpc/card_test.py
       - .github/workflows/llama-rpc.yml
 
 permissions:
@@ -145,3 +146,34 @@ jobs:
           path: ${{ runner.temp }}/logs.tgz
           if-no-files-found: warn
           retention-days: 7
+  card:
+    # One server with a board's weights and limit, its cache on a disk held to 10 MB/s.
+    name: Cold load on a slow card
+    needs: coordinator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: loopback-binaries
+          path: ${{ runner.temp }}/bin
+      - name: Make a slow disk
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy nbdkit nbd-client "linux-modules-extra-$(uname -r)"
+          sudo modprobe nbd
+          truncate -s 8G "$RUNNER_TEMP/card.img"
+          sudo mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "$RUNNER_TEMP/card.img"
+          sudo nbdkit --filter=rate file "$RUNNER_TEMP/card.img" rate=80M
+          sudo nbd-client 127.0.0.1 /dev/nbd0
+          mkdir "$RUNNER_TEMP/card"
+          sudo mount /dev/nbd0 "$RUNNER_TEMP/card"
+      - name: Test
+        run: |
+          chmod +x "$RUNNER_TEMP"/bin/*server*
+          python3 -I workloads/cluster/llama-rpc/make_test_model.py "$RUNNER_TEMP/model.gguf"
+          sudo python3 -I workloads/cluster/llama-rpc/card_test.py --bin "$RUNNER_TEMP/bin" \
+            --model "$RUNNER_TEMP/model.gguf" --work "$RUNNER_TEMP/work" --card "$RUNNER_TEMP/card"
