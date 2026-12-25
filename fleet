@@ -14,6 +14,10 @@ if [ "${1-}" = maintain ]; then
     shift
     exec /usr/bin/python3 -B provision/maintenance_cli.py "$@"
 fi
+if [ "${1-}" = llama-rpc ]; then
+    shift
+    exec /usr/bin/python3 -B provision/llama_rpc.py "$@"
+fi
 if [ "${1-}" = desk ]; then
     shift
     exec /usr/bin/python3 -B provision/desk.py "$@"

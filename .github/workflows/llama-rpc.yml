@@ -1,0 +1,81 @@
+# Build the llama.cpp RPC server (workloads/cluster/llama-rpc) natively on a hosted arm64 runner, twice,
+# require the same bytes, run it once and keep the binary as an artifact. The printed SHA-256 is what
+# rpc_server_sha256.txt pins. No secrets. The runner is real arm64 hardware but not a Pi.
+name: llama-rpc
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/llama-rpc**"]
+    paths:
+      - workloads/cluster/llama-rpc/build.sh
+      - workloads/cluster/llama-rpc/llama_commit.txt
+      - .github/workflows/llama-rpc.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ggml-rpc-server (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build twice
+        run: |
+          gcc --version | head -1
+          cmake --version | head -1
+          OUT="$RUNNER_TEMP/one" bash workloads/cluster/llama-rpc/build.sh
+          OUT="$RUNNER_TEMP/two" bash workloads/cluster/llama-rpc/build.sh
+          cmp "$RUNNER_TEMP/one/ggml-rpc-server" "$RUNNER_TEMP/two/ggml-rpc-server"
+          file "$RUNNER_TEMP/one/ggml-rpc-server"
+      - name: Run it
+        run: |
+          server="$RUNNER_TEMP/one/ggml-rpc-server"
+          "$server" --help
+          LLAMA_CACHE="$RUNNER_TEMP/cache" "$server" --host 127.0.0.1 --port 50052 --threads 3 --cache &
+          pid=$!
+          sleep 3
+          grep -E 'VmRSS|VmHWM|Threads' "/proc/$pid/status"
+          kill "$pid"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ggml-rpc-server-arm64
+          path: |
+            ${{ runner.temp }}/one/ggml-rpc-server
+            ${{ runner.temp }}/one/rpc_server_sha256.txt
+          if-no-files-found: error
+          retention-days: 30
+  coordinator:
+    # The pilot's coordinator: llama-server from the same commit, for the x86 management host. Not pinned.
+    name: llama-server (x86-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          commit="$(cat workloads/cluster/llama-rpc/llama_commit.txt)"
+          git init -q "$RUNNER_TEMP/src"
+          git -C "$RUNNER_TEMP/src" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$commit"
+          git -C "$RUNNER_TEMP/src" checkout -q --detach FETCH_HEAD
+          [ "$(git -C "$RUNNER_TEMP/src" rev-parse HEAD)" = "$commit" ]
+          cmake -S "$RUNNER_TEMP/src" -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_RPC=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_OPENMP=OFF \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++" \
+            -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/build" --target llama-server -j "$(nproc)"
+          strip "$RUNNER_TEMP/build/bin/llama-server"
+          "$RUNNER_TEMP/build/bin/llama-server" --version
+          ldd "$RUNNER_TEMP/build/bin/llama-server"
+          sha256sum "$RUNNER_TEMP/build/bin/llama-server"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-server-x86-64
+          path: ${{ runner.temp }}/build/bin/llama-server
+          if-no-files-found: error
+          retention-days: 30

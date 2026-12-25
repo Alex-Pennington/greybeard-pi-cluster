@@ -1,0 +1,23 @@
+---
+- name: Report the llama.cpp RPC window on each board
+  hosts: workers
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Read the unit, its memory figures, swap and the network settings
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-", status]
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/llama_rpc_control.py') }}
+      changed_when: false
+      register: window
+      no_log: true
+
+    - name: Return the report to private controller storage
+      ansible.builtin.copy:
+        content: "{{ window.stdout }}\n"
+        dest: "{{ evidence_dir }}/{{ inventory_hostname }}.json"
+        mode: '0600'
+      delegate_to: localhost
+      no_log: true
+      changed_when: false

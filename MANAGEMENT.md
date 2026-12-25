@@ -60,6 +60,10 @@ Run these from the trusted cluster checkout on the controller. The private `loca
 | `./fleet jobs` | Show up to ten recent requests and aggregate outcomes. Soak passes carry `soak`, the nominating `issue`, the `primary` request they follow, `soak_pass`, the `stop` rule and `paused`. |
 | `./fleet result --job REQUEST_ID` | Check a specific request. Completed requests include the verified result. |
 | `./fleet stop --job REQUEST_ID` | [Stop](#stop-stow-and-resume) a queued or running general-runner request at its next wave boundary. Its verified receipts are stowed for a later request to resume from. |
+| `./fleet llama-rpc status [--boards NAME...]` | The open [llama.cpp RPC window](#llama-rpc): each board's unit, memory limit, current and peak memory, swap, free disk, power flags and temperature, and whether the board has the memory controller. `--boards` reads any enrolled boards instead. Read-only, no lock. |
+| `./fleet llama-rpc start --coordinator ADDRESS [--count N \| --boards NAME...] [--beyond-pilot]` | Open a window on N healthy idle boards (default 2, at most 4 without `--beyond-pilot`, never more than 15). Needs `./fleet drain-pi` first. Drains each board and starts the pinned server under a 512 MiB cgroup. All boards start or none stays. |
+| `./fleet llama-rpc plan --summary FILE \| --gguf FILE [--model PATH] [--context N] [--batch 64\|128]` | Print the coordinator's command line for the open window. Refuses unless every server runs. |
+| `./fleet llama-rpc stop [--purge-cache]` | End every server, restore each board's network settings, check it and remove the window's drains. A board that does not report clean stays drained. |
 | `./fleet verify` | Use Ansible to collect live evidence and compare identities and health. |
 | `./fleet apply` | Reapply the operator role to enrolled workers, excluding drains. Show changes and failures. |
 | `./fleet activate` | Approve the current role fingerprint on this trusted controller. The management service then reconciles new boots under this version. |
@@ -110,6 +114,46 @@ The mask matters: `rpi-zram-writeback.service` requires the zram swap unit, so i
     sudo install -o root -g root -m 0644 provision/maintenance.yml provision/run_maintenance.py provision/swap_control.py /opt/greybeard-admin/
 
 No service restart is needed: each maintenance run starts a new process. [setup-indicators](provision/setup-indicators) also installs these files, but it additionally reinstalls the virtual environment, replaces `scope.json` and restarts the indicator service.
+
+<a id="llama-rpc"></a>
+## llama.cpp RPC window
+
+An opt-in maintenance state in which a few healthy boards each serve layers of a language model to one coordinator over llama.cpp's RPC backend. It is not a workload: no request, no receipt, no soak, nothing the autoqueue or the viewer counts. The build, the audit of llama.cpp, the limits and the pilot steps are in [workloads/cluster/llama-rpc](workloads/cluster/llama-rpc/README.md). **No board has run it** (2026-12-25).
+
+**Order of use.**
+
+    ./fleet drain-pi                                         # hold Pi dispatch; waits for running tasks
+    ./fleet llama-rpc start --coordinator ADDRESS --count 2
+    ./fleet llama-rpc plan --summary summary.json --model /models/MODEL.gguf
+    ./fleet llama-rpc status
+    ./fleet llama-rpc stop
+    ./fleet resume-pi
+    ./fleet status
+
+**What `start` requires.** The operator's [hold on Pi dispatch](#operator-commands), so no request starts a task while boards serve. The pinned server hash in `workloads/cluster/llama-rpc/rpc_server_sha256.txt`. Protected copies under `/opt/greybeard-admin` equal to this checkout, and the binary there equal to the pin. A coordinator address on the management LAN that is no worker's. Each board `ready`, with the PWR-off proof for this boot, no power or throttle flag on this boot, not admitted by power tolerance, under 70 °C, 640 MiB available, and in no unfinished wave. Without `--boards` it takes the boards with the most available memory.
+
+**What it changes.** It writes the drain `Ansible maintenance: llama-rpc window` for each board, so the board is `drained` in `./fleet status` and no plan, configuration run or other maintenance command takes it. Through the protected root play it installs `/usr/local/lib/greybeard/llama-rpc/ggml-rpc-server` and runs [llama_rpc_control.py](provision/llama_rpc_control.py), which starts the transient unit `greybeard-llama-rpc` with `MemoryMax=512M`, `MemorySwapMax=0` and `OOMPolicy=stop`, reachable from the coordinator only, and sets three network settings after saving their values. The private record is `local/controller/llama-rpc/window.json`. A board that refuses changes nothing. If any board fails, every started server is stopped and the window is not opened.
+
+**The boards have no memory cgroup controller**, so a board refuses until it is enabled there: the limit would not be enforced.
+
+**Enable the memory controller on a pilot board** (Alex, 2026-12-25: the pilot boards only). One board at a time, on a healthy idle board:
+
+    ./fleet maintain BOARD cgroup-memory-on      # drains the board; adds two words to /boot/firmware/cmdline.txt
+    ./fleet maintain BOARD reboot
+    ./fleet llama-rpc status --boards BOARD      # memory_controller must read true
+    ./fleet maintain BOARD release
+
+[cgroup_control.py](provision/cgroup_control.py) appends `cgroup_memory=1 cgroup_enable=memory`, the pair [K3s documents for Raspberry Pi OS](https://docs.k3s.io/installation/requirements?os=pi), in one flushed rename, and refuses a file that is not one line with a `root=` word or that itself carries `cgroup_disable=`. Nothing changes until the reboot. **Not proven on a Pi 4 with Trixie:** if `memory_controller` still reads false after the reboot, stop, run `cgroup-memory-off` and the reboot again, and report it. `cgroup-memory-off` removes exactly those two words and gives back the same bytes; a file that already holds one of them is refused. The Raspberry Pi kernel acts on `cgroup_enable=memory` alone; the other word is harmless. `release` does not check the controller, so read `status` before it. The controller costs the kernel a few MiB of bookkeeping on the board; `release` runs the ordinary admission controls on the new boot, so a board that no longer clears them stays drained. If the reboot brings a power warning, `release` removes only the drain and leaves the power hold to automatic recovery. A reflashed card boots without the setting.
+
+**What `stop` restores.** It stops and resets the unit, writes the saved network settings back, then reads each board again over the unprivileged account. A board's drain is removed only when the unit is gone, the settings are restored and no swap is configured. Anything else keeps that drain and `stop` exits 1: run it again. The tensor cache stays under `/var/lib/greybeard-llama-rpc` on the card unless `--purge-cache` is given. `stop` works on a board with a power hold or a warm board too; the power hold stays for automatic recovery. `stop` never removes the Pi hold or a drain it did not write. The unit also ends by itself after 12 hours, and a reboot leaves nothing but the cache and the binary; `stop` is still what removes the drains.
+
+**Install on the controller.** Under `./fleet autoqueue hold`, from the merged checkout:
+
+    sudo install -o root -g root -m 0644 provision/maintenance.yml provision/run_maintenance.py provision/swap_control.py provision/llama_rpc_control.py provision/cgroup_control.py /opt/greybeard-admin/
+    sudo install -d -o root -g root -m 0755 /opt/greybeard-admin/llama-rpc
+    sudo install -o root -g root -m 0755 ggml-rpc-server /opt/greybeard-admin/llama-rpc/ggml-rpc-server
+
+The binary is the artifact of the [llama-rpc workflow](.github/workflows/llama-rpc.yml) run whose hash the pin file names. `maintenance.yml`, `run_maintenance.py` and `fleet` are in no policy, worker or general-runner digest, so no pin moves and no request is requeued.
 
 ## Control flow
 
