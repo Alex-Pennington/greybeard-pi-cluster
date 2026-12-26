@@ -98,6 +98,7 @@ FIXES = {
     "Job file is not YAML": "Fix the YAML syntax.",
     "Job file sections": "Keep exactly the sections of workloads/_template/job.yaml.",
     "network is loopback, for arm64 or x86_64 manifests": "Write network: loopback, or leave the line out.",
+    "alone is true, for arm64 manifests": "Write alone: true, or leave the line out. Only an arm64 job may have it.",
     "Job file schema_version 2 is required": "Write schema_version: 2.",
     "Pinned source commit": 'source needs an https:// repository and a git_commit of 40 hex digits in quotes. '
                             'Before the build write 40 zeros in quotes.',
@@ -410,7 +411,7 @@ def manifest(name, raw, spec, pinned):
     if spec.get("project") != project or spec.get("job_name") != job:
         fault("project and job_name do not match the folder.", "Write project: %s and job_name: %s." % (project, job))
     missing = sorted(general_job.TOP - set(spec))
-    unknown = sorted(plain(k, 40) for k in set(spec) - general_job.TOP - {"network"})
+    unknown = sorted(plain(k, 40) for k in set(spec) - general_job.TOP - {"network", "alone"})
     if missing or unknown:
         fault("; ".join(filter(None, [missing and "Sections are missing: " + ", ".join(missing),
                                       unknown and "Sections are not known: " + ", ".join(unknown)])) + ".",

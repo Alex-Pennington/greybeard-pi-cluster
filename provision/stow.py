@@ -158,7 +158,7 @@ def eligible(job, current, name):
                                           and job["failure"] not in REFUSED) or partial(job)))
 
 
-def sources(current, name, manifest, bundle, arch, worker):
+def sources(current, name, manifest, bundle, arch, workers):
     """Earlier attempt folders that may hold stowed work for this pin, oldest request first.
 
     Never another manifest pin, bundle, worker code or architecture, never a soak pass, never a
@@ -180,7 +180,7 @@ def sources(current, name, manifest, bundle, arch, worker):
                 record = index(job, root)
                 if (record["workload"], record["manifest"], record["bundle"]) != (name, manifest, bundle):
                     continue
-                if record["worker"] is None or record["worker"] != worker:
+                if record["worker"] is None or record["worker"] not in workers:
                     continue  # Receipts from other worker code, or from before the digest was recorded.
                 if not record["tasks"] or record["arch"] != arch:
                     continue  # Nothing stowed, or receipts from another machine (or a mix): never crossed.
@@ -346,7 +346,7 @@ def credit(job, root, clock=time.monotonic, tolerated=frozenset(), budget=None, 
     found = SOURCES.get(str(root))
     if found is None:
         found = SOURCES[str(root)] = sources(job["id"], name, pin, bundle_sha, arch,
-                                             general_job.request_worker(name, spec))
+                                             general_job.worker_digests(spec))
     keys = {general_job.key(t["id"]): t for t in spec["tasks"]}
     candidates = record.get("candidates")
     if candidates is None:      # The smoke task always runs fresh.

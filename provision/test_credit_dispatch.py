@@ -645,7 +645,7 @@ class Pi(Session):
         real = self.play
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general":
+            if what in ("general", "general_slots"):
                 self.beside.append(len(stow.awaiting(folder.parent)))
             return real(what, names, folder, extra, halt)
         p = patch.object(manage, "play", play)
@@ -721,7 +721,7 @@ class Pi(Session):
 
         def play(what, names, folder, extra, halt=None):
             out = real(what, names, folder, extra, halt)
-            if what == "general" and len(self.runs) >= fresh and not seen:
+            if what in ("general", "general_slots") and len(self.runs) >= fresh and not seen:
                 seen.append((len(gate.waiting), len(stow.awaiting(folder.parent))))
                 gate.opened.set()
             return out
@@ -749,7 +749,7 @@ class Pi(Session):
 
         def play(what, names, folder, extra, halt=None):
             out = real_play(what, names, folder, extra, halt)
-            if what == "general" and refused and refused[0] in self.ran() and not seen:
+            if what in ("general", "general_slots") and refused and refused[0] in self.ran() and not seen:
                 seen.append(len(gate.waiting))
                 gate.opened.set()
             return out

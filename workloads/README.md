@@ -122,9 +122,11 @@ The verifier is a Python script in the bundle. It runs on the controller: x86_64
 
 - **No task may run longer than an hour.** Split it.
 - **On arm64 everything is in memory.** A board keeps the bundle (the ZIP and its unpacked files), `{attempt_dir}` and `{work_dir}` in RAM, beside the task. So `peak_ram_mib` + `scratch_mib` + the bundle may not exceed `min_available_mib`, which is at most 675, because 77 of the 80 boards offer that much.
+- **A board runs up to four tasks of your job at once**, one per core, as many as their memory allows. You do nothing for it. A new job is planned by the memory it declares, and by what its tasks really took once 40 tasks of a group have run. So a `peak_ram_mib` close to the measurement, a small `scratch_mib` and a small bundle make the job faster. Each task still has its own limits.
+- **A task that measures time needs a board to itself.** Tasks on one board share its memory bus and run up to 15% slower. If a result depends on speed or on real time, write `alone: true` as a line of its own in `job.yaml` (arm64 only). A job with `network: loopback` has it already.
 - **A long task list has few kinds of text.** Pass numbers, or texts that differ only in their digits. With more than 400 other texts in one placeholder, `job.yaml` counts as text of the job.
 - **Address space is limited too**, to `peak_ram_mib` plus 256 MiB.
-- **Tasks run in parallel on many boards.** The whole job takes about the sum of its task times divided by the number of free boards, and never less than its longest task. The smoke task runs before the rest.
+- **Tasks run in parallel on many boards.** The whole job takes about the sum of its task times divided by the number of tasks that run at once: the free boards, times the one to four tasks each holds. It never takes less than its longest task. A build that runs for the first time starts with a few tasks and takes longer. The smoke task runs before the rest.
 
 ### How memory and time are measured
 
