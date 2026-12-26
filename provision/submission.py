@@ -45,12 +45,12 @@ MAX_FLOOR = 675             # MiB. 77 of 80 boards offered this much free memory
 MAX_SECONDS = general_job.TASK_HOUR
 # Every limit of the path is here. The submitter, the build and the controller read the same ones.
 MAX_TEXT_FILES = 80                               # text files of one job, without its job.yaml
-# What one review reads in full, counted as Read shows it: each line comes with its number. Measured on 2026-12-27 with the
+# What one review reads in full, counted as Read shows it: each line comes with its number. Measured on 2026-12-26 with the
 # reviewer's model: 0.5 to 0.72 tokens for a byte counted this way, 1.0 for random punctuation. So the most that passes takes
 # about 280,000 tokens and never over 400,000, and reviewer.WINDOW leaves room to look around.
 REVIEW_BYTES, FACTS_BYTES, LINE_BYTES = 320 << 10, 64 << 10, 5     # submitted and bundle text; what the controller adds to it
 LONG_LIST, VALUES = 2000, 400                     # lines of a job.yaml that is shown in short; distinct texts of a parameter shown
-SHORT_FROM, SHORT_BYTES, SHORT_ROWS = 8 << 10, 16 << 10, 200       # a case file shown in short: its least size, the most it may take
+SHORT_FROM, SHORT_BYTES, SHORT_ROWS, MAX_PLACE = 8 << 10, 16 << 10, 200, 1000      # a case file shown in short: its least size, the most it may take
 MAX_JOB_FILE = 2 << 20                            # job.yaml: the review gets the values of a long task list in short
 MAX_LINE = 20000                                  # characters. The reviewer's Read cuts off at 25,000 tokens, also inside a line.
 MAX_JOBS, REVIEW_FILES = 4, 160                   # jobs and text files of one pull request
@@ -592,7 +592,7 @@ def volume(name, mine):
     count = sum(path != "workloads/%s/job.yaml" % name and is_text(raw) for path, raw in mine.items())
     return ([Fault("workloads/" + name, "The job and its source hold %d text files; a review reads at most %d files." % (count, MAX_TEXT_FILES),
                    "Leave out what the build and the verifier do not need, or generate it in the build.")] if count > MAX_TEXT_FILES else []
-            ) + too_long(sizes(to_read([name], mine)))
+            ) + fits(to_read([name], mine))
 
 
 # ---- what a review reads ------------------------------------------------------------------------------
@@ -600,22 +600,22 @@ class Reading(NamedTuple):
     full: dict      # {path: bytes} read from the first line to the last
     cases: dict     # {path: lines} of verifier case files that are shown in short
     lists: dict     # {path: bytes} of job files whose long task list is shown in short
+    values: dict    # {path: lines} that show the task list of every job file, among the controller's notes
 
 
 def to_read(names, files):
-    """How a review reads the text among these files of these jobs. Code and prose are always read in full."""
-    cases, lists = {}, {}
+    """How a review reads the text among these files of these jobs. Code and prose are always read in full, and so is a case file in a
+    folder that another job is built from."""
+    cases, lists, values = {}, {}, {}
     for name in names:
-        cases.update(cases_in_short(name, files))
-        where = "workloads/%s/job.yaml" % name
-        if files.get(where, b"").count(b"\n") > LONG_LIST:
-            spec, _ = parse(name, files)
-            complete = True         # a job file with a fault is refused for that
-            with contextlib.suppress(Exception):
-                complete = describe_manifest(name, spec)[1]
-            if complete:
-                lists[where] = files[where]
-    return Reading({p: raw for p, raw in files.items() if raw and p not in cases and p not in lists and is_text(raw)}, cases, lists)
+        source = set().union(*(sources(other, files) for other in names if other != name))
+        cases.update({p: lines for p, lines in cases_in_short(name, files).items() if not any(inside(p, f) for f in source)})
+        where, complete = "workloads/%s/job.yaml" % name, True         # a job file with a fault is refused for that
+        with contextlib.suppress(Exception):
+            values[where], complete = describe_manifest(name, parse(name, files)[0])
+        if complete and files.get(where, b"").count(b"\n") > LONG_LIST:
+            lists[where] = files[where]
+    return Reading({p: raw for p, raw in files.items() if raw and p not in cases and p not in lists and is_text(raw)}, cases, lists, values)
 
 
 def counted(raw):
@@ -625,6 +625,17 @@ def counted(raw):
 
 def sizes(reading):
     return {**{p: counted(raw) for p, raw in reading.full.items()}, **{p: counted("\n".join(lines).encode()) for p, lines in reading.cases.items()}}
+
+
+def fits(reading, many=False):
+    """Faults of what is submitted, against what one review can take. The bundle and the other notes come on top."""
+    values = {path: counted("\n".join(lines).encode()) for path, lines in reading.values.items()}
+    faults = too_long(sizes(reading), many=many)
+    if sum(values.values()) > FACTS_BYTES * 3 // 4:
+        faults.append(Fault(listed(values), "The different texts in the task list alone take %d KiB of a review, and at most %d KiB fits." % (
+            -(-sum(values.values()) >> 10), FACTS_BYTES * 3 // 4 >> 10), "Pass numbers, or short texts that differ only in their digits%s." % (
+                ", or submit the jobs separately" if many else "")))
+    return faults
 
 
 def largest(found, most=5):
@@ -662,19 +673,35 @@ KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,60}")
 
 def leaves(raw):
     """(place, place without list positions, value) of every value in a JSON text, in its order. A list gives its length first.
-    ValueError for what is not JSON or has a key twice."""
-    data = json.loads(raw, object_pairs_hook=Pairs, parse_int=Number, parse_float=Number, parse_constant=str)
-    left = [("", "", data)]
+    ValueError for what is not JSON, has a key twice or has a very long place. Places are made one at a time: a long key above a
+    long list would else take gigabytes."""
+    def fields(place, shape, items):
+        for key, item in items:
+            name = "." + key if KEY.fullmatch(key) else "[%s]" % quoted(key)
+            yield place + name, shape + name, item
+
+    def elements(place, shape, items):
+        for n, item in enumerate(items):
+            yield "%s[%d]" % (place, n), shape + "[]", item
+
+    def other(word):
+        raise ValueError(word + " is not JSON")
+    left = [iter([("", "", json.loads(raw, object_pairs_hook=Pairs, parse_int=Number, parse_float=Number, parse_constant=other))])]
     while left:
-        place, shape, value = left.pop()
+        row = next(left[-1], None)
+        if row is None:
+            left.pop()
+            continue
+        place, shape, value = row
+        if len(place) > MAX_PLACE:
+            raise ValueError("a long place")
         if isinstance(value, Pairs):
             if len({key for key, _ in value}) != len(value):
                 raise ValueError("a key twice")
-            names = [("." + key if KEY.fullmatch(key) else "[%s]" % quoted(key), item) for key, item in value]
-            left += [(place + n, shape + n, item) for n, item in reversed(names)]
+            left.append(fields(place, shape, value))
             value = {}
         elif isinstance(value, list):
-            left += [("%s[%d]" % (place, n), shape + "[]", value[n]) for n in reversed(range(len(value)))]
+            left.append(elements(place, shape, value))
             value = [len(value)]
         yield place or ".", shape or ".", value
 
@@ -715,6 +742,7 @@ def outline(raw):
     return lines
 
 
+@functools.lru_cache(maxsize=64)
 def differences(good, other, most=25):
     """Where a JSON text differs from the one of an accepted case, in lines."""
     lines, count = [], 0
@@ -734,7 +762,8 @@ def differences(good, other, most=25):
             if count <= most:
                 at = next((i for i, (x, y) in enumerate(zip(str(a), str(b))) if x != y), 0) if isinstance(a, str) and isinstance(b, str) else 0
                 lines.append("  %s: %s there, %s here%s" % (one[0], cut(a, at), cut(b, at), ", at character %d" % at if at else ""))
-    return lines + (["  and more: %d in all" % count] if count > most else []) if count else ["  nothing: the values are the same"]
+    return lines + (["  and more: %d in all" % count] if count > most else []) if count else [
+        "  nothing: the values are the same" + ("" if good == other else ", but the bytes are not, so spaces or the way a text is written differ")]
 
 
 def cases_in_short(name, files):
@@ -812,14 +841,14 @@ def whole(names, files):
         faults.append(Fault("workloads/", "The jobs hold %d text files, and %d KiB of files in all; one pull request may have %d text files, and "
                             "%d MiB in all." % (count, size >> 10, REVIEW_FILES, MAX_ALL >> 20), "Submit the jobs separately."))
     elif len(names) > 1:        # check() has said it of a single job
-        faults += too_long(sizes(to_read(names, files)), many=True)
+        faults += fits(to_read(names, files), many=True)
     return faults
 
 
 def extra_text(name, bundle, reading):
-    """The text of a bundle ({path: bytes}) that equals no submitted file is read in the review too. A copy of a case file that is
-    shown in short is such a text: in a bundle it is no case any more."""
-    known = set(reading.full.values()) | set(reading.lists.values())
+    """The text of a bundle ({path: bytes}) that equals no submitted file is read in the review too. A copy of a file that is
+    shown in short is such a text."""
+    known = set(reading.full.values())
     text = {"bundle/" + path: counted(raw) for path, raw in bundle.items() if raw and raw not in known and is_text(raw)}
     if len(text) > MAX_TEXT_FILES:
         return [Fault("workloads/" + name, "The bundle holds %d text files that are not in the source; a review reads at most %d files of them."

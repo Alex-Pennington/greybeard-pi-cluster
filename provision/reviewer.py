@@ -724,7 +724,7 @@ def layout(case, top, scratch):
     partial = {"job/" + path for path in reading.lists}
     for path, (_, raw) in sorted(case["tree"].items()):
         put("job/" + path, raw, read=path not in reading.cases)
-        (short if path in reading.cases else known).setdefault(wrote["job/" + path], "job/" + path)
+        (short if path in reading.cases or path in reading.lists else known).setdefault(wrote["job/" + path], "job/" + path)
     listing, binaries, manifest, build, ci = [], [], [], [], []
     many = len(case["jobs"]) > 1
     for number, (name, job) in enumerate(case["jobs"].items()):
@@ -750,7 +750,10 @@ def layout(case, top, scratch):
         if faults:
             raise Changes(told(faults))
         binaries += describe_binaries(name, job["bundle"], put)
-        manifest += describe_manifest(name, spec)[0] + [""]
+        manifest += describe_manifest(name, spec)[0]
+        if "workloads/%s/job.yaml" % name in reading.lists:
+            manifest.append("Not shown here: %d comment lines of the job file. Look at them with Grep." % len(re.findall(rb"(?m)^\s*#", job["raw"])))
+        manifest.append("")
         build += ["== " + name, "source: %s at %s, folder %s" % (quoted(spec["source"]["repository"]), commit, quoted(spec["source"].get("working_directory"))),
                   "run: " + job["run"], "build.command: " + quoted(spec["build"]["command"])]
         if job["home"]:

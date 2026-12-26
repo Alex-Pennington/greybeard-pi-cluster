@@ -209,6 +209,7 @@ class InShort(unittest.TestCase):
     def test_what_is_read_in_full(self):
         good = json.dumps(self.data()).encode()
         for raw in (good[:-1] + b', "rows": 1}',                                        # a key twice hides the first value
+                    good[:-1] + b', "x": NaN}', json.dumps({"k" * 1100: list(range(9000))}).encode(),
                     good + b" x", b"[" * 9000, good.decode().encode("utf-16"),
                     json.dumps(self.data(a=["".join("abcdefghij"[int(d)] for d in str(n)) for n in range(300)])).encode(),
                     json.dumps(self.data(a=["words " * 4000])).encode(),
@@ -225,6 +226,33 @@ class InShort(unittest.TestCase):
             files[BASE + "/qualify/cases.json"] = broken
             self.assertEqual(s.to_read([NAME], files).cases, {})
 
+    def test_a_long_key_above_a_long_list_takes_no_memory(self):
+        import tracemalloc
+        raw = ('{"%s": [%s]}' % ("k" * 900, ",".join(["0"] * 100000))).encode()
+        s.outline.cache_clear()
+        tracemalloc.start()
+        self.assertIsNotNone(s.outline(raw))
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        self.assertLess(peak, 40 << 20)
+
+    def test_the_source_of_another_job_is_read_in_full_whoever_asks(self):
+        other, big = "cluster/bar", json.dumps(self.data(), indent=1).encode()
+        files = {**template(other), **self.files(big)}
+        path = "workloads/%s/job.yaml" % other
+        files[path] = files[path].replace(b"working_directory: workloads/" + other.encode(), b"working_directory: " + BASE.encode())
+        self.assertEqual(s.sources(other, files), {"workloads/" + other, BASE})
+        self.assertIn(BASE + "/qualify/good/result.json", s.to_read([NAME], files).cases)
+        for names in ([NAME, other], [other, NAME], [other]):
+            self.assertIn(BASE + "/qualify/good/result.json", s.to_read(names, files).full)
+
+    def test_a_task_list_with_too_much_text_is_told_before_the_build(self):
+        def tasks(j):
+            j["commands"]["count"]["argv"] += ["{param.x}"]
+            j["tasks"] = [dict(id="t%d" % n, group="count", seed=1, params=dict(x="".join("abcdefghij"[int(d)] for d in str(n)) + "y" * 150)) for n in range(390)]
+            j["smoke"]["task"] = "t0"
+        self.assertIn("The different texts in the task list alone take", problems(edited(tasks), pinned=False))
+
     def test_a_copy_in_the_bundle_is_read(self):
         good = json.dumps(self.data()).encode()
         reading = s.to_read([NAME], self.files(good))
@@ -233,7 +261,8 @@ class InShort(unittest.TestCase):
     def test_other_places_and_the_same_values(self):
         good, bad = json.dumps(self.data()).encode(), self.data()
         bad["rows"].pop()
-        self.assertIn("nothing: the values are the same", self.short(good)["bad/result.json"])
+        self.assertTrue(self.short(good)["bad/result.json"].rstrip().endswith("nothing: the values are the same"))
+        self.assertIn("but the bytes are not", self.short(good, good.replace(b", ", b" ,\t"))["bad/result.json"])
         self.assertIn("400 there, 399 here", self.short(good, json.dumps(bad).encode())["bad/result.json"])
 
 
@@ -395,7 +424,7 @@ class Page(unittest.TestCase):
             self.assertRegex(self.TEXT, r"\| %d %s\b" % (number, unit))
         for text in ("[%d KiB](#one-review)" % (s.REVIEW_BYTES >> 10), "each line counts %d bytes" % s.LINE_BYTES, "up to %d KiB of its own" % (s.FACTS_BYTES >> 10),
                      "a case file of %d KiB" % (s.SHORT_FROM >> 10), "at most %d different fields and %d" % (s.SHORT_ROWS, s.SHORT_ROWS),
-                     "up to {:,} lines".format(s.LONG_LIST), "more than %d texts" % s.VALUES):
+                     "up to {:,} lines".format(s.LONG_LIST), "take at most %d KiB" % (s.SHORT_BYTES >> 10), "may take %d KiB of it" % (s.FACTS_BYTES * 3 // 4 >> 10), "more than %d texts" % s.VALUES):
             self.assertIn(text, self.TEXT)
         self.assertIn("| {:,} characters |".format(s.MAX_LINE), self.TEXT)
 
