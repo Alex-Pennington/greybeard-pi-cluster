@@ -1,6 +1,7 @@
 """Offline tests of the static submission rules. The working template is the good case; each test breaks one thing."""
 import json
 from pathlib import Path
+import re
 import time
 import unicodedata
 import unittest
@@ -273,6 +274,35 @@ class Cases(unittest.TestCase):
                 self.assertFalse(self.agree(rows))
         self.assertFalse(self.agree([good, bad], {BASE + "/qualify/bad/exit": b"0"}))
         self.assertFalse(self.agree([good, bad], {BASE + "/qualify/bad/x": b"\0" * ((4 << 20) + 1)}))
+
+
+class Page(unittest.TestCase):
+    """workloads/README.md is all that a submitter reads, so what it says must be what the code says."""
+    TEXT = (HERE.parent / "workloads/README.md").read_text()
+
+    def test_every_quoted_message_exists(self):
+        code = "".join((HERE / (name + ".py")).read_text() for name in ("submit", "submission", "job_ci", "reviewer", "autoqueue", "ci_bundle"))
+        code += (HERE.parent / ".github/workflows/build-bundle.yml").read_text()
+        code = re.sub(r'"\s*(?:% \w+\s*)?"', "", code)          # a text that goes on in the next line
+        tables = self.TEXT.split("## What the command says")[1].split("## What the cluster answers")[0]
+        tables += self.TEXT.split("| The comment says |")[1].split("The review asks")[0]
+        quotes = [q for line in tables.splitlines() if line.startswith("| ") for q in re.findall(r"`([^`]+)`", line.split(" | ")[0])]
+        self.assertGreater(len(quotes), 50)
+        for quote in quotes:
+            for piece in quote.split("..."):
+                with self.subTest(quote):
+                    self.assertIn(piece.strip(" ,"), code + "JOB: REFUSED")
+
+    def test_every_state_has_a_row(self):
+        for state in ("RECEIVED", "WAITING", "REVIEWING", "CHANGES NEEDED", "OUTSIDE THIS PATH", "REVIEW FAILED", "APPROVED", "QUEUED",
+                      "RETRYING", "REFUSED", "ENDED"):
+            self.assertIn("| `JOB: %s` |" % state, self.TEXT)
+        self.assertNotIn("1,024 | 1 to 8,192", self.TEXT)
+
+    def test_the_limits(self):
+        for number, unit in ((s.MAX_JOB_FILE >> 20, "MiB"), (s.BUNDLE_BYTES >> 20, "MiB"), (s.MAX_ALL >> 20, "MiB"), (s.FETCH_BYTES >> 20, "MiB"),
+                             (s.SNAPSHOT_BYTES >> 20, "MiB"), (s.MAX_TEXT_FILES, "files"), (s.REVIEW_FILES, "files")):
+            self.assertRegex(self.TEXT, r"\| %d %s\b" % (number, unit))
 
 
 class Scope(unittest.TestCase):
