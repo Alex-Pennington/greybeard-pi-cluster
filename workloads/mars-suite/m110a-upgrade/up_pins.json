@@ -1,0 +1,29 @@
+{
+  "design": "m110a-upgrade-v1",
+  "candidate": {
+    "repo": "Alex-Pennington/mARScom-modem",
+    "commit": "0756941e67569557872488b9a9a776c9dd163a66",
+    "status": "pinned by up_package.py repin"
+  },
+  "study": {
+    "plan_sha256": "00f5aad8caba82e629a280d9adf9bf2f8f5f87927217fcbbac950c7311773dc5",
+    "public": {
+      "arm64": "m110a-study-arm64",
+      "x86_64": "m110a-study-x86"
+    },
+    "reference": {
+      "arm64": "m110a-study-ref-arm64",
+      "x86_64": "m110a-study-ref-x86"
+    }
+  },
+  "jobs": {
+    "public": {
+      "arm64": "m110a-upgrade-arm64",
+      "x86_64": "m110a-upgrade-x86"
+    },
+    "reference": {
+      "arm64": "m110a-upgrade-ref-arm64",
+      "x86_64": "m110a-upgrade-ref-x86"
+    }
+  }
+}
