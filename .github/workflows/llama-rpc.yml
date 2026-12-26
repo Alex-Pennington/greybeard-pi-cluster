@@ -69,6 +69,15 @@ jobs:
           OUT="$RUNNER_TEMP/one" bash workloads/cluster/llama-rpc/coordinator_build.sh
           PATCHED_ONLY=1 OUT="$RUNNER_TEMP/two" bash workloads/cluster/llama-rpc/coordinator_build.sh
           cmp "$RUNNER_TEMP/one/llama-server-moe" "$RUNNER_TEMP/two/llama-server-moe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: builds-that-differ
+          path: |
+            ${{ runner.temp }}/one/llama-server-moe
+            ${{ runner.temp }}/two/llama-server-moe
+          if-no-files-found: ignore
+          retention-days: 7
       - name: What the binaries need from the host
         run: |
           cd "$RUNNER_TEMP/one"
@@ -153,7 +162,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rate: [80M, 24M]  # bits: 10 MB/s, about what 100 Mb/s brings, and 3 MB/s
+        # bits per second to the disk and to the server; 0 is the bare loopback. 13 and 60 Mbit/s are what 70 and 16
+        # boards loaded at once each get of 1 Gb/s
+        include:
+          - {disk: 80M, net: 0}
+          - {disk: 24M, net: 13}
+          - {disk: 67M, net: 60}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -173,7 +187,7 @@ jobs:
           truncate -s 8G "$RUNNER_TEMP/card.img"
           mkfs.ext4 -q -E lazy_itable_init=0,lazy_journal_init=0 "$RUNNER_TEMP/card.img"
           mkdir "$RUNNER_TEMP/fuse" "$RUNNER_TEMP/card"
-          sudo nbdkit --filter=rate file "$RUNNER_TEMP/card.img" rate=${{ matrix.rate }}
+          sudo nbdkit --filter=rate file "$RUNNER_TEMP/card.img" rate=${{ matrix.disk }}
           sudo sh -c "nohup nbdfuse '$RUNNER_TEMP/fuse/disk' nbd://localhost > '$RUNNER_TEMP/nbdfuse.log' 2>&1 &"
           sleep 3
           sudo mount "$(sudo losetup --find --show "$RUNNER_TEMP/fuse/disk")" "$RUNNER_TEMP/card"
@@ -183,4 +197,5 @@ jobs:
           chmod +x "$RUNNER_TEMP"/bin/*server*
           python3 -I workloads/cluster/llama-rpc/make_test_model.py "$RUNNER_TEMP/model.gguf"
           sudo python3 -I workloads/cluster/llama-rpc/card_test.py --bin "$RUNNER_TEMP/bin" \
-            --model "$RUNNER_TEMP/model.gguf" --work "$RUNNER_TEMP/work" --card "$RUNNER_TEMP/card"
+            --model "$RUNNER_TEMP/model.gguf" --work "$RUNNER_TEMP/work" --card "$RUNNER_TEMP/card" \
+            --net ${{ matrix.net }}

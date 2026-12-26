@@ -5,6 +5,7 @@
 #   $OUT/llama-server-moe     llama-server with coordinator.patch: the coordinator of the MoE window
 #   $OUT/SHA256SUMS
 # PATCHED_ONLY=1 builds only the last one, in a tree that never held the stock build, to compare the bytes.
+# Without the web UI: llama.cpp would download its latest one, unpinned, and put it in the binary.
 # For any x86-64 CPU with AVX2, FMA and F16C. Needs git, cmake, a C++17 compiler and github.com.
 # Usage (Ubuntu 24.04, gcc 13.3):   OUT=DIR bash coordinator_build.sh
 set -euo pipefail
@@ -24,7 +25,7 @@ configure() { # build folder, linker flags
   cmake -S "$work/src" -B "$1" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
     -DGGML_RPC=ON -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_OPENMP=OFF \
     -DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="$2 -Wl,--build-id=none" \
-    -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF > "$work/log" 2>&1 \
+    -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF > "$work/log" 2>&1 \
     || { tail -n 40 "$work/log" >&2; exit 1; }
 }
 build() { # build folder, target, output name
