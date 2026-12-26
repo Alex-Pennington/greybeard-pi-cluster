@@ -991,3 +991,30 @@ Session `tyr-pi-cluster-llm80-1225-1910` (Tyr, on Saga, job `439f8e38`). Task fr
 **Sessions started:** none. Seven workers inside this session, all finished.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T19:10:00Z`, exit 0, up to this entry): 172 requests, 452 input, 436,971 cache write, 36,482,180 cache read, 162,378 output, peak context 365,952, 1 compaction. Workers, requests and output: coordinator patch 68 and 112,645; fleet commands 16 and 58,649; review fixes 17 and 66,100; reviews of the fleet commands 9 and 26,176, 9 and 23,108, 4 and 5,873; review of the patch 10 and 21,075.
+
+## 2026-12-26: tyr-pi-cluster-desk-1226-1033
+
+Session `tyr-pi-cluster-desk-1226-1033` (Tyr, job `6cd0f3a8`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `rhizomatica/mercury-rung-sweep`, request `1798225814261311395-98dd5d758bd3`, posted on [#7](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/7#issuecomment-8090930474). Stopped on schedule at 127 of 251 tasks; no new modem result.
+- Detailed end report for `mars-suite/appc-gate-arm64`, request `1798248684694416721-ebb77f7b22ec`, posted on [#83](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/83#issuecomment-8090930656). 1,306 of 1,306 accepted; no wrong pass in 60,400 trials; about 38% of the exact bursts are not marked `clean`.
+- Notice on #69. Only this file changes in the repository.
+
+**Verified**
+
+- Read-only scripts over the receipts: 127 and 1,306 readable, all exit 0. The 127 outputs are byte-identical to the completed primary pass, all seven completed soak passes and the two completed board-slots requests.
+- `merge.py` of `appc-gate` on the accepted receipts: exit 0; 808 reference lines, 0 differ from the modem's committed held-out set 2.
+- `./fleet desk poll`, then `./fleet desk status`: 0 open questions. `./fleet reports status`: no question left to post. No test suite ran; no code changed.
+
+**Next**
+
+- For the submitting project: choose the new `clean` limit from the `appc-gate-arm64` records and commit it before any trial of held-out sets 3 and 4.
+- `./fleet desk status` shows 6 of 6 desk sessions used in 24 hours, so the timer may not start another Tyr for a new question until the count falls.
+- Open for the submitting project, in the `mercury-rung-sweep` README: whether the ten seeds should sample independent fades.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-26T10:32:00Z`, exit 0, up to this entry: 11 requests, tokens input_tokens: 22, cache_creation_input_tokens: 184358, cache_read_input_tokens: 1181867, output_tokens: 22115, peak context 184360, compactions 0, no workers.
