@@ -479,7 +479,7 @@ class Mechanical(Path_):
         self.refused("instructions for an agent", "name of an image")
 
     def test_a_bundle_with_too_much_unexplained_text_costs_no_review(self):
-        self.bundle(big="x" * (submission.MAX_TEXT_BYTES + 1))
+        self.bundle(big="x\n" * submission.MAX_TEXT_BYTES)
         self.submit()
         self.refused("that are not in the source")
         self.assertEqual(rv.load()["reviews"], [])
