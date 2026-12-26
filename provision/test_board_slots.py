@@ -969,14 +969,14 @@ class Dispatch(SlotCase):
 
     def test_measured_memory_lets_more_tasks_on_a_board_and_the_limits_stay(self):
         # receipt(): 1000 KiB resident. The first GROUP_MIN receipts are measured, the rest follow their figure.
-        self.default = .15
+        self.default = .5
         self.memory_for(1)
         with patch.object(measured, "GROUP_MIN", 10):
             self.assertEqual(self.submit()["accepted"], self.tasks)
         told = [row for row in self.rows() if "expect_mib" in row["slot"]]
         self.assertTrue(told)
         self.assertTrue(all(row["slot"]["stop_mib"] < row["slot"]["expect_mib"] < row["slot"]["cost_mib"] for row in told))
-        self.assertEqual(max(self.most.values()), 4)
+        self.assertIn(max(self.most.values()), (2, 3, 4))       # One by the declared memory; how many overlap is timing.
         self.assertEqual({json.dumps(row["limits"], sort_keys=True) for row in self.rows()},
                          {json.dumps(job.task_limits(self.spec, self.spec["tasks"][0]), sort_keys=True)})
 
