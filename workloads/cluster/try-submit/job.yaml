@@ -5,10 +5,10 @@ project: cluster         # the two folder names, lowercase-with-hyphens
 job_name: try-submit
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "ed191ed2e5bef3e72eed30dc48637a181ee88d32"    # submit.py writes this pin
   working_directory: workloads/cluster/try-submit                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "097c8973a15513905028691e4dfc3fc0b5449ce377a766c9978d16524e66e38c"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/cluster/try-submit/build.sh    # runs from the repository root and writes $OUT/try-submit.zip
