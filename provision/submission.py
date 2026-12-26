@@ -185,15 +185,16 @@ def scope(changes, files, others):
     taken = {str(v).strip("/") for v in others.values()} | {"workloads/" + name for name in others}
     taken = {t for t in taken if t.startswith("workloads/")}
     for status, mode, path in changes:
+        if not any(inside(path, f) for f in folders):
+            outside.append(path)
+            continue
         if not PLAIN.fullmatch(path) or any(p.lower().startswith(".git") or p in ("", ".", "..") for p in path.split("/")):
             odd.append(path)
         if status.startswith("D"):
             gone.append(path)
         elif mode not in MODES:
             special.append(path)
-        if not any(inside(path, f) for f in folders):
-            outside.append(path)
-        elif any(inside(path, t) and t != "workloads/" + name for t in taken
+        if any(inside(path, t) and t != "workloads/" + name for t in taken
                  for f, name in folders.items() if inside(path, f)):
             shared.append(path)
     for paths, key in ((outside, "outside"), (gone, "deleted"), (special, "mode"), (odd, "name"), (shared, "shared")):

@@ -41,7 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OWNER = REPO.split("/")[0]
 WORKFLOW = ".github/workflows/cluster-job.yml"
 API = "https://api.github.com/"
-MAIN = "refs/remotes/origin/main"
+BASE, MAIN = "main", "refs/remotes/origin/main"
 NOTES = ".tmp/submit"               # ignored by git
 START_SECONDS = 300                 # a run appears seconds after a push
 SAY_SECONDS = 300
@@ -221,7 +221,7 @@ class Submit:
         self.branch = branch
         if self.git.line("rev-parse", "--is-shallow-repository") == "true":
             self.git("fetch", "-q", "--unshallow", "origin")
-        self.git("fetch", "-q", "--no-tags", "origin", "+refs/heads/main:" + MAIN)
+        self.git("fetch", "-q", "--no-tags", "origin", "+refs/heads/%s:%s" % (BASE, MAIN))
         if not self.git.ok("merge-base", MAIN, "HEAD"):
             raise Stop(1, "This branch shares no history with origin/main. Start from it: git switch -c NAME origin/main")
 
