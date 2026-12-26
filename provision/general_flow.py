@@ -205,12 +205,13 @@ class Flow:
             return collections.Counter(n for w in self.open for n in w.busy())
 
     def room(self, state):
-        """{board: tasks it may hold at once}: job.MAX_SLOTS, or one while the operator's switch is on, on a board
-        whose firmware shows a power or heat flag of this boot, and on every board of a request without slots.
+        """{board: tasks it may hold at once}: job.MAX_SLOTS, or one on a board that the operator's switch holds to
+        one, on a board whose firmware shows a power or heat flag of this boot, and on every board of a request without slots.
         Memory is a second question (plan, and then the board itself)."""
-        most = job.MAX_SLOTS if self.slotted and not job.one_task() else 1
+        several = job.sharing() if self.slotted else set()
         room = collections.defaultdict(lambda: 1)
         for name, (_, facts) in state.items():
+            most = job.MAX_SLOTS if several is None or name in several else 1
             held, until = self.cap.get(name, (most, 0))
             room[name] = (1 if facts.get("flags") != CLEAN else
                           min(most, max(1, held)) if until > self.clock() else most)

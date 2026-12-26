@@ -898,6 +898,17 @@ class Dispatch(SlotCase):
         self.assertEqual({row["slot"]["index"] for plan in late for row in plan["assignments"].values()} - {0}, set())
         self.assertEqual({what for what, _ in self.plays}, {"general_slots"})     # still the slot worker
 
+    def test_the_switch_can_name_the_boards_that_still_take_several(self):
+        self.memory_for(4)
+        self.default = .4
+        self.switch.write_text(self.boards[0] + "\n" + self.boards[1] + "\n")
+        self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertEqual({n for n, most in self.most.items() if most > 1}, set(self.boards[:2]))
+        self.assertEqual({what for what, _ in self.plays}, {"general_slots"})
+        self.assertFalse(job.one_task())
+        self.switch.write_bytes(b"\xff")
+        self.assertTrue(job.one_task())             # What cannot be read turns sharing off.
+
     def test_a_board_with_a_power_flag_runs_one_task(self):
         self.flags = dict(b01="throttled=0x50000", b02="throttled=0x10000")
         self.assertEqual(self.submit()["accepted"], self.tasks)
