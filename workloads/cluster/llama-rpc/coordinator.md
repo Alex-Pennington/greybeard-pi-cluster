@@ -49,7 +49,7 @@ The coordinator keeps a model's attention, norms, router and output, and up to 7
 
 The disk speed is a short write test, which reads a little high. The point between 3.2 and 11.8 MiB/s where an unlimited load starts to fail is not known.
 
-For a cold load, set `LLAMA_RPC_UPLOADS` to the number of boards. They then share the coordinator's 1 Gb/s: about 13 Mbit/s each for 70 boards, 60 for 16. This is a share and not a limit. It holds only while that many boards load cold together: warm boards take almost nothing, and the few that remain each get their full 100 Mbit/s. Do not load one board with a slow card cold by itself.
+For a cold load, set `LLAMA_RPC_UPLOADS` to the number of boards. They then share the way to the boards. That was expected to be the coordinator's 1 Gb/s, about 13 Mbit/s each for 70 boards and 60 for 16. Measured, it is [one 100 Mb/s path](README.md#seventy-boards), so each got a tenth of that, and no server was killed. This is a share and not a limit. It holds only while that many boards load cold together: warm boards take almost nothing, and the few that remain each get their full 100 Mbit/s. Do not load one board with a slow card cold by itself.
 
 ## Build and test
 

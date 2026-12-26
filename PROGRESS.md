@@ -961,3 +961,33 @@ Session `tyr-pi-cluster-slots2-1225-1625` (Tyr, on Saga). Task from the window T
 **Sessions started today:** none. No workers.
 
 **Tokens** (`weekly-tokens.py 2026-12-25T16:20:00Z`, exit 0, up to this entry): 88 requests, 240 input, 302,069 cache write, 19,814,220 cache read, 66,722 output, peak context 312,718, no compaction, no workers.
+
+## 2026-12-26: tyr-pi-cluster-llm80-1225-1910
+
+Session `tyr-pi-cluster-llm80-1225-1910` (Tyr, on Saga, job `439f8e38`). Task from the window Tyr on Alex's order: run one large language model across all boards that qualify, measure it beside the x86 hosts, report on #69.
+
+**What changed**
+
+- `provision/llama_rpc.py`, `llama_rpc_plan.py`, `llama_rpc_check.yml`, `maintenance_cli.py`: `./fleet llama-rpc prepare`, `watch`, `pick`, `plan --experts`, `start --keep-going`; a closed terminal no longer drops the locks under a root play.
+- `workloads/cluster/llama-rpc/`: `coordinator.patch` for up to 95 servers, its build, the loopback and slow-card tests, `coordinator.md`.
+- `workloads/cluster/llama-rpc/README.md` and `ENGINEERING_LOG.md`: the results.
+- Boards: 55 have the memory controller on and 3 have swap off. Both stay.
+
+**Verified**
+
+- `tests.yml`, run 51844692304 on `feat/llama-rpc-moe-fleet`: `Ran 1990 tests`, `OK (skipped=8)`.
+- `llama-rpc.yml`, run 51851490374 on `feat/llama-rpc-moe-client`: success, 20 loopback checks and the slow-card loads.
+- The 80B model ran with 70 boards: 0.79 tokens/s, no power flag, no kill, 36.5 °C at most. 2,800 of 2,800 pieces read back from the boards equal the model file.
+- `./fleet status` after the last run: 77 ready, 3 held, 0 drained, 0 offline, as before. Pi dispatch runs, autoqueue is not held.
+
+**Next**
+
+- Not done: Q4_K_M and the four-host x86 comparison, both limited by 100 Mb/s ports. The answers of the 32-board run are unverified, because a script fault purged the data.
+- No test catches removal of the guard against a second Ctrl-C in `llama_rpc.each`. A hang-up during a single-board `./fleet maintain` still drops the locks.
+- `/opt/greybeard-admin/power_window.py` is older than the repository's: it lacks the rule for tolerated boards. Left as found.
+- The model file stays on Munin at `/scratch/llm80/Q3_K_S.gguf`. The run scripts and the read-back checker are in `local/llama-rpc/llm80/` on Saga.
+- No issue filed (burn-down rule).
+
+**Sessions started:** none. Seven workers inside this session, all finished.
+
+**Tokens** (`weekly-tokens.py 2026-12-25T19:10:00Z`, exit 0, up to this entry): 172 requests, 452 input, 436,971 cache write, 36,482,180 cache read, 162,378 output, peak context 365,952, 1 compaction. Workers, requests and output: coordinator patch 68 and 112,645; fleet commands 16 and 58,649; review fixes 17 and 66,100; reviews of the fleet commands 9 and 26,176, 9 and 23,108, 4 and 5,873; review of the patch 10 and 21,075.
