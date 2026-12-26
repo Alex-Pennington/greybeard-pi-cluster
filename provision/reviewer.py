@@ -33,7 +33,7 @@ import difflib
 import fcntl
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import shutil
@@ -44,6 +44,7 @@ import tempfile
 import time
 import unicodedata
 import zipfile
+import zlib
 
 import yaml
 
@@ -377,9 +378,11 @@ def unpack(archive, spec, name):
         with zipfile.ZipFile(archive) as z:
             general_job.check_zip(z, 512 << 20)
             files = {info.filename: z.read(info) for info in z.infolist()}
+        general_job.require(not any(str(up) in files for path in files for up in PurePosixPath(path).parents),
+                            "a file and a folder have the same name")
         for path, pin in spec["build"]["binaries"].items():
             general_job.require(path in files and general_job.sha(files[path]) == pin, "a pinned binary is missing or differs")
-    except (ValueError, zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError) as error:
+    except (ValueError, zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error) as error:
         raise Changes(told([submission.Fault("workloads/%s/job.yaml" % name, "The bundle cannot be used: %s." % error,
                                              "Correct the build and run submit.py again.")])) from None
     return files
@@ -451,9 +454,21 @@ def bundle(get, name, job, scratch):
     return names_ok(job["bundle"]) + submission.measured(name, spec, job["measured"])
 
 
+def registered(main):
+    """The three registration files on main. Their being damaged is no submitter's fault."""
+    now = {path: aq.git("show", "%s:%s" % (main, path)) for path in (aq.REGISTRY, aq.TICKETS, aq.MAP)}
+    try:
+        general_job.load_registry(now[aq.REGISTRY])
+        aq.load_tickets(now[aq.TICKETS])
+        aq.split_map(now[aq.MAP])
+    except (ValueError, SyntaxError):
+        raise aq.Unsure("the registration files on main cannot be read") from None
+    return now
+
+
 def plan(case, main, skip=()):
     """The three registration files with every job of the case in them."""
-    now = {path: aq.git("show", "%s:%s" % (main, path)) for path in (aq.REGISTRY, aq.TICKETS, aq.MAP)}
+    now = registered(main)
     new = dict(now)
     for name, job in case["jobs"].items():
         if name not in skip:
@@ -526,13 +541,17 @@ def describe_binaries(name, files, put):
 
 
 def spread(values):
-    """The distinct values of one placeholder in words, and whether all of them are covered."""
+    """The distinct values of one placeholder in words, and whether all of them are covered. Texts that differ only in
+    their digits are one shape, written with N for a run of digits."""
     values = {str(v) for v in values}
     numbers = {int(v) for v in values if re.fullmatch(r"[0-9]{1,18}", v)}
-    rest = sorted(v for v in values if not re.fullmatch(r"[0-9]{1,18}", v))
+    shapes = {}
+    for value in sorted(v for v in values if not re.fullmatch(r"[0-9]{1,18}", v)):
+        shapes.setdefault(re.sub(r"[0-9]+", "N", value), []).append(value)
+    rest = [v[0] if len(v) == 1 else "%s (%d, such as %s)" % (shape, len(v), v[0]) for shape, v in shapes.items()]
     text = ["%d whole numbers from %d to %d" % (len(numbers), min(numbers), max(numbers))] if numbers else []
     if rest:
-        text.append("%d texts: %s" % (len(rest), "  ".join(rest[:VALUES])))
+        text.append("%d shapes of text: %s" % (len(rest), "  ".join(rest[:VALUES])))
     return "; ".join(text), len(rest) <= VALUES
 
 
@@ -911,7 +930,7 @@ def register(entry, case):
         files = aq.hashes(case["tree"])
         if landed(parents[0], entry["merge"], case["folders"], files) or aq.hashes(aq.blobs(main, *case["folders"])) != files:
             raise Changes(["The pull request is merged, but main does not hold the reviewed files, so the job is not registered."], ends=NEW)
-        rows = aq.load_tickets(aq.git("show", main + ":" + aq.TICKETS))
+        rows = json.loads(registered(main)[aq.TICKETS])
         there = {name for name, job in case["jobs"].items() if name in rows and (
             {k: rows[name][k] for k in ("manifest", "pr", "run")} == dict(manifest=general_job.sha(job["raw"]), pr=entry["pr"], run=job["run"]))}
         new = plan(case, main, skip=there)

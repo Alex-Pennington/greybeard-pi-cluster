@@ -441,6 +441,22 @@ class Mechanical(Path_):
         self.bundle(extra="x")
         self.refused("bundle SHA-256 differs")
 
+    def test_a_bundle_whose_names_clash(self):
+        self.bundle(**{"task.py/x": "x"})
+        self.submit()
+        self.refused("a file and a folder have the same name")
+
+    def test_damaged_registration_files_on_main_are_not_the_submitters_fault(self):
+        self.submit()
+        self.hub.write(aq.TICKETS, "{ }")
+        self.hub.commit("damage")
+        self.poll()
+        self.assertEqual(self.said(), [])
+        self.hub.write(aq.TICKETS, "{}\n")
+        self.hub.commit("repair")
+        self.poll()
+        self.assertEqual(self.hub.merges, 1)
+
     def test_files_that_instruct_agents_or_hide_from_read(self):
         self.submit(**{"CLAUDE.md": "x", "notes.pdf": "text"})
         self.refused("instructions for an agent", "name of an image")
@@ -1047,8 +1063,9 @@ class Parts(unittest.TestCase):
         lines, whole = rv.describe_manifest(NAME, spec)
         self.assertTrue(whole)
         self.assertIn("/etc/passwd", "\n".join(lines))
-        for task in spec["tasks"]:
-            task["params"]["x"] = "v" + task["id"]
+        self.assertIn("tN (3000, such as t0)", rv.spread(t["id"] for t in spec["tasks"])[0])
+        for number, task in enumerate(spec["tasks"]):
+            task["params"]["x"] = "".join("abcdefghij"[int(d)] for d in str(number))
         self.assertFalse(rv.describe_manifest(NAME, spec)[1])
 
     def test_the_checklist_and_the_schema_agree(self):
