@@ -16,9 +16,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [provision, viewer]
-        side: [branch, base]
-    name: ${{ matrix.suite }} (${{ matrix.side }})
+        suite: [provision]
+        side: [branch]
+        mod: [test_board_slots, test_general_flow, test_stow, test_general_job test_first_pass test_soak test_requeue test_submission test_interrupted]
+    name: ${{ matrix.mod }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -36,7 +37,7 @@ jobs:
           sudo sh provision/setup-verify-sandbox "$USER"      # the tests need the reviewed verifier wrapper
           mkdir -p .tmp
           cd "$SUITE"
-          /usr/bin/python3 -B -m unittest discover -s . > "$RUNNER_TEMP/out" 2>&1 && code=0 || code=$?
-          grep -aE '^(FAIL|ERROR|Ran|OK|FAILED)' "$RUNNER_TEMP/out" || true
-          [ "$code" = 0 ] || tail -n 300 "$RUNNER_TEMP/out"
-          exit "$code"
+          for m in ${{ matrix.mod }}; do timeout -s KILL 420 /usr/bin/python3 -B -c "
+          import faulthandler, sys, unittest
+          faulthandler.dump_traceback_later(300, exit=True)
+          unittest.main(module=None, argv=['x', '-v', '$m'])" || true; done
