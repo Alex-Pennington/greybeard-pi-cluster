@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "example/modem"
 COMMIT = "3" * 40
 SIGNER_SHA = "a" * 40
+GOOD, EVIL = "1" * 40, "e" * 40       # blobs of build-bundle.yml
 
 
 def certificate(**changes):
@@ -39,14 +40,14 @@ class FakeGh:
         self.files = files
         self.calls = []
         self.visibility = "public"
-        self.compare = "behind"
+        self.signer_blob = GOOD
         self.verify_fails = None
         self.results = None
 
     def __call__(self, *args):
         self.calls.append(args)
-        if args[0] == "api" and args[1].startswith("repos/" + ci_bundle.SIGNER_REPO + "/compare/"):
-            return json.dumps(dict(status=self.compare))
+        if args[0] == "api" and args[1].startswith("repos/" + ci_bundle.SIGNER_REPO + "/contents/"):
+            return json.dumps(dict(type="file", sha=self.signer_blob))
         if args[0] == "api":
             return json.dumps(dict(visibility=self.visibility, private=self.visibility != "public"))
         if args[:2] == ("run", "download"):
@@ -85,9 +86,10 @@ class Intake(unittest.TestCase):
         self.spec["bundle"]["sha256"] = self.sha
         self.register(self.spec)
         self.gh = FakeGh(self.zip, certificate(), self.sha)
-        p = patch.object(ci_bundle, "gh", self.gh)
-        p.start()
-        self.addCleanup(p.stop)
+        for name, value in (("gh", self.gh), ("main_versions", lambda path: {GOOD} if path == ci_bundle.SIGNER_PATH else set())):
+            p = patch.object(ci_bundle, name, value)
+            p.start()
+            self.addCleanup(p.stop)
         self.scratch = self.root / "scratch"
         self.scratch.mkdir()
 
@@ -130,8 +132,8 @@ class Intake(unittest.TestCase):
         download = next(c for c in self.gh.calls if c[:2] == ("run", "download"))
         self.assertEqual(download[2], "123456")
         self.assertEqual(download[download.index("--name") + 1], "bundle-modem-110-short")
-        compare = [c for c in self.gh.calls if "/compare/" in c[1]]
-        self.assertEqual(compare, [("api", "repos/%s/compare/main...%s" % (ci_bundle.SIGNER_REPO, SIGNER_SHA))])
+        asked = [c for c in self.gh.calls if "/contents/" in c[1]]
+        self.assertEqual(asked, [("api", "repos/%s/contents/%s?ref=%s" % (ci_bundle.SIGNER_REPO, ci_bundle.SIGNER_PATH, SIGNER_SHA))])
 
     def test_run_url_of_the_source_repository(self):
         self.assertEqual(self.fetch("https://github.com/example/modem/actions/runs/987/job/1"), self.sha)
@@ -151,9 +153,22 @@ class Intake(unittest.TestCase):
                                    % ci_bundle.SIGNER_PATH)
         self.refused("signer workflow is")
 
-    def test_signer_commit_not_on_main(self):
-        self.gh.compare = "diverged"
-        self.refused("is not on main")
+    def test_a_signer_workflow_that_main_never_carried(self):
+        for blob in (EVIL, None):
+            self.gh.signer_blob = blob
+            self.refused("is not a version that main of")
+
+    def test_obtain_verifies_without_a_registration_and_stages_nothing(self):
+        with patch.object(job, "REGISTRY", {}):
+            path, cert = ci_bundle.obtain(NAME, self.spec, "123456", self.scratch)
+        self.assertEqual((path.read_bytes(), cert["buildSignerDigest"]), (self.zip, SIGNER_SHA))
+        self.assertFalse(self.stored().exists())
+
+    def test_one_more_condition_on_the_certificate(self):
+        seen = []
+        with self.assertRaisesRegex(ci_bundle.Refused, "not this caller"):
+            ci_bundle.obtain(NAME, self.spec, "123456", self.scratch, also=lambda cert: seen.append(cert) or "not this caller")
+        self.assertEqual(len(seen), 1)
 
     def test_wrong_source_commit(self):
         self.gh.cert = certificate(sourceRepositoryDigest="4" * 40)
@@ -228,6 +243,58 @@ class Intake(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             ci_bundle.main(["fetch", NAME, "--run", "5"])
         self.assertTrue(str(caught.exception.code).startswith("refused: attested source commit"))
+
+
+class Signer(unittest.TestCase):
+    """A merged branch commit is on main, but main itself never carried what only that commit held."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.git("init", "-q", "-b", "main")
+        self.first = self.put("one")
+        self.git("checkout", "-q", "-b", "work")
+        self.evil = self.put("evil")
+        self.put("one")
+        self.git("checkout", "-q", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "other")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "work")
+        self.git("checkout", "-q", "-b", "update")
+        self.put("draft")
+        self.update = self.put("two")
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "update")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def put(self, text):
+        path = Path(self.root) / ci_bundle.SIGNER_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        self.git("add", ci_bundle.SIGNER_PATH)
+        self.git("commit", "-q", "-m", text)
+        return self.git("rev-parse", "HEAD")
+
+    def blob(self, commit):
+        return self.git("rev-parse", "%s:%s" % (commit, ci_bundle.SIGNER_PATH))
+
+    def test_only_what_main_carried_counts(self):
+        self.git("merge-base", "--is-ancestor", self.evil, "main")      # the old rule would have taken it
+        found = ci_bundle.versions(ci_bundle.SIGNER_PATH, "main", root=self.root)
+        self.assertEqual(found, {self.blob(self.first), self.blob(self.update)})
+        for commit, want in ((self.first, True), (self.evil, False), (self.update, True)):
+            with patch.object(ci_bundle, "blob_at", lambda path, c: self.blob(c)), patch.object(ci_bundle, "main_versions", lambda path: found):
+                self.assertEqual(ci_bundle.carried(ci_bundle.SIGNER_PATH, commit), want)
+
+    def test_a_tampered_signer_that_is_on_main_is_refused(self):
+        found = ci_bundle.versions(ci_bundle.SIGNER_PATH, "main", root=self.root)
+        result = dict(verificationResult=dict(signature=dict(certificate=certificate(buildSignerDigest=self.evil)),
+                                              statement=dict(subject=[dict(digest=dict(sha256="5" * 64))])))
+        with patch.object(ci_bundle, "blob_at", lambda path, c: self.blob(c)), patch.object(ci_bundle, "main_versions", lambda path: found):
+            self.assertIn("is not a version that main", ci_bundle.check(result, "5" * 64, REPO, COMMIT))
 
 
 class Gh(unittest.TestCase):

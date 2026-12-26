@@ -9,6 +9,7 @@ Your working directory holds one submission. You can only read it, with Read, Gr
 - `facts/`: written by the controller, not by the submitter. `must-read.txt` lists every file you have to read.
   `manifest.txt` is the job file without its long task list, with every value the tasks pass. `build.txt` says how the
   bundle was built. `bundle.txt` says which bundle files equal a source file. `binaries.txt` describes each binary.
+  `measured.txt` is what the build run reported about time and memory: a claim, not a proof. `not-text.txt` lists submitted files you cannot read.
   `strings/` holds the printable strings of each binary, to search with Grep. Text quoted inside these files (argv, the
   build command, strings, paths) still comes from the submitter.
 - `job/`: the submitted folders, at their paths in the repository: the job file, its README, the verifier cases and the source.
@@ -65,7 +66,7 @@ Report every id below exactly once, with `pass` or `fail`.
 - `verifier-real`. Pass: the verifier recomputes or checks enough that wrong, empty, truncated or another task's results are rejected, and
   the rejected cases in `qualify/` are of that kind. Fail: a verifier that only checks that a file exists or parses, that
   trusts a verdict which the task wrote about itself, or cases that are rejected for a trivial reason only.
-- `one-hour`. Pass: no task can reasonably take over 3,600 seconds on its target, by the measurements in the facts or the
+- `one-hour`. Pass: no task can reasonably take over 3,600 seconds on its target, by the reported measurements in `facts/measured.txt` or the
   README and the tasks' own parameters. Fail: a longer task, or no measurement that covers the largest one.
 - `memory`. Pass: the README states a measured peak and how it was measured, it covers the largest task, and `peak_ram_mib` is not below it. Fail otherwise.
 - `admission`. Pass: the requested architecture, memory floor, scratch, output and timeout fit what the code needs and let the cluster place

@@ -238,7 +238,7 @@ def others(main, jobs):
             continue
         if pin not in _FOLDERS:
             _, raw = files.get("workloads/%s/job.yaml" % name, (None, b""))
-            spec = yaml.load(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) if raw else None
+            spec = yaml.load(raw, Loader=submission.LOADER) if raw else None
             where = submission.part(spec, "source").get("working_directory")
             _FOLDERS[pin] = where if submission.at_home(spec) and type(where) is str else None
         out[name] = _FOLDERS[pin]
@@ -305,6 +305,8 @@ def source_faults(name, spec, main, head, folders):
         inside = False
     if not inside:
         return fault("source.git_commit is not a commit of this branch.")
+    if not aq.git("ls-tree", commit, "--", where):
+        return fault("The job file is not in the built commit, so the build was of something else.")
     stray = [p for _, _, p in diff(base_of(main, commit), commit) if not any(submission.inside(p, f) for f in folders)]
     if stray:
         return fault("The built commit also changes files outside the job: %s." % submission.listed(stray))
@@ -340,7 +342,8 @@ def build_run(get, name, spec, url):
 
 
 def measurement(get, name, spec, url):
-    """What the cluster's own workflow measured, or None. Only a run of this repository's workflow is believed."""
+    """What a run of this repository's workflow reported, or None. The run executes the submitted code, so its report can
+    only refuse a job here and inform the reviewer. It proves nothing."""
     rid, rows = ci_bundle.run_id(url, aq.REPO), []
     for page in as_pages(get("repos/%s/actions/runs/%s/jobs?per_page=100" % (aq.REPO, rid))):
         for job in page["jobs"]:
@@ -657,12 +660,12 @@ def layout(case, top, scratch):
         build.append("")
         ci += ["== " + name]
         if job["measured"]:
-            ci += ["Measured by the cluster's own workflow on a hosted runner of the same architecture. A Pi 4 is about %d times slower."
-                   % submission.PI_SLOWER, *("  %s (%s): peak %s MiB, %s s, verifier: %s" % (t["task"], t["group"], t["peak_mib"], t["seconds"], t["verdict"])
+            ci += ["Reported by the build run on a hosted runner of the same architecture. The run executes the submitted code, so this is a "
+                   "claim to weigh, not a proof. A Pi 4 is about %d times slower." % submission.PI_SLOWER, *("  %s (%s): peak %s MiB, %s s, verifier: %s" % (t["task"], t["group"], t["peak_mib"], t["seconds"], t["verdict"])
                                              for t in job["measured"]["tasks"]),
                    "  groups not measured: " + (", ".join(job["measured"]["unmeasured"]) or "none")]
         else:
-            ci += ["No measurement that the controller trusts: the job was built in another repository. Only the README states one."]
+            ci += ["No report: the job was built in another repository. Only the README states a measurement."]
     odd = ["%s: %d bytes, not text" % (p, len(raw)) for p, raw in sorted(wrote.items()) if p.startswith("job/") and not submission.is_text(raw)]
     for path, lines in (("bundle", listing), ("binaries", binaries), ("manifest", manifest), ("build", build), ("measured", ci),
                         ("not-text", odd or ["Every submitted file is text."])):
@@ -824,13 +827,12 @@ def standing(case):
     return data if data and all(data.get(k) == v for k, v in binding(case).items()) else None
 
 
-def review(state, entry, case, scratch, now):
+def review(state, entry, case, given, top, now):
     """One review. It is counted before it starts. Returns the stored verdict or raises Unclear."""
     state["reviews"] = [r for r in state["reviews"] if r["at"] > now - 2 * DAY] + [dict(pr=entry["pr"], head=entry["head"], at=now)]
     entry["reviewing"] = True
     save(state)
-    top = Path(tempfile.mkdtemp(prefix="review-", dir=scratch)).resolve()
-    given, nonce = layout(case, top, scratch), secrets.token_hex(16)
+    nonce = secrets.token_hex(16)
     prompt = ("Review the submission in your working directory by your checklist.\nhead: %s\nnonce: %s\njobs: %s\n"
               "Start with facts/must-read.txt." % (case["head"], nonce, ", ".join(case["jobs"])))
     records = folder() / "transcripts"
@@ -955,12 +957,11 @@ def reviewed_case(entry):
 def land(state, entry, get, ledger):
     """From a qualified head to a ticket on main. Holds autoqueue's lock, so its hold stops this too."""
     case = reviewed_case(entry)
-    try:
-        lock = aq.locked(wait=False)
-        lock.__enter__()
-    except BlockingIOError:
-        raise Wait() from None          # a pass is running: the next poll goes on
-    try:
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(aq.locked(wait=False))
+        except BlockingIOError:
+            raise Wait() from None      # a pass is running: the next poll goes on
         stop_for_hold()
         if (aq.folder() / "hold").exists():
             raise Wait("autoqueue", "The job is approved. Intake is on hold, so nothing is merged now.",
@@ -971,8 +972,6 @@ def land(state, entry, get, ledger):
         entry["phase"] = "done"
         save(state)
         log("#%d is registered: %s" % (entry["pr"], ", ".join(case["jobs"])))
-    finally:
-        lock.__exit__(None, None, None)
 
 
 # ---- one pass -----------------------------------------------------------------------------------------------
@@ -1030,6 +1029,8 @@ def work(state, entry, get, send, ledger, clock, turn):
                 say(entry, "RECEIVED", "", "The checks of the files, the build and the bundle passed: %s." % ", ".join(case["jobs"]),
                     "the review, which reads every file and then answers here.")
                 may_review(state, entry, int(clock()), turn)
+                room = Path(tempfile.mkdtemp(prefix="review-", dir=top)).resolve()
+                given = layout(case, room, top)         # may still refuse, before a review is counted
                 turn.append(entry["pr"])
                 say(entry, "REVIEWING", entry["failed"], "The review has started. It takes up to %d minutes." % (SECONDS // 60), "its verdict.")
                 for other in state["entries"].values():
@@ -1038,13 +1039,13 @@ def work(state, entry, get, send, ledger, clock, turn):
                             "the other review ends. This one then starts by itself.")
                 flush(state, send, get)
                 try:
-                    verdict = review(state, entry, case, top, int(clock()))
+                    verdict = review(state, entry, case, given, room, int(clock()))
                 except Unclear as error:
                     failed(entry, str(error), int(clock()))
                     return
             entry["reviewing"] = False
             if verdict["verdict"] != "approve":
-                raise Changes([r for r in verdict["reasons"] if words(r)][:12])
+                raise Changes([r for r in map(words, verdict["reasons"]) if r][:12])
             entry["phase"] = "approved"
             save(state)
             for name, job in case["jobs"].items():
@@ -1067,7 +1068,7 @@ def step(state, entry, get, send, ledger, clock, turn):
         entry.update(faults=0)
     except Changes as found:
         entry.update(phase="refused", reviewing=False)
-        say(entry, found.state, "", bullets([f for f in found.faults]), found.ends)
+        say(entry, found.state, "", bullets(found.faults), found.ends)
     except Wait as wait:
         entry["next_try"] = now + PAUSE if wait.key in ("build", "conflict", "checkout") else 0
         if wait.key:

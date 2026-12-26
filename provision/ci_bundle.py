@@ -188,8 +188,9 @@ def check(result, sha256, repo, commit):
     return None
 
 
-def attested(zip_path, sha256, repo, commit):
-    """Verify the attestation with gh and the fields gh does not check; refuse unless one fits."""
+def attested(zip_path, sha256, repo, commit, also=None):
+    """Verify the attestation with gh and the fields gh does not check; refuse unless one fits. `also` may give one more
+    reason against a certificate that otherwise fits."""
     out = gh("attestation", "verify", str(zip_path), "--repo", repo,
              "--signer-workflow", SIGNER_WORKFLOW, "--source-digest", commit,
              "--cert-oidc-issuer", ISSUER, "--deny-self-hosted-runners", "--format", "json")
@@ -200,11 +201,13 @@ def attested(zip_path, sha256, repo, commit):
     results = [r for r in results if isinstance(r, dict)] if isinstance(results, list) else []
     refuse(results, "no attestation verified for the bundle")
     reasons = [check(r, sha256, repo, commit) for r in results]
+    if also:
+        reasons = [why or also(r["verificationResult"]["signature"]["certificate"]) for why, r in zip(reasons, results)]
     refuse(None in reasons, next((r for r in reasons if r), ""))
     return results[reasons.index(None)]["verificationResult"]["signature"]["certificate"]
 
 
-def obtain(name, spec, run, folder, artifact=None):
+def obtain(name, spec, run, folder, artifact=None, also=None):
     """Download the bundle of a job file into the empty directory `folder` and verify it. Returns (the ZIP, the
     certificate that fits). Stages nothing and needs no registration."""
     repo = source_repo(spec, name)
@@ -216,7 +219,7 @@ def obtain(name, spec, run, folder, artifact=None):
     zip_path = download(repo, rid, artifact or "bundle-" + spec["job_name"], into)
     got = general_job.digest(zip_path)
     refuse(got == want, "bundle SHA-256 %s differs from the job file's bundle.sha256 %s" % (got, want))
-    return zip_path, attested(zip_path, want, repo, commit)
+    return zip_path, attested(zip_path, want, repo, commit, also)
 
 
 def fetch(name, run, artifact=None, scratch=None):

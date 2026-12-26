@@ -1,0 +1,18 @@
+# Template. Not installed. Replace @ROOT@ with the live checkout. Nothing runs until a person installs the
+# unit and enables the timer. It checks the owner's open job submissions, runs one read-only Claude review at a
+# time in its own transient unit (greybeard-review), merges what passes, pushes its registration to GitHub main and
+# comments on the pull request. Its state is in local/controller/submissions/.
+[Unit]
+Description=Greybeard submissions: check, review, merge and register job pull requests once
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+UMask=0077
+# NoNewPrivileges must stay unset: the verifier cases run through sudo and the root-owned wrapper, as in
+# greybeard-autoqueue.
+Environment=PATH=/home/rayven/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=LANG=en_US.UTF-8
+# One review of at most 2,460 s, the verifier cases of at most 4 jobs at 1,500 s each, and the downloads.
+TimeoutStartSec=10800
+ExecStart=/usr/bin/python3 -B @ROOT@/provision/reviewer.py poll
