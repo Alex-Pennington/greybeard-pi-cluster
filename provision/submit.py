@@ -267,19 +267,35 @@ class Submit:
         """{registered job outside this submission: its source folder}, from main."""
         registry = general_job.load_registry(self.git("show", MAIN + ":provision/registry.json"))
         files = self.git.files(MAIN, ["workloads/%s/job.yaml" % n for n in registry if n not in self.names])
+        # Only a job built from this repository has a source folder here. Reading all the job files takes a while.
+        files = {p: raw for p, raw in files.items() if REPO.split("/")[1].encode() in raw}
         out = {}
         for name in registry:
             if name not in self.names:
                 spec, _ = submission.parse(name, files)
                 out[name] = submission.part(spec, "source").get("working_directory") if submission.at_home(spec) else ""
         self.registered = {n for n in self.names if n in registry}
+        self.tickets = {n for n in json.loads(self.git("show", MAIN + ":provision/tickets.json")) if n in self.names}
         return out
+
+    def on_line(self, commit):
+        """True when a commit branched from main itself. A commit of a branch that was merged later is in main too,
+        but main never stood there, so the cluster could not tell what the branch changed."""
+        bases = set(self.git.line("merge-base", "--all", MAIN, commit).split())
+        return bases <= set(self.git.line("rev-list", "--first-parent", MAIN).split())
+
+    def landed(self, tree):
+        """True when this branch is in main and nothing here is new."""
+        return self.git.ok("merge-base", "--is-ancestor", "HEAD", MAIN) and tree == self.git.line("rev-parse", "HEAD^{tree}")
 
     # -- checks
     def check(self, tree, pinned=False):
         files = self.git.files(tree, self.folders())
         changes = self.changes(tree)
         faults = submission.scope(changes, files, self.others())
+        for name in sorted(self.tickets):
+            faults.append(Fault("workloads/" + name, "%s was submitted before, and main has its ticket, so the name is closed." % name,
+                                "Use a new name, such as %s-2: rename the folder and correct the names in job.yaml." % name))
         extra = [n for n in submission.jobs_in(p for s, _, p in changes if s != "D") if n not in self.names]
         if extra:
             faults.append(Fault(", ".join(extra), "This branch also changes jobs that you did not name.",
@@ -301,7 +317,7 @@ class Submit:
             say("Note: .gitignore keeps these files out: %s. If the build needs one, rename it or run git add -f on it." %
                 submission.listed(hidden))
         for name in sorted(self.registered):
-            say("Note: %s is already registered. The cluster takes no second pass under a name that was queued: use %s-2." %
+            say("Note: %s is already registered. A name that was queued is closed: if this one was, use %s-2." %
                 (name, name))
 
     def fresh(self, name, files, tree):
@@ -317,7 +333,8 @@ class Submit:
             return False
         if submission.at_home(spec):
             since = spec["source"]["git_commit"]
-            if not (self.git.ok("cat-file", "-e", since + "^{commit}") and self.git.ok("merge-base", "--is-ancestor", since, "HEAD")):
+            if not (self.git.ok("cat-file", "-e", since + "^{commit}") and self.git.ok("merge-base", "--is-ancestor", since, "HEAD")
+                    and self.on_line(since)):
                 return False
         else:
             since = self.git.line("log", "-1", "--format=%H", "HEAD", "--", folder + "/submission.json")
@@ -381,7 +398,7 @@ class Submit:
         """Build and measure on GitHub. Returns {name: (commit, run URL, result)}."""
         head = self.git.line("rev-parse", "HEAD")
         waiting = all(submission.unpinned(submission.read_yaml(files["workloads/%s/job.yaml" % n])) for n in names)
-        run = self.runs(head) if waiting and tree == self.git.line("rev-parse", "HEAD^{tree}") else None
+        run = self.runs(head) if waiting and tree == self.git.line("rev-parse", "HEAD^{tree}") and self.on_line(head) else None
         if run and run["status"] == "completed" and run["conclusion"] != "success" and self.reported(run):
             self.git("commit", "-q", "--allow-empty", "-m", "%s: build again" % ", ".join(names))
             run = None
@@ -522,8 +539,8 @@ class Submit:
             say("Note: peak_ram_mib is far above the measurement. A lower value lets more work run beside the job.")
 
     # -- the pull request
-    def pull_request(self):
-        """The number of this branch's pull request, opened now if there is none."""
+    def pull_request(self, landed=False):
+        """This branch's pull request, opened now if there is none and the branch is not in main yet."""
         head = self.git.line("rev-parse", "HEAD")
         rows = self.hub.call("repos/%s/pulls?head=%s:%s&state=all&per_page=100" % (REPO, OWNER, self.branch))
         rows = sorted(rows, key=lambda r: r["number"], reverse=True)
@@ -544,6 +561,9 @@ class Submit:
             if row.get("merged_at") and row["head"]["sha"] == head:
                 say("Pull request: %s (merged)" % row["html_url"])
                 return row
+        if landed:
+            raise Stop(1, "There is nothing to submit: main has all of this branch, and no pull request of %s ended at this commit. "
+                          "Change the job, or make a new one with: submit.py new PROJECT/JOB" % self.branch)
         data = dict(title="Submit " + ", ".join(self.names), head=self.branch, base="main", body=(
             "Cluster job submission, made by `provision/submit.py`.\n\n%s\n\nThe pins, the build run and the measurement are in each "
             "job's folder." % "\n".join("- `workloads/%s/`" % n for n in self.names)))
@@ -580,7 +600,8 @@ class Submit:
             if set(states) == set(self.names) and set(states.values()) <= GOOD | BAD:
                 bad = sorted(n for n, state in states.items() if state in BAD)
                 if bad:
-                    raise Stop(1, "\nNot queued: %s. Correct what the comment says and run the command again." % ", ".join(bad))
+                    raise Stop(1, "\nNot queued: %s. Correct what the comment says and run the command again. The cluster does not "
+                                  "look at an unchanged job twice." % ", ".join(bad))
                 say("\nQueued. Results: the pull request gets one more comment when the job ends.")
                 return
             if not states and self.hub.call("repos/%s/pulls/%d" % (REPO, number))["state"] != "open":
@@ -596,6 +617,14 @@ class Submit:
     def go(self, only_check=False, wait=True):
         self.prepare()
         tree = self.tree()
+        if self.landed(tree):
+            say("Main has everything on this branch.")
+            if not only_check:
+                self.hub = self.hub or Hub()
+                row = self.pull_request(landed=True)
+                if wait:
+                    self.follow(row)
+            return
         files = self.check(tree)
         self.remarks(files)
         stale = [n for n in self.names if not self.fresh(n, files, tree)]
@@ -619,7 +648,7 @@ class Submit:
             self.commit("%s: pin the measured build" % away[0])
         self.commit("%s: update" % ", ".join(self.names))
         self.check(self.git.line("rev-parse", "HEAD^{tree}"), pinned=True)
-        if not self.git.ok("merge-tree", "--write-tree", "HEAD", MAIN):
+        if not (self.git.ok("merge-tree", "--write-tree", "HEAD", MAIN) and self.on_line("HEAD")):
             self.merge_main()
         self.push()
         row = self.pull_request()
