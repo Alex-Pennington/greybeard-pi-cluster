@@ -1126,11 +1126,12 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
     pending.sort(key=lambda task: task in last)
     ramp = getattr(pack, "ramp", None)
+    # Continuous dispatch gives a size, and puts the boards without a task first.
+    free = list(available) if pack or size is not None else sorted(available)
     if size is None:
         done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
         size = ramp(done, len(available)) if ramp else ramp_size(done, len(available))
-    # Continuous dispatch (it gives a size) puts the boards without a task first.
-    free, tasks = (list(available) if pack or size is not None else sorted(available)), {}
+    tasks = {}
     for task in pending:
         if len(tasks) >= size:
             break
