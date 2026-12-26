@@ -44,6 +44,7 @@ WHOLE_WAVE = 4                  # A wave of at least this many with none accepte
 MAX_OPEN = 16           # Waves in flight at once: each is one ansible-playbook on the controller.
 MAX_OPEN_SLOTS = 24     # The same for a request in board slots: a wave gives a board one task.
 FULL_WAIT = 300         # A board that had no room for one more task is offered no more than it holds for this long.
+CROWD_RECENT, CROWD_LIMIT = 32, 8     # So many of the last tasks crowded: no task beside another for now.
 CLEAN = "throttled=0x0"     # general_slot_worker.CLEAN: any other reading, and the board takes one task.
 FAULT_PATIENCE = 300    # A fault that persists this long drains; a wave fault that does ends the request.
 WAVE_FAULTS = 3         # Preflight errors or play timeouts in a row, with no clean wave between them.
@@ -147,6 +148,7 @@ class Flow:
         self.packed = -(-bundle.stat().st_size // job.MIB) if self.slotted else 0
         self.cap = {}       # board -> (the tasks it held when it had no room for one more, until when that counts)
         self.idle = {}      # board -> KiB available when it last had no task of this request
+        self.recent = collections.deque(maxlen=CROWD_RECENT)    # True for a crowded task, False for an accepted one.
         self.crowded = set()    # Tasks a board stopped for the sake of its others: each gets a board of its own.
         for folder in self.waves:
             if (folder / "checked").exists():
@@ -229,7 +231,11 @@ class Flow:
 
     def spare(self, boards):
         """{board: MiB left for one more task beside those it has}. Nothing beside a task that must be alone, and
-        nothing on a board whose free memory without a task is not known yet."""
+        nothing on a board whose free memory without a task is not known yet. Nothing at all while many of the
+        last tasks were crowded: a crowded task is not counted as failed, so a build that is broken would go
+        through its whole backlog that way. Alone on their boards, its tasks are judged and stop the request."""
+        if sum(self.recent) >= CROWD_LIMIT:
+            return dict.fromkeys(boards, 0)
         with self.lock:
             on = collections.defaultdict(list)
             for wave in self.open:
@@ -266,6 +272,9 @@ class Flow:
         self.used.add(board)
         self.silent[board] = 0
         self.crowded.add(row["task"])
+        self.recent.append(True)
+        if sum(self.recent) == CROWD_LIMIT:
+            print("One task per board for now", self.root.name, CROWD_LIMIT, "of the last tasks were crowded", flush=True)
         print("Task stopped on a shared board", self.root.name, board, row["task"], why, flush=True)
 
     def pending(self, failed):
@@ -327,6 +336,7 @@ class Flow:
         if why is None:
             self.accepted.add(row["key"])
             self.streak = 0
+            self.recent.append(False)
             self.hooks.progressed()
             if task == self.smoke:
                 self.qualified += 1
