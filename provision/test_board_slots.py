@@ -289,7 +289,8 @@ class Run(Board):
             self.assertEqual((done.communicate()[0].strip(), done.returncode), (str(self.path), 0))
         procs = [self.worker("general_slot_worker", "run", self.spec(index), digest) for index in (0, 1)]
         deadline = time.monotonic() + 30
-        while not all((self.path / ("slot-%d" % i)).is_dir() for i in (0, 1)) and time.monotonic() < deadline:
+        while (not all((self.path / ("slot-%d" % i) / "bundle.zip").exists() for i in (0, 1))
+               and time.monotonic() < deadline):
             time.sleep(.02)
         # Both run: each folder holds the one bundle by a hard link, and a third task in slot 0 is refused.
         self.assertTrue(all(os.path.samefile(self.path / "bundle.zip", self.path / ("slot-%d" % i) / "bundle.zip")
