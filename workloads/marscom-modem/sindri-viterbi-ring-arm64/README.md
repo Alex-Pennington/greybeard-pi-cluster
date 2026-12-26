@@ -24,5 +24,5 @@ python3 -I verify.py --task-id panel/0 --seed 0 --attempt-dir out --exit 0
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Measured peak RSS 24.0 MiB and 19.0 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 80 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52018754160)).
+Measured peak RSS 199.4 MiB and 18.8 s for the longest task measured, on GitHub's hosted arm64 runner: 4 of 80 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52024441247)).
 <!-- /measured -->
