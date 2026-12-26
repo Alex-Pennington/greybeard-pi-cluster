@@ -5,10 +5,10 @@ project: cluster         # the two folder names, lowercase-with-hyphens
 job_name: try-loop
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "9911a1130bad6019d489b3acc583895bd1ed5020"    # submit.py writes this pin
   working_directory: workloads/cluster/try-loop                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "f56f1995dd5a68090a0b722efd17ff7f628be81acb0fc441d28fdef9eeff3320"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/cluster/try-loop/build.sh    # runs from the repository root and writes $OUT/try-loop.zip
