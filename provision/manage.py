@@ -54,6 +54,9 @@ def read(path):
         return {}
 
 
+LINKS = ("100", "1000")      # Mb/s, full duplex: the 100 Mb/s switches, and a board moved to a gigabit port.
+
+
 def valid(rec, row, now):
     try:
         return (
@@ -62,7 +65,7 @@ def valid(rec, row, now):
             and row["cpus"] == 4 and row["kib"] >= 800000 and row["available"] > 131072
             and row["swap"] == 0 and tolerance.admit(rec["name"], row)
             and 0 < int(row["temp"]) < 75000 and row["synced"] == "yes"
-            and row["speed"] == "100" and row["duplex"] == "full" and row["carrier"] == "1"
+            and row["speed"] in LINKS and row["duplex"] == "full" and row["carrier"] == "1"
             and row["worker"] == "inactive" and row["checkin"] == "active"
             and row["linger"] == "yes" and row["ready"] == "verified" and row["gpio"]
             and row["free"] > 2**30 and row["root"] > 20 * 2**30

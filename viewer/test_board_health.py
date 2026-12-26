@@ -155,7 +155,9 @@ class Current(Pool):
     def test_the_other_limits_and_faults_name_themselves(self):
         for change, want in ((dict(temp="78000"), "Too hot: 78 \u00b0C, limit 75 \u00b0C"), (dict(swap=4), "Swap in use"),
                              (dict(available=100 << 10), "Low memory: 100 MiB available"), (dict(synced="no"), "Clock not synced"),
-                             (dict(speed="10"), "Network link is not 100 Mb/s full duplex"),
+                             (dict(speed="10"), "Network link is not 100 or 1000 Mb/s full duplex"),
+                             (dict(speed="1000", duplex="half"), "Network link is not 100 or 1000 Mb/s full duplex"),
+                             (dict(speed="1000"), "Failed an admission check"),
                              (dict(free=1), "Less than 1 GiB free on its SD card"), ({}, "Failed an admission check")):
             host_usage._seen.clear()
             self.put(A, "held", day((900, 0, change)))
