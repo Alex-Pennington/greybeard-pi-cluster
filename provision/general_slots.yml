@@ -1,5 +1,5 @@
 ---
-# general.yml for a request that uses board slots (general_slot_worker.py). The reviewed worker goes to the
+# general.yml for a request in board slots (general_slot_worker.py), as every Pi request is. The reviewed worker goes to the
 # board as text in BASE, unchanged, and the slot worker after it. Cleanup and the loopback probe stay with
 # general.yml. The step names are general.yml's: general_flow reads the last one from the log.
 - name: Dispatch one wave of a registered general workload into board slots
@@ -34,7 +34,7 @@
       rescue:
         - name: Say why the board turned the task away
           ansible.builtin.fail:
-            msg: "Board refused the task: {{ {3: 'memory', 4: 'health', 5: 'slot in use', 6: 'board in use'}.get(slot.rc | default(0), 'check failed') }}"
+            msg: "Board refused the task: {{ {3: 'memory', 4: 'health', 5: 'slot in use', 6: 'board in use', 7: 'full'}.get(slot.rc | default(0), 'check failed') }}"
 
     - name: Run one declared task with the reviewed bounds
       block:

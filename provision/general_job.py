@@ -36,19 +36,25 @@ STAGE = Path("/var/lib/greybeard-verify/stage")
 CODE = ("general_job.py", "general_worker.py", "general.yml", "verify_sandbox.py", "manage.py",
         "spool.py", "power_window.py", "tolerance.py", "verify.yml", "worker_health.py", "stow.py",
         "general_stop.py", "general_stop.yml", "general_flow.py", "dispatch.cfg",
-        "general_slots.yml", "general_slot_worker.py")
+        "general_slots.yml", "general_slot_worker.py", "measured.py")
 # The code a worker runs to produce a receipt: general.yml, the worker it inlines with power_window.py,
 # and the health checks. A request records this digest so stow.py credits a receipt only to a request
 # whose worker code is the same. A controller-only change leaves it unchanged.
 WORKER = ("general.yml", "general_worker.py", "power_window.py", "worker_health.py")
-# Board slots, a canary (MANAGEMENT.md, "Board slots"): the one workload named in the private SLOTS_FILE runs
-# through general_slots.yml, which sends the worker above unchanged and SLOT_FILES after it, and the boards
-# that file lists take that many of its tasks at once. Such a request records slot_worker_digest(), so its
-# receipts and those of a request run by the plain worker are never credited to each other. Without the
-# file nothing here is used and WORKER's digest does not move.
+# Board slots (MANAGEMENT.md, "Board slots"): a Pi holds several tasks of a request at once, as many as their
+# measured or declared memory allows. Every Pi request runs through general_slots.yml, which sends the worker
+# above unchanged and SLOT_FILES after it, and records slot_worker_digest(). The operator's one switch is the
+# marker POOL/one-task: while it is there every board takes one task at a time, and a request that starts then
+# runs through general.yml and the plain worker. A task runs by the same execute() either way, so the receipts
+# of both are credited to each other (worker_digests).
 SLOT_FILES = ("general_slots.yml", "general_slot_worker.py")
-SLOTS_FILE = POOL / "slots.json"
+ONE_TASK = "one-task"
 MAX_SLOTS = 4       # general_slot_worker.MAX_SLOTS: a Pi 4 has four cores.
+SLOT_OVERHEAD = 24  # general_slot_worker.OVERHEAD: MiB of the worker and its session beside each task.
+SLOT_RESERVE = 192  # general_slot_worker.RESERVE: MiB a shared board keeps free.
+# Workloads that measure time, registered before a job file could say `alone: true`.
+ALONE = frozenset({"cluster/flops-arm64", "mars-suite/receiver-timing-arm64"})
+CROWDED = "Crowded"  # judge_receipt's class for a task its board stopped for the sake of the others on it.
 NAME = re.compile(r"[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*")
 HEX40, HEX64 = re.compile(r"[0-9a-f]{40}"), re.compile(r"[0-9a-f]{64}")
 TASK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/-]{0,159}")
@@ -230,10 +236,13 @@ def load(raw):
         spec = yaml.safe_load(raw)
     except yaml.YAMLError as error:
         raise ValueError("Job file is not YAML") from error
-    require(isinstance(spec, dict) and set(spec) - {"network"} == TOP, "Job file sections")
+    require(isinstance(spec, dict) and set(spec) - {"network", "alone"} == TOP, "Job file sections")
     require("network" not in spec or (spec["network"] == "loopback" and isinstance(spec.get("target"), dict)
                                       and spec["target"].get("architecture") in MACHINE),
             "network is loopback, for arm64 or x86_64 manifests")
+    require("alone" not in spec or (spec["alone"] is True and isinstance(spec.get("target"), dict)
+                                    and spec["target"].get("architecture") == ARM64),
+            "alone is true, for arm64 manifests")
     require(spec["schema_version"] == 2, "Job file schema_version 2 is required")
     for key in ("project", "job_name"):
         require(type(spec[key]) is str and re.fullmatch(r"[a-z0-9][a-z0-9-]*", spec[key]), key)
@@ -397,48 +406,15 @@ def worker_digest(target=ARM64):
     return h.hexdigest()
 
 
-SLOT_PEAK = "measured_peak_mib"
-_SLOTS_SAID = []    # The bad slots file last reported.
+def one_task():
+    """The operator's switch: every board takes one task at a time while the marker is there."""
+    return (POOL / ONE_TASK).exists()
 
 
-def slots_file(name):
-    """SLOTS_FILE when it names this workload, None when it does not or there is no such file. The file is
-    {"workload": "PROJECT/JOB", "boards": {"BOARD": 2 to MAX_SLOTS}} and may have "measured_peak_mib": a
-    whole number of MiB. One that is anything else is reported and counts as absent, so a bad edit turns
-    slots off and stops nothing."""
-    try:
-        raw = SLOTS_FILE.read_bytes()
-    except FileNotFoundError:
-        return None
-    try:
-        body = json.loads(raw)
-        require(isinstance(body, dict) and {"workload", "boards"} <= set(body) <= {"workload", "boards", SLOT_PEAK}
-                and type(body["workload"]) is str and NAME.fullmatch(body["workload"])
-                and isinstance(body["boards"], dict)
-                and all(type(k) is str and type(v) is int and 2 <= v <= MAX_SLOTS
-                        for k, v in body["boards"].items())
-                and (SLOT_PEAK not in body or type(body[SLOT_PEAK]) is int and body[SLOT_PEAK] > 0), "Slots file")
-    except ValueError:
-        if _SLOTS_SAID[:] != [raw]:     # Once for each bad content: the dispatch reads the file every few seconds.
-            _SLOTS_SAID[:] = [raw]
-            print("Slots file ignored: it is not a workload and its boards, each with 2 to %d slots" % MAX_SLOTS,
-                  flush=True)
-        return None
-    return body if body["workload"] == name else None
-
-
-def slot_boards(name):
-    """{board: tasks at once} when SLOTS_FILE names this workload, else None."""
-    body = slots_file(name)
-    return None if body is None else dict(body["boards"])
-
-
-def slot_measured(name):
-    """The resident MiB the slots file states for one task of this workload, or None. It is the operator's
-    figure from completed runs, with their margin. It lowers only what a board expects its tasks to grow
-    by (general_slot_worker.py); a task still runs under the manifest's limits."""
-    body = slots_file(name)
-    return None if body is None else body.get(SLOT_PEAK)
+def alone(name, spec, task):
+    """True for a task that never shares its board: its job says so or is known to measure time, or it talks to
+    itself over loopback, as a live receiver does that is fed in real time."""
+    return spec.get("alone") is True or name in ALONE or network(spec, task) == "loopback"
 
 
 def slot_worker_digest():
@@ -450,10 +426,14 @@ def slot_worker_digest():
 
 
 def request_worker(name, spec):
-    """The worker digest a request of this workload records now, and stow.py credits under."""
-    if arch(spec) == ARM64 and slot_boards(name) is not None:
-        return slot_worker_digest()
-    return worker_digest(arch(spec))
+    """The worker digest a request of this workload records when it starts now."""
+    return slot_worker_digest() if arch(spec) == ARM64 and not one_task() else worker_digest(arch(spec))
+
+
+def worker_digests(spec):
+    """The worker digests whose receipts a request of this manifest may credit (stow.py). On a Pi both ways of
+    running a task: the slot worker runs it by the plain worker's own execute() and pack()."""
+    return {worker_digest(ARM64), slot_worker_digest()} if arch(spec) == ARM64 else {worker_digest(arch(spec))}
 
 
 def unpacked_mib(bundle):
@@ -466,13 +446,6 @@ def slot_cost(limits, unpacked):
     """MiB one more task of these limits may take on a board (general_slot_worker.py): its resident
     ceiling, its scratch and its own unpacked bundle, all of them RAM on a Pi."""
     return limits["peak_ram_mib"] + limits["scratch_mib"] + unpacked
-
-
-def slot_expect(limits, unpacked, measured):
-    """slot_cost with the slots file's measured resident size in place of the declared one, when it is
-    stated and smaller."""
-    peak = limits["peak_ram_mib"] if measured is None else min(measured, limits["peak_ram_mib"])
-    return peak + limits["scratch_mib"] + unpacked
 
 
 class Unplaceable(ValueError):
@@ -864,6 +837,38 @@ def refused(folder):
     return out
 
 
+TURNED = re.compile(r"fatal: \[([^\]\s]+)\]: FAILED! => .*\"msg\": \"Board refused the task: ([a-z ]+)\"")
+# Reasons that say something about the board's other tasks and nothing about this one: no attempt, no refusal
+# held against the task, and the same board may take it later.
+NO_ROOM = ("full", "slot in use")
+
+
+def turned(log):
+    """{board: reason} for the boards general_slots.yml's reserve step turned away, as soon as the log says
+    so. The play is through with such a board: nothing was staged or run there."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return {}
+    return {m[1]: m[2] for m in TURNED.finditer(text)}
+
+
+def crowded(file, spec_row):
+    """Why the board stopped this task for the sake of the others on it (general_slot_worker.run), or None."""
+    if "slot" not in spec_row:
+        return None
+    try:
+        with zipfile.ZipFile(file) as z:
+            check_zip(z, (spec_row["limits"]["output_mib"] + 1) * MIB)
+            row = json.loads(z.read("metrics.json"))
+        if (row.get("failure") and all(row.get(k) == spec_row[k] for k in ("name", "boot", "task", "key"))
+                and row["slot"].get("crowded") is True):
+            return str(row.get("reason"))[:140]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile):
+        pass
+    return None
+
+
 def judge_receipt(root, file, spec_row, spec, bundle):
     """(row, None) for a verified receipt, now hard-linked as the task's winner unless another came first;
     (None, [exception class, message]) for one that is not."""
@@ -871,7 +876,8 @@ def judge_receipt(root, file, spec_row, spec, bundle):
         row = verify(file, spec_row, spec, bundle)
     except (ValueError, OSError, KeyError, TypeError, StopIteration, zipfile.BadZipFile,
             subprocess.SubprocessError) as exc:
-        return None, [type(exc).__name__, str(exc)[:140]]
+        why = crowded(file, spec_row)
+        return None, [CROWDED, why] if why else [type(exc).__name__, str(exc)[:140]]
     accept(root, file, spec_row["key"])
     return row, None
 
@@ -887,11 +893,13 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
     receipt there is lost to the restart, not a worker failure, and costs no attempt.
     A board that refused at the first step (health, identity, boot) never staged or ran the task.
     That is no evidence about the task: it is recorded as refused and costs no attempt.
+    A board that had no room for one more task beside its others (NO_ROOM), or that stopped the task for their
+    sake (crowded), says nothing about the task either: lost, with the reason under full or crowded.
     A board the play never reached (ok=0, unreachable) is lost and listed as absent: no attempt either.
     seen ({worker: judge_receipt result}): receipts judged as they landed, not verified again.
     """
     plan = read(folder / "plan")["assignments"]
-    turned = refused(folder)
+    away, reasons = refused(folder), turned(folder / "log")
     preempted = (folder / "preempted").exists()
     interrupted = interrupted or preempted
     result = {"accepted": [], "verified": [], "failed": {}, "lost": [], "refused": [],
@@ -912,7 +920,11 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
         if interrupted and not (folder / (name + ".zip")).exists():
             result["lost"].append(name)
             continue
-        if name in turned and not (folder / (name + ".zip")).exists():
+        if name in away and not (folder / (name + ".zip")).exists():
+            if reasons.get(name) in NO_ROOM:
+                result["lost"].append(name)
+                result.setdefault("full", []).append(name)
+                continue
             result["refused"].append(name)
             continue
         file = folder / (name + ".zip")
@@ -920,6 +932,9 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
         if why is not None:
             if preempted and why[0] == zipfile.BadZipFile.__name__:
                 result["lost"].append(name)
+            elif why[0] == CROWDED:
+                result["lost"].append(name)
+                result.setdefault("crowded", []).append(name)
             else:
                 result["failed"][name] = why
             continue
@@ -1062,8 +1077,12 @@ def validate(summary, name):
             "Insufficient general runner evidence")
 
 
-def ramp_size(done, available):
-    """The Pi ramp, in tasks at once: 1, 4, 16, then every available board."""
+def ramp_size(done, available, proven=False):
+    """The Pi ramp, in tasks at once: 1, 4, 16, then all there is room for. It keeps a build that nobody has seen
+    run from reaching every board at once. A build that completed before under the same worker code (measured.py)
+    has shown what the ramp asks, so after its smoke task it goes everywhere."""
+    if proven:
+        return available
     return 1 if done < 2 else 4 if done < 6 else 16 if done < 22 else available
 
 
@@ -1252,10 +1271,11 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         atomic(root / "context", json.dumps(dict(started=time.time(), revision=revision, workload=name,
                                                  manifest=pin, bundle=spec["bundle"]["sha256"],
-                                                 worker=request_worker(name, spec))))
+                                                 worker=request_worker(name, spec) if flow is not None
+                                                 else worker_digest(arch(spec)))))
     context = read(root / "context")
     require(context["manifest"] == pin and context["bundle"] == spec["bundle"]["sha256"], "Workload changed")
-    # A slot request stays one for its whole life, whatever the slots file says later (slotted()).
+    # A slot request stays one for its whole life, whatever the switch says later (slotted()).
     require(not slotted(context) or flow is not None, "A request in board slots needs continuous dispatch")
     (root / "paused").unlink(missing_ok=True)
     waves = sorted(q.parent for q in root.glob("wave-*/plan"))
@@ -1344,7 +1364,7 @@ def submit(state, audit, folder_name, name, tolerated=frozenset(), route=None, p
 
 
 def slotted(context):
-    """True for a request that began as the slot canary: every wave of it goes through general_slots.yml."""
+    """True for a request that runs in board slots: every wave of it goes through general_slots.yml."""
     return context.get("worker") == slot_worker_digest()
 
 

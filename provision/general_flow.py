@@ -25,6 +25,7 @@ import zipfile
 
 import general_job as job
 from inventory import atomic
+import measured
 import stow
 
 TICK = 2                # Seconds between two looks at the waves in flight, and at most before a free board is seen.
@@ -41,24 +42,14 @@ FAIL_STREAK = job.FAIL_WINDOW   # Tasks in a row failed on their first try: the 
 WHOLE_WAVE = 4                  # A wave of at least this many with none accepted and two failures: the same,
                                 # while the request has too few verified results to raise job.fail_limit.
 MAX_OPEN = 16           # Waves in flight at once: each is one ansible-playbook on the controller.
+MAX_OPEN_SLOTS = 24     # The same for a request in board slots: a wave gives a board one task.
+FULL_WAIT = 300         # A board that had no room for one more task is offered no more than it holds for this long.
+CLEAN = "throttled=0x0"     # general_slot_worker.CLEAN: any other reading, and the board takes one task.
 FAULT_PATIENCE = 300    # A fault that persists this long drains; a wave fault that does ends the request.
 WAVE_FAULTS = 3         # Preflight errors or play timeouts in a row, with no clean wave between them.
 PROBE_TIMEOUT = 600     # A loopback probe still running after this is ended; its boards are probed again later.
 SILENT_LIMIT = job.SILENT_LIMIT        # Tasks lost in a row to an unreachable board: this request gives it no more.
 FAULT_DRAINS = 3        # Drains in a row for a fault that persists, with nothing accepted between: interrupted.
-
-
-TURNED = re.compile(r"fatal: \[([^\]\s]+)\]: FAILED! => .*\"msg\": \"Board refused the task: ([a-z ]+)\"")
-
-
-def turned(log):
-    """{board: reason} for the boards general_slots.yml's reserve step turned away, as soon as the log says
-    so. The play is through with such a board: nothing was staged or run there."""
-    try:
-        text = log.read_text(errors="replace")
-    except OSError:
-        return {}
-    return {m[1]: m[2] for m in TURNED.finditer(text)}
 
 
 def ended(log):
@@ -87,6 +78,7 @@ class Wave:
         self.started = 0.0
         self.shrink = None          # gives back the storage hold of receipts already landed
         self.slots = {}             # board -> its slot number, for a request in board slots
+        self.first = set()          # boards that had no task of this request when the wave was started
         self.turned = {}            # board -> why its reserve step turned the task away (board slots)
 
     def busy(self):
@@ -100,7 +92,7 @@ class Flow:
     """hooks is the manager's live view (spool.PiSession): state(), facts(name), tolerated(),
     yield_reason(), stale(), chores(busy, claim, unclaim), fault_drain(), progressed(). See spool.PiSession."""
 
-    slotted = False     # Board slots: set for a request that began as the slot canary.
+    slotted = False     # Board slots: every request but one that began under the operator's one-task switch.
 
     def __init__(self, name, pin, spec, root, bundle, waves, hooks, audit, play, preempt=None,
                  clock=time.monotonic):
@@ -144,14 +136,23 @@ class Flow:
                 if record:
                     self.losses.append(record)
         self.fault_drained = False
-        # Board slots (general_job.slot_boards): only for a request that began as the slot canary.
+        # Board slots (MANAGEMENT.md): several tasks on a board, as many as their memory allows.
         try:
-            self.slotted = job.slotted(job.read(root / "context"))
+            context = job.read(root / "context")
+            self.slotted = job.slotted(context)
         except FileNotFoundError:
-            self.slotted = False
+            context, self.slotted = {}, False
         self.unpacked = job.unpacked_mib(bundle) if self.slotted else 0
         self.packed = -(-bundle.stat().st_size // job.MIB) if self.slotted else 0
-        self.cap = {}       # board -> the tasks it held when it turned one more away for memory
+        self.cap = {}       # board -> (the tasks it held when it had no room for one more, until when that counts)
+        self.idle = {}      # board -> KiB available when it last had no task of this request
+        self.crowded = set()    # Tasks a board stopped for the sake of its others: each gets a board of its own.
+        for folder in self.waves:
+            if (folder / "checked").exists():
+                plan = job.read(folder / "plan")["assignments"]
+                self.crowded |= {plan[n]["task"] for n in job.read(folder / "checked").get("crowded", ())}
+        self.memory = (measured.Memory(name, pin, spec, root, self.unpacked, context.get("worker"))
+                       if self.slotted else None)
         existing = [int(p.name[5:]) for p in root.glob("wave-[0-9][0-9][0-9][0-9]")]
         self.next_index = max(existing, default=-1) + 1
         self.last_failed = 0
@@ -200,36 +201,71 @@ class Flow:
         with self.lock:
             return collections.Counter(n for w in self.open for n in w.busy())
 
-    def room(self):
-        """{board: tasks it may hold at once}: the slots file's number for the boards it lists, while it
-        still names this workload; one for every other board, and for every board of any other request."""
-        boards = job.slot_boards(self.name) if self.slotted else None
-        return collections.defaultdict(lambda: 1, {n: min(v, self.cap.get(n, v)) for n, v in (boards or {}).items()})
+    def room(self, state):
+        """{board: tasks it may hold at once}: job.MAX_SLOTS, or one while the operator's switch is on, on a board
+        whose firmware shows a power or heat flag of this boot, and on every board of a request without slots.
+        Memory is a second question (plan, and then the board itself)."""
+        most = job.MAX_SLOTS if self.slotted and not job.one_task() else 1
+        room = collections.defaultdict(lambda: 1)
+        for name, (_, facts) in state.items():
+            held, until = self.cap.get(name, (most, 0))
+            room[name] = (1 if facts.get("flags") != CLEAN else
+                          min(most, max(1, held)) if until > self.clock() else most)
+        return room
 
     def cost(self, task):
         return job.slot_cost(job.task_limits(self.spec, self.by_id[task]), self.unpacked)
 
+    def solo(self, task):
+        """True for a task that gets a board of its own: by its job (job.alone), or because it was stopped on a
+        shared board or failed in this request."""
+        return (task in self.crowded or self.attempts[task] > 0 or job.alone(self.name, self.spec, self.by_id[task]))
+
+    def need(self, task):
+        """MiB one more task takes on a board that has others, by its measured or declared memory."""
+        figure = self.memory.figure(self.by_id[task])
+        return job.SLOT_OVERHEAD + (sum(figure) if figure else self.cost(task))
+
+    def spare(self, boards):
+        """{board: MiB left for one more task beside those it has}. Nothing beside a task that must be alone, and
+        nothing on a board whose free memory without a task is not known yet."""
+        with self.lock:
+            on = collections.defaultdict(list)
+            for wave in self.open:
+                for name in wave.busy():
+                    on[name].append(wave.tasks[name])
+            idle = dict(self.idle)
+        return {n: 0 if n not in idle or any(self.solo(t) for t in on[n]) else
+                idle[n] // 1024 - self.packed - job.SLOT_RESERVE - sum(self.need(t) for t in on[n]) for n in boards}
+
     def turn_away(self, wave):
         """Free the slots of the boards that turned this wave's task away, without waiting for the wave's
-        other boards. The board decides whether it has memory for one more task (general_slot_worker.py):
-        the controller's last reading of it already includes the tasks running there, so it cannot. A
-        board that says it is full with tasks on it is not offered more than those for the rest of this
-        pass, and is not made to wait: its next task goes out when one of them ends."""
-        for board, why in turned(wave.folder / "log").items():
+        other boards. The board decides whether it has room for one more task (general_slot_worker.py). One
+        that has none beside its tasks says nothing about this one: the task stays as it was, and the board is
+        offered no more than it holds for FULL_WAIT."""
+        for board, why in job.turned(wave.folder / "log").items():
             if board not in wave.plan or board in wave.turned or board in wave.judged:
                 continue
             with self.lock:
                 wave.turned[board] = why
                 held = self.load()[board]
-            waits = self.cooldown.get(board)    # From another refusal, by health for example: it still holds.
-            self.account(board, wave.plan[board], None, refused=True)
-            if why == "memory" and held:
-                self.cap[board] = min(held, self.cap.get(board, held))
-                self.cooldown.pop(board, None)
-                if waits is not None:
-                    self.cooldown[board] = waits
+            if why in job.NO_ROOM:
+                self.used.add(board)
+                self.silent[board] = 0
+                self.cap[board] = (held, self.clock() + FULL_WAIT)
+                if not held:        # Its other tasks ended meanwhile, or an old one still holds the slot.
+                    self.cooldown[board] = max(self.cooldown.get(board, 0), self.clock() + AUDIT_COOLDOWN)
+            else:
+                self.account(board, wave.plan[board], None, refused=True)
             print("Board refused", self.root.name, board, why, "with", held, "tasks", flush=True)
             wave.shrink(job.write_budget({n: t for n, t in wave.tasks.items() if n in wave.busy()}, self.spec))
+
+    def crowd(self, board, row, why):
+        """The board stopped this task for the sake of its others: no attempt, and a board of its own next."""
+        self.used.add(board)
+        self.silent[board] = 0
+        self.crowded.add(row["task"])
+        print("Task stopped on a shared board", self.root.name, board, row["task"], why, flush=True)
 
     def pending(self, failed):
         return [t for t, k in self.keys.items() if k not in self.accepted and t not in failed]
@@ -319,7 +355,12 @@ class Flow:
                     continue
                 verdict = job.judge_receipt(self.root, file, wave.plan[board], self.spec, self.bundle)
                 wave.judged[board] = verdict
-                self.account(board, wave.plan[board], verdict[1])
+                if verdict[1] is not None and verdict[1][0] == job.CROWDED:
+                    self.crowd(board, wave.plan[board], verdict[1][1])
+                else:
+                    self.account(board, wave.plan[board], verdict[1])
+                    if verdict[0] is not None and self.memory is not None:
+                        self.memory.add(wave.plan[board]["key"], verdict[0])
                 wave.shrink(job.write_budget({n: t for n, t in wave.tasks.items() if n in wave.busy()}, self.spec))
                 landed = True
         return landed
@@ -359,6 +400,9 @@ class Flow:
                 self.losses.append(record)
                 for task in sorted(self.lost_tasks() - before):
                     print("Task lost with", job.TASK_LOSSES, "boards", self.root.name, task, flush=True)
+            for board in result.get("crowded", ()):
+                if board not in wave.judged:
+                    self.crowd(board, wave.plan[board], "")
             for board, row in wave.plan.items():
                 if board in wave.judged or board in result["lost"] or board in wave.turned:
                     continue
@@ -421,12 +465,12 @@ class Flow:
 
     def plan(self, failed, pending):
         """Start one wave on the free boards when it is worth it. True when one was started."""
-        if len(self.open) >= MAX_OPEN:
+        if len(self.open) >= (MAX_OPEN_SLOTS if self.slotted else MAX_OPEN):
             return False
         self.cooling = False
         probing = self.probing()        # Read before the claims: a probe that ends now still defers below.
         state = self.hooks.state()
-        room = self.room()
+        room = self.room(state)
         with self.lock:
             busy, claimed, load = self.busy(), set(self.claimed), self.load()
         now = self.clock()
@@ -440,6 +484,15 @@ class Flow:
                                            "submitting the workload again" % SILENT_LIMIT)
             return False
         facts = {n: state[n][1] for n in free - self.dirty - lost}
+        shared = {n for n in facts if load[n]}      # They have a task: one more has to fit beside it.
+        spare = self.spare(shared) if shared else {}
+        if shared:
+            flying = self.inflight_tasks()
+            fits = {t: self.need(t) for t in pending if t not in flying and not self.solo(t)}
+            least = min(fits.values(), default=None)
+            for name in shared:     # No room for the smallest there is: it does not count as a free board.
+                if least is None or spare[name] < least:
+                    del facts[name]
         for name in list(self.free_since):
             if name not in facts:
                 del self.free_since[name]
@@ -459,11 +512,11 @@ class Flow:
             settled = len({t for t, why in self.outcomes if why is not None and self.keys[t] not in self.accepted})
             with self.lock:     # A long ramp task holds its board, not the rest of the ramp.
                 slow = sum(len(w.busy()) for w in self.open if now - w.started >= RAMP_PATIENCE)
-            size = job.ramp_size(len(self.accepted) + settled, seats) - (inflight - slow)
+            size = job.ramp_size(len(self.accepted) + settled, seats,
+                                 self.memory is not None and self.memory.proven) - (inflight - slow)
             if size <= 0:
                 return False
-            # A board with a slot to fill does not wait for others: a wave gives a board one task.
-            if not (len(facts) >= MIN_BATCH or not self.open or len(facts) >= size or busy & set(facts)
+            if not (len(facts) >= MIN_BATCH or not self.open or len(facts) >= size
                     or now - min(self.free_since.values()) >= COALESCE):
                 return False
         waiting = {t for t, k in self.keys.items() if k in self.crediting}
@@ -483,6 +536,12 @@ class Flow:
                 elif not self.open and not busy:
                     self.error = error
                 return False
+        if shared:
+            other = admit
+
+            def admit(worker, task, chosen):
+                return ((other is None or other(worker, task, chosen))
+                        and (worker not in shared or task in fits and fits[task] <= spare[worker]))
         # A later checked wave can turn an earlier loss into an outage. Keep attempts and refusals intact.
         previous = self.previous.copy()
         for task, boards in job.lost_boards(self.losses).items():
@@ -594,6 +653,7 @@ class Flow:
                     for name in other.busy():
                         held[name].add(other.slots.get(name))
                 wave.slots = {n: min(set(range(job.MAX_SLOTS)) - held[n]) for n in tasks}
+                wave.first = {n for n in tasks if not held[n]}
             self.waves_started += 1
             wave.thread = threading.Thread(target=self.work, args=(wave, facts, tolerated),
                                            name="wave-%d" % self.waves_started, daemon=True)
@@ -625,13 +685,27 @@ class Flow:
             raise failed
         return admitted
 
+    def place(self, index, task):
+        """What the board has to know of one task to decide on room for it (general_slot_worker.py)."""
+        row = dict(index=index, cost_mib=self.cost(task), bundle_mib=self.packed)
+        figure = self.memory.figure(self.by_id[task])
+        if self.solo(task):
+            row["alone"] = True
+        elif figure and sum(figure) < row["cost_mib"]:
+            row.update(expect_mib=sum(figure), stop_mib=figure[0])
+        return row
+
     def work(self, wave, facts, tolerated):
         """One wave's thread: preflight its boards, write its plan, run its play."""
         try:
             # Identity and health immediately before dispatch.
             admitted = self.preflight(wave, sorted(wave.tasks))
+            free = {n: self.hooks.facts(n).get("available", self.floor) for n in admitted}
+            # The floor is for a board without a task. On one with tasks the board itself decides on room.
             live = {n: t for n, t in wave.tasks.items() if n in admitted
-                    and self.hooks.facts(n).get("available", self.floor) >= self.floor}
+                    and (free[n] >= self.floor or self.slotted and n not in wave.first)}
+            with self.lock:
+                self.idle.update({n: free[n] for n in wave.first if n in live})
             for name in set(wave.tasks) - set(live):
                 self.cooldown[name] = self.clock() + AUDIT_COOLDOWN
             with self.lock:
@@ -639,13 +713,8 @@ class Flow:
                     return
                 plan = {n: job.assignment(n, self.by_id[t], self.spec, facts[n], n in tolerated)
                         for n, t in live.items()}
-                measured = job.slot_measured(self.name) if self.slotted else None
                 for name, row in plan.items() if self.slotted else ():
-                    row["slot"] = dict(index=wave.slots[name], cost_mib=self.cost(row["task"]),
-                                       bundle_mib=self.packed)
-                    expect = job.slot_expect(row["limits"], self.unpacked, measured)
-                    if expect < row["slot"]["cost_mib"]:
-                        row["slot"]["expect_mib"] = expect
+                    row["slot"] = self.place(wave.slots[name], row["task"])
                 body = json.dumps(job.options(self.root, self.spec["bundle"]["sha256"], plan, self.bundle))
                 # The folder is made only now: a wave that dispatches nothing uses no number.
                 folder = self.root / f"wave-{self.next_index:04d}"
