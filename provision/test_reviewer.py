@@ -104,7 +104,7 @@ class Hub:
         if tail.startswith("issues/"):
             return self.comments.get(int(tail.split("/")[1]), [])
         if tail.startswith("actions/runs/123/jobs"):
-            return [dict(jobs=[dict(id=9)])]
+            return [dict(jobs=[dict(id=9, name="measure " + name) for name in self.results])]
         if tail.startswith("actions/runs/"):
             return [self.runs]
         if tail.startswith("check-runs/9/"):
@@ -227,7 +227,7 @@ class Path_(unittest.TestCase):
         hub.write(here + "/submission.json", json.dumps(dict(run=RUN)))
         hub.commit("pins")
         hub.runs = dict(status="completed", conclusion="success", head_sha=commit, path=rv.CALLER)
-        hub.results["demo/" + job] = dict(bundle=digest, source=commit, binaries={}, unmeasured=[], cases={}, tasks=[
+        hub.results["demo/" + job] = dict(bundle=digest, size=0, source=commit, binaries={}, unmeasured=[], cases={}, tasks=[
             dict(task="smoke", group="sum", peak_mib=20, seconds=1, verdict="accept")])
         head = hub.push(number, branch)
         hub.git("checkout", "-q", "main")
@@ -474,7 +474,7 @@ class Mechanical(Path_):
     def test_a_bundle_with_too_much_unexplained_text_costs_no_review(self):
         self.bundle(big="x" * (submission.MAX_TEXT_BYTES + 1))
         self.submit()
-        self.refused("cannot read that many")
+        self.refused("that are not in the source")
         self.assertEqual(rv.load()["reviews"], [])
 
     def test_a_conflict_waits_for_the_submitter(self):
@@ -747,6 +747,20 @@ class Away(Path_):
         self.assertNotIn("source/other/big.txt", must)
         self.assertIn("source/other/big.txt", facts)
         self.assertEqual(self.hub.merges, 1)
+
+    def test_a_bundle_file_that_the_source_holds(self):
+        tool, script = "print('tool')\n", "print('unlisted')\n"
+        with zipfile.ZipFile(self.zip, "a") as z:
+            z.writestr("tool.py", tool)
+            z.writestr("unlisted.py", script)
+        self.away(**{"src/tool.py": tool, "other/unlisted.py": script})
+        self.poll()
+        facts = self.claude.folders[0]
+        listing, must = facts["facts/bundle.txt"].decode(), facts["facts/must-read.txt"].decode().split()
+        self.assertRegex(listing, r"bundle/tool.py: .* equals source/src/tool.py")
+        self.assertRegex(listing, r"bundle/unlisted.py: .* equals source/other/unlisted.py")
+        self.assertNotIn("bundle/tool.py", must)        # its twin is read
+        self.assertIn("bundle/unlisted.py", must)       # its twin need not be
 
     def test_the_whole_repository_as_the_folder(self):
         self.away(folder=".")
@@ -1025,6 +1039,44 @@ class Findings(Path_):
             self.poll()
         self.assertEqual(self.tickets()[NAME]["pr"], 59)
         self.assertIn("registered from pull request 59", self.last())
+
+    def test_a_merge_by_hand_before_the_review_is_answered_once(self):
+        self.submit()
+        rv.folder().mkdir(mode=0o700, parents=True, exist_ok=True)
+        (rv.folder() / "hold").touch()
+        self.poll()
+        self.hub.merge(60, self.hub.pulls[60]["head"]["sha"])
+        self.poll()
+        self.poll()
+        said = [line for line in self.said() if line == "JOB: CHANGES NEEDED"]
+        self.assertEqual(len(said), 1)
+        self.assertIn("merged before its review, so %s is not registered" % NAME, self.last())
+        self.assertIn("submit.py --rebuild", self.last())
+        self.assertEqual((self.claude.calls, self.tickets()), ([], {}))
+
+    def test_a_run_without_a_measurement_says_to_build_again(self):
+        self.submit()
+        self.hub.results = {}
+        self.poll()
+        self.assertIn("submit.py --rebuild " + NAME, self.last())
+
+    def test_the_memory_of_a_board_is_held_against_the_verified_bundle(self):
+        self.submit()
+        spec = yaml.safe_load(self.hub.git("show", self.hub.pulls[60]["head"]["sha"] + ":" + HERE + "/job.yaml"))
+        res = spec["resources"]
+        floor = dict(res, min_available_mib=res["peak_ram_mib"] + res["scratch_mib"])
+        real = submission.room
+        with patch.object(submission, "room", lambda name, spec, size=0: real(name, dict(spec, resources=floor), size)):
+            self.poll()
+        self.assertIn("as the ZIP and unpacked", self.last())
+        self.assertEqual(self.claude.calls, [])
+
+    def test_a_long_job_file_with_too_many_texts(self):
+        self.submit()
+        with patch.object(rv, "VALUES", -1), patch.object(submission, "volume", lambda *_: []), patch.object(submission, "MAX_TEXT_BYTES", 200):
+            self.poll()
+        self.assertIn("different texts in one placeholder", self.last())
+        self.assertEqual(self.claude.calls, [])
 
     def limit(self, events, _):
         return [events[0], dict(type="rate_limit_event", rate_limit_info=dict(status="rejected"))]
