@@ -34,6 +34,10 @@ if [ "${1-}" = autoqueue ]; then
     shift
     exec /usr/bin/python3 -B provision/autoqueue.py "$@"
 fi
+if [ "${1-}" = submissions ]; then
+    shift
+    exec /usr/bin/python3 -B provision/reviewer.py "$@"
+fi
 if [ "${1-}" = x86 ]; then
     shift
     case "${1-}" in

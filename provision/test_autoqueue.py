@@ -31,6 +31,16 @@ ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GI
 class Ledger:
     DONE = {"completed", "failed", "interrupted"}
     REQUEUE = ("reviewed build changed", "controller restart limit")
+    LaneUnknown = ValueError
+
+    def unfinished(self):
+        return [self.jobs[i] for i in self.ids() if self.jobs[i]["status"] not in self.DONE]
+
+    def primaries(self, items):
+        return [i for i in items if not i.get("soak")]
+
+    def lane_of(self, item):
+        return item.get("lane", general_job.ARM64)
 
     def __init__(self):
         self.jobs, self.enqueued = {}, []
@@ -77,7 +87,7 @@ class Autoqueue(unittest.TestCase):
                 (general_job, "WORKLOADS", self.live / "workloads"), (general_job, "STAGE", pool),
                 (general_job, "REGISTRY_FILE", self.live / "provision/registry.json"),
                 (general_job, "preflight", lambda: None), (general_job, "bundle_path", lambda *a: base / "bundle.zip"),
-                (general_job, "sandbox", self.sandbox),
+                (general_job, "sandbox", self.sandbox), (aq, "lane_hold", lambda lane: False),
                 (ci_bundle, "fetch", lambda name, run: self.fetched.append((name, run)))):
             p = patch.object(obj, name, value)
             p.start()
@@ -122,14 +132,22 @@ class Autoqueue(unittest.TestCase):
         self.git("merge", "-q", "--no-ff", "-m", "merge", "work")
         self.pr["merge_commit_sha"] = self.git("rev-parse", "HEAD")
         if review:
-            self.comment(self.review(head))
+            self.review(head)
         if register:
             aq.register(NAME, 60, RUN, root=self.hub)
             self.commit("register")
 
-    def review(self, head, name=NAME, pin=None):
+    def review(self, head, name=NAME, pin=None, **changes):
+        """The controller's own verdict, as reviewer.py stores it."""
         pin = pin or general_job.sha((self.hub / "workloads" / NAME / "job.yaml").read_bytes())
-        return "CLOUD REVIEW: READY\n\nHead: %s\nWorkload: %s %s\n\nAll good.\n" % (head, name, pin)
+        folder = "workloads/" + NAME
+        rows = [line.split(None, 3) for line in self.git("ls-tree", "-r", head, "--", folder + "/").splitlines()]
+        files = {path: "%s %s" % (mode, general_job.sha(subprocess.run(["git", "-C", str(self.hub), "cat-file", "blob", blob], check=True,
+                                                                      capture_output=True).stdout)) for mode, _, blob, path in rows}
+        path = aq.verdict_file(60, head)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict(dict(pr=60, head=head, verdict="approve", jobs={name: dict(
+            manifest=pin, run=RUN, folders=[folder], files=files)}), **changes)))
 
     def comment(self, body, login="Alex-Pennington"):
         self.comments.append(dict(user=dict(login=login), body=body))
@@ -149,7 +167,7 @@ class Autoqueue(unittest.TestCase):
     def refused(self, fragment):
         self.run_once()
         self.assertEqual(self.ledger.enqueued, [])
-        self.assertTrue(self.posted and "AUTOQUEUE: REFUSED" in self.posted[-1][1], self.posted)
+        self.assertTrue(self.posted and "JOB: REFUSED" in self.posted[-1][1], self.posted)
         self.assertIn(fragment, self.posted[-1][1])
 
     # the whole path
@@ -162,9 +180,9 @@ class Autoqueue(unittest.TestCase):
                                      ["exit", "good", "runner.log"]])     # the last is the control
         self.assertEqual(self.ledger.enqueued, [NAME])
         self.assertEqual([n for n, _ in self.posted], [60])
-        self.assertIn("AUTOQUEUE: QUEUED", self.posted[0][1])
+        self.assertIn("JOB: QUEUED", self.posted[0][1])
         self.assertIn(intake.AUTOQUEUE, self.posted[0][1])
-        self.assertEqual([p.name for p in aq.POOL.iterdir()], ["autoqueue"])     # nothing left on the stage
+        self.assertEqual(sorted(p.name for p in aq.POOL.iterdir()), ["autoqueue", "submissions"])     # nothing left on the stage
         self.run_once()
         self.assertEqual((self.ledger.enqueued, len(self.posted)), ([NAME], 1))
         job = self.ledger.jobs[self.ledger.ids()[0]]
@@ -210,53 +228,72 @@ class Autoqueue(unittest.TestCase):
         self.assertEqual(self.run_once(), 0)
         self.assertEqual((self.ledger.enqueued, self.live_head()), ([], before))
 
-    # review gates
+    # review gates: only the controller's own stored verdict
     def test_no_review(self):
         self.submit(review=False)
-        self.refused("no cloud review")
+        self.refused("has not reviewed the final head")
 
-    def test_a_review_by_another_account_does_not_count(self):
+    def test_a_comment_is_no_review(self):
         self.submit(review=False)
-        self.comment(self.review(self.pr["head"]["sha"]), "someone")
-        self.refused("no cloud review")
+        pin = general_job.sha((self.hub / "workloads" / NAME / "job.yaml").read_bytes())
+        self.comment("CLOUD REVIEW: READY\n\nHead: %s\nWorkload: %s %s" % (self.pr["head"]["sha"], NAME, pin))
+        self.refused("has not reviewed the final head")
 
-    def test_the_last_review_decides(self):
+    def test_a_comment_is_no_veto(self):
         self.submit()
-        self.comment("CLOUD REVIEW: CHANGES NEEDED\n\nHead: %s" % self.pr["head"]["sha"])
+        self.comment("CLOUD REVIEW: CHANGES NEEDED")
+        self.run_once()
+        self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_a_verdict_that_refuses(self):
+        self.submit()
+        self.review(self.pr["head"]["sha"], verdict="refuse")
         self.refused("asks for changes")
 
-    def test_a_review_of_an_earlier_head(self):
+    def test_a_verdict_on_an_earlier_head(self):
         self.submit(review=False)
-        self.comment(self.review("a" * 40))
-        self.refused("does not name the final head")
+        self.review(self.git("rev-parse", "main~2"))
+        self.refused("has not reviewed the final head")
 
-    def test_only_an_exact_review_counts(self):
-        head, pin = "b" * 40, "c" * 64
-        good = "CLOUD REVIEW: READY\nHead: %s\nWorkload: %s %s" % (head, NAME, pin)
-        self.assertEqual(aq.verdict(good), (aq.READY, head, {NAME: pin}))
-        self.assertIsNone(aq.verdict("CLOUD REVIEW: READY for %s. Do NOT take %s" % ("a" * 40, head))[0])
-        self.assertIsNone(aq.verdict("CLOUD REVIEW: READY\nDo not take Head: %s" % head)[1])
-        self.assertIsNone(aq.verdict(good + "\nHead: " + "a" * 40)[1])
-        self.assertEqual(aq.verdict(good + "\nWorkload: %s %s" % (NAME, "d" * 64))[2], {})
-
-    def test_a_veto_in_any_layout_stops_a_ready(self):
-        for body in ("**CLOUD REVIEW: CHANGES NEEDED**", "## Cloud review: changes needed", "> _CLOUD  REVIEW_ - no",
-                     "On reflection: CHANGES NEEDED", "Text first.\n\n- **Cloud Review**: wait"):
-            self.assertTrue(aq.like_review(body), body)
-        for body in ("AUTOQUEUE: QUEUED", "Thanks for the review.", "Cloud review for the Saga cluster agent"):
-            self.assertFalse(aq.like_review(body), body)
-        self.submit()
-        self.comment("**CLOUD REVIEW: CHANGES NEEDED**")
-        self.refused("no exact verdict line")
-
-    def test_a_review_of_another_workload_or_pin(self):
+    def test_a_verdict_on_another_workload_pin_or_run(self):
         self.submit(review=False)
         head = self.pr["head"]["sha"]
-        self.comment(self.review(head, name=OTHER))
-        self.refused("does not name this workload")
-        self.comment(self.review(head, pin="d" * 64))
+        self.review(head, name=OTHER)
+        self.refused("does not cover this workload")
+        self.review(head, pin="d" * 64)
         aq.retry(NAME)
-        self.refused("does not name this workload")
+        self.refused("does not cover this workload")
+        self.review(head)
+        path = aq.verdict_file(60, head)
+        path.write_text(path.read_text().replace("runs/123", "runs/124"))
+        aq.retry(NAME)
+        self.refused("another build run")
+
+    def test_a_damaged_verdict_is_a_fault_and_approves_nothing(self):
+        self.submit()
+        head = self.pr["head"]["sha"]
+        for damage in ("{", "[]", "{}", json.dumps(dict(pr=61, head=head, verdict="approve", jobs={}))):
+            aq.verdict_file(60, head).write_text(damage)
+            self.run_once()
+            self.assertEqual(self.ledger.enqueued, [])
+        self.assertIn("JOB: RETRYING", self.posted[0][1])
+        self.review(head)
+        self.run_once()
+        self.assertEqual(self.ledger.enqueued, [NAME])
+
+    def test_where_a_queued_job_stands(self):
+        self.ledger.add("a/b", "running")
+        self.ledger.add("a/c", "queued")
+        self.ledger.add("a/d", "queued", lane=general_job.X86)
+        self.ledger.add("a/e", "running", soak="x")
+        self.ledger.add("a/f", "completed")
+        self.submit()
+        with patch.object(aq, "lane_hold", lambda lane: lane == general_job.ARM64):
+            self.run_once()
+        body = self.posted[0][1]
+        self.assertTrue(body.startswith("JOB: QUEUED\nCommit: " + self.pr["head"]["sha"]), body)
+        self.assertIn("in the Pi lane, with 2 requests ahead of it. That lane is held by the operator", body)
+        self.assertIn("What ends this:", body)
 
     def test_a_reviewed_pull_request_that_did_not_change_the_workload(self):
         self.submit()
@@ -266,7 +303,7 @@ class Autoqueue(unittest.TestCase):
         self.git("checkout", "-q", "main")
         self.git("merge", "-q", "--no-ff", "-m", "docs", "docs")
         self.pr["merge_commit_sha"] = self.git("rev-parse", "HEAD")
-        self.comment(self.review(head))
+        self.review(head)
         self.refused("does not change this workload")
 
     def test_a_squash_merge(self):
@@ -309,12 +346,22 @@ class Autoqueue(unittest.TestCase):
 
     def test_a_verifier_that_rejects_everything(self):
         self.submit()
-        # Not told apart from a sandbox that does not start, so it is no verdict on the submission.
+        with patch.object(general_job, "sandbox", lambda stage, spec: 0 if (stage["bundle"] / "control.py").exists() else 1):
+            self.refused("the verifier gave reject for case pass, expected accept")
+
+    def test_a_sandbox_that_does_not_start_is_no_verdict(self):
+        self.submit()
         with patch.object(general_job, "sandbox", lambda *a: 1):
             for _ in range(aq.NOTICE):
                 self.run_once()
-        self.assertIn("AUTOQUEUE: RETRYING", self.posted[0][1])
-        self.assertIn("accepts no case", self.posted[0][1])
+        self.assertIn("JOB: RETRYING", self.posted[0][1])
+        self.assertIn("sandbox does not start", self.posted[0][1])
+
+    def test_a_verifier_that_changes_its_mind(self):
+        codes = iter([0, 0, 1, 1, 0])       # both good cases, the bad one, the first good one again, and the controller's own
+        with self.three_cases(), patch.object(general_job, "sandbox", lambda *a: next(codes)), \
+                self.assertRaisesRegex(aq.Refused, "accepted case a and then rejected it"):
+            aq.qualify(NAME, issue1_shaped(), "HEAD")
 
     def three_cases(self):
         """Good, good, bad: the second good case is one the verifier wrongly rejects unless told otherwise."""
@@ -343,7 +390,7 @@ class Autoqueue(unittest.TestCase):
                 for _ in range(aq.NOTICE):
                     self.run_once()
         self.assertEqual(len(self.posted), 1)
-        self.assertIn("AUTOQUEUE: RETRYING", self.posted[0][1])
+        self.assertIn("JOB: RETRYING", self.posted[0][1])
         self.assertNotIn("secret", self.posted[0][1])
         self.run_once()
         self.assertEqual(self.ledger.enqueued, [NAME])
@@ -409,10 +456,7 @@ class Autoqueue(unittest.TestCase):
     def test_the_cases_of_a_ticket_have_one_time_limit(self):
         self.submit()
         with patch.object(aq, "CASES_SECONDS", 0):
-            for _ in range(aq.NOTICE):
-                self.run_once()
-        self.assertIn("take over 0 minutes", self.posted[0][1])
-        self.assertIn("RETRYING", self.posted[0][1])
+            self.refused("take over 0 minutes")
 
     def test_a_case_uses_a_declared_exit(self):
         files = {"cases.json": json.dumps([dict(name=n, task=issue1_shaped()["tasks"][0]["id"], exit=250, expect=e)
@@ -468,7 +512,7 @@ class Autoqueue(unittest.TestCase):
         self.held("provision/code.py is not workload data")
         self.held("provision/code.py")
         self.assertEqual(len(self.posted), 1)
-        self.assertIn("AUTOQUEUE: WAITING", self.posted[0][1])
+        self.assertIn("JOB: WAITING", self.posted[0][1])
 
     def test_agent_instructions_are_held(self):
         self.write("AGENTS.md", "do this\n")
@@ -757,6 +801,12 @@ class Autoqueue(unittest.TestCase):
         for files in (general_job.CODE, general_job.WORKER, manage.POLICY, x86_general.PIN_FILES,
                       x86_general.WORKER_FILES):
             self.assertFalse({"autoqueue.py", "tickets.json"} & {Path(f).name for f in files})
+
+
+class Installed(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS"), "starts the installed verifier sandbox")
+    def test_the_installed_sandbox_accepts_the_controllers_own_verifier(self):
+        self.assertTrue(aq.sandbox_works())
 
 
 if __name__ == "__main__":

@@ -5,20 +5,21 @@ to the queue, with no agent.
     autoqueue.py check                    what a pass would do to the checkout; it only fetches
     autoqueue.py status | hold | resume   show the state, or stop and restart new intake
     autoqueue.py retry PROJECT/JOB        try a refused ticket again
-    autoqueue.py register PROJECT/JOB --pr N --run URL    (reviewer side) write the pin, map and ticket
+    autoqueue.py register PROJECT/JOB --pr N --run URL    by hand: write the pin, map and ticket
 
-Alex, 2026-12-23: the cloud reviews, merges and registers; the controller runs this script. One pass:
+reviewer.py checks, reviews, merges and registers a submission before this script sees its ticket. One pass:
 
 1. Fast-forwards the live checkout to GitHub main, only when every change is data this script may take
    (`unsafe`): workloads/, docs/, registry.json, tickets.json, the two logs and new GENERAL_ISSUES
    entries. Any other change, controller code above all, holds the update for a person. It then pushes
    main to the controller's own `saga` remote, never by force, so its GitHub mirror stays in step.
 2. For each new ticket in provision/tickets.json: the pull request must be merged, that merge must have
-   changed the workload's folder, its last cloud review must be READY and name the final head and this
-   workload's exact pin, and the folder must be unchanged since that head. Then ci_bundle.fetch verifies
+   changed the workload's folder, and the controller's own stored verdict (reviewer.py) must approve that
+   pull request, its final head, this workload's exact pin and every file of its folders as main has them.
+   No comment on GitHub counts as a review. Then ci_bundle.fetch verifies
    the attested CI bundle and stages it, the submission's verifier cases run in the verifier sandbox
    (`qualify`), and the workload is enqueued once.
-3. Posts one comment per outcome on the pull request: queued, refused, retrying or waiting, then the end.
+3. Posts one comment per outcome on the pull request, `JOB: QUEUED|REFUSED|RETRYING|WAITING`, then `ENDED`.
    A comment carries counts and states only, never a board name, address, path or raw result.
 
 A finding about the submission refuses its ticket. A fault of the controller, GitHub or a killed pass does
@@ -32,6 +33,7 @@ import argparse
 import ast
 import contextlib
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -61,7 +63,6 @@ MAP = "viewer/server.py"
 FOLDERS = ("workloads/", "docs/")
 FILES = (REGISTRY, TICKETS, "ENGINEERING_LOG.md", "PROGRESS.md")
 MODES = ("100644", "100755")
-READY, CHANGES = "CLOUD REVIEW: READY", "CLOUD REVIEW: CHANGES NEEDED"
 FOOTER = intake.AUTOQUEUE
 GITHUB_REF, BARE_REF = "refs/autoqueue/github", "refs/autoqueue/saga"    # nothing else writes these
 NOTICE = 3               # faults in a row on one ticket, or failed updates, before it is said in public
@@ -69,7 +70,6 @@ RETRY, RETRY_MAX = 300, 6 * 3600     # seconds to the next try of a ticket after
 PASS_SECONDS = 1800      # no ticket starts later than this in a pass (the unit allows 9,000 s)
 CASES_SECONDS = 1500     # all verifier cases of one ticket
 CASE_BYTES = 4 << 20     # all files of one verifier case
-REVIEW = re.compile(r"(?im)^[\W_]*cloud[\W_]+review(?![a-z0-9])(?! for the saga cluster agent)")
 OURS = "autoqueue_"      # after the a or b that the verifier wrapper asks for
 OUTAGE = re.compile(r"(?i)HTTP (?:401|403|408|429|5\d\d)|rate limit|time[d ]*out|deadline|connect|dial |lookup |"
                     r"\bEOF\b|TLS|network|unavailable|auth login|failed: exit \d+$")
@@ -142,10 +142,12 @@ def ident(name, row):
 
 
 # ---- the checkout -------------------------------------------------------------------------------------
-def git(*args, root=None):
-    done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(root or ROOT), *args],
+def git(*args, root=None, feed=None, most=None, **env):
+    """git's output as bytes. `feed` is its input, `most` the largest file it may write and `env` adds to its environment."""
+    done = subprocess.run([*(["prlimit", "--fsize=%d" % most] if most else []), "git", "-c", "core.hooksPath=/dev/null", "-C", str(root or ROOT), *args],
                           capture_output=True, timeout=180, check=False,
-                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C"))
+                          **(dict(stdin=subprocess.DEVNULL) if feed is None else dict(input=feed)),
+                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C", **env))
     if done.returncode:
         raise subprocess.CalledProcessError(done.returncode, ["git", args[0]], done.stdout, done.stderr)
     return done.stdout
@@ -329,65 +331,112 @@ def tickets_at(commit):
 
 
 # ---- admission ----------------------------------------------------------------------------------------
-def verdict(body):
-    """(READY or CHANGES or None, the head, {workload: pin}) of one review comment. The first line is the
-    verdict; `Head: COMMIT` and `Workload: PROJECT/JOB PIN` are whole lines. Nothing else is read."""
-    lines = [line.strip() for line in body.strip().splitlines()]
-    heads = [m[1] for m in (re.fullmatch(r"Head: ([0-9a-f]{40})", line) for line in lines) if m]
-    found = [m for m in (re.fullmatch(r"Workload: (\S+) ([0-9a-f]{64})", line) for line in lines) if m]
-    names = {m[1]: m[2] for m in found}
-    state = lines[0] if lines and lines[0] in (READY, CHANGES) else None
-    return state, heads[0] if len(heads) == 1 else None, names if len(names) == len(found) else {}
+def submissions():
+    """The reviewer's private folder (reviewer.py)."""
+    return POOL / "submissions"
 
 
-def like_review(body):
-    """True for a comment that is, or looks meant as, a cloud review: a veto in bold or lower case still
-    stops the ticket, because `verdict` finds no exact line in it."""
-    return bool(REVIEW.search(body)) or "CHANGES NEEDED" in body
+def verdict_file(number, head):
+    refuse(type(number) is int and type(head) is str and HEX40.fullmatch(head), "not a pull request and its head")
+    return submissions() / "verdicts" / ("%d-%s.json" % (number, head))
+
+
+def stored_verdict(number, head):
+    """The controller's own verdict on a head commit, or None. reviewer.py alone writes these files."""
+    try:
+        data = json.loads(verdict_file(number, head).read_bytes())
+    except FileNotFoundError:
+        return None
+    good = (type(data) is dict and data.get("pr") == number and data.get("head") == head
+            and data.get("verdict") in ("approve", "refuse") and type(data.get("jobs")) is dict)
+    if not good:
+        raise Unsure("the stored review verdict cannot be read")
+    return data
+
+
+def head_of(name, row):
+    """The reviewed head of a ticket, for its messages, or None."""
+    for path in submissions().glob("verdicts/%d-*.json" % row["pr"]):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            data = stored_verdict(row["pr"], path.stem.split("-", 1)[1])
+            if data["verdict"] == "approve" and data["jobs"].get(name, {}).get("manifest") == row["manifest"]:
+                return data["head"]
+    return None
+
+
+def listing(commit, *folders, root=None):
+    """[(path, mode, blob or None, size)] of everything below these folders at a commit ("" is the whole tree), links and
+    submodules included (a submodule has no blob). It reads no content, so ask it first about untrusted trees."""
+    if not folders:
+        return []
+    rows = []
+    for line in git("ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", *(f.rstrip("/") + "/" for f in folders if f),
+                    root=root).split(b"\0")[:-1]:
+        meta, path = line.split(b"\t", 1)
+        mode, kind, blob, size = meta.decode().split()
+        rows.append((os.fsdecode(path), mode, *((blob, int(size)) if kind == "blob" else (None, 0))))
+    return rows
+
+
+def blobs(commit, *folders, root=None, want=lambda path: True):
+    """{path: (mode, bytes)} of listing(), of the paths that `want` takes. One git process reads them all."""
+    rows = [row for row in listing(commit, *folders, root=root) if want(row[0])]
+    wanted = [blob for _, _, blob, _ in rows if blob]
+    raw = git("cat-file", "--batch", feed="".join(b + "\n" for b in wanted).encode(), root=root) if wanted else b""
+    at, out = 0, {}
+    for path, mode, blob, _ in rows:
+        data = b""
+        if blob:
+            end = raw.index(b"\n", at)
+            got, _, size = raw[at:end].decode().split()
+            if got != blob:
+                raise Unsure("git gave another file than the one asked for")
+            data, at = raw[end + 1:end + 1 + int(size)], end + 2 + int(size)
+        out[path] = (mode, data)
+    return out
+
+
+def hashes(files):
+    """{path: "MODE SHA256"} of blobs(): what a verdict is bound to."""
+    return {path: "%s %s" % (mode, general_job.sha(raw)) for path, (mode, raw) in files.items()}
 
 
 def reviewed(name, row, get, tip):
-    """The final head of the merged pull request, when its last cloud review passes this exact workload."""
+    """The final head of the merged pull request, when the controller's own verdict approves this exact workload."""
     pr = get("repos/%s/pulls/%d" % (REPO, row["pr"]))
     pr = pr[0] if isinstance(pr, list) else pr      # gh --slurp wraps a single object
     refuse(intake.owner(pr), "the pull request is not by the repository owner's account")
     refuse(pr.get("merged") is True and pr["base"]["ref"] == "main", "the pull request is not merged into main")
     head, merge = pr["head"]["sha"], pr.get("merge_commit_sha")
     refuse(all(type(c) is str and HEX40.fullmatch(c) for c in (head, merge)), "the pull request has no merge commit")
-    last = None
-    for comment in get("repos/%s/issues/%d/comments?per_page=100" % (REPO, row["pr"])):
-        body = (comment.get("body") or "").strip()
-        if intake.owner(comment) and like_review(body):
-            last = verdict(body)
-    refuse(last is not None, "the pull request has no cloud review")
-    refuse(last[0] != CHANGES, "the last cloud review asks for changes")
-    refuse(last[0] == READY, "the last cloud review has no exact verdict line")
-    refuse(last[1] == head, "the last cloud review does not name the final head commit")
-    refuse(last[2].get(name) == row["manifest"], "the last cloud review does not name this workload and its pin")
+    mine = stored_verdict(row["pr"], head)
+    refuse(mine is not None, "the controller has not reviewed the final head commit")
+    refuse(mine["verdict"] == "approve", "the controller's review asks for changes")
+    job = mine["jobs"].get(name)
+    refuse(job is not None and job["manifest"] == row["manifest"], "the review does not cover this workload and its pin")
+    refuse(job["run"] == row["run"], "the ticket names another build run than the review")
     refuse(ancestor(merge, tip), "the merge commit is not in main")
     parents = git("rev-list", "--parents", "-n", "1", merge).decode().split()[1:]
     refuse(len(parents) == 2 and parents[1] == head, "the pull request was not merged with a merge commit")
     path = "workloads/" + name
     refuse(git("diff", "--name-only", parents[0], merge, "--", path).strip(),
            "the pull request does not change this workload")
-    refuse(not git("diff", "--name-only", head, tip, "--", path).strip(),
-           "the workload folder changed after the reviewed commit")
+    refuse(path in job["folders"] and hashes(blobs(tip, *job["folders"])) == job["files"],
+           "the workload's files changed after the reviewed commit")
     return head
 
 
 def tracked(name, commit):
     """{relative path: bytes} of a workload's qualify/ folder as committed, never as the disk has it."""
     base, out = "workloads/%s/qualify/" % name, {}
-    for line in git("ls-tree", "-r", "-z", "--full-tree", commit, "--", base).split(b"\0")[:-1]:
-        meta, path = line.split(b"\t", 1)
-        mode, _, blob = meta.decode().split()
+    for path, (mode, raw) in blobs(commit, base).items():
         refuse(mode in MODES, "qualify/ holds something other than regular files")
-        out[os.fsdecode(path)[len(base):]] = git("cat-file", "blob", blob)
+        out[path[len(base):]] = raw
     return out
 
 
 def on_disk(name, root):
-    """The same from the working tree, for the reviewer before the commit."""
+    """The same from the working tree, for `register` by hand before the commit."""
     base, out = root / "workloads" / name / "qualify", {}
     for path in sorted(base.rglob("*")):
         refuse(not path.is_symlink(), "qualify/ holds something other than regular files")
@@ -425,12 +474,12 @@ def cases(files, spec):
 
 
 @contextlib.contextmanager
-def own_bundle(name, spec):
-    """The staged bundle, unpacked for the verifier under a name of this pass alone, so it never meets the
+def own_bundle(archive, ours=OURS):
+    """A verified bundle, unpacked for the verifier under a name of this pass alone, so it never meets the
     manager unpacking the same bundle (general_job.staged_bundle renames onto a shared name)."""
-    top = Path(tempfile.mkdtemp(prefix="b" + OURS, dir=general_job.STAGE))
+    top = Path(tempfile.mkdtemp(prefix="b" + ours, dir=general_job.STAGE))
     try:
-        with zipfile.ZipFile(general_job.bundle_path(name, spec)) as z:
+        with zipfile.ZipFile(archive) as z:
             general_job.check_zip(z, 512 << 20)
             z.extractall(top)
         for path in sorted(top.rglob("*"), reverse=True):
@@ -448,16 +497,16 @@ def discard(top):
     shutil.rmtree(top, ignore_errors=True)
 
 
-def sweep():
-    """Remove what a killed pass left on the verifier stage. The manager's folders have other names."""
+def sweep(ours=OURS):
+    """Remove what a killed pass left on the verifier stage. The manager's and the reviewer's have other names."""
     for kind in "ab":
-        for path in general_job.STAGE.glob(kind + OURS + "*"):
+        for path in general_job.STAGE.glob(kind + ours + "*"):
             discard(path)
 
 
-def judge(spec, bundle, row, task, files):
+def judge(spec, bundle, row, task, files, ours=OURS):
     """One case through the root-owned verifier sandbox, laid out as general_job.verify does."""
-    attempt = Path(tempfile.mkdtemp(prefix="a" + OURS, dir=general_job.STAGE))
+    attempt = Path(tempfile.mkdtemp(prefix="a" + ours, dir=general_job.STAGE))
     try:
         argv = general_job.expand(spec["verifier"]["argv"], general_job.values(
             task, attempt_dir="/verify/attempt", exit=row["exit"]))
@@ -476,31 +525,79 @@ def judge(spec, bundle, row, task, files):
     return "accept" if code in spec["verifier"]["accept_exit"] else "reject"
 
 
-def qualify(name, spec, tip):
-    """Every case must get its verdict. A sandbox that does not start also ends with a status that is not
-    accepted, so a rejection only counts while a good case (the control) is still accepted after it."""
+def sandbox_works(ours=OURS):
+    """Whether the verifier sandbox accepts a verifier that always accepts. It tells a submission whose own good case is
+    rejected from a sandbox that does not start."""
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as z:
+        z.writestr("control.py", "raise SystemExit(0)\n")
+    spec = dict(verifier=dict(argv=["/usr/bin/python3", "-I", "control.py"], accept_exit=[0], timeout_seconds=60, memory_mib=128))
+    with own_bundle(raw, ours) as bundle:
+        return judge(spec, bundle, dict(exit=0), dict(id="control", group="control", seed=0), {}, ours=ours) == "accept"
+
+
+def qualify(name, spec, tip, archive=None, ours=OURS):
+    """Every case must get its verdict, on the staged bundle or on `archive`. A sandbox that does not start also ends with a
+    status that is not accepted, so a rejection only counts while a good case (the control) is still accepted after it,
+    or else while the sandbox accepts a verifier of our own."""
     rows = sorted(cases(tracked(name, tip), spec), key=lambda case: case[0]["expect"])     # accept comes first
     general_job.preflight()
     end, control = time.monotonic() + CASES_SECONDS, None
-    with own_bundle(name, spec) as bundle:
+    with own_bundle(archive or general_job.bundle_path(name, spec), ours) as bundle:
         def verdict_of(case):
-            if time.monotonic() >= end:
-                raise Unsure("the verifier cases take over %d minutes together" % (CASES_SECONDS // 60))
-            return judge(spec, bundle, *case)
+            refuse(time.monotonic() < end, "the verifier cases of %s take over %d minutes together" % (name, CASES_SECONDS // 60))
+            return judge(spec, bundle, *case, ours=ours)
+
+        def unsteady(why):
+            if not sandbox_works(ours):
+                raise Unsure("the verifier sandbox does not start")
+            raise Refused(why)
 
         def check_control():
-            if control is None or verdict_of(control) != "accept":
-                raise Unsure("the verifier accepts no case, or its sandbox does not start")
+            if verdict_of(control) != "accept":
+                unsteady("the verifier accepted case %s and then rejected it" % control[0]["name"])
 
         for case in rows:
             got, expect = verdict_of(case), case[0]["expect"]
             if got != expect:
-                if got == "reject":
+                why = "the verifier gave %s for case %s, expected %s" % (got, case[0]["name"], expect)
+                if got == "reject" and control is None:
+                    unsteady(why)
+                elif got == "reject":
                     check_control()
-                raise Refused("the verifier gave %s for case %s, expected %s" % (got, case[0]["name"], expect))
+                raise Refused(why)
             control = control or case
         check_control()
     return len(rows)
+
+
+def place(name, identifier, ledger):
+    """Where a queued request stands, in words for its pull request."""
+    try:
+        item = ledger.get(identifier)
+        lane = ledger.lane_of(item)
+        ahead = 0
+        for other in ledger.primaries(ledger.unfinished()):
+            if other["id"] == identifier:
+                break
+            with contextlib.suppress(ledger.LaneUnknown):
+                ahead += ledger.lane_of(other) == lane
+        text = "It is in the %s lane, %s." % (
+            "Pi" if lane == general_job.ARM64 else "x86",
+            "with no request ahead of it" if not ahead else "with %d request%s ahead of it" % (ahead, "" if ahead == 1 else "s"))
+        held = lane_hold(lane)
+        return text + (" That lane is held by the operator now, so nothing in it starts until the hold ends." if held else "")
+    except (OSError, ValueError, KeyError) as error:
+        log("the place of %s is unknown: %s" % (name, type(error).__name__))
+        return "Its place in the queue could not be read just now."
+
+
+def lane_hold(lane):
+    """True while nothing new starts in a lane: the operator's Pi hold, or no enabled x86 host."""
+    if lane == general_job.ARM64:
+        import manage  # noqa: PLC0415  heavy, and only needed when something is queued
+        return manage.pi_held()
+    return not general_job.x86_class().x86_hosts.enabled()
 
 
 def queued(name, pin, ledger):
@@ -552,13 +649,13 @@ def flush(state, send, get):
     """Post what waits. One pull request that takes no comments keeps no other report waiting."""
     for entry in state["tickets"].values():
         try:
-            deliver(state, entry, send, get)
+            deliver(entry, send, get, lambda: save(state))
         except (intake.Unavailable, OSError, ValueError, subprocess.SubprocessError) as error:
             log("a report for #%d waits: %s" % (entry["pr"], intake.clean(str(error), 160)))
 
 
-def deliver(state, entry, send, get):
-    """The reports of one ticket. A post whose outcome was never saved is looked for on the thread first."""
+def deliver(entry, send, get, keep):
+    """The reports of one entry; `keep` saves the state they are in. A post whose outcome was never saved is looked for on the thread first."""
     while entry["outbox"]:
         first = entry["outbox"][0]
         there = first["sent"] and any(
@@ -566,10 +663,15 @@ def deliver(state, entry, send, get):
             for c in get("repos/%s/issues/%d/comments?per_page=100" % (REPO, entry["pr"])))
         if not there:
             first["sent"] = True
-            save(state)
+            keep()
             send(entry["pr"], first["body"])
         entry["outbox"].pop(0)
-        save(state)
+        keep()
+
+
+def message(state, head, text, ends):
+    """A message to the submitter. `JOB: STATE` is its first line; submit.py reads it."""
+    return "\n\n".join(["JOB: " + state + ("\nCommit: " + head if head else ""), text, "What ends this: " + ends])
 
 
 def latest(identifier, ledger):
@@ -598,8 +700,8 @@ def follow(name, entry, ledger):
     failed = item.get("failed_tasks") or 0
     tasks = "" if item["status"] != "completed" else (
         ", with %d failed task%s" % (failed, "" if failed == 1 else "s") if failed else ", with no failed tasks")
-    say(entry, "ended", "AUTOQUEUE: ENDED\n\n`%s` request `%s` ended `%s`%s. The receipts and any failure "
-        "detail are on the controller." % (name, item["id"], item["status"], tasks))
+    say(entry, "ended", message("ENDED", entry.get("head"), "`%s` request `%s` ended `%s`%s. The receipts and any failure "
+        "detail are on the controller." % (name, item["id"], item["status"], tasks), "nothing, this is the end of the request."))
     entry["status"] = "ended"
 
 
@@ -620,10 +722,11 @@ def save(state):
 
 
 @contextlib.contextmanager
-def locked():
+def locked(wait=True):
+    """The one lock over passes and over the reviewer's merges. Without `wait` a busy lock raises BlockingIOError."""
     folder().mkdir(mode=0o700, parents=True, exist_ok=True)
     with open(folder() / "lock", "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
+        fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
         yield
 
 
@@ -651,14 +754,15 @@ def fault(name, entry, why, now):
     entry["tries"] += 1
     entry["next_try"] = now + min(RETRY * 2 ** (entry["tries"] - 1), RETRY_MAX)
     if entry["tries"] >= NOTICE:
-        say(entry, "retrying", "AUTOQUEUE: RETRYING\n\n`%s` is not queued yet: %s. The controller keeps "
-            "trying by itself." % (name, why.rstrip(".")))
+        say(entry, "retrying", message("RETRYING", entry.get("head"), "`%s` is not queued yet: %s." % (name, why.rstrip(".")),
+            "the controller keeps trying by itself."))
 
 
 def step(state, name, row, get, ledger, policy, now):
     """One try of one ticket. `begun` is on disk before any work, so a killed pass still counts as a try."""
     entry = entry_for(state, name, row)
     entry["begun"] = True
+    entry["head"] = head_of(name, row)
     save(state)
     try:
         entry["request"], mine = admit(name, row, get, ledger, policy)
@@ -666,14 +770,16 @@ def step(state, name, row, get, ledger, policy, now):
         log("%s: %s: %s" % (name, type(error).__name__, intake.clean(str(error), 400)))
         if final(error):
             entry["status"] = "refused"
-            say(entry, "refused", "AUTOQUEUE: REFUSED\n\n`%s` was not queued: %s." % (name, public(error).rstrip(".")))
+            say(entry, "refused", message("REFUSED", entry["head"], "`%s` was not queued: %s." % (
+                name, public(error).rstrip(".")), "a new pull request that corrects it, under a new job name."))
         else:
             fault(name, entry, public(error), now)
     else:
         entry["status"] = "queued"
         log("%s %s request %s" % (name, "queued as" if mine else "already has", entry["request"]))
-        say(entry, "queued", "AUTOQUEUE: QUEUED\n\n`%s` %s request `%s`." % (
-            name, "passed its bundle and verifier checks and is queued as" if mine else "already has", entry["request"]))
+        say(entry, "queued", message("QUEUED", entry["head"], "`%s` %s request `%s`. %s" % (
+            name, "passed its bundle and verifier checks and is queued as" if mine else "already has", entry["request"],
+            place(name, entry["request"], ledger)), "the request runs by itself; its end is posted here."))
     entry["begun"] = False
     save(state)
 
@@ -699,8 +805,8 @@ def take_main(state, ledger):
         for name, row in tickets_at(new).items():
             entry = entry_for(state, name, row)
             if entry["status"] == "new":
-                say(entry, "waiting", "AUTOQUEUE: WAITING\n\n`%s` waits: the controller did not take the latest "
-                    "main by itself, because %s. The cluster agent has to look." % (name, why))
+                say(entry, "waiting", message("WAITING", head_of(name, row), "`%s` waits: the controller did not take the "
+                    "latest main by itself, because %s." % (name, why.rstrip(".")), "the cluster agent has to look."))
     if why != state["held"]:
         log("checkout held: " + why if why else "checkout no longer held")
     state["held"] = why
@@ -782,22 +888,21 @@ def retry(name):
     return count
 
 
-# ---- the reviewer's side --------------------------------------------------------------------------------
-def register(name, pr, run_url, root=None):
-    """Write the registry pin, the GENERAL_ISSUES entry and the ticket for one reviewed workload."""
-    root = Path(root or ROOT)
+# ---- registration ---------------------------------------------------------------------------------------
+def registration(name, pr, run_url, raw, files, main):
+    """The three tracked files with one workload registered, as {path: bytes}. `raw` is its job file, `files` its
+    qualify/ folder and `main` the three files as they are."""
     refuse(general_job.NAME.fullmatch(name) and name not in ci_bundle.REFUSE, "not a public workload name")
-    raw = (root / "workloads" / name / "job.yaml").read_bytes()
     spec = general_job.load(raw)
     refuse(spec["project"] + "/" + spec["job_name"] == name, "the job file names another workload")
     ci_bundle.run_id(run_url, ci_bundle.source_repo(spec, name))
-    cases(on_disk(name, root), spec)
+    cases(files, spec)
     pin = general_job.sha(raw)
-    registry = dict(general_job.load_registry((root / REGISTRY).read_bytes()))
-    tickets = load_tickets((root / TICKETS).read_bytes())
+    registry = dict(general_job.load_registry(main[REGISTRY]))
+    tickets = load_tickets(main[TICKETS])
     registry[name] = pin
     tickets[name] = dict({"try": tickets.get(name, {}).get("try", 0) + 1}, manifest=pin, pr=pr, run=run_url)
-    old = (root / MAP).read_text()
+    old = main[MAP].decode()
     new, known = old, split_map(old)[1]
     if name not in known:
         new, count = re.subn(r"(?ms)^(GENERAL_ISSUES = \{\n.*?)^\}", lambda m: '%s    "%s": %d,\n}' % (m[1], name, pr),
@@ -807,10 +912,19 @@ def register(name, pr, run_url, root=None):
         log("GENERAL_ISSUES keeps %s on #%d" % (name, known[name]))
     general_job.load_registry(canonical(registry))
     load_tickets(canonical(tickets))
-    (root / REGISTRY).write_bytes(canonical(registry))
-    (root / TICKETS).write_bytes(canonical(tickets))
-    (root / MAP).write_text(new)
-    return pin
+    return {REGISTRY: canonical(registry), TICKETS: canonical(tickets), MAP: new.encode()}
+
+
+def register(name, pr, run_url, root=None):
+    """registration() on the working tree. The ticket still needs the controller's own verdict."""
+    root = Path(root or ROOT)
+    refuse(general_job.NAME.fullmatch(name), "not a public workload name")
+    raw = (root / "workloads" / name / "job.yaml").read_bytes()
+    new = registration(name, pr, run_url, raw, on_disk(name, root),
+                       {path: (root / path).read_bytes() for path in (REGISTRY, TICKETS, MAP)})
+    for path, data in new.items():
+        (root / path).write_bytes(data)
+    return general_job.sha(raw)
 
 
 def main(argv=None):

@@ -1,21 +1,33 @@
-# Replace with the experiment name
+# JOB
 
-## Question and scope
+Replace this text with yours. It describes the example, which works as it is.
 
-What should this experiment establish? State the implementation, versioned test definition and any exclusions.
+## Question
+
+How many primes are there in each block of 200,000 numbers, and what is their sum?
 
 ## Reproduce one task
 
-Give the source commit, dependency versions, input locations, parameters, seed derivation and commands for a clean ARM64 checkout (or x86_64, for a workload that targets the x86 slots). Describe scratch and output directories. Keep application changes in the source repository.
+Python 3, standard library only. From this folder:
 
-## Memory and run time
+```sh
+mkdir -p out work
+python3 -I task.py --task-id block/0 --seed 0 --attempt-dir out --work-dir work
+python3 -I verify.py --task-id block/0 --seed 0 --attempt-dir out --exit 0
+```
 
-State the measured peak memory of one task and how it was measured (for example, "Measured peak RSS 212 MiB, GNU time, largest of the task groups, on x86_64"), and set `peak_ram_mib` from it. State the projected run time of the longest task. No task may be projected to run longer than one hour: split it. Exceptions are Alex's.
+The seed is the number of the block. Nothing is random.
 
-## Verify the result
+## Verify
 
-Include one small reference case, its expected output, tolerances and a negative control. Explain what the verifier accepts and rejects. List the raw artifacts needed to reproduce the decision.
+`verify.py` counts the primes again with another method and compares the count and the sum. Block 0 has a known answer: 17,984 primes below 200,000. It rejects a wrong count or sum, a result of another task and a missing file. The cases in `qualify/` show this.
 
-## Scale and recover
+## Memory and time
 
-Provide task count, stable task IDs, resource estimates and retry behavior. Explain how duplicate and incomplete results are detected. Identify any requirements beyond the offline worker profile before requesting execution.
+<!-- measured: submit.py writes this part -->
+Not run yet.
+<!-- /measured -->
+
+## Limits
+
+Three tasks. The sieve holds one byte for each number up to the end of the block.
