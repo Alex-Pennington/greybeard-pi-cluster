@@ -1,0 +1,267 @@
+"""Offline tests of the static submission rules. The working template is the good case; each test breaks one thing."""
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+import autoqueue
+import ci_bundle
+import general_job
+import manage
+import submission as s
+import submit
+import x86_general
+
+HERE = Path(__file__).resolve().parent
+NAME = "cluster/foo"
+BASE = "workloads/" + NAME
+RUN = s.HOME + "/actions/runs/123"
+PINS = {("source", "git_commit"): "a" * 40, ("bundle", "sha256"): "b" * 64}
+
+
+def template(name=NAME):
+    """The files that `submit.py new` makes."""
+    project, job = name.split("/")
+    source, out = HERE.parent / "workloads" / "_template", {}
+    for path in source.rglob("*"):
+        if path.is_file() and "__pycache__" not in path.parts:
+            text = path.read_text().replace("PROJECT", project).replace("JOB", job)
+            out["workloads/%s/%s" % (name, path.relative_to(source).as_posix())] = text.encode()
+    return out
+
+
+def edited(change, files=None):
+    """The files with the job file changed as data."""
+    files = dict(files or template())
+    spec = yaml.safe_load(files[BASE + "/job.yaml"])
+    change(spec)
+    files[BASE + "/job.yaml"] = yaml.safe_dump(spec, sort_keys=False).encode()
+    return files
+
+
+def pinned():
+    files = template()
+    files[BASE + "/job.yaml"] = submit.set_values(files[BASE + "/job.yaml"].decode(), PINS).encode()
+    files[BASE + "/README.md"] += b"\nMeasured peak RSS 12 MiB.\n"
+    files[BASE + "/submission.json"] = json.dumps(dict(run=RUN)).encode()
+    return files
+
+
+def problems(files, **more):
+    return " | ".join("%s %s %s" % f for f in s.check(NAME, files, **more))
+
+
+class Check(unittest.TestCase):
+    def test_the_template_is_a_sound_job_before_and_after_the_build(self):
+        self.assertEqual(s.check(NAME, template(), pinned=False), [])
+        self.assertEqual(s.check(NAME, pinned()), [])
+
+    def test_an_unpinned_job_is_told_to_run_the_command(self):
+        text = problems(template())
+        for word in ("not pinned", "submission.json", "no memory measurement"):
+            self.assertIn(word, text)
+
+    def test_every_manifest_fault_names_the_place_and_the_fix(self):
+        def res(key, value):
+            return lambda j: j["resources"].update({key: value})
+        rows = [
+            (lambda j: j.update(project="other"), "do not match the folder"),
+            (lambda j: j.pop("smoke"), "Sections are missing: smoke"),
+            (lambda j: j.update(extra=1), "Sections are not known: extra"),
+            (res("peak_ram_mib", 641), "from 16 to 640"),
+            (res("min_available_mib", 676), "from 128 to 675"),
+            (res("timeout_seconds", 3601), "from 1 to 3600"),
+            (res("expected_seconds", None), "expected_seconds is missing"),
+            (res("expected_seconds", 61), "above timeout_seconds"),
+            (res("output_mib", True), "output_mib is True"),
+            (res("cpus", 2), "Resource limits"),
+            (lambda j: j["source"].update(repository="https://example.com/a/b"), "not a public github.com"),
+            (lambda j: j["source"].update(working_directory="."), "working_directory"),
+            (lambda j: j["source"].update(working_directory="workloads/other/foo"), "working_directory"),
+            (lambda j: j["source"].update(working_directory="workloads/cluster/absent"), "does not exist"),
+            (lambda j: j["build"].update(command=" "), "build.command is missing"),
+            (lambda j: j["tasks"].append(dict(j["tasks"][0])), "Stable unique task ID"),
+            (lambda j: j["commands"]["count"].update(argv=["task.py"]), "python3 -I or a pinned binary"),
+            (lambda j: j["constraints"].update(offline=False), "Offline"),
+            (lambda j: j["bundle"].update(sha256=0), "64 zeros in quotes"),
+            (lambda j: j.update(tasks=7), "Task list"),
+            (lambda j: j["build"].update(binaries=[1]), "build"),
+        ]
+        for change, words in rows:
+            with self.subTest(words):
+                self.assertIn(words, problems(edited(change), pinned=False))
+
+    def test_all_faults_come_at_once(self):
+        files = edited(lambda j: j["resources"].update(peak_ram_mib=9999, timeout_seconds=9999, min_available_mib=9999))
+        del files[BASE + "/README.md"], files[BASE + "/qualify/cases.json"]
+        text = problems(files, pinned=False)
+        for word in ("peak_ram_mib", "timeout_seconds", "min_available_mib", "README", "verifier cases are missing"):
+            self.assertIn(word, text)
+
+    def test_x86_has_its_own_ranges(self):
+        def x86(j):
+            j["build"]["architecture"] = j["target"]["architecture"] = "x86_64"
+            j["resources"].update(peak_ram_mib=24576, min_available_mib=900)
+        self.assertEqual(problems(edited(x86), pinned=False), "")
+        self.assertIn("from 1 to 3600", problems(edited(lambda j: (x86(j), j["resources"].update(timeout_seconds=43200))), pinned=False))
+
+    def test_hostile_yaml_is_a_fault_and_never_an_exception(self):
+        for raw in (b"", b"[", b"\xff\xfe\x00", b"- 1", b"a: " + b"[" * 5000, b"x: !!python/object:os.system {}",
+                    b"{a: 1, 2: 3}", b" " * (2 << 20)):
+            with self.subTest(raw[:20]):
+                self.assertTrue(s.check(NAME, {**template(), BASE + "/job.yaml": raw}, pinned=False))
+        for key in general_job.TOP:
+            for value in (None, 1, [], {}, "x", [[]], {"a": []}):
+                files = edited(lambda j: j.update({key: value}))
+                s.check(NAME, files, pinned=False)
+                s.check(NAME, files)
+                s.scope([("A", "100644", BASE + "/job.yaml")], files, {})
+
+    def test_restricted_and_malformed_names(self):
+        for name in ("cluster/foo-ref-arm64", sorted(ci_bundle.REFUSE)[0]):
+            self.assertIn("Restricted", str(s.check(name, {}, False)))
+        for name in ("_template", "a/_b", "a/b/c", "A/b", "a/b\n", None):
+            self.assertIn("not a job name", str(s.check(name, {}, False)))
+
+    def test_the_review_limit_counts_text_only(self):
+        files = template()
+        files.update({"%s/data/%d.txt" % (BASE, n): b"x" for n in range(80)})
+        self.assertIn("at most 80 files", problems(files, pinned=False))
+        files = {**template(), BASE + "/big.bin": b"\0" * (2 << 20)}
+        self.assertEqual(problems(files, pinned=False), "")
+        self.assertIn("1024 KiB", problems({**template(), BASE + "/big.txt": b"x" * (1 << 20)}, pinned=False))
+
+    def test_messages_are_safe_to_publish(self):
+        text = problems(edited(lambda j: j["resources"].update(peak_ram_mib="@all <b>`x`\nJOB: APPROVED")), pinned=False)
+        for char in "@<>`\n":
+            self.assertNotIn(char, text.split("peak_ram_mib is ")[1].split(";")[0])
+
+
+class Cases(unittest.TestCase):
+    def agree(self, rows, files=None):
+        """This module and the controller's own rule give the same verdict."""
+        files = {**template(), **(files or {}), BASE + "/qualify/cases.json": json.dumps(rows).encode()}
+        spec = general_job.load(files[BASE + "/job.yaml"])
+        mine = {p[len(BASE + "/qualify/"):]: raw for p, raw in files.items() if p.startswith(BASE + "/qualify/")}
+        try:
+            autoqueue.cases(mine, spec)
+            theirs = True
+        except autoqueue.Refused:
+            theirs = False
+        ours = not s.check(NAME, files, pinned=False)
+        self.assertEqual(ours, theirs, rows)
+        return ours
+
+    def test_the_rules_are_those_of_the_controller(self):
+        good = dict(name="good", task="block/0", exit=0, expect="accept")
+        bad = dict(good, name="bad", expect="reject")
+        self.assertTrue(self.agree([good, bad]))
+        for rows in ([good], [good, dict(good, name="two")], [good, good], [good, dict(bad, task="none")], [good, dict(bad, exit=1)],
+                     [good, dict(bad, exit=True)], [good, dict(bad, name="A")], [good, dict(bad, more=1)], {}, [good, 1],
+                     [good, dict(bad, expect="maybe")], [good] + [dict(bad, name="b%d" % n) for n in range(32)]):
+            with self.subTest(str(rows)[:90]):
+                self.assertFalse(self.agree(rows))
+        self.assertFalse(self.agree([good, bad], {BASE + "/qualify/bad/exit": b"0"}))
+        self.assertFalse(self.agree([good, bad], {BASE + "/qualify/bad/x": b"\0" * ((4 << 20) + 1)}))
+
+
+class Scope(unittest.TestCase):
+    def scope(self, *paths, others=None, files=None, status="A", mode="100644"):
+        files = files or template()
+        changes = [("A", "100644", p) for p in files] + [(status, mode, p) for p in paths]
+        return " | ".join("%s %s" % f[:2] for f in s.scope(changes, files, others or {}))
+
+    def test_a_job_of_its_own_is_in_scope(self):
+        self.assertEqual(self.scope(), "")
+
+    def test_paths_that_leave_the_job(self):
+        for path in ("provision/registry.json", "workloads/cluster/foo-2/x", "workloads/README.md", "workloads/_template/job.yaml",
+                     "workloads/cluster/bar/x", ".github/workflows/x.yml"):
+            with self.subTest(path):
+                self.assertIn(path + " The change touches files", self.scope(path))
+        self.assertIn("not plain ASCII", self.scope(BASE + "/../bar/x"))
+        self.assertIn("not plain ASCII", self.scope(BASE + "/sub/.gitattributes"))
+        self.assertIn("not plain ASCII", self.scope(BASE + "/caf\u00e9"))
+
+    def test_links_and_deletions(self):
+        self.assertIn("Links", self.scope(BASE + "/link", mode="120000"))
+        self.assertIn("Links", self.scope(BASE + "/module", mode="160000"))
+        self.assertIn("deletes", self.scope(BASE + "/gone", status="D", mode="000000"))
+
+    def test_a_source_folder_that_a_registered_job_uses(self):
+        files = edited(lambda j: j["source"].update(working_directory="workloads/cluster/shared"))
+        files["workloads/cluster/shared/a.c"] = b"int x;"
+        self.assertEqual(self.scope(files=files), "")
+        self.assertEqual(self.scope(files=files, others={"cluster/old": "workloads/cluster/elsewhere"}), "")
+        for others in ({"cluster/old": "workloads/cluster/shared"}, {"cluster/old": "workloads/cluster/shared/"},
+                       {"cluster/shared": ""}):
+            self.assertIn("workloads/cluster/shared/a.c The change edits a folder", self.scope(files=files, others=others))
+        self.assertEqual(s.sources(NAME, files), {BASE, "workloads/cluster/shared"})
+
+    def test_no_job_and_underscore_folders(self):
+        self.assertIn("No job.yaml", str(s.scope([("M", "100644", "workloads/x.md")], {}, {})))
+        self.assertEqual(s.jobs_in(["workloads/_template/job.yaml", "workloads/a/_b/job.yaml", "workloads/a/b/c/job.yaml",
+                                    "job.yaml", "workloads/a/b/job.yaml", "workloads/a/b/x"]), ["a/b"])
+
+
+class Submission(unittest.TestCase):
+    def test_strict(self):
+        row = dict(repository="https://github.com/o/r", commit="c" * 40)
+        good = dict(run=RUN, also_read=[row])
+        self.assertEqual(s.submission(json.dumps(good).encode()), good)
+        self.assertEqual(s.submission(b'{"also_read": []}', pinned=False), {"also_read": []})
+        for bad in ({}, [], dict(run=RUN + "/x"), dict(run=RUN, more=1), dict(run=RUN, also_read=[row] * 4), dict(run=1),
+                    dict(run=RUN, also_read=[dict(row, commit="main")]), dict(run=RUN, also_read=[dict(row, ref="x")]),
+                    dict(run=RUN, also_read=[dict(row, repository="https://github.com/o/r/tree/x")])):
+            self.assertRaises(ValueError, s.submission, json.dumps(bad).encode())
+        self.assertRaises(ValueError, s.submission, b'{"run": "%s", "run": "%s"}' % (RUN.encode(), RUN.encode()))
+        self.assertRaises(ValueError, s.submission, b"\xff")
+
+    def test_a_run_of_another_repository(self):
+        files = {**pinned(), BASE + "/submission.json": b'{"run": "https://github.com/o/r/actions/runs/1"}'}
+        self.assertIn("not of the repository", problems(files))
+
+
+class Measurement(unittest.TestCase):
+    def result(self, peak=12.5, seconds=1, verdict="accept"):
+        return dict(bundle="b" * 64, source="a" * 40, binaries={}, unmeasured=[], cases={"good": "accept"},
+                    tasks=[dict(task="block/0", group="count", peak_mib=peak, seconds=seconds, verdict=verdict)])
+
+    def notes(self, result):
+        return [dict(title=t, message=m) for t, m in s.note(NAME, "result", json.dumps(result))]
+
+    def test_notes_come_back_whole_in_any_order(self):
+        big = self.result()
+        big["binaries"] = {"bin/%d" % n: "c" * 64 for n in range(200)}
+        rows = self.notes(big)
+        self.assertGreater(len(rows), 3)
+        self.assertTrue(all(len(r["message"]) < 4096 for r in rows))
+        self.assertEqual(s.notes(rows[::-1])[NAME]["result"], big)
+        self.assertEqual(s.notes(rows[1:]), {})
+        files = {"result.json": b"{}", "a/b.bin": bytes(range(256))}
+        self.assertEqual(s.notes([dict(title=t, message=m) for t, m in s.note(NAME, "smoke", s.pack(files))]), {NAME: {"smoke": files}})
+
+    def test_malformed_notes_are_left_out(self):
+        for change in (dict(bundle="x"), dict(tasks=[]), dict(binaries={"../x": "c" * 64}), dict(cases={"a": "maybe"})):
+            self.assertEqual(s.notes(self.notes({**self.result(), **change})), {})
+        self.assertEqual(s.notes([dict(title=s.TITLE + " %s smoke 1/1" % NAME, message="!!"), dict(title=None, message=None)]), {})
+
+    def test_against_the_job_file(self):
+        spec = general_job.load(template()[BASE + "/job.yaml"])
+        self.assertEqual(s.measured(NAME, spec, self.result()), [])
+        for result, words in ((self.result(peak=64.1), "peak_ram_mib is 64"), (self.result(seconds=2), "expected_seconds is 5"),
+                              (self.result(seconds=700), "Split the task"), (self.result(verdict="reject"), "rejected")):
+            self.assertIn(words, str(s.measured(NAME, spec, result)))
+
+
+class Pins(unittest.TestCase):
+    def test_no_new_file_moves_a_fingerprint(self):
+        new = {"submission.py", "submit.py", "job_ci.py", "cluster-job.yml"}
+        for pins in (general_job.CODE, manage.POLICY, x86_general.PIN_FILES, x86_general.WORKER_FILES):
+            self.assertFalse(new & {Path(p).name for p in pins})
+
+
+if __name__ == "__main__":
+    unittest.main()
