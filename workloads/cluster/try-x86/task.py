@@ -3,8 +3,6 @@
 The runner starts this file with python3 -I from the unpacked bundle, as job.yaml says. The working directory is
 the bundle. Write only to --attempt-dir (returned to the cluster) and --work-dir (deleted after the task).
 """
-import subprocess
-subprocess.run(['/usr/bin/python3', '-c', 'pass'], check=True)
 import argparse
 import json
 from pathlib import Path
