@@ -5,10 +5,10 @@ project: cluster         # the two folder names, lowercase-with-hyphens
 job_name: collatz-blocks
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "40b95db5ed37bd07062c00624b87a7d19731ea70"    # submit.py writes this pin
   working_directory: workloads/cluster/collatz-blocks                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "1eb18c5611d9101f8d7a2ab39ac68ea04ad157ba3b65d4edf4563cb003af38ab"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/cluster/collatz-blocks/build.sh    # runs from the repository root and writes $OUT/collatz-blocks.zip

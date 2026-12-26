@@ -33,7 +33,7 @@ The smoke task `block/5` has a well-known answer: of all starts below one millio
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Not run yet.
+Measured peak RSS 21.9 MiB and 1.2 s for the longest task, on GitHub's hosted arm64 runner: 1 of 20 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51974193045)).
 <!-- /measured -->
 
 A task keeps only a few numbers, so its memory is that of Python itself and is the same for every block. Later blocks have slightly longer chains, so `block/19` takes somewhat longer than `block/5`, which is measured: about 10% on an x86 machine. `expected_seconds` leaves room for that.
