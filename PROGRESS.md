@@ -1052,3 +1052,25 @@ Session `tyr-pi-cluster-submit-1226-1045` (Tyr, job `95ae8ae5`, on Saga, started
 **Sessions started:** none. Nine workers inside this session, all finished.
 
 **Tokens** (`weekly-tokens.py 2026-12-26T10:45:00Z`, exit 0, up to this entry): 61 requests, 160 input, 873,314 cache write, 11,692,602 cache read, 76,508 output, peak context 363,328, 1 compaction. Workers, requests and output: submitter side 52 and 154,162; controller side 53 and 146,784; controller review 14 and 42,276; controller fixes 22 and 78,050; submitter review 15 and 41,159; submitter fixes 43 and 71,525; final review 25 and 47,330; final fixes 21 and 48,116; trial agent 14 and 12,797.
+
+## 2026-12-26: tyr-pi-cluster-desk-1226-1644
+
+Session `tyr-pi-cluster-desk-1226-1644` (Tyr, job `9d4c3793`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `cluster/collatz-blocks`, request `1798302453872017871-751da0d65be5`, posted on [#88](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/88#issuecomment-8098138135). 20 of 20 tasks accepted, all exit 0; the longest chain up to 3,000,000 has 560 numbers and starts at 2,298,025.
+- Notice on #69. Only this file changes in the repository.
+
+**Verified**
+
+- Inline read-only Python over the 20 accepted receipts, exit 0: all lengths from 1 to 3,000,000 recomputed; 0 mismatches in block limits, length or start.
+- `./fleet desk poll`, then `./fleet desk status`: 0 open questions. `./fleet reports status`: no question left to post. No test suite ran; no code changed.
+
+**Next**
+
+- Nothing open for this request. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-26T16:44:54Z`, exit 0, up to this entry: 8 requests, tokens input_tokens: 16, cache_creation_input_tokens: 90098, cache_read_input_tokens: 498705, output_tokens: 6817, peak context 100747, compactions 0, no workers.
