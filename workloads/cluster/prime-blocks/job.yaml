@@ -5,10 +5,10 @@ project: cluster         # the two folder names, lowercase-with-hyphens
 job_name: prime-blocks
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "371776746a78d9a36750be50cdb884910620aa32"    # submit.py writes this pin
   working_directory: workloads/cluster/prime-blocks                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "cb01c1391c1bd93536e2a8e6b19276f6dcd1e603a750579f9f84fe5c77282c7a"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/cluster/prime-blocks/build.sh    # runs from the repository root and writes $OUT/prime-blocks.zip
