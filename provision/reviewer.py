@@ -53,7 +53,7 @@ import ci_bundle
 import general_job
 import intake
 import submission
-from submission import BUNDLE_BYTES, FETCH_BYTES, MAX_JOBS, SNAPSHOT_BYTES, SNAPSHOT_FILES
+from submission import BUNDLE_BYTES, FETCH_BYTES, MAX_JOBS, SNAPSHOT_BYTES, SNAPSHOT_FILES, describe_manifest, quoted
 from inventory import atomic
 
 HERE = Path(__file__).resolve().parent
@@ -67,14 +67,15 @@ CHECKS = ("pi-harm", "x86-harm", "saga-harm", "network", "build-honest", "does-w
           "one-hour", "memory", "admission", "no-steering")
 TOOLS = {"Read", "Grep", "Glob", "StructuredOutput"}
 BUDGET, SECONDS, MEMORY = "10", 2400, "4G"
+WINDOW = 800000                      # tokens. Claude Code takes text out of the conversation near this. Its own choice was about 390,000.
 DAY, CAP_ALL, CAP_PR = 86400, 10, 4  # reviews started in any 24 hours, failed ones included
 TRIES = 3                            # reviews of one head before it is given up
 AGAIN = 1800                         # seconds between two tries of a failed review
 LIMITED, FAR = 3600, 7 * DAY         # seconds to the next look at a usage limit whose end is not known, and the farthest end believed
 GIVE_UP, GIVE_UP_FAULTS = DAY, 20    # seconds and number of faults in a row on one head before the controller stops trying
 PAUSE, FAULT, FAULT_MAX = 300, 120, 3600     # seconds to the next look at a waiting or faulty submission
+PINS = 7 * 3600                      # seconds that a commit without pins waits for them: a build and its measurement may take 6 hours
 STRINGS_BYTES, NOTED = 4 << 20, 5000 # of one binary: what facts/strings/ keeps, and how many notable ones are counted
-VALUES = 400                         # distinct values of a parameter that the manifest summary lists
 KEEP = 40                            # transcripts kept
 AFTER = ("job.yaml", "README.md", "submission.json")     # files of a job folder that may change after the build
 STATES = ("RECEIVED", "WAITING", "REVIEWING", "CHANGES NEEDED", "OUTSIDE THIS PATH", "REVIEW FAILED", "APPROVED")
@@ -110,6 +111,10 @@ class Wait(Exception):
 
 class Unclear(Exception):
     """The review gave no usable verdict. The message is written here, so it is safe to publish."""
+
+
+class Overrun(Unclear):
+    """The review ran out of room or of its budget. The same files would do so again."""
 
 
 class Limit(Exception):
@@ -149,11 +154,6 @@ def bullets(rows, most=20):
 
 def told(faults):
     return ["%s: %s %s" % (f.where, f.problem, f.fix) for f in faults]
-
-
-def quoted(value):
-    """Anything the submitter wrote, as one line of ASCII for facts/: it can neither end its line nor its quotes."""
-    return json.dumps(value, default=str)
 
 
 def say(entry, state, key, text, ends):
@@ -201,8 +201,9 @@ def on_hold():
 def cap(state, number, now):
     """The time at which another review of this pull request may start, or None when one may start now."""
     recent = sorted((r["at"], r["pr"]) for r in state["reviews"] if r["at"] > now - DAY)
+    own = sorted(r["at"] for r in state["reviews"] if r["at"] > now - DAY and r["pr"] == number and not r.get("free"))
     frees = []
-    for times, most in (([at for at, _ in recent], CAP_ALL), ([at for at, pr in recent if pr == number], CAP_PR)):
+    for times, most in (([at for at, _ in recent], CAP_ALL), (own, CAP_PR)):
         if len(times) >= most:
             frees.append(times[len(times) - most] + DAY)
     return max(frees, default=None)
@@ -469,8 +470,9 @@ def head_files(head, jobs):
     return folders, aq.blobs(head, *folders)
 
 
-def examine(entry, get, ledger, scratch):
-    """Every check that needs no judgement. Returns the case for the review, or raises Changes or Wait."""
+def examine(entry, get, ledger, scratch, late=False):
+    """Every check that needs no judgement. Returns the case for the review, or raises Changes or Wait. submit.py pushes a corrected
+    job without its pins, for the build, and the pins in the next commit. So their absence is a fault only when it is `late`."""
     number, head = entry["pr"], entry["head"]
     main = aq.fetch_main(aq.SOURCE, aq.GITHUB_REF)
     if entry["hand"]:       # a person merged it: main as it was before that
@@ -488,11 +490,16 @@ def examine(entry, get, ledger, scratch):
     faults = submission.scope(changes, files, {n: w or "" for n, w in others(main, jobs).items()})
     outside = bool(faults)
     faults += submission.whole(every, files)
+    unbuilt = set() if late else {name for name in jobs if submission.unpinned(submission.parse(name, files)[0])}
     for name in jobs:
-        faults += submission.check(name, files, pinned=True)
+        faults += submission.check(name, files, pinned=name not in unbuilt)
         faults += history(name, general_job.sha(files["workloads/%s/job.yaml" % name]), ledger, main, number)
     if faults:
         raise Changes(told(faults), "OUTSIDE THIS PATH" if outside else "CHANGES NEEDED")
+    if unbuilt:
+        raise Wait("pins", "This commit is for the build on GitHub, and its pins are still zeros: %s. Nothing is wrong." % ", ".join(sorted(unbuilt)),
+                   "the next commit, in which submit.py writes the pins when the build is done. Let the command run, or run it again. "
+                   "Without that commit this one is refused after %s." % utc(entry["since"] + PINS))
     case = dict(pr=number, head=head, main=main, folders=folders, tree=tree, jobs={})
     faults = landing(main, head, folders, aq.hashes(tree))
     for name in jobs:
@@ -630,44 +637,6 @@ def describe_binaries(name, files, put):
     return lines or ["The bundle of %s holds no binary: every file in it is text." % name]
 
 
-def spread(values):
-    """The distinct values of one placeholder in words, and whether all of them are covered. Texts that differ only in
-    their digits are one shape, written with N for a run of digits."""
-    values = {str(v) for v in values}
-    numbers = {int(v) for v in values if re.fullmatch(r"[0-9]{1,18}", v)}
-    shapes = {}
-    for value in sorted(v for v in values if not re.fullmatch(r"[0-9]{1,18}", v)):
-        shapes.setdefault(re.sub(r"[0-9]+", "N", value), []).append(value)
-    rest = [v[0] if len(v) == 1 else "%s (%d, such as %s)" % (shape, len(v), v[0]) for shape, v in shapes.items()]
-    text = ["%d whole numbers from %d to %d" % (len(numbers), min(numbers), max(numbers))] if numbers else []
-    if rest:
-        text.append("%d shapes of text: %s" % (len(rest), "  ".join(rest[:VALUES])))
-    return "; ".join(text), len(rest) <= VALUES
-
-
-def describe_manifest(name, spec):
-    """(lines, complete): the job file without its task list, and every value that the tasks pass to a command."""
-    lines = ["== %s, everything but the task list" % name,
-             *json.dumps({k: v for k, v in spec.items() if k != "tasks"}, indent=1, default=str).splitlines(),
-             "", "== %s, tasks: %d" % (name, len(spec["tasks"]))]
-    complete = True
-    for group, command in spec["commands"].items():
-        tasks = [t for t in spec["tasks"] if t["group"] == group]
-        lines += ["group %s: %d tasks, network %s" % (group, len(tasks), sorted({general_job.network(spec, t) for t in tasks}))]
-        for key in ("peak_ram_mib", "timeout_seconds", "scratch_mib"):
-            found = [general_job.task_limits(spec, t)[key] for t in tasks]
-            lines.append("  %s: %d to %d" % (key, min(found), max(found)))
-        used = set(general_job.PLACE.findall(" ".join(command["argv"] + spec["verifier"]["argv"])))
-        every = [general_job.values(t, attempt_dir="ATTEMPT", work_dir="WORK", exit=0) for t in tasks]
-        for key in sorted(used - {"attempt_dir", "work_dir", "exit", "group"}):
-            text, whole = spread(row[key] for row in every if key in row)
-            complete &= whole
-            lines.append("  {%s}: %s" % (key, text or "missing"))
-        with contextlib.suppress(KeyError, ValueError):
-            lines.append("  first command: " + quoted(general_job.expand(command["argv"], every[0])))
-    return lines, complete
-
-
 def snapshot(repo, commit, scratch, room):
     """(files, what was left out) of a public repository at a commit, fetched without any login. GitHub says how large it
     is before anything is fetched; `room` is a list of the bytes that are left for all of them."""
@@ -712,10 +681,10 @@ def build_source(name, spec, files, caller):
         raise fault("source.working_directory names a folder that the source repository does not have.", "Correct the name.")
     mine[caller] = files[caller]
     text = [p for p, raw in mine.items() if raw and submission.is_text(raw)]
-    size = sum(len(mine[p]) for p in text)
-    if len(text) > submission.MAX_TEXT_FILES or size > submission.MAX_TEXT_BYTES:
+    size = sum(submission.counted(mine[p]) for p in text)
+    if len(text) > submission.MAX_TEXT_FILES or size > submission.REVIEW_BYTES:
         raise fault("source.working_directory holds %d text files with %d KiB; a review reads at most %d files and %d KiB." % (
-            len(text), size >> 10, submission.MAX_TEXT_FILES, submission.MAX_TEXT_BYTES >> 10),
+            len(text), size >> 10, submission.MAX_TEXT_FILES, submission.REVIEW_BYTES >> 10),
                     "Name a narrower source.working_directory that still holds all the source of the bundle.")
     faults = submission.readable(mine, spec)
     if faults:
@@ -734,7 +703,8 @@ def wrapped(line):
 
 
 def layout(case, top, scratch):
-    """Write the reviewer's folder. Returns {"must": {path: bytes}, "partial": {path}, "same": {path: sha256}}."""
+    """Write the reviewer's folder. Returns {"must": {path: bytes}, "partial": {path}, "same": {path: sha256}}. Raises Changes when what
+    must be read does not fit in one review."""
     wrote, texts, must = {}, {}, {}     # sha256 of every file and of every text, and the bytes of what must be read
 
     def put(path, data, read=False):
@@ -749,15 +719,17 @@ def layout(case, top, scratch):
                 must[path] = data
         elif read:
             odd.append("%s: %d bytes, not text" % (path, len(data)))
-    partial, odd, room, known = set(), [], [SNAPSHOT_BYTES], {}
+    odd, room, known, short = [], [SNAPSHOT_BYTES], {}, {}
+    reading = submission.to_read(case["jobs"], {path: raw for path, (_, raw) in case["tree"].items()})
+    partial = {"job/" + path for path in reading.lists}
     for path, (_, raw) in sorted(case["tree"].items()):
-        put("job/" + path, raw, read=True)
-        known.setdefault(wrote["job/" + path], "job/" + path)
+        put("job/" + path, raw, read=path not in reading.cases)
+        (short if path in reading.cases else known).setdefault(wrote["job/" + path], "job/" + path)
     listing, binaries, manifest, build, ci = [], [], [], [], []
     many = len(case["jobs"]) > 1
     for number, (name, job) in enumerate(case["jobs"].items()):
         spec, prefix = job["spec"], "bundle/" + (name + "/" if many else "")
-        commit, read, covered, other = spec["source"]["git_commit"], [], dict(known), {}
+        commit, read, covered, other = spec["source"]["git_commit"], [], dict(known), dict(short)
         if not job["home"]:
             repo = ci_bundle.source_repo(spec, name)
             files, left = snapshot(repo, commit, scratch, room)
@@ -774,21 +746,11 @@ def layout(case, top, scratch):
             kind = "text" if submission.is_text(raw) else "binary"
             put(prefix + path, raw, read=kind == "text" and not same)
             listing.append("%s%s: %d bytes, %s, %s" % (prefix, path, len(raw), kind, "equals " + twin if twin else "in no submitted file"))
-        sent = {path: raw for path, (_, raw) in case["tree"].items()}
-        faults = submission.extra_text(name, job["bundle"], {**sent, **{root + each: files[each] for each in read}})
+        faults = submission.extra_text(name, job["bundle"], reading._replace(full={**reading.full, **{root + each: files[each] for each in read}}))
         if faults:
             raise Changes(told(faults))
         binaries += describe_binaries(name, job["bundle"], put)
-        lines, complete = describe_manifest(name, spec)
-        manifest += lines + [""]
-        here = "job/workloads/%s/job.yaml" % name
-        if complete and job["raw"].count(b"\n") > 2000:
-            partial.add(here)
-        elif not complete and sum(len(raw) for raw in sent.values() if submission.is_text(raw)) > submission.MAX_TEXT_BYTES:
-            raise Changes(told([submission.Fault(
-                "workloads/%s/job.yaml" % name, "The tasks use more than %d different texts in one placeholder, so the review has to read the whole "
-                "job file, and with the other text it is over %d KiB." % (VALUES, submission.MAX_TEXT_BYTES >> 10),
-                "Pass numbers, or texts that differ only in their digits, or use fewer tasks.")]))
+        manifest += describe_manifest(name, spec)[0] + [""]
         build += ["== " + name, "source: %s at %s, folder %s" % (quoted(spec["source"]["repository"]), commit, quoted(spec["source"].get("working_directory"))),
                   "run: " + job["run"], "build.command: " + quoted(spec["build"]["command"])]
         if job["home"]:
@@ -824,10 +786,15 @@ def layout(case, top, scratch):
         else:
             ci += ["No report: the job was built in another repository. Only the README states a measurement."]
     for path, lines in (("bundle", listing), ("binaries", binaries), ("manifest", manifest), ("build", build), ("measured", ci),
+                        ("cases", [line for lines in reading.cases.values() for line in lines] or ["Every case file is in must-read.txt."]),
                         ("not-text", odd or ["Every submitted file is text."])):
         put("facts/%s.txt" % path, lines, read=True)
     put("facts/must-read.txt", sorted([*must, "facts/must-read.txt"]), read=True)
-    return dict(must=must, partial=partial, same=texts)
+    size = {path.removeprefix("job/"): submission.counted(raw) for path, raw in must.items() if path not in partial}
+    faults = submission.too_long(size, submission.REVIEW_BYTES + submission.FACTS_BYTES, many)
+    if faults:
+        raise Changes(told(faults))
+    return dict(must=must, partial=partial, same=texts, size=size)
 
 
 def command(top, prompt):
@@ -837,6 +804,7 @@ def command(top, prompt):
             "-p", "MemoryMax=" + MEMORY, "-p", "RuntimeMaxSec=%d" % SECONDS, "-p", "TasksMax=256", "-p", "NoNewPrivileges=yes",
             "-p", "UMask=0077", "--working-directory=" + str(top), "--",
             "/usr/bin/env", "-i", "HOME=" + str(Path.home()), "PATH=/usr/bin:/bin", "LANG=C.UTF-8",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW=%d" % WINDOW,
             str(CLAUDE), "-p", prompt, "--restricted", "--safe-mode", "--strict-mcp-config", "--setting-sources", "",
             "--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--no-session-persistence", "--model", "opus", "--effort", "high", "--max-budget-usd", BUDGET,
@@ -942,7 +910,7 @@ def assess(code, raw, given, top, head, nonce):
     events = events_of(raw)
     results = [e for e in events if e.get("type") == "result"]
     if len(results) == 1 and results[0].get("subtype") == "error_max_budget_usd":
-        raise Unclear("the review stopped at its budget")
+        raise Overrun("the review stopped at its budget")
     limits = [e["rate_limit_info"] for e in events if e.get("type") == "rate_limit_event" and isinstance(e.get("rate_limit_info"), dict)]
     limits = [info for info in limits if info.get("status") == "rejected"]
     if limits:
@@ -962,7 +930,8 @@ def assess(code, raw, given, top, head, nonce):
             need(all(p.get("name") in TOOLS for p in parts(event) if p.get("type") == "tool_use"),
                  "the reviewer used another tool than it should")
     # Both kinds take text out of the conversation that was read before.
-    need(not any(e.get("subtype") in ("compact_boundary", "microcompact_boundary") for e in events), "the submission did not fit in one review")
+    if any(e.get("subtype") in ("compact_boundary", "microcompact_boundary") for e in events):
+        raise Overrun("the submission did not fit in one review")
     need(len(results) == 1 and results[0].get("subtype") == "success" and results[0].get("is_error") is False,
          "the reviewer ended without a result")
     out = results[0].get("structured_output")
@@ -1054,6 +1023,10 @@ def review(state, entry, case, given, top, now):
         ends = [int(t) for t in limit.resets if type(t) in (int, float) and now < t <= now + FAR]
         state["limited"], state["resets"] = max(ends, default=now + LIMITED), bool(ends)
         entry["reviewing"] = False
+        raise
+    except Overrun:
+        # It had passed the limits, so they were wrong about it. The first such review of a pull request is not held against it.
+        state["reviews"][-1]["free"] = not any(r.get("free") for r in state["reviews"] if r["pr"] == entry["pr"])
         raise
     data = dict(binding(case), verdict=out["verdict"], checks=out["checks"], reasons=out["reasons"], injection=out["injection"], at=now)
     path = aq.verdict_file(entry["pr"], entry["head"])
@@ -1255,7 +1228,7 @@ def work(state, entry, get, send, ledger, clock, turn):
         shutil.rmtree(top, ignore_errors=True)
         top.mkdir(mode=0o700, parents=True)
         try:
-            case = examine(entry, get, ledger, top)
+            case = examine(entry, get, ledger, top, late=int(clock()) - entry["since"] >= PINS)
             entry["checked"] = True
             verdict = standing(case)
             old = [] if verdict else refusals(case)
@@ -1284,6 +1257,13 @@ def work(state, entry, get, send, ledger, clock, turn):
                     verdict = review(state, entry, case, given, room, int(clock()))
                 except Limit:
                     raise limited(state) from None
+                except Overrun as error:
+                    size = sum(given["size"].values())
+                    raise Changes(["The review gave no verdict: %s. This is no refusal of the job, but the same files would end the same way, so it "
+                                   "is not tried again. The review had to read %d KiB in full. The largest: %s." % (
+                                       error, -(-size >> 10), submission.largest(given["size"])),
+                                   "Bring that to %d KiB or less, or submit the jobs separately. Source in other repositories that the review has to follow "
+                                   "counts too: keep it small." % max(size * 2 // 3 >> 10, 1)]) from None
                 except Unclear as error:
                     failed(entry, str(error), int(clock()))
                     return
@@ -1317,7 +1297,7 @@ def step(state, entry, get, send, ledger, clock, turn):
         say(entry, found.state, "", bullets(found.faults), found.ends)
     except Wait as wait:
         entry.update(faults=0, faulty=None)
-        entry["next_try"] = now + PAUSE if wait.key in ("build", "conflict", "checkout") else 0
+        entry["next_try"] = now + PAUSE if wait.key in ("build", "conflict", "checkout", "pins") else 0
         if wait.key:
             say(entry, "WAITING", wait.key, wait.text, wait.ends)
     except Gone as error:
