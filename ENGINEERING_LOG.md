@@ -180,6 +180,16 @@ None comes from a file that `rayven` or `gbx86` can write. The entry has Gangler
 - Not deployed, on Alex's word: the tending of `fix/x86-handout`, merged onto this code in `fix/x86-cpu-packing`. Its expected gain is 5 to 10 % more tasks an hour (an estimate from the simulation of 2026-12-22, never measured on a host).
 - Pin effects: `x86_book.py` and `x86_lane.py` are request pin inputs, so running and queued x86 requests are requeued at rollout and resume by crediting. The worker digests do not move.
 
+## 2026-12-23 · First live autoqueue ticket (`mars-suite/receiver-timing-arm64`, #67)
+
+- The submission passed the hourly cloud review and a second read by the cloud session, and was merged with a merge commit. Its ticket went to main alone (#64).
+- The checkout was held, as designed, because #67 adds a CI workflow. The cluster's Tyr updated it by hand. Running requests went on while the registry changed.
+- Reported by Tyr from the controller: at the first try the bundle download and its attestation passed, the three verifier cases gave the expected results in the sandbox, and the request was queued. `AUTOQUEUE: QUEUED` was posted on #67.
+- Smoke task on one Pi 4: 79.4 s, accepted, 0 errors in 384,000 bits, receiver peak 57 MiB. That is 6.6 times the hosted runner's time; the submission assumed 8. One mode only.
+- The x86 ticket (#68) followed as a data-only update: a timer pass updated the checkout and queued it with nobody at the controller. Both requests ended with every task accepted, and the `ENDED` comments and end reports reached #67.
+- The review relay delivered its first real `CHANGES NEEDED` (#70) to the desk 4 minutes after the review.
+- Not yet seen live: a refused or retried ticket.
+
 ## 2026-12-23 · One lock for a request's `carried` and `progress` (`fix/carried-lock`)
 
 - 2026-12-23: a crediting slice and the lane's thread could each read `carried` or `progress` and write it back over the other's change, so a carried receipt could go uncounted (found in review, not seen live). Each now holds a lock per attempt folder (`stow.recording`) from its read to its write; the write order `carried`, `credit`, `progress` is unchanged. `stow.py`, `x86_lane.py` and `general_flow.py` are request pin inputs, so a running or queued general request is interrupted at rollout and resumes by crediting; worker digests do not move. Tested offline only.
