@@ -101,7 +101,6 @@ class Measure(unittest.TestCase):
     def test_what_a_task_does_wrong(self):
         for code, words in (("sys.exit(3)", "ended with status 3"), ("print('no such thing'); sys.exit(1)", "no such thing"),
                             ("b = bytearray(100 << 20)\ntime.sleep(.5)", "Raise it to about"),
-                            ("b = bytearray(700 << 20)\ntime.sleep(.5)", "more than 640 MiB"),
                             ("open(A + '/x', 'wb').write(bytes(2 << 20))", "output_mib"),
                             ("os.symlink('/etc/passwd', A + '/result.json')", "missing or is not JSON"),
                             ("open(A + '/a b', 'w')", "name the runner does not take"),
@@ -109,6 +108,13 @@ class Measure(unittest.TestCase):
             with self.subTest(words):
                 self.body(code)
                 self.assertIn(words, " ".join(self.measure()))
+
+    def test_a_task_over_the_most_a_job_may_have(self):
+        # A small ceiling: the largest child a process ever waited for stays in its RUSAGE_CHILDREN, and other
+        # modules of this suite read that figure against 448 MiB.
+        self.body("b = bytearray(200 << 20)\ntime.sleep(.5)")
+        with patch.dict(general_job.LIMITS, peak_ram_mib=(16, 160)), patch.dict(general_job.X86_LIMITS, peak_ram_mib=(16, 160)):
+            self.assertIn("needs more than 160 MiB", " ".join(self.measure()))
 
     def test_a_timeout(self):
         self.edit("timeout_seconds: 60    # the task", "timeout_seconds: 1    # the task")
