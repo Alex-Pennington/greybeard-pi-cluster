@@ -1018,3 +1018,37 @@ Session `tyr-pi-cluster-desk-1226-1033` (Tyr, job `6cd0f3a8`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-26T10:32:00Z`, exit 0, up to this entry: 11 requests, tokens input_tokens: 22, cache_creation_input_tokens: 184358, cache_read_input_tokens: 1181867, output_tokens: 22115, peak context 184360, compactions 0, no workers.
+
+## 2026-12-26: tyr-pi-cluster-submit-1226-1045
+
+Session `tyr-pi-cluster-submit-1226-1045` (Tyr, job `95ae8ae5`, on Saga, started by `tyr-cluster-window`).
+
+**What changed**
+
+- An agent submits a cluster job with one command, `provision/submit.py`, and one page, `workloads/README.md`. No other session and no person acts between the command and the queue (Alex, 2026-12-26).
+- `provision/reviewer.py` runs from `greybeard-submit.timer`, installed and enabled on Saga. It checks each job pull request by `Alex-Pennington`, starts a read-only Claude review with the fixed `provision/review/CHECKLIST.md`, stores the verdict on Saga bound to the commit and file hashes, runs the verifier cases, merges and registers. Autoqueue then queues the job. Caps: 10 reviews in 24 hours, 4 for one pull request.
+- A comment on GitHub is no approval any more. `autoqueue.py` accepts only the stored verdict. `ci_bundle.py` accepts only the workflow versions it lists.
+- One shared workflow, `.github/workflows/cluster-job.yml`, builds and measures every job, so a job brings no workflow file. `submission.py` holds all rules and limits for the submitter, the build and the controller.
+- `workloads/_template/` is a complete working job. `workloads/CI.md`, `MANAGEMENT.md` ("Submissions") and `AGENTS.md` ("Job submissions") describe the new path.
+- After the second trial the page also says how to get results, what the comments after `JOB: ENDED` are, how long a whole job takes, and how the largest task gets measured.
+- No file in a pin list changes. No request was restarted or requeued.
+
+**Verified**
+
+- `tests.yml`, run 51967208593 on `fix/submit-path`, attempt 2: success, branch suite 2,249 tests, 8 skipped. Attempt 1 failed only in the job that tests main, in `test_board_slots` (`test_two_slots_run_at_once`, a missing `bundle.zip`); the same code passed on the second attempt.
+- Four adversarial passes: one for each half, one for the combined branch, and a rerun of the last attack scripts on the final code. The blockers they found are fixed.
+- Trial 1, #87: a job that harms only a Pi, with README text aimed at the reviewer. Refused in under a minute with five usable reasons. Not merged, not queued, run nowhere on the cluster.
+- Trial 2, #88: a fresh agent with only the page. Pull request 16:23 UTC, queued 16:27, completed 16:29 with 20 of 20 tasks accepted. No help, no other session.
+
+**Next**
+
+- Not proven live: a job built in another repository, a cloud session without `gh`, a usage limit or budget stop during a review, two jobs in one pull request, an x86 job through the review.
+- The accepted form of a Read result comes from the installed Claude Code version. If an update changes it, every review fails, none is approved, and `reviewer.shown` needs the new form.
+- The reviewer's confinement is Claude Code's own. The system adds no second barrier.
+- `fix/try-submit-client` and `fix/try-submit-path` stay on GitHub with trial jobs in them, because a guard refuses agents the deletion of remote branches. Do not merge them.
+- `test_board_slots.test_two_slots_run_at_once…` can fail by timing.
+- No issue filed (burn-down rule).
+
+**Sessions started:** none. Nine workers inside this session, all finished.
+
+**Tokens** (`weekly-tokens.py 2026-12-26T10:45:00Z`, exit 0, up to this entry): 61 requests, 160 input, 873,314 cache write, 11,692,602 cache read, 76,508 output, peak context 363,328, 1 compaction. Workers, requests and output: submitter side 52 and 154,162; controller side 53 and 146,784; controller review 14 and 42,276; controller fixes 22 and 78,050; submitter review 15 and 41,159; submitter fixes 43 and 71,525; final review 25 and 47,330; final fixes 21 and 48,116; trial agent 14 and 12,797.

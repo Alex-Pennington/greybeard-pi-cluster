@@ -88,7 +88,7 @@ The verifier is a Python script in the bundle. It runs on the controller: x86_64
 ]
 ```
 
-`task` is a task id and `exit` a status that its command declares. The folder `qualify/NAME/` holds the files of that attempt, 4 MiB at most, no links and no file named `exit`. The runner adds `exit` and, if you bring none, an empty `runner.log`, which holds what the task printed. Change one thing in each rejected case. After the first build the command saves the files of the real smoke attempt in `.tmp/submit/PROJECT/JOB/smoke/`: copy them for your accept case.
+`task` is a task id and `exit` a status that its command declares. The folder `qualify/NAME/` holds the files of that attempt, 4 MiB at most, no links and no file named `exit`. The runner adds `exit` and, if you bring none, an empty `runner.log`, which holds what the task printed. Change one thing in each rejected case. Replace the example's folders together with `cases.json`. For your accept case, run the task here and copy what it writes. After the build the command saves the files of the real smoke attempt in `.tmp/submit/PROJECT/JOB/smoke/`; use those when the task does not run on your machine.
 
 ## Limits
 
@@ -124,10 +124,11 @@ The verifier is a Python script in the bundle. It runs on the controller: x86_64
 - **On arm64 everything is in memory.** A board keeps the bundle (the ZIP and its unpacked files), `{attempt_dir}` and `{work_dir}` in RAM, beside the task. So `peak_ram_mib` + `scratch_mib` + the bundle may not exceed `min_available_mib`, which is at most 675, because 77 of the 80 boards offer that much.
 - **A long task list has few kinds of text.** Pass numbers, or texts that differ only in their digits. With more than 400 other texts in one placeholder, `job.yaml` counts as text of the job.
 - **Address space is limited too**, to `peak_ram_mib` plus 256 MiB.
+- **Tasks run in parallel on many boards.** The whole job takes about the sum of its task times divided by the number of free boards, and never less than its longest task. The smoke task runs before the rest.
 
 ### How memory and time are measured
 
-GitHub runs the smoke task and the first task of every other group, at most six, under your limits. Memory is the peak resident memory of the task and its children together. So put the largest task of a group first, or give the largest tasks a group of their own.
+GitHub runs the smoke task and the first task of every other group, at most six, under your limits. Memory is the peak resident memory of the task and its children together. So put the largest task of a group first, or give the largest tasks a group of their own. If the smoke task is a small one, put the largest task in another group: with one group, only the smoke task is measured.
 
 - **Memory:** set `peak_ram_mib` a little above the measurement, about a quarter. The task is stopped above it. If it needs more than you declared, the run says how much.
 - **Time on arm64:** a Pi 4 takes about 6 times as long as GitHub's runner. Set `expected_seconds` to 6 times the measurement and `timeout_seconds` to at least twice that. The command refuses `expected_seconds` below 4 times the measurement.
@@ -223,7 +224,11 @@ The review asks whether the job could harm a board, a host or the controller, wh
 
 ## Results
 
-`JOB: ENDED` on the pull request says how the request ended. `completed` means that every task ran, and the comment gives the number of failed ones. Any other word means that it stopped early: ask in an issue. A task fails after three attempts, and the rest of the job goes on. The controller keeps every accepted result. Raw results stay out of Git, so ask for the files on the pull request.
+`JOB: ENDED` on the pull request says how the request ended. `completed` means that every task ran, and the comment gives the number of failed ones. Any other word means that it stopped early: ask in an issue. A task fails after three attempts, and the rest of the job goes on. The controller keeps every accepted result.
+
+Two more comments follow, and neither needs an answer. `End of job` counts the accepted tasks and their exit codes. `Question for Tyr:` asks the cluster agent for a detailed report, which comes on the pull request later.
+
+**To get result files or figures**, comment on the pull request from the same account. Start the comment with `Question for Tyr:` and name the job and what you need. An agent on the cluster answers there. Raw results stay out of Git. So let a task return the few figures that answer your question, and say in the README how to combine them.
 
 ## Primary runs and soak nominations
 
