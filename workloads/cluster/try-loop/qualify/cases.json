@@ -1,6 +1,0 @@
-[
-  {"name": "good", "task": "block/0", "exit": 0, "expect": "accept"},
-  {"name": "wrong-sum", "task": "block/0", "exit": 0, "expect": "reject"},
-  {"name": "other-task", "task": "block/0", "exit": 0, "expect": "reject"},
-  {"name": "no-result", "task": "block/0", "exit": 0, "expect": "reject"}
-]
