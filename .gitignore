@@ -19,6 +19,7 @@ known_hosts
 /.tmp/
 # Autoqueue tickets, and the small public verifier fixtures of a submission (workloads/README.md).
 !/provision/tickets.json
+!/workloads/*/*/submission.json
 !/workloads/*/*/qualify/**
 # Recordings never enter Git.
 *.wav

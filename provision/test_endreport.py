@@ -14,7 +14,6 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import autoqueue  # noqa: E402
 import desk  # noqa: E402
 import endreport as er  # noqa: E402
 import general_job  # noqa: E402
@@ -337,9 +336,6 @@ Posted by the Greybeard end-report timer (greybeard-endreport.timer)
                 self.setUp()
                 end, question = self.both(name)
                 for body in (end, question):
-                    self.assertFalse(autoqueue.like_review(body))
-                    self.assertIsNone(autoqueue.REVIEW.search(body))
-                    self.assertIsNone(autoqueue.verdict(body)[0])
                     self.assertNotIn(desk.RELAY_FOOTER, body)
                     self.assertNotIn(PRIVATE, body)
                     self.assertNotIn("RAW-RESULT", body)

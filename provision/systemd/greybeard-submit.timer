@@ -1,0 +1,11 @@
+# Template. Not installed or enabled. A run starts 4 min after boot, then 2 min after the last one ended.
+[Unit]
+Description=Greybeard submissions: every 2 minutes
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=2min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
