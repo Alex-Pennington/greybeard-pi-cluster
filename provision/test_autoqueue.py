@@ -346,12 +346,22 @@ class Autoqueue(unittest.TestCase):
 
     def test_a_verifier_that_rejects_everything(self):
         self.submit()
-        # Not told apart from a sandbox that does not start, so it is no verdict on the submission.
+        with patch.object(general_job, "sandbox", lambda stage, spec: 0 if (stage["bundle"] / "control.py").exists() else 1):
+            self.refused("the verifier gave reject for case pass, expected accept")
+
+    def test_a_sandbox_that_does_not_start_is_no_verdict(self):
+        self.submit()
         with patch.object(general_job, "sandbox", lambda *a: 1):
             for _ in range(aq.NOTICE):
                 self.run_once()
         self.assertIn("JOB: RETRYING", self.posted[0][1])
-        self.assertIn("accepts no case", self.posted[0][1])
+        self.assertIn("sandbox does not start", self.posted[0][1])
+
+    def test_a_verifier_that_changes_its_mind(self):
+        codes = iter([0, 0, 1, 1, 0])       # both good cases, the bad one, the first good one again, and the controller's own
+        with self.three_cases(), patch.object(general_job, "sandbox", lambda *a: next(codes)), \
+                self.assertRaisesRegex(aq.Refused, "accepted case a and then rejected it"):
+            aq.qualify(NAME, issue1_shaped(), "HEAD")
 
     def three_cases(self):
         """Good, good, bad: the second good case is one the verifier wrongly rejects unless told otherwise."""
@@ -446,10 +456,7 @@ class Autoqueue(unittest.TestCase):
     def test_the_cases_of_a_ticket_have_one_time_limit(self):
         self.submit()
         with patch.object(aq, "CASES_SECONDS", 0):
-            for _ in range(aq.NOTICE):
-                self.run_once()
-        self.assertIn("take over 0 minutes", self.posted[0][1])
-        self.assertIn("RETRYING", self.posted[0][1])
+            self.refused("take over 0 minutes")
 
     def test_a_case_uses_a_declared_exit(self):
         files = {"cases.json": json.dumps([dict(name=n, task=issue1_shaped()["tasks"][0]["id"], exit=250, expect=e)
@@ -794,6 +801,12 @@ class Autoqueue(unittest.TestCase):
         for files in (general_job.CODE, general_job.WORKER, manage.POLICY, x86_general.PIN_FILES,
                       x86_general.WORKER_FILES):
             self.assertFalse({"autoqueue.py", "tickets.json"} & {Path(f).name for f in files})
+
+
+class Installed(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS"), "starts the installed verifier sandbox")
+    def test_the_installed_sandbox_accepts_the_controllers_own_verifier(self):
+        self.assertTrue(aq.sandbox_works())
 
 
 if __name__ == "__main__":

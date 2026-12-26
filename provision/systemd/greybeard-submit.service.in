@@ -15,4 +15,10 @@ Environment=PATH=/home/rayven/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=LANG=en_US.UTF-8
 # One review of at most 2,460 s, the verifier cases of at most 4 jobs at 1,500 s each, and the downloads.
 TimeoutStartSec=10800
+# The review runs in a unit of its own with its own limit. This one holds at most 256 MiB of unpacked bundles, 200 MiB of
+# other repositories twice while git hands them over, 32 MiB of submitted files, and one verifier of at most 1 GiB. A pass
+# that goes over the limit is killed whole; it counts as a fault of the submission it worked on (reviewer.py, `begun`).
+MemoryMax=3G
+MemorySwapMax=0
+OOMPolicy=kill
 ExecStart=/usr/bin/python3 -B @ROOT@/provision/reviewer.py poll

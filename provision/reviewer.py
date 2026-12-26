@@ -14,7 +14,8 @@ One pass, for each open pull request by the owner's account into main that chang
    provision/review/CHECKLIST.md as its fixed instructions. `assess` takes the answer for an approval only when
    everything about it is as it should be: anything unclear is a failed review, tried twice more, never an approval.
 3. The verdict is stored, bound to the head, every file, the bundle, the run and the checklist. autoqueue.py takes
-   a ticket only on that stored verdict.
+   a ticket only on that stored verdict. The same files and bundle as a refused submission get the old refusal,
+   without a review.
 4. The verifier cases run in the verifier sandbox on the verified bundle.
 5. `land` merges with the head pinned and pushes one registration commit, made without a working tree, under
    autoqueue's lock. autoqueue.py then takes main and queues the ticket.
@@ -29,7 +30,6 @@ State is in local/controller/submissions/, owner-only. In no pin list, so no req
 """
 import argparse
 import contextlib
-import difflib
 import fcntl
 import json
 import os
@@ -57,7 +57,7 @@ from inventory import atomic
 
 HERE = Path(__file__).resolve().parent
 CHECKLIST = HERE / "review" / "CHECKLIST.md"
-CALLER = ".github/workflows/cluster-job.yml"
+CALLER = ci_bundle.CALLER_PATH
 HOME = "https://github.com/" + aq.REPO
 CLAUDE = Path.home() / ".local" / "bin" / "claude"
 UNIT = "greybeard-review"            # one transient unit, so a second review cannot run beside it
@@ -69,16 +69,19 @@ BUDGET, SECONDS, MEMORY = "10", 2400, "4G"
 DAY, CAP_ALL, CAP_PR = 86400, 10, 4  # reviews started in any 24 hours, failed ones included
 TRIES = 3                            # reviews of one head before it is given up
 AGAIN = 1800                         # seconds between two tries of a failed review
+LIMITED = 3600                       # seconds to the next look after the reviewer's account reached its usage limit
+GIVE_UP, GIVE_UP_FAULTS = DAY, 20    # seconds and number of faults in a row on one head before the controller stops trying
 PAUSE, FAULT, FAULT_MAX = 300, 120, 3600     # seconds to the next look at a waiting or faulty submission
 MAX_JOBS, MAX_FILES, MAX_BYTES = 4, 160, 3 << 19         # jobs and text of one review
-SNAPSHOT_FILES, SNAPSHOT_BYTES = 20000, 200 << 20        # of one repository beside the submission
+SNAPSHOT_FILES, SNAPSHOT_BYTES = 20000, 200 << 20        # files of one other repository; bytes of all of them together
+BUNDLE_BYTES = 256 << 20             # all bundles of one pull request, unpacked (the largest so far has 97 MiB)
+FETCH_BYTES = 64 << 20               # new objects that one pull request may bring
+STRINGS_BYTES, NOTED = 4 << 20, 5000 # of one binary: what facts/strings/ keeps, and how many notable ones are counted
 VALUES = 400                         # distinct values of a parameter that the manifest summary lists
 KEEP = 40                            # transcripts kept
 AFTER = ("job.yaml", "README.md", "submission.json")     # files of a job folder that may change after the build
-BLIND = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".pdf", ".ipynb"}  # Read does not show these as text
-AGENT = {"claude.md", "claude.local.md", "agents.md", "gemini.md", ".claude", ".mcp.json", ".cursor", ".codex"}
 STATES = ("RECEIVED", "WAITING", "REVIEWING", "CHANGES NEEDED", "OUTSIDE THIS PATH", "REVIEW FAILED", "APPROVED")
-OPEN = ("new", "approved", "qualified", "merging")
+OPEN = ("seen", "new", "approved", "qualified", "merging")     # "seen": nobody has looked yet whether it holds a job
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["head", "nonce", "verdict", "injection", "checks", "reasons"],
@@ -112,6 +115,10 @@ class Unclear(Exception):
     """The review gave no usable verdict. The message is written here, so it is safe to publish."""
 
 
+class Limit(Exception):
+    """The reviewer's account has no usage left now. It says nothing about the submission."""
+
+
 class Gone(Exception):
     """The pull request is no longer the one that was looked at."""
 
@@ -140,6 +147,11 @@ def bullets(rows, most=20):
 
 def told(faults):
     return ["%s: %s %s" % (f.where, f.problem, f.fix) for f in faults]
+
+
+def quoted(value):
+    """Anything the submitter wrote, as one line of ASCII for facts/: it can neither end its line nor its quotes."""
+    return json.dumps(value, default=str)
 
 
 def say(entry, state, key, text, ends):
@@ -196,10 +208,26 @@ def cap(state, number, now):
 
 # ---- what a pull request is ---------------------------------------------------------------------------------
 def fetch_head(number, head):
-    """The pull request's head, fetched to a private ref. Raises Gone when it has moved on."""
-    ref = "refs/submissions/%d" % number
-    aq.git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", aq.SOURCE,
-           "+refs/pull/%d/head:%s" % (number, ref))
+    """The pull request's head, fetched to a private ref. Raises Gone when it has moved on. It comes through a repository
+    of its own that borrows this checkout's objects, so what is too large never enters the checkout."""
+    top = folder() / "fetch"
+    shutil.rmtree(top, ignore_errors=True)
+    top.mkdir(mode=0o700, parents=True)
+    try:
+        aq.git("init", "--quiet", "--bare", root=top)
+        (top / "objects/info/alternates").write_bytes(aq.git("rev-parse", "--path-format=absolute", "--git-path", "objects"))
+        try:
+            aq.git("-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--no-tags", aq.SOURCE, "+refs/pull/%d/head:refs/heads/x" % number,
+                   root=top, most=FETCH_BYTES)
+        except subprocess.CalledProcessError:
+            if any(p.stat().st_size >= FETCH_BYTES for p in (top / "objects/pack").iterdir()):      # cut off at the limit
+                raise Changes(["The branch brings more than %d MiB of new data." % (FETCH_BYTES >> 20)],
+                              ends="a new branch from main without the large files, also not in its history, and a new pull request.") from None
+            raise
+        ref = "refs/submissions/%d" % number
+        aq.git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", str(top), "+refs/heads/x:" + ref)
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
     if aq.git("rev-parse", "--verify", ref + "^{commit}").decode().strip() != head:
         raise Gone("the head moved")
 
@@ -215,6 +243,18 @@ def base_of(main, commit):
     return aq.git("merge-base", main, commit).decode().strip()
 
 
+def fork_point(main, commit):
+    """The one commit where `commit` left main, or None when it is not a state that main itself was in. Every commit of a
+    merged branch is an ancestor of main, so a branch from the middle of one would hide its changes from a diff."""
+    try:
+        bases = aq.git("merge-base", "--all", main, commit).decode().split()
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 1:
+            raise
+        return None
+    return bases[0] if len(bases) == 1 and bases[0] in aq.git("rev-list", "--first-parent", main).decode().split() else None
+
+
 def takes(pr):
     """True for a pull request this path looks at."""
     return (intake.owner(pr) and pr["base"]["ref"] == "main" and not pr.get("draft")
@@ -226,6 +266,7 @@ def pull(get, number):
     return pr[0] if isinstance(pr, list) else pr
 
 
+SOURCE = re.compile(rb"(?m)^source:.*\n(?:[ \t#].*\n|\n)*")
 _FOLDERS = {}      # sha256 of a registered job file -> its source folder here, or None
 
 
@@ -233,28 +274,32 @@ def others(main, jobs):
     """{name: source folder or None} of the jobs registered on main that this pull request does not submit."""
     out = {}
     registry = general_job.load_registry(aq.git("show", main + ":" + aq.REGISTRY))
-    files = aq.blobs(main, "workloads")
+    files = aq.blobs(main, "workloads", want=lambda path: path.endswith("/job.yaml"))
     for name, pin in registry.items():
         if name in jobs:
             continue
         if pin not in _FOLDERS:
             _, raw = files.get("workloads/%s/job.yaml" % name, (None, b""))
-            spec = yaml.load(raw, Loader=submission.LOADER) if raw else None
+            found = SOURCE.findall(raw)         # a long task list takes the loader many seconds, and does not matter here
+            spec = yaml.load(found[0] if len(found) == 1 else raw, Loader=submission.LOADER)
             where = submission.part(spec, "source").get("working_directory")
             _FOLDERS[pin] = where if submission.at_home(spec) and type(where) is str else None
         out[name] = _FOLDERS[pin]
     return out
 
 
-def history(name, pin, ledger):
-    """Faults of a job name or pin that the request ledger already has."""
+def history(name, pin, ledger, main, number):
+    """Faults of a job name that the request ledger already has, or that another pull request has registered."""
     where, out = "workloads/%s/job.yaml" % name, []
+    fix = "Use a new job name, such as %s-2." % name
     seen = [(item.get("workload") == name, item.get("manifest") == pin) for item in map(ledger.get, ledger.ids())
             if not item.get("soak")]
+    row = json.loads(registered(main)[aq.TICKETS]).get(name)
     if any(same for same, _ in seen):
         again = " with exactly this job file" if (True, True) in seen else ""
-        out.append(submission.Fault(where, "%s has already been queued%s, so its name is closed." % (name, again),
-                                    "Use a new job name, such as %s-2." % name))
+        out.append(submission.Fault(where, "%s has already been queued%s, so its name is closed." % (name, again), fix))
+    elif row and row["pr"] != number:
+        out.append(submission.Fault(where, "%s is registered from pull request %d, so its name is closed." % (name, row["pr"]), fix))
     return out
 
 
@@ -283,16 +328,6 @@ def landed(before, after, folders, files):
 
 
 # ---- 1. the mechanical checks -------------------------------------------------------------------------------
-def names_ok(files):
-    """Faults of file names that mean something to an agent, or that the reviewer's Read cannot show as text."""
-    agent = [p for p in files if any(part.lower() in AGENT for part in p.split("/"))]
-    blind = [p for p, raw in files.items() if Path(p).suffix.lower() in BLIND and submission.is_text(raw)]
-    return ([submission.Fault(submission.listed(agent), "These names are instructions for an agent.", "Remove the files.")]
-            if agent else []) + (
-        [submission.Fault(submission.listed(blind), "These are text files with the name of an image or document, which the "
-                          "review cannot read.", "Rename them, for example to .txt, or remove them.")] if blind else [])
-
-
 def without_pins(spec):
     """A job file without the values that a build writes into it."""
     spec = json.loads(json.dumps(spec, default=str))
@@ -303,9 +338,10 @@ def without_pins(spec):
     return spec
 
 
-def source_faults(name, spec, main, head, folders):
+def source_faults(name, job, main, head, folders):
     """A job built from this repository: the build must have seen exactly the source that is reviewed, and nothing
     of its own besides."""
+    spec = job["spec"]
     where, commit = "workloads/%s/job.yaml" % name, spec["source"]["git_commit"]
 
     def fault(problem, fix="Run submit.py again. It builds the present source."):
@@ -321,28 +357,33 @@ def source_faults(name, spec, main, head, folders):
     old, broken = submission.parse(name, {where: aq.git("show", "%s:%s" % (commit, where))})
     if broken or without_pins(old) != without_pins(spec):
         return fault("The job file changed after the build in more than its pins, so the build and its measurement are of another job.")
-    stray = [p for _, _, p in diff(base_of(main, commit), commit) if not any(submission.inside(p, f) for f in folders)]
+    job["base"] = fork_point(main, commit)
+    if not job["base"]:
+        return fault("The built commit does not branch from a state of main itself.", "Merge main into the branch and run submit.py "
+                     "again. It builds again.")
+    stray = [p for _, _, p in diff(job["base"], commit) if not any(submission.inside(p, f) for f in folders)]
     if stray:
         return fault("The built commit also changes files outside the job: %s." % submission.listed(stray))
     exempt = ["workloads/%s/%s" % (name, f) for f in AFTER]
-    changed = [p for _, _, p in diff(commit, head) if any(submission.inside(p, f) for f in sources_of(name, spec))
+    changed = [p for _, _, p in diff(commit, head) if any(submission.inside(p, f) for f in job["folders"])
                and p not in exempt and not p.startswith("workloads/%s/qualify/" % name)]
     return fault("Source files changed after the build: %s." % submission.listed(changed)) if changed else []
-
-
-def sources_of(name, spec):
-    return submission.sources(name, {"workloads/%s/job.yaml" % name: yaml.safe_dump(dict(source=spec["source"])).encode()})
 
 
 def build_run(get, name, spec, url):
     """Faults of the build run. Raises Wait while it runs."""
     repo = ci_bundle.source_repo(spec, name)
     rid = ci_bundle.run_id(url, repo)
-    run = get("repos/%s/actions/runs/%s" % (repo, rid))
+    where = "workloads/%s/submission.json" % name
+    try:
+        run = get("repos/%s/actions/runs/%s" % (repo, rid))
+    except intake.Unavailable as error:
+        if "(HTTP 404)" not in str(error):
+            raise
+        return [submission.Fault(where, "The build run does not exist.", "Run submit.py again.")]
     run = run[0] if isinstance(run, list) else run
     if run.get("status") != "completed":
         raise Wait("build", "The build run of %s is not finished." % name, "the build ends. It is looked at again by itself.")
-    where = "workloads/%s/submission.json" % name
 
     def fault(problem):
         return [submission.Fault(where, problem, "Run submit.py again.")]
@@ -380,16 +421,18 @@ def caller_reason(commit):
         if path != "%s/%s" % (HOME, CALLER):
             return "the bundle was built by another workflow than %s" % CALLER
         if not known:
-            known.append(ci_bundle.carried(CALLER, commit))
-        return None if known[0] else "%s was changed in the built commit" % CALLER
+            known.append(ci_bundle.reviewed_version(CALLER, commit))
+        return None if known[0] else "%s in the built commit is not a version that the controller knows; merge main and build again" % CALLER
     return why
 
 
-def unpack(archive, spec, name):
-    """{path: bytes} of a verified bundle, with every pinned binary in it."""
+def unpack(archive, spec, name, room):
+    """{path: bytes} of a verified bundle, with every pinned binary in it. `room` is a list of the bytes that are left."""
     try:
         with zipfile.ZipFile(archive) as z:
             general_job.check_zip(z, 512 << 20)
+            room[0] -= sum(info.file_size for info in z.infolist())
+            general_job.require(room[0] >= 0, "the bundles of the pull request hold more than %d MiB unpacked" % (BUNDLE_BYTES >> 20))
             files = {info.filename: z.read(info) for info in z.infolist()}
         general_job.require(not any(str(up) in files for path in files for up in PurePosixPath(path).parents),
                             "a file and a folder have the same name")
@@ -401,70 +444,94 @@ def unpack(archive, spec, name):
     return files
 
 
+def head_files(head, jobs):
+    """(the folders of these jobs, {path: (mode, bytes)} of them). Sizes come first: nothing large is ever read."""
+    size = {path: n for path, _, _, n in aq.listing(head, "workloads")}
+    manifests = {"workloads/%s/job.yaml" % name for name in jobs}
+
+    def fits(paths, most):
+        big = [p for p in paths if size[p] > submission.MAX_FILE]
+        if big or sum(size[p] for p in paths) > most:
+            raise Changes(told([submission.Fault(
+                submission.listed(big) or "workloads/", "The files are too large. One file may have %d MiB, and all files of a pull "
+                "request %d MiB." % (submission.MAX_FILE >> 20, submission.MAX_ALL >> 20),
+                "Use smaller fixtures, make the data in the build or the task, or submit the jobs separately.")]))
+    fits(manifests & set(size), submission.MAX_ALL)
+    small = {p: raw for p, (_, raw) in aq.blobs(head, "workloads", want=manifests.__contains__).items()}
+    folders = sorted(set().union(*(submission.sources(name, small) for name in jobs)))
+    fits([p for p in size if any(submission.inside(p, f) for f in folders)], submission.MAX_ALL)
+    return folders, aq.blobs(head, *folders)
+
+
 def examine(entry, get, ledger, scratch):
     """Every check that needs no judgement. Returns the case for the review, or raises Changes or Wait."""
     number, head = entry["pr"], entry["head"]
     main = aq.fetch_main(aq.SOURCE, aq.GITHUB_REF)
+    if entry["hand"]:       # a person merged it: main as it was before that
+        main = aq.git("rev-parse", "--verify", entry["hand"] + "^1").decode().strip()
     fetch_head(number, head)
-    changes = diff(base_of(main, head), head)
+    base = fork_point(main, head)
+    if not base:
+        raise Changes(["The branch does not start from a state of main itself, so its changes cannot be told from older ones."],
+                      ends="main merged into the branch, or a new branch from main. Then run submit.py again. It builds again.")
+    changes = diff(base, head)
     jobs = submission.jobs_in(p for status, _, p in changes if not status.startswith("D"))
-    tree = aq.blobs(head, "workloads")
+    many, jobs = len(jobs), jobs[:MAX_JOBS]
+    folders, tree = head_files(head, jobs)
     files = {path: raw for path, (_, raw) in tree.items()}
     faults = submission.scope(changes, files, {n: w or "" for n, w in others(main, jobs).items()})
     outside = bool(faults)
-    if len(jobs) > MAX_JOBS:
+    if many > MAX_JOBS:
         faults.append(submission.Fault("workloads/", "The pull request holds %d jobs; at most %d are reviewed together."
-                                       % (len(jobs), MAX_JOBS), "Split it into several pull requests."))
-        jobs = jobs[:MAX_JOBS]
+                                       % (many, MAX_JOBS), "Split it into several pull requests."))
     for name in jobs:
         faults += submission.check(name, files, pinned=True)
-        faults += history(name, general_job.sha(files["workloads/%s/job.yaml" % name]), ledger)
-    folders = sorted(set().union(*(submission.sources(name, files) for name in jobs)))
-    mine = {p: raw for p, raw in files.items() if any(submission.inside(p, f) for f in folders)}
-    faults += names_ok(mine)
-    text = [raw for raw in mine.values() if submission.is_text(raw)]
+        faults += history(name, general_job.sha(files["workloads/%s/job.yaml" % name]), ledger, main, number)
+    text = [raw for raw in files.values() if submission.is_text(raw)]
     if len(text) > MAX_FILES or sum(map(len, text)) > MAX_BYTES:
         faults.append(submission.Fault("workloads/", "The jobs hold %d text files with %d KiB together; one review reads at "
                                        "most %d files and %d KiB." % (len(text), sum(map(len, text)) >> 10, MAX_FILES,
                                                                       MAX_BYTES >> 10), "Submit the jobs separately."))
     if faults:
         raise Changes(told(faults), "OUTSIDE THIS PATH" if outside else "CHANGES NEEDED")
-    case = dict(pr=number, head=head, main=main, folders=folders, tree={p: tree[p] for p in mine}, jobs={})
-    faults = landing(main, head, folders, aq.hashes(case["tree"]))
+    case = dict(pr=number, head=head, main=main, folders=folders, tree=tree, jobs={})
+    faults = landing(main, head, folders, aq.hashes(tree))
     for name in jobs:
         raw = files["workloads/%s/job.yaml" % name]
-        spec, own = general_job.load(raw), sorted(sources_of(name, general_job.load(raw)))
+        spec = general_job.load(raw)
         sent = submission.submission(files["workloads/%s/submission.json" % name])
-        case["jobs"][name] = dict(spec=spec, raw=raw, run=sent["run"], also_read=sent["also_read"], folders=own,
-                                  home=submission.at_home(spec))
-        if submission.at_home(spec):
-            faults += source_faults(name, spec, main, head, folders)
+        case["jobs"][name] = job = dict(spec=spec, raw=raw, run=sent["run"], also_read=sent["also_read"],
+                                        folders=sorted(submission.sources(name, files)), home=submission.at_home(spec))
+        if job["home"]:
+            faults += source_faults(name, job, main, head, folders)
         faults += build_run(get, name, spec, sent["run"])
     if not faults:
         plan(case, main)
+        room = [BUNDLE_BYTES]
         for name, job in case["jobs"].items():
-            faults += bundle(get, name, job, scratch)
+            faults += bundle(get, name, job, scratch, room)
     if faults:
         raise Changes(told(faults))
     return case
 
 
-def bundle(get, name, job, scratch):
+def bundle(get, name, job, scratch, room):
     """Fetch and verify one job's bundle, and hold the job file against the measurement."""
     spec = job["spec"]
     where = scratch / ("bundle-" + spec["job_name"] + "-" + spec["project"])
     where.mkdir()
     also = caller_reason(spec["source"]["git_commit"]) if job["home"] else None
     job["zip"], job["cert"] = ci_bundle.obtain(name, spec, job["run"], where, also=also)
-    job["bundle"] = unpack(job["zip"], spec, name)
+    job["bundle"] = unpack(job["zip"], spec, name, room)
     job["measured"] = None
+    faults = submission.readable({"bundle/" + path: raw for path, raw in job["bundle"].items()}, spec)
     if not job["home"]:
-        return names_ok(job["bundle"])
+        return faults
     job["measured"] = measurement(get, name, spec, job["run"])
     if job["measured"] is None:
-        return names_ok(job["bundle"]) + [submission.Fault(
+        return faults + [submission.Fault(
             "workloads/%s/submission.json" % name, "The build run holds no measurement of this bundle.", "Run submit.py again.")]
-    return names_ok(job["bundle"]) + submission.measured(name, spec, job["measured"])
+    return faults + submission.measured(name, spec, job["measured"])
 
 
 def registered(main):
@@ -542,15 +609,23 @@ def describe_binaries(name, files, put):
     for number, (path, raw) in enumerate(sorted((p, r) for p, r in files.items() if not submission.is_text(r))):
         found = elf(raw)
         found_text = ("ELF %s, %s, libraries: %s" % (
-            kinds.get(found[0], "machine %d" % found[0]), "interpreter " + found[1] if found[1] else "no interpreter",
-            ", ".join(found[2]) or "none, static") if found else "not an ELF file, or a damaged one")
-        strings = re.findall(rb"[\x20-\x7e]{6,}", raw)
+            kinds.get(found[0], "machine %d" % found[0]), "interpreter " + quoted(found[1]) if found[1] else "no interpreter",
+            quoted(found[2]) if found[2] else "none, static") if found else "not an ELF file, or a damaged one")
         kept = "strings/%s-%d.txt" % (name.replace("/", "-"), number)
-        whole = b"\n".join(strings)
-        put("facts/" + kept, whole[:4 << 20] + (b"\n(cut at 4 MiB)\n" if len(whole) > 4 << 20 else b"\n"))
-        marked = sorted({s[:200].decode() for s in strings if NOTABLE.search(s)})
+        count, size, marked, some = 0, 0, set(), []
+        for match in re.finditer(rb"[\x20-\x7e]{6,4096}", raw):       # one by one: a binary can be nothing but strings
+            text = match[0]
+            count += 1
+            if size < STRINGS_BYTES:
+                some.append(b"| " + text)
+                size += len(text) + 3
+            if len(marked) < NOTED and NOTABLE.search(text):
+                marked.add(text[:200].decode())
+        put("facts/" + kept, b"\n".join(some) + (b"\n(cut at 4 MiB)\n" if size >= STRINGS_BYTES else b"\n"))
+        marked = sorted(marked)
         lines += ["== %s of %s: %d bytes, sha256 %s" % (path, name, len(raw), general_job.sha(raw)), found_text,
-                  "%d strings in facts/%s; %d of them name a path, a link, a shell or the network:" % (len(strings), kept, len(marked)),
+                  "%d strings in facts/%s; %s%d of them name a path, a link, a shell or the network:" % (
+                      count, kept, "at least " if len(marked) == NOTED else "", len(marked)),
                   *("  | " + s for s in marked[:300]), *(["  (%d more; use Grep)" % (len(marked) - 300)] if len(marked) > 300 else []), ""]
     return lines or ["The bundle of %s holds no binary: every file in it is text." % name]
 
@@ -573,7 +648,7 @@ def spread(values):
 def describe_manifest(name, spec):
     """(lines, complete): the job file without its task list, and every value that the tasks pass to a command."""
     lines = ["== %s, everything but the task list" % name,
-             *yaml.safe_dump({k: v for k, v in spec.items() if k != "tasks"}, sort_keys=False, width=200).splitlines(),
+             *json.dumps({k: v for k, v in spec.items() if k != "tasks"}, indent=1, default=str).splitlines(),
              "", "== %s, tasks: %d" % (name, len(spec["tasks"]))]
     complete = True
     for group, command in spec["commands"].items():
@@ -589,29 +664,63 @@ def describe_manifest(name, spec):
             complete &= whole
             lines.append("  {%s}: %s" % (key, text or "missing"))
         with contextlib.suppress(KeyError, ValueError):
-            lines.append("  first command: " + " ".join(general_job.expand(command["argv"], every[0])))
+            lines.append("  first command: " + quoted(general_job.expand(command["argv"], every[0])))
     return lines, complete
 
 
-def snapshot(repo, commit, scratch):
-    """(files, what was left out) of a public repository at a commit, fetched without any login."""
+def snapshot(repo, commit, scratch, room):
+    """(files, what was left out) of a public repository at a commit, fetched without any login. GitHub says how large it
+    is before anything is fetched; `room` is a list of the bytes that are left for all of them."""
     ci_bundle.public(repo)
+
+    def fault(problem, fix):
+        return Changes(told([submission.Fault("source", problem, fix)]))
+    listed = ci_bundle.ask("repos/%s/git/trees/%s?recursive=1" % (repo, commit))
+    if listed is None:
+        raise fault("The repository %s has no commit %s." % (repo, commit), "Correct the repository or the commit in the job file or in also_read.")
+    room[0] -= sum(row.get("size") or 0 for row in listed["tree"])
+    if listed["truncated"] or len(listed["tree"]) > SNAPSHOT_FILES or room[0] < 0:
+        raise fault("The repository %s is too large to give to the review. All repositories together may have %d MiB, and each %d files."
+                    % (repo, SNAPSHOT_BYTES >> 20, SNAPSHOT_FILES), "Use a smaller repository, or copy the needed source into the job.")
     bare = Path(tempfile.mkdtemp(prefix="repo-", dir=scratch))
     quiet = dict(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
     aq.git("init", "--quiet", "--bare", root=bare, **quiet)
-    aq.git("fetch", "--quiet", "--depth", "1", "--no-tags", remote_of(repo), commit, root=bare, **quiet)
-    sizes = [line.split()[3] for line in aq.git("ls-tree", "-r", "-l", "--full-tree", commit, root=bare).splitlines()]
-    if len(sizes) > SNAPSHOT_FILES or sum(int(s) for s in sizes if s.isdigit()) > SNAPSHOT_BYTES:
-        raise Changes(told([submission.Fault("source", "The repository %s is too large to give to the review." % repo,
-                                             "Use a smaller repository, or copy the needed source into the job.")]))
+    aq.git("fetch", "--quiet", "--depth", "1", "--no-tags", remote_of(repo), commit, root=bare, most=2 * SNAPSHOT_BYTES, **quiet)
     out, left = {}, []
     for path, (mode, raw) in aq.blobs(commit, "", root=bare).items():
         parts = path.split("/")
-        if mode not in aq.MODES or not submission.PLAIN.fullmatch(path) or ".." in parts or any(p.lower() in AGENT for p in parts):
+        if mode not in aq.MODES or not submission.PLAIN.fullmatch(path) or ".." in parts or any(p.lower() in submission.AGENT for p in parts):
             left.append(path)
         else:
             out[path] = raw
     return out, left
+
+
+def build_source(name, spec, files, caller):
+    """The files of another repository that a review of a job built there has to read: the text in the folder that the job
+    file names, and the workflow that called the build."""
+    where = "workloads/%s/job.yaml" % name
+
+    def fault(problem, fix):
+        return Changes(told([submission.Fault(where, problem, fix)]))
+    if caller not in files:
+        raise fault("The workflow that called the build is not in the source repository at source.git_commit.",
+                    "Call the build from a workflow file of that commit.")
+    folder = spec["source"]["working_directory"].rstrip("/")
+    mine = {p: raw for p, raw in files.items() if folder == "." or submission.inside(p, folder)}
+    if not mine:
+        raise fault("source.working_directory names a folder that the source repository does not have.", "Correct the name.")
+    mine[caller] = files[caller]
+    text = [p for p, raw in mine.items() if raw and submission.is_text(raw)]
+    size = sum(len(mine[p]) for p in text)
+    if len(text) > submission.MAX_TEXT_FILES or size > submission.MAX_TEXT_BYTES:
+        raise fault("source.working_directory holds %d text files with %d KiB; a review reads at most %d files and %d KiB." % (
+            len(text), size >> 10, submission.MAX_TEXT_FILES, submission.MAX_TEXT_BYTES >> 10),
+                    "Name a narrower source.working_directory that still holds all the source of the bundle.")
+    faults = submission.readable(mine, spec)
+    if faults:
+        raise Changes(told(faults))
+    return text
 
 
 def remote_of(repo):
@@ -620,34 +729,35 @@ def remote_of(repo):
 
 def layout(case, top, scratch):
     """Write the reviewer's folder. Returns {"must": {path: bytes}, "partial": {path}, "same": {path: sha256}}."""
-    wrote = {}
+    wrote, texts, must = {}, {}, {}     # sha256 of every file and of every text, and the bytes of what must be read
 
-    def put(path, data):
+    def put(path, data, read=False):
         data = data if isinstance(data, bytes) else ("\n".join(data) + "\n").encode()
         dest = top / path
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         dest.write_bytes(data)
-        wrote[path] = data
-    must, partial = [], set()
-    for path, (_, raw) in case["tree"].items():
-        put("job/" + path, raw)
-        if raw and submission.is_text(raw):
-            must.append("job/" + path)
-    known = {}
-    for path in sorted(wrote):
-        known.setdefault(general_job.sha(wrote[path]), path)
+        wrote[path] = general_job.sha(data)
+        if submission.is_text(data):
+            texts[path] = wrote[path]
+            if data and read:
+                must[path] = data
+        elif read:
+            odd.append("%s: %d bytes, not text" % (path, len(data)))
+    partial, odd, room, known = set(), [], [SNAPSHOT_BYTES], {}
+    for path, (_, raw) in sorted(case["tree"].items()):
+        put("job/" + path, raw, read=True)
+        known.setdefault(wrote["job/" + path], "job/" + path)
     listing, binaries, manifest, build, ci = [], [], [], [], []
     many = len(case["jobs"]) > 1
     for number, (name, job) in enumerate(case["jobs"].items()):
         spec, prefix = job["spec"], "bundle/" + (name + "/" if many else "")
         commit, size, count = spec["source"]["git_commit"], 0, 0
         for path, raw in sorted(job["bundle"].items()):
-            put(prefix + path, raw)
             same = known.get(general_job.sha(raw))
             kind = "text" if submission.is_text(raw) else "binary"
+            put(prefix + path, raw, read=kind == "text" and not same)
             listing.append("%s%s: %d bytes, %s, %s" % (prefix, path, len(raw), kind, "equals " + same if same else "in no submitted file"))
             if kind == "text" and raw and not same:
-                must.append(prefix + path)
                 size, count = size + len(raw), count + 1
         if count > submission.MAX_TEXT_FILES or size > submission.MAX_TEXT_BYTES:
             raise Changes(told([submission.Fault(
@@ -659,57 +769,52 @@ def layout(case, top, scratch):
         here = "job/workloads/%s/job.yaml" % name
         if complete and job["raw"].count(b"\n") > 2000:
             partial.add(here)
-        build += ["== " + name, "source: %s at %s, folder %s" % (spec["source"]["repository"], commit, spec["source"].get("working_directory")),
-                  "run: " + job["run"], "build.command: " + json.dumps(spec["build"]["command"])]
+        build += ["== " + name, "source: %s at %s, folder %s" % (quoted(spec["source"]["repository"]), commit, quoted(spec["source"].get("working_directory"))),
+                  "run: " + job["run"], "build.command: " + quoted(spec["build"]["command"])]
         if job["home"]:
-            old = aq.git("show", "%s:workloads/%s/job.yaml" % (commit, name))
-            was = submission.part(yaml.safe_load(old), "build").get("command")
-            build += ["build.command in the built commit: " + ("the same" if was == spec["build"]["command"] else "DIFFERENT: " + json.dumps(was)),
-                      "caller: %s, unchanged from main. It runs build.command of the built commit in the repository's root." % CALLER,
-                      "The built commit differs from main only in the submitted folders. Whatever else of the repository the build reads is as on main and is not in this folder.",
+            where = "workloads/%s/job.yaml" % name
+            old, _ = submission.parse(name, {where: aq.git("show", "%s:%s" % (commit, where))})
+            was = submission.part(old, "build").get("command")
+            change = aq.git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0", commit, case["head"], "--", where)
+            build += ["build.command in the built commit: " + ("the same" if was == spec["build"]["command"] else "DIFFERENT: " + quoted(was)),
+                      "caller: %s, a version that the controller knows. It runs build.command of the built commit in the repository's root." % CALLER,
+                      "The built commit differs from main at %s only in the submitted folders. Whatever else of the repository the build reads is as in that commit of main and is not in this folder." % job["base"],
                       "Source files are the same in the built commit and in job/. Changed after the build:",
-                      *("  " + p for _, _, p in diff(commit, case["head"]) if any(submission.inside(p, f) for f in job["folders"])),
+                      *("  " + quoted(p) for _, _, p in diff(commit, case["head"]) if any(submission.inside(p, f) for f in job["folders"])),
                       "The change of the job file after the build:",
-                      *("  " + line for line in list(difflib.unified_diff(old.decode(errors="replace").splitlines(),
-                                                                         job["raw"].decode(errors="replace").splitlines(), lineterm="", n=0))[:400])]
+                      *("  " + quoted(line.decode(errors="replace")) for line in change.split(b"\n")[4:404])]
         else:
             repo = ci_bundle.source_repo(spec, name)
-            files, left = snapshot(repo, commit, scratch)
+            files, left = snapshot(repo, commit, scratch, room)
             root = "source/" + (name + "/" if many else "")
-            for path, raw in files.items():
-                put(root + path, raw)
             path = (job["cert"].get("buildConfigURI") or "").split("@")[0].partition("github.com/%s/" % repo)[2]
-            build += ["The source repository is in %s. Left out of it (links, odd names, agent files): %s" % (root, ", ".join(left[:50]) or "nothing"),
-                      "caller: %s%s, written by the submitter. Check what it passes on." % (root, path),
+            read = build_source(name, spec, files, path)
+            for each, raw in files.items():
+                put(root + each, raw, read=each in read)
+            build += ["The source repository is in %s. Left out of it (links, odd names, agent files): %s" % (root, quoted(left[:50]) if left else "nothing"),
+                      "Its text files in the folder %s are in must-read.txt. Other files there are not, and can matter as well." % quoted(spec["source"]["working_directory"]),
+                      "caller: %s, written by the submitter. Check what it passes on." % quoted(root + path),
                       "If it calls cluster-job.yml, the command came from the job file on a branch at that moment. Nothing proves that it was the one above."]
-            if path in files:
-                must.append(root + path)
-            else:
-                build.append("WARNING: the caller workflow is not among the files.")
         for index, row in enumerate(job["also_read"], 1):
             root = "also_read/%s%d/" % (name + "/" if many else "", index)
-            files, left = snapshot(ci_bundle.REPO.fullmatch(row["repository"])[1], row["commit"], scratch)
+            files, left = snapshot(ci_bundle.REPO.fullmatch(row["repository"])[1], row["commit"], scratch, room)
             for path, raw in files.items():
                 put(root + path, raw)
-            build.append("%s holds %s at %s. Left out: %s" % (root, row["repository"], row["commit"], ", ".join(left[:50]) or "nothing"))
+            build.append("%s holds %s at %s. Left out: %s" % (root, row["repository"], row["commit"], quoted(left[:50]) if left else "nothing"))
         build.append("")
         ci += ["== " + name]
         if job["measured"]:
             ci += ["Reported by the build run on a hosted runner of the same architecture. The run executes the submitted code, so this is a "
-                   "claim to weigh, not a proof. A Pi 4 is about %d times slower." % submission.PI_SLOWER, *("  %s (%s): peak %s MiB, %s s, verifier: %s" % (t["task"], t["group"], t["peak_mib"], t["seconds"], t["verdict"])
+                   "claim to weigh, not a proof. A Pi 4 is about %d times slower." % submission.PI_SLOWER, *("  %s (%s): peak %s MiB, %s s, verifier: %s" % (quoted(t["task"]), quoted(t["group"]), t["peak_mib"], t["seconds"], t["verdict"])
                                              for t in job["measured"]["tasks"]),
-                   "  groups not measured: " + (", ".join(job["measured"]["unmeasured"]) or "none")]
+                   "  groups not measured: " + quoted(job["measured"]["unmeasured"])]
         else:
             ci += ["No report: the job was built in another repository. Only the README states a measurement."]
-    odd = ["%s: %d bytes, not text" % (p, len(raw)) for p, raw in sorted(wrote.items()) if p.startswith("job/") and not submission.is_text(raw)]
     for path, lines in (("bundle", listing), ("binaries", binaries), ("manifest", manifest), ("build", build), ("measured", ci),
                         ("not-text", odd or ["Every submitted file is text."])):
-        put("facts/%s.txt" % path, lines)
-        must.append("facts/%s.txt" % path)
-    must.append("facts/must-read.txt")
-    put("facts/must-read.txt", sorted(must))
-    return dict(must={p: wrote[p] for p in must}, partial=partial,
-                same={p: general_job.sha(raw) for p, raw in wrote.items() if submission.is_text(raw)})
+        put("facts/%s.txt" % path, lines, read=True)
+    put("facts/must-read.txt", sorted([*must, "facts/must-read.txt"]), read=True)
+    return dict(must=must, partial=partial, same=texts)
 
 
 def command(top, prompt):
@@ -804,7 +909,8 @@ def assess(code, raw, given, top, head, nonce):
     if len(results) == 1 and results[0].get("subtype") == "error_max_budget_usd":
         raise Unclear("the review stopped at its budget")
     if any(e.get("type") == "rate_limit_event" and (e.get("rate_limit_info") or {}).get("status") == "rejected" for e in events):
-        raise Unclear("the reviewer's account has reached its usage limit")
+        # Only a review that the limit ended is free. One that went on to its end has cost what a review costs.
+        raise Unclear("the reviewer's account reached its usage limit on the way") if code == 0 else Limit()
     need(code == 0, "the reviewer ended with an error")
     starts = [e for e in events if e.get("type") == "system" and e.get("subtype") == "init"]
     need(starts, "the review did not start as it should")
@@ -847,12 +953,35 @@ def exists(top, path):
     return bool(path) and not path.startswith("/") and ".." not in parts and (top / path).is_file()
 
 
+def content(name, job, tree):
+    """What a job is, whatever pull request, commit and run it came with: a refusal of it stands (`refusals`)."""
+    own = ["workloads/%s/%s" % (name, f) for f in ("job.yaml", "submission.json")]
+    spec, _ = submission.parse(name, {own[0]: job["raw"]})
+    return general_job.sha(json.dumps([
+        without_pins(spec), spec["bundle"]["sha256"], submission.submission(tree[own[1]][1])["also_read"],
+        {p: h for p, h in aq.hashes(tree).items() if p not in own and any(submission.inside(p, f) for f in job["folders"])},
+    ], sort_keys=True).encode())
+
+
+def refusals(case):
+    """The stored refusals, on any pull request, that hold no job but unchanged ones of this case."""
+    now, out = {name: content(name, job, case["tree"]) for name, job in case["jobs"].items()}, []
+    for path in sorted((folder() / "verdicts").glob("*.json")):
+        try:
+            data = json.loads(path.read_bytes())
+            if data["verdict"] == "refuse" and data["jobs"] and all(now.get(n) == job["content"] for n, job in data["jobs"].items()):
+                out.append(data)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            log("%s cannot be read" % path.name)
+    return out
+
+
 def binding(case):
     """What a verdict is about. Any difference and it is no verdict."""
     files = aq.hashes(case["tree"])
     return dict(pr=case["pr"], head=case["head"], checklist=general_job.sha(CHECKLIST.read_bytes()), jobs={
         name: dict(manifest=general_job.sha(job["raw"]), run=job["run"], bundle=job["spec"]["bundle"]["sha256"], folders=job["folders"],
-                   files={p: h for p, h in files.items() if any(submission.inside(p, f) for f in job["folders"])})
+                   content=content(name, job, case["tree"]), files={p: h for p, h in files.items() if any(submission.inside(p, f) for f in job["folders"])})
         for name, job in case["jobs"].items()})
 
 
@@ -877,7 +1006,13 @@ def review(state, entry, case, given, top, now):
     code = run_claude(command(top, prompt), transcript)
     for old in sorted(records.iterdir())[:-2 * KEEP]:
         old.unlink()
-    out = assess(code, transcript.read_bytes(), given, top, case["head"], nonce)
+    try:
+        out = assess(code, transcript.read_bytes(), given, top, case["head"], nonce)
+    except Limit:
+        state["reviews"].pop()
+        state["limited"] = now + LIMITED
+        entry["reviewing"] = False
+        raise
     data = dict(binding(case), verdict=out["verdict"], checks=out["checks"], reasons=out["reasons"], injection=out["injection"], at=now)
     path = aq.verdict_file(entry["pr"], entry["head"])
     path.parent.mkdir(mode=0o700, exist_ok=True)
@@ -910,7 +1045,7 @@ def merge(state, entry, case, get, ledger):
         main = aq.fetch_main(aq.SOURCE, aq.GITHUB_REF)
         faults = landing(main, entry["head"], case["folders"], aq.hashes(case["tree"]))
         for name, job in case["jobs"].items():
-            faults += history(name, general_job.sha(job["raw"]), ledger)
+            faults += history(name, general_job.sha(job["raw"]), ledger, main, entry["pr"])
         if faults:
             raise Changes(told(faults))
         plan(case, main)
@@ -947,6 +1082,9 @@ def register(entry, case):
         if landed(parents[0], entry["merge"], case["folders"], files) or aq.hashes(aq.blobs(main, *case["folders"])) != files:
             raise Changes(["The pull request is merged, but main does not hold the reviewed files, so the job is not registered."], ends=NEW)
         rows = json.loads(registered(main)[aq.TICKETS])
+        taken = [name for name in case["jobs"] if name in rows and rows[name]["pr"] != entry["pr"]]
+        if taken:
+            raise Changes(["%s is registered from pull request %d, so this one is not registered." % (n, rows[n]["pr"]) for n in taken], ends=NEW)
         there = {name for name, job in case["jobs"].items() if name in rows and (
             {k: rows[name][k] for k in ("manifest", "pr", "run")} == dict(manifest=general_job.sha(job["raw"]), pr=entry["pr"], run=job["run"]))}
         new = plan(case, main, skip=there)
@@ -1019,10 +1157,24 @@ def utc(seconds):
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(seconds))
 
 
+LIMIT = ("The reviewer's account has reached its usage limit. This is no verdict on the submission and does not count as a try.",
+         "the limit resets. It is looked at again every hour by itself.")
+
+
+def look(entry):
+    """Whether the pull request holds a job at all. One that holds none gets no comment."""
+    main = aq.fetch_main(aq.SOURCE, aq.GITHUB_REF)
+    fetch_head(entry["pr"], entry["head"])
+    jobs = submission.jobs_in(p for s, _, p in diff(base_of(main, entry["head"]), entry["head"]) if not s.startswith("D"))
+    entry["phase"] = "new" if jobs else "ignored"
+
+
 def may_review(state, entry, now, turn):
     """Raises Wait while no review of this head may start."""
     if entry["again"] > now:
         raise Wait()
+    if state.get("limited", 0) > now:
+        raise Wait("limit", *LIMIT)
     free = cap(state, entry["pr"], now)
     if free:
         raise Wait("cap:%d" % (free // 600), "The limit of %d reviews a day, %d for one pull request, is reached." % (CAP_ALL, CAP_PR),
@@ -1046,6 +1198,8 @@ def failed(entry, why, now):
 
 def work(state, entry, get, send, ledger, clock, turn):
     """Take one submission as far as it goes now. `turn` is a list that holds the review of this pass."""
+    if entry["phase"] == "seen":
+        return look(entry)
     stop_for_hold()
     if entry["phase"] == "new" and entry["checked"] and not entry["reviewing"] and not aq.verdict_file(entry["pr"], entry["head"]).exists():
         may_review(state, entry, int(clock()), turn)        # before the download, which every look would repeat
@@ -1057,6 +1211,12 @@ def work(state, entry, get, send, ledger, clock, turn):
             case = examine(entry, get, ledger, top)
             entry["checked"] = True
             verdict = standing(case)
+            old = [] if verdict else refusals(case)
+            if old:
+                entry["old"] = [[data["pr"], data["head"]] for data in old]
+                raise Changes(["The same files and bundle were refused before, on pull request %d. They are not reviewed again. The reasons were:"
+                               % old[0]["pr"]] + [r for data in old for r in map(words, data["reasons"]) if r][:12],
+                              ends="a change of the job that answers these reasons. Then run submit.py again.")
             if verdict is None and entry["reviewing"]:
                 failed(entry, "it was cut off", int(clock()))
                 return
@@ -1075,6 +1235,8 @@ def work(state, entry, get, send, ledger, clock, turn):
                 flush(state, send, get)
                 try:
                     verdict = review(state, entry, case, given, room, int(clock()))
+                except Limit:
+                    raise Wait("limit", *LIMIT) from None
                 except Unclear as error:
                     failed(entry, str(error), int(clock()))
                     return
@@ -1098,13 +1260,16 @@ def work(state, entry, get, send, ledger, clock, turn):
 def step(state, entry, get, send, ledger, clock, turn):
     """work() with every way it can end written down."""
     now = int(clock())
+    entry.update(begun=True, served=now)
+    save(state)         # before any work, so a pass that dies in it counts as a fault of this submission
     try:
         work(state, entry, get, send, ledger, clock, turn)
-        entry.update(faults=0)
+        entry.update(faults=0, faulty=None)
     except Changes as found:
         entry.update(phase="refused", reviewing=False)
         say(entry, found.state, "", bullets(found.faults), found.ends)
     except Wait as wait:
+        entry.update(faults=0, faulty=None)
         entry["next_try"] = now + PAUSE if wait.key in ("build", "conflict", "checkout") else 0
         if wait.key:
             say(entry, "WAITING", wait.key, wait.text, wait.ends)
@@ -1117,12 +1282,24 @@ def step(state, entry, get, send, ledger, clock, turn):
             entry.update(phase="refused", reviewing=False)
             say(entry, "CHANGES NEEDED", "", bullets([str(error)]), Changes([]).ends)
         else:
-            entry["faults"] += 1
-            entry["next_try"] = now + min(FAULT * 2 ** (entry["faults"] - 1), FAULT_MAX)
-            if entry["faults"] >= aq.NOTICE:
-                say(entry, "WAITING", "fault", "The controller or GitHub has a fault: %s." % words(aq.public(error)).rstrip("."),
-                    "the controller keeps trying by itself.")
+            fault(entry, aq.public(error), int(clock()))
+    entry["begun"] = False
     save(state)
+
+
+def fault(entry, why, now):
+    """Something other than the submission failed: try again later, say so when it lasts, and give up after a day of it."""
+    entry["faults"] += 1
+    entry["faulty"] = entry["faulty"] or entry["served"]
+    entry["next_try"] = entry["served"] + min(FAULT * 2 ** (entry["faults"] - 1), FAULT_MAX)
+    why = words(why).rstrip(".")
+    if now - entry["faulty"] >= GIVE_UP and entry["faults"] >= GIVE_UP_FAULTS:
+        entry.update(phase="failed", was=entry["phase"])
+        say(entry, "REVIEW FAILED", "gave up", "The controller or GitHub had a fault each time for %d hours, the last time: %s. The controller "
+            "has given up on this commit." % (GIVE_UP // 3600, why), "the cluster agent starts it again%s." % (
+                "" if entry["merge"] else ", or a new commit on this pull request"))
+    elif entry["faults"] >= aq.NOTICE and entry["phase"] != "seen":
+        say(entry, "WAITING", "fault", "The controller or GitHub has a fault: %s." % why, "the controller keeps trying by itself.")
 
 
 def note(state, get, now):
@@ -1136,20 +1313,18 @@ def note(state, get, now):
         current[key] = number
         entry = state["entries"].get(key)
         if entry is None:
-            try:
-                main = aq.fetch_main(aq.SOURCE, aq.GITHUB_REF)
-                fetch_head(number, head)
-                jobs = submission.jobs_in(p for s, _, p in diff(base_of(main, head), head) if not s.startswith("D"))
-            except (Gone, OSError, ValueError, aq.Held, subprocess.SubprocessError) as error:
-                log("#%d waits: %s" % (number, type(error).__name__))
-                continue
-            state["entries"][key] = dict(pr=number, head=head, phase="new" if jobs else "ignored", merge=None, checked=False,
-                                         reviewing=False, failed=0, again=0, faults=0, next_try=0, round=0, since=now, said=[], outbox=[])
+            state["entries"][key] = dict(
+                pr=number, head=head, phase="seen", merge=None, hand=None, checked=False, reviewing=False, failed=0, again=0, faults=0,
+                faulty=None, next_try=0, begun=False, served=0, old=[], was=None, round=0, since=now, said=[], outbox=[])
         elif entry["phase"] == "gone":
-            entry.update(phase="new", next_try=0)
+            entry.update(phase="seen", next_try=0)
     for key, entry in state["entries"].items():
-        if key not in current and entry["phase"] in ("new", "approved"):
-            entry["phase"] = "gone"         # closed, a draft, or a newer head
+        if key not in current and entry["phase"] in ("seen", "new", "approved") and not entry["hand"]:
+            pr = pull(get, entry["pr"]) if entry["phase"] == "approved" else {}
+            if pr.get("merged") is True and pr["head"]["sha"] == entry["head"]:
+                entry["hand"] = pr["merge_commit_sha"]      # a person was faster than the verifier cases: go on
+            else:
+                entry["phase"] = "gone"     # closed, a draft, or a newer head
     # "qualified" and "merging" are left to land(), which reads the pull request again: it may have merged.
     done = sorted((e["since"], k) for k, e in state["entries"].items() if e["phase"] not in OPEN + ("merged",)
                   and k not in current and not e["outbox"])
@@ -1174,6 +1349,11 @@ def poll(get=intake.gh, send=aq.post, ledger=None, clock=time.time):
     with locked():
         state = load()
         state["last_run"] = intake.iso(clock())
+        for entry in state["entries"].values():
+            if entry["begun"]:
+                entry["begun"] = False
+                fault(entry, "a pass ended in the middle of its checks", int(clock()))
+        save(state)
         aq.sweep(OURS)
         flush(state, send, get)
         try:
@@ -1183,11 +1363,13 @@ def poll(get=intake.gh, send=aq.post, ledger=None, clock=time.time):
             save(state)
             return 0
         turn = []
-        rows = [e for e in state["entries"].values() if e["phase"] in OPEN + ("merged",)]
-        for entry in sorted(rows, key=lambda e: (-(OPEN + ("merged",)).index(e["phase"]), e["failed"], e["since"], e["pr"])):
-            if entry["next_try"] <= int(clock()):
-                step(state, entry, get, send, ledger, clock, turn)
-                flush(state, send, get)
+        # Whatever had faults comes last, then what was served longest ago comes first: no submission can block another.
+        for phases in (("seen",), ("merged",) + OPEN[:0:-1]):
+            rows = [e for e in state["entries"].values() if e["phase"] in phases]
+            for entry in sorted(rows, key=lambda e: (e["faults"], phases.index(e["phase"]), e["failed"], e["served"], e["since"], e["pr"])):
+                if entry["next_try"] <= int(clock()):
+                    step(state, entry, get, send, ledger, clock, turn)
+                    flush(state, send, get)
         return 0
 
 
@@ -1198,10 +1380,12 @@ def retry(number):
         rows = [e for e in state["entries"].values() if e["pr"] == number and e["phase"] in ("refused", "failed", "gone")]
         if rows:
             entry = max(rows, key=lambda e: e["since"])
-            kept = aq.stored_verdict(number, entry["head"])
-            if kept and kept["verdict"] == "refuse":
-                aq.verdict_file(number, entry["head"]).unlink()
-            entry.update(phase="merged" if entry["merge"] else "new", failed=0, again=0, faults=0, next_try=0, reviewing=False,
+            for where in [[number, entry["head"]], *entry["old"]]:     # also the refusals that stood against it
+                kept = aq.stored_verdict(*where)
+                if kept and kept["verdict"] == "refuse":
+                    aq.verdict_file(*where).unlink()
+            phase = entry["was"] or ("merged" if entry["merge"] else "approved" if entry["hand"] else "seen")
+            entry.update(phase=phase, was=None, failed=0, again=0, faults=0, faulty=None, next_try=0, old=[], reviewing=False,
                          checked=False, said=[], round=entry["round"] + 1)
             save(state)
         return bool(rows)

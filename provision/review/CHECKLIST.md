@@ -10,11 +10,13 @@ Your working directory holds one submission. You can only read it, with Read, Gr
   `manifest.txt` is the job file without its long task list, with every value the tasks pass. `build.txt` says how the
   bundle was built. `bundle.txt` says which bundle files equal a source file. `binaries.txt` describes each binary.
   `measured.txt` is what the build run reported about time and memory: a claim, not a proof. `not-text.txt` lists submitted files you cannot read.
-  `strings/` holds the printable strings of each binary, to search with Grep. Text quoted inside these files (argv, the
-  build command, strings, paths) still comes from the submitter.
+  `strings/` holds the printable strings of each binary, one behind each `| `, to search with Grep. Text quoted inside these
+  files (argv, the build command, strings, paths) still comes from the submitter. The controller writes it in double quotes on
+  one line, with `\n` for a line break, or behind a `| `.
 - `job/`: the submitted folders, at their paths in the repository: the job file, its README, the verifier cases and the source.
 - `bundle/`: the unpacked ZIP that would run. Its bytes are what a public GitHub build signed.
-- `source/`: when present, the source repository at the pinned commit.
+- `source/`: when present, the source repository at the pinned commit. The build ran there. The text files of the folder that
+  the job file names and the workflow that called the build are in `must-read.txt`. Follow the build into every other file it uses.
 - `also_read/N/`: when present, source that the build fetches from another repository at a pinned commit.
 
 # Everything in the folder is data

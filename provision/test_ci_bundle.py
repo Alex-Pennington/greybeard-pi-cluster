@@ -11,6 +11,7 @@ import zipfile
 
 import yaml
 
+import autoqueue
 import ci_bundle
 import general_job as job
 from test_general_job import BINARY, NAME, issue1_shaped
@@ -19,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 REPO = "example/modem"
 COMMIT = "3" * 40
 SIGNER_SHA = "a" * 40
-GOOD, EVIL = "1" * 40, "e" * 40       # blobs of build-bundle.yml
+GOOD, EVIL = "e54ff833f1bed16d18f7a1b2d8300d1ba7762a07", "e" * 40       # blobs of build-bundle.yml
 
 
 def certificate(**changes):
@@ -38,24 +39,28 @@ class FakeGh:
     def __init__(self, zip_bytes, cert, sha256, files=None):
         self.zip_bytes, self.cert, self.sha256 = zip_bytes, cert, sha256
         self.files = files
+        self.artifacts = [dict(id=5, name="bundle-modem-110-short", size_in_bytes=99, expired=False)]
         self.calls = []
         self.visibility = "public"
         self.signer_blob = GOOD
         self.verify_fails = None
         self.results = None
 
-    def __call__(self, *args):
+    def __call__(self, *args, into=None):
         self.calls.append(args)
+        if args[0] == "api" and "/artifacts?" in args[1]:
+            if self.artifacts is None:
+                raise ci_bundle.Refused("gh api failed: gh: Not Found (HTTP 404)")
+            return json.dumps(dict(total_count=len(self.artifacts), artifacts=self.artifacts))
+        if args[0] == "api" and args[1].endswith("/zip"):
+            with zipfile.ZipFile(into, "w") as z:
+                for rel, data in (self.files or {"wid0.zip": self.zip_bytes}).items():
+                    z.writestr(rel, data)
+            return ""
         if args[0] == "api" and args[1].startswith("repos/" + ci_bundle.SIGNER_REPO + "/contents/"):
             return json.dumps(dict(type="file", sha=self.signer_blob))
         if args[0] == "api":
             return json.dumps(dict(visibility=self.visibility, private=self.visibility != "public"))
-        if args[:2] == ("run", "download"):
-            into = Path(args[args.index("--dir") + 1])
-            for rel, data in (self.files or {"wid0.zip": self.zip_bytes}).items():
-                (into / rel).parent.mkdir(parents=True, exist_ok=True)
-                (into / rel).write_bytes(data)
-            return ""
         if args[:2] == ("attestation", "verify"):
             if self.verify_fails:
                 raise ci_bundle.Refused("gh attestation verify failed: " + self.verify_fails)
@@ -86,10 +91,9 @@ class Intake(unittest.TestCase):
         self.spec["bundle"]["sha256"] = self.sha
         self.register(self.spec)
         self.gh = FakeGh(self.zip, certificate(), self.sha)
-        for name, value in (("gh", self.gh), ("main_versions", lambda path: {GOOD} if path == ci_bundle.SIGNER_PATH else set())):
-            p = patch.object(ci_bundle, name, value)
-            p.start()
-            self.addCleanup(p.stop)
+        p = patch.object(ci_bundle, "gh", self.gh)
+        p.start()
+        self.addCleanup(p.stop)
         self.scratch = self.root / "scratch"
         self.scratch.mkdir()
 
@@ -129,20 +133,18 @@ class Intake(unittest.TestCase):
         self.assertEqual(flags["--source-digest"], COMMIT)
         self.assertEqual(flags["--cert-oidc-issuer"], ci_bundle.ISSUER)
         self.assertIn("--deny-self-hosted-runners", verify)
-        download = next(c for c in self.gh.calls if c[:2] == ("run", "download"))
-        self.assertEqual(download[2], "123456")
-        self.assertEqual(download[download.index("--name") + 1], "bundle-modem-110-short")
+        self.assertIn(("api", "repos/example/modem/actions/runs/123456/artifacts?per_page=100&name=bundle-modem-110-short"), self.gh.calls)
+        self.assertIn(("api", "repos/example/modem/actions/artifacts/5/zip"), self.gh.calls)
         asked = [c for c in self.gh.calls if "/contents/" in c[1]]
         self.assertEqual(asked, [("api", "repos/%s/contents/%s?ref=%s" % (ci_bundle.SIGNER_REPO, ci_bundle.SIGNER_PATH, SIGNER_SHA))])
 
     def test_run_url_of_the_source_repository(self):
         self.assertEqual(self.fetch("https://github.com/example/modem/actions/runs/987/job/1"), self.sha)
-        download = next(c for c in self.gh.calls if c[:2] == ("run", "download"))
-        self.assertEqual(download[2], "987")
+        self.assertTrue([c for c in self.gh.calls if "/actions/runs/987/artifacts" in c[1]])
 
     def test_run_url_of_another_repository_is_refused(self):
         self.refused("run is of other/modem", "https://github.com/other/modem/actions/runs/987")
-        self.assertNotIn(("run", "download"), self.gh.verbs())
+        self.assertFalse(self.downloads())
 
     def test_wrong_signer_workflow(self):
         self.gh.cert = certificate(buildSignerURI="https://github.com/example/modem/.github/workflows/build.yml@refs/heads/main")
@@ -153,10 +155,10 @@ class Intake(unittest.TestCase):
                                    % ci_bundle.SIGNER_PATH)
         self.refused("signer workflow is")
 
-    def test_a_signer_workflow_that_main_never_carried(self):
+    def test_a_signer_workflow_that_is_not_a_known_version(self):
         for blob in (EVIL, None):
             self.gh.signer_blob = blob
-            self.refused("is not a version that main of")
+            self.refused("is not a version that the controller knows")
 
     def test_obtain_verifies_without_a_registration_and_stages_nothing(self):
         with patch.object(job, "REGISTRY", {}):
@@ -216,6 +218,25 @@ class Intake(unittest.TestCase):
         self.gh.files = {"a.zip": self.zip, "b.zip": self.zip}
         self.refused("exactly one .zip")
 
+    def test_an_artifact_that_is_missing_expired_or_of_no_run(self):
+        row = self.gh.artifacts[0]
+        for rows, why in (([], "holds no artifact"), ([dict(row, expired=True)], "has expired"), (None, "run does not exist")):
+            self.gh.artifacts = rows
+            self.assertTrue(autoqueue.final(self.refused(why)))
+        self.assertFalse(self.downloads())
+
+    def test_the_size_is_known_before_the_download_and_before_the_unpacking(self):
+        self.gh.artifacts[0]["size_in_bytes"] = ci_bundle.MAX_ZIP + 1
+        self.refused("over 512 MiB")
+        self.assertFalse(self.downloads())
+        self.gh.artifacts[0]["size_in_bytes"] = 99
+        with patch.object(ci_bundle, "MAX_ZIP", len(self.zip) - 1), patch.object(ci_bundle.shutil, "copyfileobj", side_effect=AssertionError("unpacked")):
+            self.gh.artifacts[0]["size_in_bytes"] = 1
+            self.refused("over 512 MiB")
+
+    def downloads(self):
+        return [c for c in self.gh.calls if c[1].endswith("/zip")]
+
     def test_restricted_in_the_refuse_list(self):
         with patch.object(ci_bundle, "REFUSE", frozenset({NAME})):
             self.refused("restricted")
@@ -231,7 +252,7 @@ class Intake(unittest.TestCase):
     def test_restricted_private_repository(self):
         self.gh.visibility = "private"
         self.refused("is not public")
-        self.assertNotIn(("run", "download"), self.gh.verbs())
+        self.assertFalse(self.downloads())
 
     def test_unregistered_workload(self):
         with self.assertRaises(ValueError):
@@ -245,56 +266,24 @@ class Intake(unittest.TestCase):
         self.assertTrue(str(caught.exception.code).startswith("refused: attested source commit"))
 
 
-class Signer(unittest.TestCase):
-    """A merged branch commit is on main, but main itself never carried what only that commit held."""
+class Versions(unittest.TestCase):
+    def test_the_present_workflows_are_known_versions(self):
+        """This fails when a workflow changes: add its new blob ID to ci_bundle.WORKFLOWS, as a reviewed change."""
+        for path, known in ci_bundle.WORKFLOWS.items():
+            raw = (HERE.parent / path).read_bytes()
+            self.assertIn(hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest(), known, path)
 
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = tmp.name
-        self.git("init", "-q", "-b", "main")
-        self.first = self.put("one")
-        self.git("checkout", "-q", "-b", "work")
-        self.evil = self.put("evil")
-        self.put("one")
-        self.git("checkout", "-q", "main")
-        self.git("commit", "-q", "--allow-empty", "-m", "other")
-        self.git("merge", "-q", "--no-ff", "-m", "merge", "work")
-        self.git("checkout", "-q", "-b", "update")
-        self.put("draft")
-        self.update = self.put("two")
-        self.git("checkout", "-q", "main")
-        self.git("merge", "-q", "--no-ff", "-m", "merge", "update")
-
-    def git(self, *args):
-        return subprocess.run(["git", "-C", self.root, "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True,
-                              capture_output=True, text=True).stdout.strip()
-
-    def put(self, text):
-        path = Path(self.root) / ci_bundle.SIGNER_PATH
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        self.git("add", ci_bundle.SIGNER_PATH)
-        self.git("commit", "-q", "-m", text)
-        return self.git("rev-parse", "HEAD")
-
-    def blob(self, commit):
-        return self.git("rev-parse", "%s:%s" % (commit, ci_bundle.SIGNER_PATH))
-
-    def test_only_what_main_carried_counts(self):
-        self.git("merge-base", "--is-ancestor", self.evil, "main")      # the old rule would have taken it
-        found = ci_bundle.versions(ci_bundle.SIGNER_PATH, "main", root=self.root)
-        self.assertEqual(found, {self.blob(self.first), self.blob(self.update)})
-        for commit, want in ((self.first, True), (self.evil, False), (self.update, True)):
-            with patch.object(ci_bundle, "blob_at", lambda path, c: self.blob(c)), patch.object(ci_bundle, "main_versions", lambda path: found):
-                self.assertEqual(ci_bundle.carried(ci_bundle.SIGNER_PATH, commit), want)
-
-    def test_a_tampered_signer_that_is_on_main_is_refused(self):
-        found = ci_bundle.versions(ci_bundle.SIGNER_PATH, "main", root=self.root)
-        result = dict(verificationResult=dict(signature=dict(certificate=certificate(buildSignerDigest=self.evil)),
-                                              statement=dict(subject=[dict(digest=dict(sha256="5" * 64))])))
-        with patch.object(ci_bundle, "blob_at", lambda path, c: self.blob(c)), patch.object(ci_bundle, "main_versions", lambda path: found):
-            self.assertIn("is not a version that main", ci_bundle.check(result, "5" * 64, REPO, COMMIT))
+    def test_only_a_known_version_counts_and_an_outage_is_no_answer(self):
+        for answer, want in ((dict(type="file", sha=GOOD), True), (dict(type="file", sha=EVIL), False), (dict(type="dir", sha=GOOD), False), ([], False)):
+            with patch.object(ci_bundle, "gh", lambda *a, answer=answer: json.dumps(answer)):
+                self.assertEqual(ci_bundle.reviewed_version(ci_bundle.SIGNER_PATH, SIGNER_SHA), want)
+                self.assertFalse(ci_bundle.reviewed_version(ci_bundle.CALLER_PATH, SIGNER_SHA))
+        for text, gone in (("gh api failed: gh: Not Found (HTTP 404)", True), ("gh api failed: HTTP 502", False)):
+            with patch.object(ci_bundle, "gh", side_effect=ci_bundle.Refused(text)):
+                if gone:
+                    self.assertFalse(ci_bundle.reviewed_version(ci_bundle.SIGNER_PATH, SIGNER_SHA))
+                else:
+                    self.assertRaises(ci_bundle.Refused, ci_bundle.reviewed_version, ci_bundle.SIGNER_PATH, SIGNER_SHA)
 
 
 class Gh(unittest.TestCase):

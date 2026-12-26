@@ -33,6 +33,7 @@ import argparse
 import ast
 import contextlib
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -141,9 +142,9 @@ def ident(name, row):
 
 
 # ---- the checkout -------------------------------------------------------------------------------------
-def git(*args, root=None, feed=None, **env):
-    """git's output as bytes. `feed` is its input and `env` adds to its environment."""
-    done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(root or ROOT), *args],
+def git(*args, root=None, feed=None, most=None, **env):
+    """git's output as bytes. `feed` is its input, `most` the largest file it may write and `env` adds to its environment."""
+    done = subprocess.run([*(["prlimit", "--fsize=%d" % most] if most else []), "git", "-c", "core.hooksPath=/dev/null", "-C", str(root or ROOT), *args],
                           capture_output=True, timeout=180, check=False,
                           **(dict(stdin=subprocess.DEVNULL) if feed is None else dict(input=feed)),
                           env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C", **env))
@@ -363,22 +364,27 @@ def head_of(name, row):
     return None
 
 
-def blobs(commit, *folders, root=None):
-    """{path: (mode, bytes)} of everything below these folders at a commit ("" is the whole tree), links and
-    submodules included (a submodule has no bytes). One git process reads them all."""
+def listing(commit, *folders, root=None):
+    """[(path, mode, blob or None, size)] of everything below these folders at a commit ("" is the whole tree), links and
+    submodules included (a submodule has no blob). It reads no content, so ask it first about untrusted trees."""
     if not folders:
-        return {}
-    rows, wanted = [], []
-    listing = git("ls-tree", "-r", "-z", "--full-tree", commit, "--", *(f.rstrip("/") + "/" for f in folders if f), root=root)
-    for line in listing.split(b"\0")[:-1]:
+        return []
+    rows = []
+    for line in git("ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--", *(f.rstrip("/") + "/" for f in folders if f),
+                    root=root).split(b"\0")[:-1]:
         meta, path = line.split(b"\t", 1)
-        mode, kind, blob = meta.decode().split()
-        rows.append((os.fsdecode(path), mode, blob if kind == "blob" else None))
-        if kind == "blob":
-            wanted.append(blob)
+        mode, kind, blob, size = meta.decode().split()
+        rows.append((os.fsdecode(path), mode, *((blob, int(size)) if kind == "blob" else (None, 0))))
+    return rows
+
+
+def blobs(commit, *folders, root=None, want=lambda path: True):
+    """{path: (mode, bytes)} of listing(), of the paths that `want` takes. One git process reads them all."""
+    rows = [row for row in listing(commit, *folders, root=root) if want(row[0])]
+    wanted = [blob for _, _, blob, _ in rows if blob]
     raw = git("cat-file", "--batch", feed="".join(b + "\n" for b in wanted).encode(), root=root) if wanted else b""
     at, out = 0, {}
-    for path, mode, blob in rows:
+    for path, mode, blob, _ in rows:
         data = b""
         if blob:
             end = raw.index(b"\n", at)
@@ -519,28 +525,47 @@ def judge(spec, bundle, row, task, files, ours=OURS):
     return "accept" if code in spec["verifier"]["accept_exit"] else "reject"
 
 
+def sandbox_works(ours=OURS):
+    """Whether the verifier sandbox accepts a verifier that always accepts. It tells a submission whose own good case is
+    rejected from a sandbox that does not start."""
+    raw = io.BytesIO()
+    with zipfile.ZipFile(raw, "w") as z:
+        z.writestr("control.py", "raise SystemExit(0)\n")
+    spec = dict(verifier=dict(argv=["/usr/bin/python3", "-I", "control.py"], accept_exit=[0], timeout_seconds=60, memory_mib=128))
+    with own_bundle(raw, ours) as bundle:
+        return judge(spec, bundle, dict(exit=0), dict(id="control", group="control", seed=0), {}, ours=ours) == "accept"
+
+
 def qualify(name, spec, tip, archive=None, ours=OURS):
-    """Every case must get its verdict, on the staged bundle or on `archive`. A sandbox that does not start also ends with a status that is not
-    accepted, so a rejection only counts while a good case (the control) is still accepted after it."""
+    """Every case must get its verdict, on the staged bundle or on `archive`. A sandbox that does not start also ends with a
+    status that is not accepted, so a rejection only counts while a good case (the control) is still accepted after it,
+    or else while the sandbox accepts a verifier of our own."""
     rows = sorted(cases(tracked(name, tip), spec), key=lambda case: case[0]["expect"])     # accept comes first
     general_job.preflight()
     end, control = time.monotonic() + CASES_SECONDS, None
     with own_bundle(archive or general_job.bundle_path(name, spec), ours) as bundle:
         def verdict_of(case):
-            if time.monotonic() >= end:
-                raise Unsure("the verifier cases take over %d minutes together" % (CASES_SECONDS // 60))
+            refuse(time.monotonic() < end, "the verifier cases of %s take over %d minutes together" % (name, CASES_SECONDS // 60))
             return judge(spec, bundle, *case, ours=ours)
 
+        def unsteady(why):
+            if not sandbox_works(ours):
+                raise Unsure("the verifier sandbox does not start")
+            raise Refused(why)
+
         def check_control():
-            if control is None or verdict_of(control) != "accept":
-                raise Unsure("the verifier accepts no case, or its sandbox does not start")
+            if verdict_of(control) != "accept":
+                unsteady("the verifier accepted case %s and then rejected it" % control[0]["name"])
 
         for case in rows:
             got, expect = verdict_of(case), case[0]["expect"]
             if got != expect:
-                if got == "reject":
+                why = "the verifier gave %s for case %s, expected %s" % (got, case[0]["name"], expect)
+                if got == "reject" and control is None:
+                    unsteady(why)
+                elif got == "reject":
                     check_control()
-                raise Refused("the verifier gave %s for case %s, expected %s" % (got, case[0]["name"], expect))
+                raise Refused(why)
             control = control or case
         check_control()
     return len(rows)
