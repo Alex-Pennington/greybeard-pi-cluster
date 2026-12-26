@@ -74,6 +74,7 @@ def used(path):
 def task(spec):
     """Run one task as general_worker.execute does and write what happened to spec["result"]."""
     limits, scratch, attempt = spec["limits"], spec["scratch"], spec["attempt"]
+    os.chdir(spec["bundle"])
     env = dict(PATH="/usr/bin:/bin", LANG="C.UTF-8", HOME=scratch, TMPDIR=scratch, OPENBLAS_NUM_THREADS="1",
                OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", MALLOC_ARENA_MAX="2")
     argv = list(spec["argv"])
@@ -157,10 +158,11 @@ def sandbox_argv(places, limits, arm, loopback):
                 "no-new-privileges", "--user", "%d:%d" % (os.getuid(), os.getgid()), *mounts, "-v",
                 "%s:/ci/job_ci.py:ro" % Path(__file__).resolve(), "-w", "/w/bundle", IMAGE, "/usr/bin/python3", "-I",
                 "/ci/job_ci.py", "task", "/w/out/spec.json"]
-    import x86
+    import general_job
+    slot = general_job.x86_class().x86      # the limits an x86 slot sets
     writable = " ".join(str(places[k]) for k in ("attempt", "scratch", "out"))
     argv = ["sudo", "systemd-run", "--system", "--wait", "--pipe", "--collect", "--quiet", "--service-type=exec"]
-    for prop in (*x86.confinement(limits, loopback=loopback), "PrivateNetwork=yes", "ProtectSystem=strict",
+    for prop in (*slot.confinement(limits, loopback=loopback), "PrivateNetwork=yes", "ProtectSystem=strict",
                  "ReadWritePaths=" + writable, "User=%d" % os.getuid(), "Group=%d" % os.getgid(),
                  "WorkingDirectory=%s" % places["bundle"]):
         argv += ["-p", prop]
@@ -179,7 +181,7 @@ def attempt(spec, row, limits, work):
     (places["out"] / "spec.json").write_text(json.dumps(dict(
         argv=general_job.expand(spec["commands"][row["group"]]["argv"],
                                 general_job.values(row, **general_job.PATHS[general_job.arch(spec)])),
-        limits=limits, attempt=seen["attempt"], scratch=seen["scratch"], log=seen["out"] + "/runner.log",
+        limits=limits, bundle=seen["bundle"], attempt=seen["attempt"], scratch=seen["scratch"], log=seen["out"] + "/runner.log",
         result=seen["out"] + "/result.json")))
     done = subprocess.run(sandbox_argv(places, limits, arm, general_job.network(spec, row) == "loopback"),
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=limits["timeout_seconds"] + 300)
