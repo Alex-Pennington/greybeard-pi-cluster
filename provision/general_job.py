@@ -1129,7 +1129,8 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     if size is None:
         done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
         size = ramp(done, len(available)) if ramp else ramp_size(done, len(available))
-    free, tasks = list(available), {}      # In the caller's order.
+    # Continuous dispatch (it gives a size) puts the boards without a task first.
+    free, tasks = (list(available) if pack or size is not None else sorted(available)), {}
     for task in pending:
         if len(tasks) >= size:
             break
