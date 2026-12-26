@@ -403,6 +403,13 @@ class Mechanical(Path_):
         self.edit(HERE + "/task.py", TASK + "# later\n")
         self.refused("Source files changed after the build", "task.py")
 
+    def test_a_job_file_changed_after_the_build(self):
+        self.submit()
+        spec = yaml.safe_load((self.hub.git("show", "work:%s/job.yaml" % HERE)))
+        spec["commands"]["sum"]["argv"].append("--fast")
+        self.edit(HERE + "/job.yaml", yaml.safe_dump(spec, sort_keys=False))
+        self.refused("changed after the build in more than its pins")
+
     def test_a_build_commit_that_is_not_in_the_branch(self):
         self.submit()
         self.edit(HERE + "/job.yaml", yaml.safe_dump(job_file("a" * 40, general_job.digest(self.zip)), sort_keys=False))

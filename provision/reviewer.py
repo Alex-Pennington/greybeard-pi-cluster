@@ -293,6 +293,16 @@ def names_ok(files):
                           "review cannot read.", "Rename them, for example to .txt, or remove them.")] if blind else [])
 
 
+def without_pins(spec):
+    """A job file without the values that a build writes into it."""
+    spec = json.loads(json.dumps(spec, default=str))
+    with contextlib.suppress(AttributeError, KeyError, TypeError):
+        spec["source"].pop("git_commit", None)
+        spec["bundle"].pop("sha256", None)
+        spec["build"]["binaries"] = sorted(spec["build"]["binaries"])
+    return spec
+
+
 def source_faults(name, spec, main, head, folders):
     """A job built from this repository: the build must have seen exactly the source that is reviewed, and nothing
     of its own besides."""
@@ -308,6 +318,9 @@ def source_faults(name, spec, main, head, folders):
         return fault("source.git_commit is not a commit of this branch.")
     if not aq.git("ls-tree", commit, "--", where):
         return fault("The job file is not in the built commit, so the build was of something else.")
+    old, broken = submission.parse(name, {where: aq.git("show", "%s:%s" % (commit, where))})
+    if broken or without_pins(old) != without_pins(spec):
+        return fault("The job file changed after the build in more than its pins, so the build and its measurement are of another job.")
     stray = [p for _, _, p in diff(base_of(main, commit), commit) if not any(submission.inside(p, f) for f in folders)]
     if stray:
         return fault("The built commit also changes files outside the job: %s." % submission.listed(stray))
