@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git init -q "$work/src"
+git -C "$work/src" fetch -q --depth=1 https://github.com/Alex-Pennington/mARScom-modem b27729a2a157c06c3eaf627c3638b86887f6d7db
+git -C "$work/src" checkout -q --detach b27729a2a157c06c3eaf627c3638b86887f6d7db
+bash "$work/src/tests/sindri/build.sh" "$work" current
+cp task.py verify.py "$work/"
+cp "$work/current/paired" "$work/"
+cd "$work"
+python3 -I - "$OUT/sindri-appc-probe-arm64.zip" task.py verify.py paired <<'P'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    for name in sorted(sys.argv[2:]):
+        z.writestr(zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0)), open(name, "rb").read(), zipfile.ZIP_DEFLATED)
+P
