@@ -30,12 +30,15 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 MIB = 1 << 20
 POLL = .15
+API = "https://api.github.com/"
 MOST_TASKS = 6
 IMAGE = "greybeard-pi-task"     # python:3.13-slim-trixie with python3 where Raspberry Pi OS has it
 IMAGE_FROM = "FROM python:3.13-slim-trixie\nRUN ln -s /usr/local/bin/python3 /usr/bin/python3\n"
@@ -288,6 +291,7 @@ def chosen(spec):
 def unpack(spec, archive, dest):
     """The bundle's files on disk. Failed names what the job file expects and the bundle lacks."""
     import general_job
+    import submission
     try:
         with zipfile.ZipFile(archive) as z:
             general_job.check_zip(z, 512 * MIB)
@@ -295,6 +299,10 @@ def unpack(spec, archive, dest):
     except (ValueError, zipfile.BadZipFile) as error:
         raise Failed("The runner does not take the bundle ZIP (%s). It holds at most 512 MiB in 20000 files, no folder "
                      "entries, and names of letters, digits and . _ + / -" % tail(str(error), 200)) from None
+    files = {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    hard = submission.readable(files, spec)
+    if hard:
+        raise Failed("In the bundle: " + " ".join("%s: %s %s" % fault for fault in hard[:5]))
     for path in dest.rglob("*"):
         path.chmod(0o755)
     scripts = [e["argv"] for e in spec["commands"].values()] + [spec["verifier"]["argv"]]
@@ -415,12 +423,36 @@ def reason(log):
     return tail("\n".join(lines[first:last][-40:] + [said]), 3000)
 
 
+class Stay(urllib.request.HTTPRedirectHandler):
+    """A log is a redirect to storage that refuses GitHub's token, so the second request goes without it."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+def api(path, tries=5):
+    """One answer of GitHub's API as text. (gh refuses to print a log that holds colour codes.)"""
+    request = urllib.request.Request(API + path, headers={
+        "Authorization": "Bearer " + os.environ["GH_TOKEN"], "User-Agent": "job_ci.py"})
+    for left in reversed(range(tries)):
+        try:
+            try:
+                answer = urllib.request.build_opener(Stay).open(request, timeout=60)
+            except urllib.error.HTTPError as error:
+                if error.code not in (301, 302, 307, 308):
+                    raise
+                answer = urllib.request.urlopen(error.headers["Location"], timeout=60)
+            with answer:
+                return answer.read().decode(errors="replace")
+        except OSError:                 # a log can take a few seconds to appear
+            if not left:
+                raise
+            time.sleep(5)
+
+
 def explain():
     """An annotation with the reason for each failed build: the logs themselves need a login."""
     import submission
-
-    def api(path):
-        return subprocess.run(["gh", "api", path], capture_output=True, text=True, check=True, timeout=120).stdout
     base = "repos/%s/actions" % os.environ["GITHUB_REPOSITORY"]
     rows = json.loads(api("%s/runs/%s/attempts/%s/jobs?per_page=100" % (
         base, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"])))["jobs"]
