@@ -198,7 +198,7 @@ class Overlap(Case):
         real = self.play
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and self.read(folder / "plan")["action"] != "cleanup":
+            if what in ("general", "general_slots") and self.read(folder / "plan")["action"] != "cleanup":
                 seen.append((len(self.running) + len(names), len(list((self.folder / "accepted").glob("*.zip")))))
             return real(what, names, folder, extra, halt)
         with patch.object(manage, "play", play):
@@ -632,7 +632,7 @@ class Faults(Case):
         real, fired = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and not fired and len(self.runs) >= 4 and len(names) >= 4:
+            if what in ("general", "general_slots") and not fired and len(self.runs) >= 4 and len(names) >= 4:
                 fired.append(sorted(names))
                 raise subprocess.TimeoutExpired("ansible", 1)
             return real(what, names, folder, extra, halt)
@@ -644,7 +644,7 @@ class Faults(Case):
         real, timeouts = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and len(self.runs) >= 4:
+            if what in ("general", "general_slots") and len(self.runs) >= 4:
                 timeouts.append(1)
                 raise subprocess.TimeoutExpired("ansible", 1)
             return real(what, names, folder, extra, halt)
@@ -677,7 +677,7 @@ class Faults(Case):
             out = real(engine, tasks, facts)
             peak.append(len(engine.open))
             return out
-        with patch.object(flow.Flow, "start", start), patch.object(flow, "MAX_OPEN", 2), \
+        with patch.object(flow.Flow, "start", start), patch.object(flow, "MAX_OPEN_SLOTS", 2), \
                 patch.object(flow, "MIN_BATCH", 1):
             self.submit()
         self.assertEqual(max(peak), 2)
@@ -695,7 +695,7 @@ class Faults(Case):
         def play(what, names, folder, extra, halt=None):
             # The first wave after the smoke task stays out until a second one has asked for storage, so the
             # two overlap whatever the host's load (#56). The smoke wave runs alone: nothing would ask.
-            if what == "general" and any(task == self.smoke for _, task, _, _, _ in self.runs):
+            if what in ("general", "general_slots") and any(task == self.smoke for _, task, _, _, _ in self.runs):
                 refused.wait(30)
             return real_play(what, names, folder, extra, halt)
         with patch.object(job, "reserved", reserved), patch.object(manage, "play", play):
@@ -887,10 +887,10 @@ class Unreachable(Case):
     def test_discounted_smoke_loss_retries_only_after_stop_and_tally_agrees(self):
         self.boards = self.boards[:1]
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and not self.stopped:
+            if what in ("general", "general_slots") and not self.stopped:
                 cut_off(folder, names)
                 return []
-            self.hooks.reason = "pause" if what == "general" else None
+            self.hooks.reason = "pause" if what in ("general", "general_slots") else None
             return self.play(what, names, folder, extra, halt)
 
         with patch.object(job, "OUTAGE_BOARDS", 1), patch.object(manage, "play", play):
@@ -927,11 +927,11 @@ class Unreachable(Case):
         real, down = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and len(self.runs) >= 4 and len(names) >= 4 and not down:
+            if what in ("general", "general_slots") and len(self.runs) >= 4 and len(names) >= 4 and not down:
                 down.append(sorted(names))
                 cut_off(folder, names)
                 return []
-            if what == "general":
+            if what in ("general", "general_slots"):
                 for name in down[0] if down else ():
                     if name in names:
                         assert any(w == "stop" and name in ns for w, ns in self.log), "reused unstopped"
@@ -947,7 +947,7 @@ class Unreachable(Case):
         real, lost = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and "b05" in names and json.loads((folder / "plan").read_bytes())["action"] \
+            if what in ("general", "general_slots") and "b05" in names and json.loads((folder / "plan").read_bytes())["action"] \
                     != "cleanup":
                 lost.append(1)
                 out = real(what, [n for n in names if n != "b05"], folder, extra, halt)
@@ -964,7 +964,7 @@ class Unreachable(Case):
         real = self.play
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general":
+            if what in ("general", "general_slots"):
                 cut_off(folder, names)
                 return []
             return real(what, names, folder, extra, halt)
@@ -977,7 +977,7 @@ class Unreachable(Case):
         real, took = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what != "general":
+            if what not in ("general", "general_slots"):
                 return real(what, names, folder, extra, halt)
             plan = json.loads((folder / "plan").read_bytes())
             hit = [n for n in names if plan["action"] != "cleanup" and plan["assignments"][n]["task"] == task]
@@ -1002,7 +1002,7 @@ class Unreachable(Case):
         real, down = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and len(names) >= 4 and not down:
+            if what in ("general", "general_slots") and len(names) >= 4 and not down:
                 down.append(sorted(names))
                 cut_off(folder, names, ok=0)
                 return []
@@ -1018,7 +1018,7 @@ class Unreachable(Case):
         real, tries = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and "b05" in names and self.read(folder / "plan")["action"] != "cleanup":
+            if what in ("general", "general_slots") and "b05" in names and self.read(folder / "plan")["action"] != "cleanup":
                 tries.append(1)
                 out = real(what, names, folder, extra, halt)
                 cut_off(folder, ["b05"], ok=0)
@@ -1047,7 +1047,7 @@ class Unreachable(Case):
         real, down = self.play, []
 
         def play(what, names, folder, extra, halt=None):
-            if what == "general" and len(names) >= job.OUTAGE_BOARDS and not down:
+            if what in ("general", "general_slots") and len(names) >= job.OUTAGE_BOARDS and not down:
                 down.append(sorted(names))
                 cut_off(folder, names)
                 return []

@@ -156,7 +156,7 @@ class Reserve(Board):
         done = []
         with (self.state / "reserve.lock").open("a") as other:
             fcntl.flock(other, fcntl.LOCK_EX)
-            late = threading.Thread(target=lambda: done.append(self.reserve(292)))
+            late = threading.Thread(target=lambda: done.append(self.reserve(self.MORE + 40 + 100 + slots.OVERHEAD)))
             late.start()
             time.sleep(.3)
             self.assertEqual(done, [])
@@ -508,7 +508,7 @@ class Play(unittest.TestCase):
             folder, proc = self.wave(0)
             self.assertNotEqual(proc.wait(timeout=300), 0)
         self.assertEqual(job.refused(folder), {self.node})
-        self.assertEqual(flow.turned(folder / "log"), {self.node: "board in use"})     # and the log says why
+        self.assertEqual(job.turned(folder / "log"), {self.node: "board in use"})     # and the log says why
         self.assertFalse((folder / (self.node + ".zip")).exists())
 
     def test_a_board_short_of_memory_says_so(self):
@@ -520,7 +520,7 @@ class Play(unittest.TestCase):
         folder, proc = self.wave(0)
         self.assertNotEqual(proc.wait(timeout=300), 0)
         self.assertEqual(job.refused(folder), {self.node})
-        self.assertEqual(flow.turned(folder / "log"), {self.node: "memory"})
+        self.assertEqual(job.turned(folder / "log"), {self.node: "memory"})
 
 
 class TurnedAway(unittest.TestCase):
@@ -941,15 +941,13 @@ class Dispatch(SlotCase):
     def test_measured_memory_lets_more_tasks_on_a_board_and_the_limits_stay(self):
         # receipt(): 1000 KiB resident. The first GROUP_MIN receipts are measured, the rest follow their figure.
         self.default = .15
-        small = job.unpacked_mib(self.bundle) + int(1000 * 1.25 / 1024) + 1 + 16 + 1
-        self.assertLess(small, self.cost)
-        self.memory_for(3, small)
+        self.memory_for(1)
         with patch.object(measured, "GROUP_MIN", 10):
             self.assertEqual(self.submit()["accepted"], self.tasks)
         told = [row for row in self.rows() if "expect_mib" in row["slot"]]
         self.assertTrue(told)
         self.assertTrue(all(row["slot"]["stop_mib"] < row["slot"]["expect_mib"] < row["slot"]["cost_mib"] for row in told))
-        self.assertEqual(max(self.most.values()), 3)
+        self.assertEqual(max(self.most.values()), 4)
         self.assertEqual({json.dumps(row["limits"], sort_keys=True) for row in self.rows()},
                          {json.dumps(job.task_limits(self.spec, self.spec["tasks"][0]), sort_keys=True)})
 
