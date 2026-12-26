@@ -2,6 +2,17 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-26 UTC · One 80B model across 70 boards
+
+- Request: Alex, 2026-12-25: one big model across all boards that qualify, alongside the x86 hosts.
+- Change: [patched coordinator](workloads/cluster/llama-rpc/coordinator.md) for up to 95 servers; `./fleet llama-rpc prepare`, `watch`, `pick`, `plan --experts` and `start --keep-going`; root plays no longer end with the terminal. Independent reviews of the patch and the fleet commands, no blocker. `tests.yml` on the fleet branch: 1,990 provisioning tests, OK.
+- Boards: 55 got the memory controller and 3 lost their swap, none failed. 70 qualified; 10 were left out for power flags, holds or tolerance.
+- Result: [tables](workloads/cluster/llama-rpc/README.md#seventy-boards). 0.79 tokens/s with 70 boards and Saga, 0.78 to 0.86 with Munin, 9.0 to 10.8 on Munin alone. No power flag, no OOM kill, 36.5 °C at most.
+- Evidence for the answers: 30.8 GB read back from the boards equal to the model, and the same tokens and probabilities as the timed 70-board runs. The 32-board data was purged by a script fault and is unverified.
+- Found: all traffic to the boards shares one 100 Mb/s path, although Saga's port is at 1000. A cut-short cache file still loads as wrong weights without an error: purge after any aborted load.
+- Limits: watts not measured, one prompt, 64 tokens. Q4_K_M and the four-host comparison were not run.
+- Next decision, for the operator: none is needed for the boards. A faster path to them would mainly shorten loads.
+
 ## 2026-12-25 UTC · Board slots, second version: deployed, and four tasks at once
 
 - Deployed 18:44 UTC in one restart with the Munin environment fix, after a drain of the Pi lane. `tests.yml` on the pull request's head: 1,954 provisioning tests, OK. The same count passed on the combined tree on a pool host. No role fingerprint moved.

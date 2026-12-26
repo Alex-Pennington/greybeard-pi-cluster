@@ -406,7 +406,7 @@ def main():
     check("endurance: every answer identical to the local run", not wrong,
           f"{REQUESTS} requests of 1 to 200 prompt tokens, {len(wrong)} differ {wrong[:5]}")
     check("endurance: the graph caches were cleared and stayed in step", clears >= SERVERS and not wrong,
-          f"{clears} clears, {sent / 96 / REQUESTS:.2f} new graphs per server and request")
+          f"{clears} clears, {sent / 96 / REQUESTS:.2f} sets of graphs per request")
     # memory rises until the caches are cleared, then the room is used again: compare the peak of the run with its start
     growth = max(max(later) - first for first, *later in zip(*readings))
     room = LIMIT_MIB - max(servers.peak_mib())

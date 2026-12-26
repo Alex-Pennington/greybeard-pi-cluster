@@ -6,7 +6,7 @@ Can a few healthy Pi 4 boards (1 GB, no swap, 100 Mb/s) each serve some layers o
 
 This is an opt-in maintenance state, started and ended by hand with [`./fleet llama-rpc`](../../../MANAGEMENT.md#llama-rpc). It is **not a queued workload**: there is no `job.yaml` here, on purpose. The [general runner's contract](../../_template/job.yaml) is one offline CPU task of at most an hour that returns a receipt. An RPC server is a long-lived network service on every core with no receipt, so it cannot be registered, queued, soaked or autoqueued. Request by Alex, 2026-12-25.
 
-**Answer (2026-12-25): it works, and it is slower than the coordinator alone.** The [pilot](#pilot) ran clean on 4 and then 13 boards. An 8B model generated 0.78 tokens/s with 13 boards serving 26 of its 32 blocks, and 2.9 tokens/s on the coordinator by itself. The chain pays only for a model the coordinator cannot hold. Only the figures in the pilot section are Pi figures; the rest is from an x86 machine or emulation and says so.
+**Answer (2026-12-25): it works, and it is slower than the coordinator alone.** The [pilot](#pilot) ran clean on 4 and then 13 boards. An 8B model generated 0.78 tokens/s with 13 boards serving 26 of its 32 blocks, and 2.9 tokens/s on the coordinator by itself. The chain pays only for a model the coordinator cannot hold. **An 80B model then ran with [70 boards](#seventy-boards) holding 97 % of its expert weights: 0.79 tokens/s, against 9.0 to 10.8 on one idle x86 host.** Only the figures in the pilot section are Pi figures; the rest is from an x86 machine or emulation and says so.
 
 ## What the audit found
 
@@ -16,7 +16,7 @@ The pinned source and a build of it were read and run before anything was writte
 |---|---|---|
 | The server is `rpc-server` and takes a memory limit | The target and binary are `ggml-rpc-server`. Its only options are `-t/--threads`, `-d/--device`, `-H/--host`, `-p/--port` and `-c/--cache` ([help text](#verified-flags)). There is no memory option. Its CPU device reports all physical memory as free. | The limit must come from the cgroup, and the coordinator must be told how many layers each server gets. |
 | Each board enforces `MemoryMax=512M` | The boards [have no memory cgroup controller](../../../MANAGEMENT.md#no-swap) ([readiness](../../../READINESS.md)). systemd would accept the property and the kernel would not hold it. | **`start` refuses a board without the controller.** Alex approved enabling it on the pilot boards (2026-12-25): [`./fleet maintain BOARD cgroup-memory-on`](../../../MANAGEMENT.md#llama-rpc), a reboot and a release, one board at a time. It works on 15 of 15 boards. |
-| 36 to 42 boards, or 77 to 80, in one chain | `GGML_SCHED_MAX_BACKENDS` is 16 and the coordinator's CPU takes one place. Run here: 15 servers work, a 16th aborts llama.cpp (`GGML_ASSERT(n_backends <= GGML_SCHED_MAX_BACKENDS)`). `--tensor-split` also takes 16 entries at most. | **A window is 1 to 15 boards.** More needs a patched llama.cpp, which is a different build and a different review. |
+| 36 to 42 boards, or 77 to 80, in one chain | `GGML_SCHED_MAX_BACKENDS` is 16 and the coordinator's CPU takes one place. Run here: 15 servers work, a 16th aborts llama.cpp (`GGML_ASSERT(n_backends <= GGML_SCHED_MAX_BACKENDS)`). `--tensor-split` also takes 16 entries at most. | **A window with the stock coordinator is 1 to 15 boards.** The [patched coordinator](coordinator.md) takes up to 95 servers for a mixture-of-experts model. |
 | A 32B model at Q4_K_M across the boards | Layers are placed whole. Such a model has about 64 blocks of about 300 MiB, so a board holds one, and 15 boards hold 15. The other 49 blocks, about 15 GB, stay on the coordinator. | Not possible with 15 boards of 512 MiB and a Pi coordinator. What fits is a model whose blocks fit about 5 GiB in all: 7B to 8B at Q4_K_M nearly (30 of 32 blocks of 140 MiB on 15 boards), smaller models fully. A 70B model is further out of reach. |
 | The key/value cache stays on the coordinator | The cache of an offloaded block lives on that block's server. Keeping it on the coordinator (`--no-kv-offload`) would move it over the network at every step. | The plan budgets each board's cache with its blocks. |
 | Pipeline parallelism is a choice at build time | `-DGGML_RPC=ON` is the only switch. llama.cpp divides a model between RPC servers by layers and has no other mode. | Nothing to choose. |
@@ -146,3 +146,51 @@ Steps, to run it again:
 3. `./fleet llama-rpc plan ...` and run the printed command on the coordinator with a model that has tensors over 10 MiB. `llama-server` is the artifact `llama-server-x86-64` of the [workflow](../../../.github/workflows/llama-rpc.yml).
 4. `./fleet llama-rpc status` during a load. Measure token rates without it.
 5. `./fleet llama-rpc stop`, `./fleet status`. `stop` waits for the running Pi tasks.
+
+<a id="seventy-boards"></a>
+## One 80B model on 70 boards
+
+Run on 2026-12-25 and 26. Request by Alex: one big model across all the boards that qualify. Model: Qwen3-Next-80B-A3B-Instruct, Q3_K_S, 34.6 GB, 48 blocks. Each board held two expert tensors, 440 MiB. The coordinator kept everything else. [Patched `llama-server`](coordinator.md) `2212d252...`, context 2048, one greedy 64-token completion of an 11-token prompt, three times.
+
+**It works and it is slow.** More boards made it slower.
+
+| Coordinator | Boards | Expert tensors on boards, of 144 | Load | Tokens/s | Prompt tokens/s |
+|---|---:|---:|---:|---:|---:|
+| Saga, i5-8600, 3 threads, 7 to 9 GB limit | 0 | 0 | 39 s | 1.8, 2.2, 1.9 | 0.9 to 1.1 |
+| Saga | 1 | 2 | 80 s cold | 2.4, 2.6, 2.6 | 1.5 to 1.6 |
+| Saga | 16 | 32 | 645 s cold | 1.9, 1.9 | 1.5 to 1.7 |
+| Saga | 32 | 64 | 1,344 s cold | 1.4, 1.4 | 1.4 to 1.6 |
+| Saga | 70 | 140 | 1,626 s, 32 boards warm and 38 cold | 0.79, 0.79 | 1.0 |
+| Saga | 70 | 140 | 111 s warm | 0.77, 0.77 | 1.0 |
+| Munin, i7-9700, 8 threads, idle | 70 | 140 | 77 s warm | 0.86, 0.78 | 0.8 to 1.0 |
+| **Munin** | **0** | **0** | **15 s** | **9.0, 10.8** | 11 to 21 |
+
+For 16, 32 and 70 boards on Saga the table leaves out the first completion, during which `watch` sampled the boards over the same link: 1.65, 1.13 and 0.53 tokens/s. Saga ran the controller and other work, held to 3 threads, and reads a model larger than its memory from disk, so it is no match for Munin. Compare rows with the same coordinator.
+
+| Health, all windows | Result |
+|---|---|
+| Boards | 70 of 80 qualified: 5 left out for a power flag on this boot, 3 held, 2 admitted only by tolerance |
+| Preparation | 55 boards got the memory controller (3 alone, then groups of 8), 3 lost their swap. None failed. |
+| Power flags, OOM kills | none in 228 samples. Power in watts was not measured. |
+| Highest temperature | 36.5 °C |
+| Highest `anon_mib` | 451.6 of 512. `peak_mib` touched the limit: file cache, which the kernel drops. |
+| After `stop` | every board restored and released, caches removed |
+
+**The answers.** Every run gave coherent text. With 1 and 16 boards the 64 tokens equal Saga's. With 32 and 70 boards they part from it at token 29, where two words were nearly tied (log probability -0.631 and -0.760).
+
+- 70 boards, checked: every tensor was loaded onto the boards again and read back from the cards. All 2,800 pieces, 30.8 GB, equal the model file. The same question on that data gave the same tokens and probabilities as the two earlier 70-board runs. The difference from Saga alone is therefore arithmetic, not bad data.
+- 32 boards, **not checked**: a fault in the session's own script purged the caches of the timed runs before they were read back.
+
+**The network.** Everything sent to the boards shares one 100 Mb/s path. Saga's port runs at 1000 Mb/s and sent 97 to 99 Mbit/s in total to 32 or 70 loading boards. Traffic to Munin counts against the same total: 98 + 1 with both from Saga, 79 + 19 with Munin fed by Gangleri. The link was not traced to a cable or switch, and traffic between two boards was not measured. Munin's and Gangleri's own ports also run at 100 Mb/s.
+
+- A cold load therefore takes about 40 s per added board.
+- While generating, Saga sent only 11 to 14 Mbit/s. The time per token goes into waiting for the boards and the round trips, about 27 ms per block, not into bandwidth. A faster switch should shorten loads about tenfold and generation much less. That is reasoning, not a measurement.
+- Other traffic on that path hurts: during a file copy the same window made 0.12 tokens/s.
+
+**Not run.** Q4_K_M: at 100 Mb/s it needs over an hour to reach Munin and about 35 minutes more to reach the boards. A comparison across four x86 hosts: not scheduled, and Munin alone already holds the whole model.
+
+**For the next window**
+
+- `start` reads the last check-in for free memory. After a `stop`, wait 130 s or it refuses boards that are already idle.
+- `watch` allows 60 s a sample. On a link filled by a cold load of 70 boards it missed 1 to 3 healthy boards at a time, and a board missed twice in a row ends the window. These runs used the same code with 180 s.
+- The model file stays on Munin, `/scratch/llm80/Q3_K_S.gguf`.
