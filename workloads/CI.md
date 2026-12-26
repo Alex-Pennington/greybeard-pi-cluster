@@ -30,6 +30,22 @@ jobs:
 
 GitHub offers a workflow for a manual start only when the file is also on the default branch.
 
+**From a cloud session** that cannot start a workflow, let a push start it. Replace everything from `on:` to `jobs:` by a push trigger, and write the two values into the file:
+
+```yaml
+on:
+  push:
+    branches: ["claude/**"]        # or tags: ["cluster-*"]
+```
+
+```yaml
+    with:
+      job: PROJECT/JOB
+      cluster-ref: YOUR_BRANCH_IN_GREYBEARD_PI_CLUSTER
+```
+
+Do step 1 below first, then push the commit to build. This works from any branch, without the file on the default branch.
+
 ## Run it
 
 1. `python3 -B provision/submit.py PROJECT/JOB` in your clone of this repository. It checks the job, pushes the branch and prints `job` and `cluster-ref`.
@@ -37,13 +53,14 @@ GitHub offers a workflow for a manual start only when the file is also on the de
    `gh workflow run cluster-job.yml --repo OWNER/REPO --ref BRANCH -f job=PROJECT/JOB -f cluster-ref=YOUR_BRANCH`
 3. `python3 -B provision/submit.py --run https://github.com/OWNER/REPO/actions/runs/ID PROJECT/JOB`
 
-The command takes the commit, the hashes and the measurement from the run. It also lists the other repository in `submission.json`, so the review can read the source.
+The command takes the commit, the hashes and the measurement from the run. The review reads the source at that commit, so `submission.json` need not list the other repository.
 
 After a change to the job folder, other than to its README, do all three steps again.
 
 ## Rules
 
 - **The repository is public**, when the bundle is built and when the cluster checks it.
+- **One job at a time.** Submit each job of another repository with its own command and run.
 - **The build starts from the commit of the run.** That commit becomes `source.git_commit`. The workflow file must be in it.
 - **`build.command` starts in the root of the other repository.** `$SRC` is that checkout and `$OUT` the empty folder for `JOB.zip`. Nothing from the job folder here is there, so the task and the verifier must be in the other repository too.
 - **Pass no secrets.** The build needs none.
