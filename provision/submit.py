@@ -267,6 +267,8 @@ class Submit:
         """{registered job outside this submission: its source folder}, from main."""
         registry = general_job.load_registry(self.git("show", MAIN + ":provision/registry.json"))
         files = self.git.files(MAIN, ["workloads/%s/job.yaml" % n for n in registry if n not in self.names])
+        # Only a job built from this repository has a source folder here. Reading all the job files takes a while.
+        files = {p: raw for p, raw in files.items() if REPO.split("/")[1].encode() in raw}
         out = {}
         for name in registry:
             if name not in self.names:

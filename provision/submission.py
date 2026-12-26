@@ -9,6 +9,8 @@ that passes in one place passes in the others. It trusts nothing: every file is 
     check(name, files, pinned=True)   faults of one job
     sources(name, files)              the folders that belong to a job
     submission(raw)                   submission.json, parsed strictly
+    odd_text(raw)                     what in a text a reader would not see, or None
+    must_be_text(path, raw, spec)     whether a file is code that has to be readable text
     notes(annotations)                what a cluster-job run measured, from its public annotations
     measured(spec, result)            faults of a job file against that measurement
 
@@ -42,9 +44,24 @@ PI_SLOWER_LEAST = 4
 MODES = ("100644", "100755")
 FOLDER = re.compile(r"workloads/([a-z0-9][a-z0-9-]*)/([a-z0-9][a-z0-9-]*)")
 PLAIN = re.compile(r"[A-Za-z0-9._+@=,/ -]{1,240}")
+GROUP = re.compile(r"[a-z0-9][a-z0-9-]{0,159}")     # as general_job.load, and short
+CODE = {".py", ".pyw", ".pyc", ".pyo", ".pyz", ".pth", ".sh", ".bash", ".pl"}       # Python runs or loads some of these unseen
+BLIND = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".pdf", ".ipynb"}    # not shown as text to a reviewer
+AGENT = {"claude.md", "claude.local.md", "agents.md", "gemini.md", ".claude", ".mcp.json", ".cursor", ".codex"}
+# Control, format, private and otherwise invisible characters (test_submission holds the rule). A newline, a tab
+# and the \r of a \r\n pair are the only ones a text may have.
+UNSEEN = re.compile("\r(?!\n)|[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\xad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2"
+                    "\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u206f\u2800\u3164"
+                    "\ud800-\uf8ff\ufe00-\ufe0e\ufeff\uffa0\ufff9-\ufffb\U000110bd\U000110cd\U00013430-\U0001343f"
+                    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff\U000f0000-\U000ffffd"
+                    "\U00100000-\U0010fffd]")
+# Python reads a file in the encoding that one of its first two lines names (PEP 263).
+CODING = re.compile(rb"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)")
 REPOSITORY = re.compile(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+")
 RUN = re.compile(r"https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9._-]+)/actions/runs/([0-9]{1,20})")
-LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)      # the same rules; ten times as fast on a long task list
+LOADER = yaml.SafeLoader    # The loader of general_job.load. libyaml reads some files as other values, and can crash.
+MAX_DEPTH = 20
+MAX_FILE, MAX_ALL = 4 << 20, 32 << 20             # one submitted file, and all files of a job and its source
 HEX40, HEX64 = general_job.HEX40, general_job.HEX64
 
 # What a submitter sees when the whole change does not fit this path (scope).
@@ -105,7 +122,73 @@ class Fault(NamedTuple):
 
 def plain(value, limit=120):
     """Author text as it may appear in a public message."""
-    return re.sub(r"[^A-Za-z0-9._+=:,/ -]", "?", str(value))[:limit]
+    text = value[:limit] if type(value) is str else "a list or mapping" if isinstance(value, (list, dict, set, tuple)) else str(value)
+    return re.sub(r"[^A-Za-z0-9._+=:,/ -]", "?", text)[:limit]
+
+
+def scalar(value):
+    """A value of the job file as text, and nothing for a list or a mapping."""
+    return value if type(value) is str else "" if isinstance(value, (list, dict, set, tuple)) else str(value)
+
+
+def odd_text(raw):
+    """What in a UTF-8 text a reader would not see or Python would read otherwise, in a few plain words, or None.
+    Bytes that are not text give None: must_be_text says where that is a fault."""
+    if not is_text(raw):
+        return None
+    text = raw.decode("utf-8")
+    found = UNSEEN.search(text)
+    if found:
+        return "%s on line %d" % ("a lone carriage return" if found[0] == "\r" else "the character U+%04X" % ord(found[0]),
+                                  text.count("\n", 0, found.start()) + 1)
+    for number, line in enumerate(raw.split(b"\n", 2)[:2], 1):
+        coding = CODING.match(line)
+        if coding and coding[1].lower().replace(b"_", b"-") not in (b"utf-8", b"utf8", b"ascii", b"us-ascii"):
+            return "a source encoding other than UTF-8 on line %d" % number
+    return None
+
+
+def started(spec):
+    """The files that the commands and the verifier start, as paths in the bundle."""
+    entries = [e for e in part(spec, "commands").values()] + [part(spec, "verifier")]
+    out = set()
+    for entry in entries:
+        argv = entry.get("argv") if isinstance(entry, dict) else None
+        if type(argv) is list and argv and all(type(word) is str for word in argv):
+            out.add(argv[2] if argv[0] == "/usr/bin/python3" and len(argv) > 2 else argv[0])
+    return out
+
+
+def must_be_text(path, raw, spec):
+    """True for a file that a person has to be able to read: code by its name, by #! or because a command or the
+    verifier starts it. path is in the bundle or in the repository. A compiled program (ELF) is not text."""
+    if raw[:4] == b"\x7fELF":
+        return False
+    return ("." + path.lower().rpartition(".")[2] in CODE or raw[:2] == b"#!"
+            or any(path == name or path.endswith("/" + name) for name in started(spec)))
+
+
+def readable(files, spec):
+    """Faults of files that a review could not read as they are. files is {path: bytes}."""
+    faults = []
+
+    def fault(paths, problem, fix):
+        if paths:
+            faults.append(Fault(listed(paths), problem, fix))
+    text = {p: raw for p, raw in files.items() if is_text(raw)}
+    for path, raw in sorted(text.items()):
+        odd = odd_text(raw)
+        if odd:
+            fault([path], "The file holds %s, which a reader does not see." % odd,
+                  "Remove it. Text is UTF-8 with visible characters, tabs and newlines.")
+    fault([p for p, raw in files.items() if p not in text and must_be_text(p, raw, spec)],
+          "These files are code and are not UTF-8 text.", "Submit the source. Compile it in the build, not before.")
+    fault([p for p in text if "." + p.lower().rpartition(".")[2] in BLIND],
+          "These are text files with the name of an image or document, which a review cannot read.",
+          "Rename them, for example to .txt, or remove them.")
+    fault([p for p in files if any(piece in AGENT for piece in p.lower().split("/"))],
+          "These names are instructions for an agent.", "Remove the files.")
+    return faults
 
 
 def listed(paths, most=10):
@@ -123,9 +206,54 @@ def jobs_in(paths):
     return sorted(found)
 
 
+def plain_yaml(raw):
+    """ValueError unless the file says one thing to every reader: visible text, no anchor, alias, tag, merge or
+    repeated key, and little nesting. It reads YAML's event stream, which needs no recursion."""
+    odd = odd_text(raw)
+    if odd or not is_text(raw):
+        raise ValueError("it holds %s" % (odd or "bytes that are not UTF-8 text"))
+    levels = []             # per open collection: [the keys so far or None for a list, whether a key comes next]
+    for event in yaml.parse(raw, Loader=LOADER):
+        line = event.start_mark.line + 1
+
+        def must(ok, why):
+            if not ok:
+                raise ValueError("%s on line %d" % (why, line))
+        must(not isinstance(event, yaml.AliasEvent) and not getattr(event, "anchor", None), "an anchor or alias")
+        if isinstance(event, (yaml.MappingEndEvent, yaml.SequenceEndEvent)):
+            levels.pop()
+        elif isinstance(event, (yaml.ScalarEvent, yaml.CollectionStartEvent)):
+            must(event.tag is None, "a tag")
+            if levels and levels[-1][0] is not None:
+                keys, key = levels[-1]
+                if key:
+                    must(isinstance(event, yaml.ScalarEvent), "a key that is not a plain word")
+                    must(event.value != "<<", "a merge key")
+                    must(event.value not in keys, "a repeated key")
+                    keys.add(event.value)
+                levels[-1][1] = not key
+            if isinstance(event, yaml.CollectionStartEvent):
+                must(len(levels) < MAX_DEPTH, "more than %d levels of nesting" % MAX_DEPTH)
+                levels.append([set() if isinstance(event, yaml.MappingStartEvent) else None, True])
+
+
 @functools.lru_cache(maxsize=64)
 def read_yaml(raw):
+    plain_yaml(raw)
     return yaml.load(raw, Loader=LOADER)
+
+
+def strings(value):
+    """Every text in a parsed job file, keys included. plain_yaml has bounded the nesting."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from strings(key)
+            yield from strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from strings(item)
+    elif type(value) is str:
+        yield value
 
 
 def parse(name, files):
@@ -138,6 +266,8 @@ def parse(name, files):
         return None, Fault(where, "The job file is over 1 MiB.", "Use fewer tasks, or split the job.")
     try:
         spec = read_yaml(raw)
+    except ValueError as error:
+        return None, Fault(where, "The job file cannot be read in one way only: %s." % plain(error), "Write plain YAML without it.")
     except Exception as error:      # RecursionError and constructor errors too: the file is untrusted
         mark = getattr(error, "problem_mark", None)
         return None, Fault(where, "The job file is not YAML%s." % (
@@ -154,7 +284,7 @@ def part(spec, key):
 
 def at_home(spec):
     """True when the job is built from this repository."""
-    match = ci_bundle.REPO.fullmatch(str(part(spec, "source").get("repository")))
+    match = ci_bundle.REPO.fullmatch(scalar(part(spec, "source").get("repository")))
     return bool(match) and match[1].lower() == REPO.lower()
 
 
@@ -235,7 +365,7 @@ def unpinned(spec):
     """True while the job file still carries a zero pin."""
     values = [part(spec, "source").get("git_commit"), part(spec, "bundle").get("sha256"),
               *part(part(spec, "build"), "binaries").values()]
-    return any(str(v).strip("0") == "" for v in values)
+    return any(scalar(v).strip("0") == "" for v in values)
 
 
 def manifest(name, raw, spec, pinned):
@@ -273,16 +403,23 @@ def manifest(name, raw, spec, pinned):
         elif type(res.get("timeout_seconds")) is int and expected > res["timeout_seconds"]:
             fault("resources.expected_seconds is above timeout_seconds.", "Raise timeout_seconds, or split the task.")
     source = part(spec, "source")
-    if source and not ci_bundle.REPO.fullmatch(str(source.get("repository"))):
+    if source and not ci_bundle.REPO.fullmatch(scalar(source.get("repository"))):
         fault("source.repository is not a public github.com repository.",
               "Write https://github.com/OWNER/REPO. For source in this repository: %s" % HOME)
-    if at_home(spec):
-        folder = source.get("working_directory")
+    odd = [text for text in strings(spec) if UNSEEN.search(text) or "\n" in text and text != part(spec, "build").get("command")]
+    if odd:
+        fault("A value holds a line break or a character that a reader does not see: %s." % plain(odd[0], 60),
+              "Write each value on one line, in visible characters. Only build.command may have several lines.")
+    folder = source.get("working_directory")
+    if source and not (type(folder) is str and (folder == "." or general_job.relative(folder.rstrip("/")))):
+        fault("source.working_directory is not a folder in the repository.", "Write a relative path, or a single dot for its root.")
+    elif at_home(spec):
         match = FOLDER.fullmatch(folder.rstrip("/")) if type(folder) is str else None
         if not match or match[1] != project:
             fault("source.working_directory is not a folder workloads/%s/NAME." % project,
                   "Name the folder that holds the source, for example workloads/%s." % name)
-    if not str(part(spec, "build").get("command") or "").strip():
+    command = part(spec, "build").get("command")
+    if type(command) is not str or not command.strip():
         fault("build.command is missing.", "Write the command that builds the bundle and writes $OUT/%s.zip." % job)
     if not faults:      # load() stops at its first fault, so it only speaks when the list above is empty
         try:
@@ -385,18 +522,27 @@ def check(name, files, pinned=True):
         except ValueError as error:
             faults.append(Fault(folder + "/submission.json", str(error), "Correct the file, or delete it and run submit.py."))
         else:
-            home = ci_bundle.REPO.fullmatch(str(part(spec, "source").get("repository")))
+            home = ci_bundle.REPO.fullmatch(scalar(part(spec, "source").get("repository")))
             if pinned and home and RUN.fullmatch(data["run"])[1].lower() != home[1].lower():
                 faults.append(Fault(folder + "/submission.json", "The run is not of the repository in source.repository.",
                                     "Build in that repository and give its run: submit.py --run URL %s" % name))
-    faults += reading(name, files)
+    faults += reading(name, files, spec)
     return faults
 
 
-def reading(name, files):
-    """The review reads every text file of the job, so there is a limit on them."""
-    mine = [raw for path, raw in files.items() if any(inside(path, f) for f in sources(name, files))]
-    text = [raw for raw in mine if is_text(raw)]
+def reading(name, files, spec):
+    """The review reads every text file of the job, so they are few, small and as they look."""
+    mine = {path: raw for path, raw in files.items() if any(inside(path, f) for f in sources(name, files))}
+    big, size = [p for p, raw in mine.items() if len(raw) > MAX_FILE], sum(map(len, mine.values()))
+    if big or size > MAX_ALL:
+        return [Fault(listed(big) or "workloads/" + name, "The files are too large: %d MiB together. A file may have %d MiB and "
+                      "all files of the job and its source %d MiB." % (size + (1 << 20) - 1 >> 20, MAX_FILE >> 20, MAX_ALL >> 20),
+                      "Use smaller fixtures, or make the data in the build or the task.")]
+    return readable(mine, spec or {}) + volume(name, mine)
+
+
+def volume(name, mine):
+    text = [raw for raw in mine.values() if is_text(raw)]
     size = sum(map(len, text))
     if len(text) <= MAX_TEXT_FILES and size <= MAX_TEXT_BYTES:
         return []
@@ -450,7 +596,8 @@ def notes(annotations):
 
 def result(data):
     """A run's result, by exact shape: {bundle, source, binaries, tasks: [{task, group, peak_mib, seconds, verdict}],
-    unmeasured: [group], cases: {name: verdict}}."""
+    unmeasured: [group], cases: {name: verdict}}. Every text in it is one short line of plain ASCII. measured() checks
+    that the tasks and groups are those of the job."""
     def number(value):
         return type(value) in (int, float) and 0 <= value < 1e9
     good = (type(data) is dict and set(data) == {"bundle", "source", "binaries", "tasks", "unmeasured", "cases"}
@@ -461,10 +608,11 @@ def result(data):
             and type(data["tasks"]) is list and data["tasks"]
             and all(type(t) is dict and set(t) == {"task", "group", "peak_mib", "seconds", "verdict"}
                     and type(t["task"]) is str and general_job.TASK.fullmatch(t["task"]) and type(t["group"]) is str
-                    and number(t["peak_mib"]) and number(t["seconds"]) and t["verdict"] in ("accept", "reject")
+                    and GROUP.fullmatch(t["group"]) and number(t["peak_mib"]) and number(t["seconds"]) and t["verdict"] in ("accept", "reject")
                     for t in data["tasks"])
-            and type(data["unmeasured"]) is list and all(type(g) is str for g in data["unmeasured"])
-            and type(data["cases"]) is dict and all(v in ("accept", "reject") for v in data["cases"].values()))
+            and type(data["unmeasured"]) is list and all(type(g) is str and GROUP.fullmatch(g) for g in data["unmeasured"])
+            and type(data["cases"]) is dict and all(GROUP.fullmatch(k) and type(v) is str and v in ("accept", "reject")
+                                                     for k, v in data["cases"].items()))
     if not good:
         raise ValueError("malformed result")
     return data
@@ -499,10 +647,12 @@ def measured(name, spec, result):
     arm64 time counts PI_SLOWER_LEAST times at least."""
     where, faults, arm = "workloads/%s/job.yaml" % name, [], general_job.arch(spec) == general_job.ARM64
     tasks = {t["id"]: t for t in spec["tasks"]}
+    if not set(result["unmeasured"]) <= {t["group"] for t in spec["tasks"]}:
+        faults.append(Fault(where, "The run names task groups that the job file does not have.", "Run submit.py again."))
     for row in result["tasks"]:
         task = tasks.get(row["task"])
-        if task is None:
-            faults.append(Fault(where, "The run measured task %s, which the job file does not list." % plain(row["task"]),
+        if task is None or task["group"] != row["group"]:
+            faults.append(Fault(where, "The run measured task %s, which the job file does not list that way." % plain(row["task"]),
                                 "Run submit.py again."))
             continue
         limits, shown = general_job.task_limits(spec, task), plain(row["task"])
