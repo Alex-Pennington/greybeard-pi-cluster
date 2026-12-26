@@ -265,6 +265,16 @@ The request pins a fingerprint over the controller policy, the manifest pin, the
 | 4 | 1 | 1.14 | 65.7 | 0 |
 | up to 4 | 75 to 80, two passes | | 59.9 | 0 |
 
+*After it became the normal way*, same workload, 251 tasks, one-task passes from 2026-12-24 on for comparison. The rate is in hours of one-task work per hour, while at least 90% of the most tasks at once are running:
+
+| Pass | Minutes | Most tasks at once | Rate with full boards |
+|---|---:|---:|---:|
+| One task per board, six passes | 128 (124 to 160) | 75 to 79 | 77 |
+| Several, first pass, with the ramp | 118 | 219 | 201 |
+| Several, second pass, ramp skipped | 54.5 | 244 | 224 |
+
+A task beside three others takes about 10% longer. All 502 results are byte-identical to the one-task passes. The highest temperature was 75.5 °C on one board, which stopped one of its four tasks; the task ran again alone. Two more boards showed an under-voltage flag during the passes and hold one task since. The manager used up to 765 processes of its 2048 (`TasksMax`).
+
 The results are byte-identical to earlier passes. In the fleet test five boards showed a new power flag; whether the load caused it is not known.
 
 **What it does for the registered jobs**, by their receipts to 2026-12-26: 4 tasks for `mercury-rung-sweep`, `hf-phase2-arm64` and both `wid0` jobs, 3 for `hf-primer`, 2 for a job like `appc-gate-arm64` on its first run and 3 to 4 on a second. `modem-110-short` shares a board for about a fifth of its work, because most of its tasks take 200 to 300 MiB. The `m110a` jobs use loopback and stay at one.

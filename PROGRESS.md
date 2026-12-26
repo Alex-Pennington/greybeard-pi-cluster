@@ -1074,3 +1074,35 @@ Session `tyr-pi-cluster-desk-1226-1644` (Tyr, job `9d4c3793`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-26T16:44:54Z`, exit 0, up to this entry: 8 requests, tokens input_tokens: 16, cache_creation_input_tokens: 90098, cache_read_input_tokens: 498705, output_tokens: 6817, peak context 100747, compactions 0, no workers.
+
+## 2026-12-26: tyr-pi-cluster-slots-all-1226-1612
+
+Session `tyr-pi-cluster-slots-all-1226-1612` (Tyr, on Saga, started by `tyr-cluster-window`).
+
+**What changed**
+
+- Several tasks at once on a Pi is the normal way of running for every arm64 workload that fits ([MANAGEMENT.md](MANAGEMENT.md), board slots). The controller plans by measured memory (`provision/measured.py`, new), or by the declared limits until there is a measurement; the board decides. `local/controller/slots.json` is no longer read and is set aside.
+- `local/controller/one-task` turns every board back to one task. With board names in it, only those boards take several.
+- A build that already completed cleanly under the same worker code skips the ramp after its smoke task.
+- `alone: true` in a `job.yaml` keeps a job's tasks alone on their boards. A power flag, or 70 °C, keeps a board at one task.
+- The manager's `TasksMax` is 2048 instead of 1024. The viewer counts tasks in flight, not boards, and no longer counts tasks a board turned away as failures.
+- Live since 17:34 UTC: 8 boards first, all boards from 17:47.
+
+**Verified**
+
+- `tests.yml`, run 51982039079 on `fix/pi-slots-all`: success, provision and viewer suites. Two adversarial passes; the three blockers they found are fixed, each with a test.
+- Speed test, `rhizomatica/mercury-rung-sweep`: 54.5 minutes for a pass without the ramp and 118 with it, against a median of 128 for six one-task passes. With full boards 224 and 201 hours of one-task work per hour, against 77. All 502 results are byte-identical to the one-task passes.
+- On the 8 boards, `modem-110-short`: 22 tasks that shared a board and 181 that did not equal an earlier pass in everything but the `run_time` block. The whole pass took 28.6 minutes, as before.
+- Receipts before and after the deploy: x86 study 12,198 and 12,198. Its requeued request took over 12,197; the other one is the smoke task, which always runs again.
+
+**Next**
+
+- `modem-110-short` with sharing on all boards is not measured. Most of its tasks need too much memory to share.
+- One board reached 75.5 °C with four tasks; the median of the boards' highest temperatures rose from 44 to 47 °C. Two more boards showed an under-voltage flag in the test. Whether the load causes the flags is not known.
+- A change of the worker files makes every build climb the ramp once more.
+- `fix/pi-slots-debug` on GitHub holds a changed test workflow. Do not merge it.
+- No issue filed (burn-down rule).
+
+**Sessions started:** none. Two review agents inside this session, both finished.
+
+**Tokens** (`weekly-tokens.py 2026-12-26T16:12:00Z`, exit 0, up to this entry): 94 requests, 222 input, 536,315 cache write, 17,704,845 cache read, 122,807 output, peak context 365,683, 1 compaction. Reviewers, requests and output: 11 and 28,057; 7 and 8,036.
