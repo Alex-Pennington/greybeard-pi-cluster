@@ -1,4 +1,5 @@
 {
+  "cluster/collatz-blocks": "bf13e9b8ca0d9b92bcf1f025d5619f1453991fc2614898219aacf251d08828a7",
   "cluster/flops-arm64": "cbab974cb8e8b3a2d9764ef759fab65dcdbc5c975cdd6e1c5d959de56df2ae79",
   "cluster/flops-x86": "90e7ec9f3dfdaa131f813bb12eaa1fe092b4e3bea28f957ee5352bd71c1b2593",
   "mars-suite/appc-gate-arm64": "e43fa455d85e68d19da01a950fb6875d68d6e373a7a6aff0d0a9e2f4f9b9167f",
