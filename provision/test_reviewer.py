@@ -475,11 +475,7 @@ class Mechanical(Path_):
         self.assertEqual(rv.load()["reviews"], [])
 
     def test_a_conflict_waits_for_the_submitter(self):
-        self.hub.write(HERE + "/task.py", "other\n")
-        self.hub.write("workloads/demo/x", "x")
-        base = self.hub.git("rev-parse", "main")
         self.submit()
-        self.hub.git("reset", "-q", "--hard", base)
         self.hub.write(HERE + "/task.py", "main's own\n")
         self.hub.commit("clash")
         self.poll()
@@ -815,8 +811,8 @@ class Kills(Path_):
         self.intake()
         self.assertEqual((self.hub.merges, self.ledger.enqueued, len(self.claude.calls)), (1, [NAME], reviews))
         self.assertEqual(self.tickets()[NAME]["try"], 1)
-        said = self.said()
-        self.assertEqual(len(said), len(set(said)), said)
+        bodies = [c["body"] for c in self.hub.comments[60]]
+        self.assertEqual(len(bodies), len(set(bodies)), self.said())
 
     def test_before_the_review(self):
         self.submit()

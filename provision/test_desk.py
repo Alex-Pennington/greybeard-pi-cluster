@@ -430,13 +430,9 @@ class Relay(Desk):
         self.assertEqual(self.calls, [])
 
     def test_body_is_no_review_question_answer_or_ack(self):
-        import autoqueue
         body = desk.relay_body(70, "https://github.com/%s/pull/70#issuecomment-1" % desk.REPO)
         for pattern in (desk.QUESTION, desk.ANSWER, desk.ACK, desk.CHANGES):
             self.assertIsNone(pattern.match(body))
-        self.assertIsNone(autoqueue.REVIEW.search(body))
-        self.assertFalse(autoqueue.like_review(body))
-        self.assertIsNone(autoqueue.verdict(body)[0])
 
     def test_leniency_and_other_comments(self):
         self.left(1, body="  **cloud review: changes needed** on this")

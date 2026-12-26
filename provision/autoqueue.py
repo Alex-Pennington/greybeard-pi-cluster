@@ -572,8 +572,7 @@ def lane_hold(lane):
     if lane == general_job.ARM64:
         import manage  # noqa: PLC0415  heavy, and only needed when something is queued
         return manage.pi_held()
-    import x86_hosts  # noqa: PLC0415
-    return not x86_hosts.enabled()
+    return not general_job.x86_class().x86_hosts.enabled()
 
 
 def queued(name, pin, ledger):
