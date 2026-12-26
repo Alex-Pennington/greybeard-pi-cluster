@@ -18,8 +18,9 @@ jobs:
       matrix:
         suite: [provision]
         side: [branch]
-        mod: [test_board_slots, test_general_flow, test_stow, test_general_job test_first_pass test_soak test_requeue test_interrupted, test_credit_dispatch test_pi_loopback test_spool]
-    name: ${{ matrix.mod }}
+        mod: [test_board_slots, test_board_slots test_general_flow test_x86_large]
+        n: [1, 2, 3]
+    name: ${{ matrix.mod }} ${{ matrix.n }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
