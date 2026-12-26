@@ -29,3 +29,4 @@ a = parser.parse_args()
 found = primes(a.seed * BLOCK, (a.seed + 1) * BLOCK)
 (a.attempt_dir / "result.json").write_text(json.dumps(dict(task=a.task_id, count=len(found), sum=sum(found))) + "\n")
 print("found %d primes" % len(found))
+# again
