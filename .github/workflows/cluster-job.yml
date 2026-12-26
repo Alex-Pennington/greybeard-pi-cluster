@@ -1,6 +1,7 @@
 # Build and measure submitted cluster jobs (workloads/README.md). One workflow for every job: a push builds the
 # jobs whose job.yaml is not pinned yet, and a push of pinned jobs builds nothing. provision/submit.py waits for
-# the run of its commit and reads the results from the annotations, which need no login.
+# the run of its commit, so every push starts one, also an empty commit that asks for another build. It reads
+# the results from the annotations, which need no login.
 #
 # A job whose source is another public repository is built there: that repository calls this file with the job's
 # name and the branch of this repository that holds it (workloads/CI.md).
@@ -11,7 +12,6 @@ name: cluster-job
 on:
   push:
     branches-ignore: [main]
-    paths: ["workloads/**"]
   workflow_dispatch:
   workflow_call:
     inputs:

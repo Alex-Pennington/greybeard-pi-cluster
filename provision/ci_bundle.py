@@ -49,7 +49,7 @@ CALLER_PATH = ".github/workflows/cluster-job.yml"
 # controller code. Keep the old ones while bundles that they built are still in use. A test compares the files.
 WORKFLOWS = {
     SIGNER_PATH: frozenset({"e54ff833f1bed16d18f7a1b2d8300d1ba7762a07"}),
-    CALLER_PATH: frozenset({"00b2cdea44d58ec55470ecdb31c50c70b179bb8e"}),
+    CALLER_PATH: frozenset({"0313ed2032ad992b247b0ce151e05d46987ccd0b"}),
 }
 ISSUER = "https://token.actions.githubusercontent.com"
 # Restricted workloads: their bundles hold the separately authorized Brain reference provider kit

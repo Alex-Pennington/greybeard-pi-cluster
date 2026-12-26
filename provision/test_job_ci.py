@@ -87,7 +87,8 @@ class Measure(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as said:
             job_ci.say("result", NAME, self.out)
             job_ci.say("smoke", NAME, self.out)
-        rows = [dict(title=line.split("title=")[1].split("::")[0], message=line.split("::", 2)[2].replace("%25", "%"))
+        rows = [dict(title=line.split("title=")[1].split("::")[0], message=line.split("::", 2)[2].replace("%25", "%"),
+                     job="measure " + NAME)
                 for line in said.getvalue().splitlines()]
         found = submission.notes(rows)[NAME]
         self.assertEqual(found["result"]["cases"], {"good": "accept", "wrong-sum": "reject", "other-task": "reject", "no-result": "reject"})
@@ -117,6 +118,22 @@ class Measure(unittest.TestCase):
         self.body("b = bytearray(200 << 20)\ntime.sleep(.5)")
         with patch.dict(general_job.LIMITS, peak_ram_mib=(16, 160)), patch.dict(general_job.X86_LIMITS, peak_ram_mib=(16, 160)):
             self.assertIn("needs more than 160 MiB", " ".join(self.measure()))
+
+    def test_a_task_that_a_slot_would_stop(self):
+        self.edit("architecture: arm64", "architecture: x86_64")
+        for code, words in (("import subprocess\nsubprocess.run(['/usr/bin/python3', '-c', ''])", "On x86_64 it can start only programs of the bundle"),
+                            ("import multiprocessing\nmultiprocessing.Lock()", "Permission"),
+                            ("open('/proc/stat')", "Permission"), ("open('/dev/shm/x', 'w')", "Permission")):
+            with self.subTest(code):
+                self.body(code)
+                self.assertIn(words, " ".join(self.measure()))
+        self.body("if not os.fork():\n    os._exit(0)\nos.wait()\nopen('/proc/meminfo').read()\nprint('end of it'); sys.exit(3)")
+        self.assertIn("end of it", " ".join(self.measure()))
+
+    def test_a_bundle_that_a_board_has_no_room_for(self):
+        self.edit("min_available_mib: 256", "min_available_mib: 128")
+        self.edit("peak_ram_mib: 64", "peak_ram_mib: 112")
+        self.assertIn("the bundle 1, as the ZIP", " ".join(self.measure()))
 
     def test_a_timeout(self):
         self.edit("timeout_seconds: 60    # the task", "timeout_seconds: 1    # the task")
@@ -226,6 +243,7 @@ class Words(unittest.TestCase):
         self.assertEqual(argv[argv.index("--network") + 1], "none")
         self.assertIn("--read-only", argv)
         self.assertIn("/x/bundle:/w/bundle:ro", argv)
+        self.assertIn("%s:/ci:ro" % HERE, argv)      # with general_worker.py, for the loopback class
         argv = job_ci.sandbox_argv(job_ci.layout(Path("/x"), False), limits, False, False)
         for prop in ("PrivateNetwork=yes", "ProtectSystem=strict", "MemoryMax=128M",
                      "ReadWritePaths=/x/work/attempt /x/work/scratch /x/out"):
@@ -235,7 +253,7 @@ class Words(unittest.TestCase):
 class Workflow(unittest.TestCase):
     def test_shape(self):
         on = WORKFLOW[True]                     # YAML 1.1 reads the key `on` as true
-        self.assertEqual(on["push"], {"branches-ignore": ["main"], "paths": ["workloads/**"]})
+        self.assertEqual(on["push"], {"branches-ignore": ["main"]})
         self.assertIn("workflow_dispatch", on)
         self.assertEqual(WORKFLOW["jobs"]["bundle"]["uses"], "./.github/workflows/build-bundle.yml")
         self.assertEqual(WORKFLOW["jobs"]["bundle"]["with"]["retention-days"], 90)

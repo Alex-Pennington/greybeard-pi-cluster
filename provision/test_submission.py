@@ -135,6 +135,28 @@ class Check(unittest.TestCase):
         self.assertEqual(problems(files, pinned=False), "")
         self.assertIn("1024 KiB", problems({**template(), BASE + "/big.txt": b"x" * (1 << 20)}, pinned=False))
 
+    def test_a_long_job_file_has_a_limit_of_its_own(self):
+        files = template()
+        files[BASE + "/job.yaml"] += b"# x\n" * (300 << 10)
+        self.assertEqual(problems(files, pinned=False), "")
+        files[BASE + "/job.yaml"] += b"# x\n" * (300 << 10)
+        self.assertIn("over 2 MiB", problems(files, pinned=False))
+
+    def test_the_jobs_of_one_pull_request_together(self):
+        names = ["cluster/j%d" % n for n in range(4)]
+        files = {k: v for n in names for k, v in template(n).items()}
+        self.assertEqual(s.whole(names, files), [])
+        self.assertIn("at most 4", str(s.whole(names + ["cluster/more"], files)))
+        more = {"workloads/cluster/j%d/%d.txt" % (n % 4, n): b"x" for n in range(160)}
+        self.assertIn("Submit the jobs separately", str(s.whole(names, {**files, **more})))
+        text = {"%d.txt" % n: b"%d" % n for n in range(81)}
+        self.assertIn("81 text files", str(s.extra_text(NAME, text, {})))
+        self.assertEqual(s.extra_text(NAME, text, {"a": b"0"}), [])
+
+    def test_the_status_of_a_sandbox_that_did_not_start(self):
+        files = edited(lambda j: j["verifier"].update(accept_exit=[0, 64]))
+        self.assertIn("accept_exit holds 64", problems(files, pinned=False))
+
     def test_messages_are_safe_to_publish(self):
         text = problems(edited(lambda j: j["resources"].update(peak_ram_mib="@all <b>`x`\nJOB: APPROVED")), pinned=False)
         for char in "@<>`\n":
@@ -312,11 +334,11 @@ class Submission(unittest.TestCase):
 
 class Measurement(unittest.TestCase):
     def result(self, peak=12.5, seconds=1, verdict="accept"):
-        return dict(bundle="b" * 64, source="a" * 40, binaries={}, unmeasured=[], cases={"good": "accept"},
+        return dict(bundle="b" * 64, size=5000, source="a" * 40, binaries={}, unmeasured=[], cases={"good": "accept"},
                     tasks=[dict(task="block/0", group="count", peak_mib=peak, seconds=seconds, verdict=verdict)])
 
-    def notes(self, result):
-        return [dict(title=t, message=m) for t, m in s.note(NAME, "result", json.dumps(result))]
+    def notes(self, result, job="measure " + NAME):
+        return [dict(title=t, message=m, job=job) for t, m in s.note(NAME, "result", json.dumps(result))]
 
     def test_notes_come_back_whole_in_any_order(self):
         big = self.result()
@@ -327,14 +349,30 @@ class Measurement(unittest.TestCase):
         self.assertEqual(s.notes(rows[::-1])[NAME]["result"], big)
         self.assertEqual(s.notes(rows[1:]), {})
         files = {"result.json": b"{}", "a/b.bin": bytes(range(256))}
-        self.assertEqual(s.notes([dict(title=t, message=m) for t, m in s.note(NAME, "smoke", s.pack(files))]), {NAME: {"smoke": files}})
+        self.assertEqual(s.notes([dict(title=t, message=m, job="cluster-job / measure " + NAME) for t, m in s.note(NAME, "smoke", s.pack(files))]), {NAME: {"smoke": files}})
 
     def test_malformed_notes_are_left_out(self):
         for change in (dict(bundle="x"), dict(tasks=[]), dict(binaries={"../x": "c" * 64}), dict(cases={"a": "maybe"}), dict(cases={"a\nb": "accept"}),
                        dict(unmeasured=["none\n== CONTROLLER NOTE"]), dict(unmeasured=["\ud800"]),
                        dict(tasks=[dict(self.result()["tasks"][0], group="sum): peak 20 MiB\n== check")])):
             self.assertEqual(s.notes(self.notes({**self.result(), **change})), {})
-        self.assertEqual(s.notes([dict(title=s.TITLE + " %s smoke 1/1" % NAME, message="!!"), dict(title=None, message=None)]), {})
+        self.assertEqual(s.notes([dict(title=s.TITLE + " %s smoke 1/1" % NAME, message="!!", job="measure " + NAME), dict(title=None, message=None)]), {})
+
+    def test_only_the_measure_job_reports(self):
+        for job in (None, "bundle %s / build" % NAME, "plan", "measure cluster/other", "measure %s / x" % NAME):
+            self.assertEqual(s.notes(self.notes(self.result(), job)), {})
+        self.assertIn(NAME, s.notes(self.notes(self.result(), "cluster-job / measure " + NAME)))
+
+    def test_the_memory_of_a_board(self):
+        def with_(**more):
+            return edited(lambda j: j["resources"].update(more))
+        self.assertIn("up to 1664 MiB", problems(with_(peak_ram_mib=640, scratch_mib=1024, min_available_mib=675), pinned=False))
+        self.assertIn("Raise min_available_mib to 300", problems(with_(peak_ram_mib=200, scratch_mib=100, min_available_mib=256), pinned=False))
+        self.assertEqual(problems(with_(peak_ram_mib=200, scratch_mib=56, min_available_mib=256), pinned=False), "")
+        spec = general_job.load(with_(peak_ram_mib=200, scratch_mib=50, min_available_mib=256)[BASE + "/job.yaml"])
+        self.assertEqual(s.measured(NAME, spec, {**self.result(), "size": 6 << 20}), [])
+        self.assertIn("the bundle 7, as the ZIP", str(s.measured(NAME, spec, {**self.result(), "size": (6 << 20) + 1})))
+        self.assertEqual(s.room(NAME, dict(spec, target=dict(architecture=general_job.X86)), 1 << 30), [])
 
     def test_groups_are_those_of_the_job(self):
         spec = general_job.load(template()[BASE + "/job.yaml"])

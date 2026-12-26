@@ -5,25 +5,29 @@
     job_ci.py say result|smoke PROJECT/JOB OUT          print what `measure` left as annotations
     job_ci.py explain                                   say why a build failed, from the run's own logs
     job_ci.py task SPEC                                 (inside the sandbox) one task under the worker's limits
+    job_ci.py slot SPEC                                 (inside `task`, x86_64) the task itself under an x86 slot's file rules
 
 It runs on throwaway GitHub-hosted runners, so it treats the job as untrusted but guards nothing there. The task
 sees what a worker gives it: the bundle as working directory, the same environment, one CPU, the same limits and
 no network. On top of that nothing but attempt_dir and work_dir can be written, because a review refuses a task
-that writes elsewhere. The verifier runs in the controller's own sandbox (setup-verify-sandbox).
+that writes elsewhere. On x86_64 the slot's own Landlock rules apply, and an arm64 loopback task gets the worker's
+socket filter. The verifier runs in the controller's own sandbox (setup-verify-sandbox).
 
 Results leave as annotations, which anyone can read for a public repository without a login (submission.notes).
 They help the submitter. The controller verifies the attested bundle by itself.
 
-`task` runs with a bare Python, so everything outside the standard library is imported where it is used.
+`task` and `slot` run with a bare Python, so everything outside the standard library is imported where it is used.
 """
 import argparse
 import ctypes
+import importlib
 import json
 import math
 import os
 from pathlib import Path
 import re
 import resource
+import runpy
 import shutil
 import signal
 import subprocess
@@ -43,6 +47,8 @@ MOST_TASKS = 6
 IMAGE = "greybeard-pi-task"     # python:3.13-slim-trixie with python3 where Raspberry Pi OS has it
 IMAGE_FROM = "FROM python:3.13-slim-trixie\nRUN ln -s /usr/local/bin/python3 /usr/bin/python3\n"
 MEMORY = re.compile(rb"MemoryError|bad_alloc|[Cc]annot allocate memory|[Oo]ut of memory")
+SLOT = (" On x86_64 it can start only programs of the bundle, no shell and nothing of /usr/bin, and it cannot use /dev/shm or "
+        "multiprocessing locks, or read most of /proc.")
 MOST_ERRORS = 10                # GitHub keeps 10 annotations of a kind per step
 
 
@@ -80,9 +86,14 @@ def task(spec):
     os.chdir(spec["bundle"])
     env = dict(PATH="/usr/bin:/bin", LANG="C.UTF-8", HOME=scratch, TMPDIR=scratch, OPENBLAS_NUM_THREADS="1",
                OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", MALLOC_ARENA_MAX="2")
-    argv = list(spec["argv"])
-    if argv[0] != "/usr/bin/python3":
-        argv[0] = str(Path(argv[0]).resolve())
+    argv, network = list(spec["argv"]), None
+    if spec["slot"]:
+        argv = ["/usr/bin/python3", "-I", str(Path(__file__).resolve()), "slot", str(Path(spec["result"]).with_name("spec.json"))]
+    else:
+        if argv[0] != "/usr/bin/python3":
+            argv[0] = str(Path(argv[0]).resolve())
+        if spec["loopback"]:
+            network = provision("general_worker")
     ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)         # PR_SET_CHILD_SUBREAPER: what the task leaves behind comes here
     os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
     space, seconds = (limits["peak_ram_mib"] + 256) * MIB, limits["timeout_seconds"]
@@ -92,6 +103,8 @@ def task(spec):
         resource.setrlimit(resource.RLIMIT_CPU, (seconds, seconds + 20))
         resource.setrlimit(resource.RLIMIT_FSIZE, (limits["scratch_mib"] * MIB,) * 2)
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        if network:
+            network.install_filter(os.uname().machine)
     peak, stop, polls, start = 0, None, 0, time.monotonic()
     with open(spec["log"], "wb") as log:
         proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -118,6 +131,30 @@ def task(spec):
     peak = max(peak, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
     Path(spec["result"]).write_text(json.dumps(dict(
         exit=proc.returncode, seconds=round(wall, 1), peak_mib=math.ceil(peak / 102.4) / 10, stop=stop, left=len(left))))
+
+
+def provision(name):
+    """A module of this folder, for a Python that was started with -I."""
+    sys.path.insert(0, str(HERE))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.remove(str(HERE))
+
+
+def slot(spec):
+    """The task as an x86 slot runs it: no file may be started but those of the bundle, so a script runs in this process."""
+    rules = provision(spec["slot"])
+    rules.NETWORK[0] = spec["loopback"]
+    argv, bundle = spec["argv"], spec["bundle"]
+    target = os.path.join(bundle, argv[2] if argv[0] == "/usr/bin/python3" else argv[0])
+    rules.landlock(os.path.dirname(spec["attempt"]), bundle=bundle, interpreter=not spec["static_only"])
+    sys.modules.pop(spec["slot"])
+    if argv[0] != "/usr/bin/python3":
+        os.execv(target, [target] + argv[1:])
+    sys.argv = [target] + argv[3:]
+    sys.path[:] = [p for p in sys.path if p.startswith("/usr/")]
+    runpy.run_path(target, run_name="__main__")
 
 
 # ---- on the runner ------------------------------------------------------------------------------------
@@ -159,7 +196,7 @@ def sandbox_argv(places, limits, arm, loopback):
             mounts += ["-v", "%s:%s%s" % (places[key], inside, mode)]
         return ["docker", "run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt",
                 "no-new-privileges", "--user", "%d:%d" % (os.getuid(), os.getgid()), *mounts, "-v",
-                "%s:/ci/job_ci.py:ro" % Path(__file__).resolve(), "-w", "/w/bundle", IMAGE, "/usr/bin/python3", "-I",
+                "%s:/ci:ro" % HERE, "-w", "/w/bundle", IMAGE, "/usr/bin/python3", "-I",
                 "/ci/job_ci.py", "task", "/w/out/spec.json"]
     import general_job
     slot = general_job.x86_class().x86      # the limits an x86 slot sets
@@ -181,12 +218,14 @@ def attempt(spec, row, limits, work):
         shutil.rmtree(places[key], ignore_errors=True)
         places[key].mkdir(parents=True)
     seen = {k: "/w/" + k if arm else str(places[k]) for k in places}
+    loopback = general_job.network(spec, row) == "loopback"
     (places["out"] / "spec.json").write_text(json.dumps(dict(
         argv=general_job.expand(spec["commands"][row["group"]]["argv"],
                                 general_job.values(row, **general_job.PATHS[general_job.arch(spec)])),
-        limits=limits, bundle=seen["bundle"], attempt=seen["attempt"], scratch=seen["scratch"], log=seen["out"] + "/runner.log",
+        slot=None if arm else general_job.x86_class().WORKER_FILES[0].removesuffix(".py"), loopback=loopback,
+        static_only=spec["build"].get("static_only") is True, limits=limits, bundle=seen["bundle"], attempt=seen["attempt"], scratch=seen["scratch"], log=seen["out"] + "/runner.log",
         result=seen["out"] + "/result.json")))
-    done = subprocess.run(sandbox_argv(places, limits, arm, general_job.network(spec, row) == "loopback"),
+    done = subprocess.run(sandbox_argv(places, limits, arm, loopback),
                           stdin=subprocess.DEVNULL, capture_output=True, timeout=limits["timeout_seconds"] + 300)
     log, result = places["out"] / "runner.log", places["out"] / "result.json"
     try:
@@ -231,7 +270,8 @@ def run(spec, row, work):
                      + " Its last output: " + tail(log))
     if found["exit"] not in codes:
         raise Failed("Task %s ended with status %d, which exit_codes does not list. It may write only to {attempt_dir} and "
-                     "{work_dir}, and has no network. Its last output: %s" % (name, found["exit"], tail(log)))
+                     "{work_dir}, and has no network.%s Its last output: %s" % (name, found["exit"], SLOT if general_job.arch(spec) == general_job.X86
+                                                                                 else "", tail(log)))
     if found["left"]:
         raise Failed("Task %s left %d process(es) running. Wait for every process you start." % (name, found["left"]))
     if name == spec["smoke"]["task"] and found["exit"] != spec["smoke"]["expect_exit"]:
@@ -288,19 +328,21 @@ def chosen(spec):
     return out[:MOST_TASKS], sorted(t["group"] for t in out[MOST_TASKS:])
 
 
-def unpack(spec, archive, dest):
-    """The bundle's files on disk. Failed names what the job file expects and the bundle lacks."""
+def unpack(name, spec, archive, dest, sent):
+    """The bundle's files on disk. Failed names what the job file expects and the bundle lacks. sent is {path: bytes} of what was submitted. Returns the bytes that
+    the bundle takes, as the ZIP and unpacked."""
     import general_job
     import submission
     try:
         with zipfile.ZipFile(archive) as z:
-            general_job.check_zip(z, 512 * MIB)
+            general_job.check_zip(z, submission.BUNDLE_BYTES)
             z.extractall(dest)
     except (ValueError, zipfile.BadZipFile) as error:
-        raise Failed("The runner does not take the bundle ZIP (%s). It holds at most 512 MiB in 20000 files, no folder "
-                     "entries, and names of letters, digits and . _ + / -" % tail(str(error), 200)) from None
+        raise Failed("The runner does not take the bundle ZIP (%s). It holds at most %d MiB in %d files, no folder "
+                     "entries, and names of letters, digits and . _ + / -" % (tail(str(error), 200), submission.BUNDLE_BYTES >> 20,
+                                                                               submission.BUNDLE_FILES)) from None
     files = {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
-    hard = submission.readable(files, spec)
+    hard = submission.readable(files, spec) + submission.extra_text(name, files, sent)
     if hard:
         raise Failed("In the bundle: " + " ".join("%s: %s %s" % fault for fault in hard[:5]))
     for path in dest.rglob("*"):
@@ -310,6 +352,7 @@ def unpack(spec, archive, dest):
     missing = sorted(p for p in wanted if not (dest / p).is_file())
     if missing:
         raise Failed("The bundle does not hold %s, which job.yaml names." % ", ".join(missing))
+    return archive.stat().st_size + sum(map(len, files.values()))
 
 
 def measure(name, archive, out, commit, root=ROOT):
@@ -322,9 +365,12 @@ def measure(name, archive, out, commit, root=ROOT):
     work = Path(tempfile.mkdtemp(prefix="measure-", dir=out))
     stage = Path(tempfile.mkdtemp(prefix="bci_", dir=general_job.STAGE))
     try:
-        unpack(spec, archive, work / "bundle")
+        folders = submission.sources(name, {"workloads/%s/job.yaml" % name: (base / "job.yaml").read_bytes()})
+        sent = {str(p): p.read_bytes() for f in folders for p in (root / f).rglob("*") if p.is_file()}
+        size = unpack(name, spec, archive, work / "bundle", sent)
     except Failed as error:
         return [str(error)]
+    faults += ["%s %s" % f[1:] for f in submission.room(name, spec, size)]
     shutil.copytree(work / "bundle", stage, dirs_exist_ok=True)
     stage.chmod(0o755)
     general_job.preflight()
@@ -358,7 +404,7 @@ def measure(name, archive, out, commit, root=ROOT):
             faults.append("The verifier gave %s for case %s; cases.json expects %s. It printed: %s" % (
                 verdicts[case["name"]], case["name"], case["expect"], shown))
     if rows:
-        result = dict(bundle=general_job.digest(archive), source=commit, tasks=rows, unmeasured=unmeasured, cases=verdicts,
+        result = dict(bundle=general_job.digest(archive), size=size, source=commit, tasks=rows, unmeasured=unmeasured, cases=verdicts,
                       binaries={p: general_job.digest(work / "bundle" / p) for p in sorted(spec["build"]["binaries"])})
         (out / "result.json").write_text(json.dumps(result, sort_keys=True, separators=(",", ":")))
     return faults
@@ -471,13 +517,13 @@ def main(args=None):
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("plan").add_argument("--job", default="")
     for name, words in (("measure", ("name", "bundle", "out", "commit")), ("say", ("kind", "name", "out")),
-                        ("task", ("spec",)), ("explain", ())):
+                        ("task", ("spec",)), ("slot", ("spec",)), ("explain", ())):
         one = sub.add_parser(name)
         for word in words:
             one.add_argument(word)
     a = parser.parse_args(args)
-    if a.action == "task":
-        task(json.loads(Path(a.spec).read_bytes()))
+    if a.action in ("task", "slot"):
+        {"task": task, "slot": slot}[a.action](json.loads(Path(a.spec).read_bytes()))
         return 0
     import submission
     if a.action == "explain":

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import general_job
 import submission
@@ -28,6 +28,7 @@ class GitHub:
         self.bare, self.login, self.how, self.pause = bare, login, "test", 0
         self.built, self.pulls, self.comments, self.asked = {}, [], [], []
         self.conclusion, self.errors, self.change, self.no_runs, self.on_sleep = "success", [], {}, False, None
+        self.never = False
 
     def sleep(self, _):
         if self.on_sleep:
@@ -48,6 +49,9 @@ class GitHub:
         if "actions/runs?head_sha=" in path:
             commit = path.split("head_sha=")[1].split("&")[0]
             return dict(workflow_runs=[] if self.no_runs else [self.run(commit)])
+        if path.endswith("/dispatches"):
+            self.no_runs = self.never
+            return None
         if "/actions/runs/" in path:
             return next(r for r in self.built.values() if str(r["id"]) == path.rsplit("/", 1)[1])
         if path.endswith("/pulls") and data:
@@ -63,12 +67,14 @@ class GitHub:
 
     def all(self, path, key=None):
         if path.endswith("/jobs"):
-            return [dict(id=path.split("/")[-2], conclusion=self.conclusion, name="measure x")]
+            return [dict(id="%s-%s" % (path.split("/")[-2], n), conclusion=self.conclusion, name="measure " + n.replace("_", "/"))
+                    for n in ("cluster_foo", "cluster_bar")]
         if path.endswith("/annotations"):
-            run = next(r for r in self.built.values() if str(r["id"]) == path.split("/")[-2])
+            number, name = path.split("/")[-2].split("-")
+            run = next(r for r in self.built.values() if str(r["id"]) == number)
             rows = [dict(title=t, message=m, annotation_level="failure") for t, m in self.errors]
-            for name in (NAME, OTHER):
-                result = dict(dict(bundle=BUNDLE, source=run["head_sha"], binaries={}, unmeasured=[], cases={},
+            for name in [name.replace("_", "/")]:
+                result = dict(dict(bundle=BUNDLE, size=5000, source=run["head_sha"], binaries={}, unmeasured=[], cases={},
                                    tasks=[dict(task="block/0", group="count", peak_mib=12.5, seconds=.3, verdict="accept")]), **self.change)
                 for kind, text in (("result", json.dumps(result)), ("smoke", submission.pack({"result.json": b"{}"}))):
                     rows += [dict(title=t, message=m, annotation_level="notice") for t, m in submission.note(name, kind, text)]
@@ -288,11 +294,17 @@ class Command(unittest.TestCase):
         self.assertIn("says nothing about", self.submit(code=1))
 
     def test_no_run_appears(self):
-        self.hub.no_runs = True
+        self.hub.no_runs = self.hub.never = True
         clock = iter(range(0, 10**6, 100))
         with self.assertRaises(submit.Stop) as stop:
             self.quiet(submit.Submit([NAME], self.root, self.hub, clock=lambda: next(clock)).go)
         self.assertEqual(stop.exception.code, 4)
+        self.assertEqual([data for path, data in self.hub.asked if path.endswith("/dispatches")], [dict(ref="work")])
+        # With a login the run is started by hand, and its result counts.
+        self.hub.never = False
+        clock = iter(range(0, 10**6, 20))
+        self.quiet(submit.Submit([NAME], self.root, self.hub, clock=lambda: next(clock)).go, wait=False)
+        self.assertEqual(self.spec()["bundle"]["sha256"], BUNDLE)
 
     def test_main_moves_and_a_conflict_is_explained(self):
         other = self.base / "other"
@@ -411,6 +423,33 @@ class Command(unittest.TestCase):
         with patch.object(hub, "by_url", side_effect=[(403, b"", submit.time.time() + 60), (200, b"{}", None)]), \
                 contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(hub.call("x"), {})
+
+    def test_a_login_that_github_refuses_still_reads(self):
+        for code, login in ((401, False), (403, True)):
+            with patch.object(submit.shutil, "which", return_value=None), patch.dict(os.environ, {"GH_TOKEN": "secret"}):
+                hub, sent = submit.Hub(sleep=lambda _: None), []
+
+            def urlopen(request, timeout):
+                sent.append(request.get_header("Authorization"))
+                if sent[-1]:
+                    raise submit.urllib.error.HTTPError(request.full_url, code, "no", {}, None)
+                answer = MagicMock(status=200)
+                answer.__enter__.return_value.read.return_value, answer.__enter__.return_value.status = b"[1]", 200
+                return answer
+            with patch.object(submit.urllib.request, "urlopen", urlopen), contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual((hub.call("x"), hub.call("y")), ([1], [1]))
+            self.assertEqual((sent, hub.login, hub.pause), (["Bearer secret", None, None], login, submit.ALONE))
+            self.assertNotIn("secret", said.getvalue())
+        self.assertGreaterEqual(submit.ALONE * 60, 2 * 3600)        # two calls a look, 60 requests an hour
+
+    def test_no_traceback(self):
+        for error in (submit.Missing("HTTP 403"), KeyError("ghp_abcdefgh12"), OSError("x")):
+            with patch.object(submit, "Submit", side_effect=error), contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(submit.main([NAME]), 4)
+            self.assertIn("run ", said.getvalue().lower())
+            self.assertNotIn("ghp_", said.getvalue())
+
+    def test_what_a_login_looks_like_is_never_shown(self):
         self.assertEqual(submit.hide("https://u:p@github.com/x ghp_abcdefgh12"), "https://github.com/x [redacted]")
 
     # -- the answers
@@ -419,7 +458,7 @@ class Command(unittest.TestCase):
         head = self.git("rev-parse", "HEAD")
         self.hub.comment("CHANGES NEEDED", "of an older commit", "0" * 40)
         self.hub.comment("QUEUED", "by a stranger", head, login="stranger")
-        steps = [("RECEIVED", ""), ("REVIEW FAILED", "tried again"), ("QUEUED", "%s is third" % NAME)]
+        steps = [("RECEIVED", ""), ("REVIEW FAILED", "it is tried again by itself"), ("QUEUED", "%s is third" % NAME)]
         self.hub.on_sleep = lambda: self.hub.comment(*steps.pop(0), head)
         said = self.submit(wait=True)
         self.assertNotIn("stranger", said)
@@ -431,6 +470,76 @@ class Command(unittest.TestCase):
         self.submit()
         self.hub.comment("CHANGES NEEDED", "- memory: too much", self.git("rev-parse", "HEAD"))
         self.assertIn("too much", self.submit(wait=True, code=1))
+
+    def test_a_review_that_was_given_up_ends_it_and_rebuild_makes_a_new_commit(self):
+        self.submit()
+        head = self.git("rev-parse", "HEAD")
+        self.hub.comment("REVIEW FAILED", "no verdict 3 times.\n\nWhat ends this: a new commit. submit.py --rebuild makes one.", head)
+        self.assertIn("submit.py --rebuild " + NAME, self.submit(wait=True, code=1))
+        with patch.object(submit.Submit, "follow"):
+            self.quiet(submit.Submit([NAME], self.root, self.hub, rebuild=True).go)
+        self.assertNotEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(len(self.hub.built), 2)
+        self.assertEqual(self.hub.git("rev-parse", "work").strip(), self.git("rev-parse", "HEAD"))
+
+    def test_a_submission_that_was_cut_off_while_pinning(self):
+        self.submit()
+        self.file("task.py").write_text(self.file("task.py").read_text() + "# more\n")
+        write = Path.write_text
+
+        def cut(path, text, *args, **more):
+            if path.name == "README.md":
+                raise KeyboardInterrupt
+            return write(path, text, *args, **more)
+        with patch.object(Path, "write_text", cut), self.assertRaises(KeyboardInterrupt):
+            self.submit()
+        self.submit()
+        run = json.loads(self.file("submission.json").read_text())["run"]
+        self.assertEqual(run, self.hub.built[self.spec()["source"]["git_commit"]]["html_url"])
+
+    def test_a_run_that_is_not_of_the_pins_is_built_again(self):
+        self.submit()
+        note = json.loads(self.file("submission.json").read_text())
+        other = self.hub.run("c" * 40)
+        self.file("submission.json").write_text(json.dumps(dict(note, run=other["html_url"])))
+        self.submit()
+        self.assertEqual(json.loads(self.file("submission.json").read_text())["run"],
+                         self.hub.built[self.spec()["source"]["git_commit"]]["html_url"])
+
+    def test_files_removed_and_moved_with_git(self):
+        self.file("notes.txt").write_text("x\n")
+        self.submit()
+        self.git("rm", "-q", "workloads/%s/notes.txt" % NAME)
+        self.git("mv", "workloads/%s/qualify/other-task" % NAME, "workloads/%s/qualify/another" % NAME)
+        self.file("qualify/cases.json").write_text(self.file("qualify/cases.json").read_text().replace("other-task", "another"))
+        self.submit()
+        there = self.hub.git("ls-tree", "-r", "--name-only", "work", "workloads/" + NAME)
+        self.assertIn("qualify/another/result.json", there)
+        self.assertNotIn("notes.txt", there)
+        self.assertNotIn("other-task", there)
+
+    def test_a_renamed_job_says_to_commit_the_removal(self):
+        self.submit()
+        self.quiet(submit.new, OTHER, self.root)
+        self.git("rm", "-qr", "workloads/" + NAME)
+        self.assertIn("git commit -m 'Remove the old name' -- workloads/" + NAME, self.submit(OTHER, code=1))
+        self.git("commit", "-qm", "Remove the old name", "--", "workloads/" + NAME)
+        self.submit(OTHER)
+
+    def test_a_name_that_is_not_here(self):
+        with patch.object(submit.Submit, "check", side_effect=AssertionError):
+            self.assertIn("There is no workloads/cluster/nope/job.yaml", self.submit("cluster/nope", code=1))
+        self.assertEqual(self.hub.asked, [])
+
+    def test_a_merge_of_yours_is_left_alone(self):
+        self.submit()
+        self.git("switch", "-q", "-c", "side", "HEAD~1")
+        self.write("side.txt", "x\n")
+        self.commit_all("side")
+        self.git("switch", "-q", "work")
+        self.git("merge", "-q", "--no-commit", "--no-ff", "side")
+        self.assertIn("A merge is under way", self.submit(code=1))
+        self.assertTrue((self.root / ".git/MERGE_HEAD").exists())
 
     def test_two_jobs_end_apart(self):
         self.quiet(submit.new, OTHER, self.root)
@@ -450,8 +559,7 @@ class Command(unittest.TestCase):
         self.assertIn("a run of source.repository", self.submit(run=submission.HOME + "/actions/runs/1", code=1))
         self.submit(run=run["html_url"])
         self.assertEqual(self.spec()["source"]["git_commit"], "e" * 40)
-        self.assertEqual(json.loads(self.file("submission.json").read_text()), dict(run=run["html_url"], also_read=[
-            dict(repository="https://github.com/example/app", commit="e" * 40)]))
+        self.assertEqual(json.loads(self.file("submission.json").read_text()), dict(run=run["html_url"]))
         head = self.git("rev-parse", "HEAD")
         self.submit()
         self.assertEqual(self.git("rev-parse", "HEAD"), head)

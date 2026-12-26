@@ -53,6 +53,7 @@ import ci_bundle
 import general_job
 import intake
 import submission
+from submission import BUNDLE_BYTES, FETCH_BYTES, MAX_JOBS, SNAPSHOT_BYTES, SNAPSHOT_FILES
 from inventory import atomic
 
 HERE = Path(__file__).resolve().parent
@@ -72,10 +73,6 @@ AGAIN = 1800                         # seconds between two tries of a failed rev
 LIMITED = 3600                       # seconds to the next look after the reviewer's account reached its usage limit
 GIVE_UP, GIVE_UP_FAULTS = DAY, 20    # seconds and number of faults in a row on one head before the controller stops trying
 PAUSE, FAULT, FAULT_MAX = 300, 120, 3600     # seconds to the next look at a waiting or faulty submission
-MAX_JOBS, MAX_FILES, MAX_BYTES = 4, 160, 3 << 19         # jobs and text of one review
-SNAPSHOT_FILES, SNAPSHOT_BYTES = 20000, 200 << 20        # files of one other repository; bytes of all of them together
-BUNDLE_BYTES = 256 << 20             # all bundles of one pull request, unpacked (the largest so far has 97 MiB)
-FETCH_BYTES = 64 << 20               # new objects that one pull request may bring
 STRINGS_BYTES, NOTED = 4 << 20, 5000 # of one binary: what facts/strings/ keeps, and how many notable ones are counted
 VALUES = 400                         # distinct values of a parameter that the manifest summary lists
 KEEP = 40                            # transcripts kept
@@ -370,6 +367,10 @@ def source_faults(name, job, main, head, folders):
     return fault("Source files changed after the build: %s." % submission.listed(changed)) if changed else []
 
 
+def rebuild(name):
+    return "Build it again: submit.py --rebuild %s." % name
+
+
 def build_run(get, name, spec, url):
     """Faults of the build run. Raises Wait while it runs."""
     repo = ci_bundle.source_repo(spec, name)
@@ -380,13 +381,13 @@ def build_run(get, name, spec, url):
     except intake.Unavailable as error:
         if "(HTTP 404)" not in str(error):
             raise
-        return [submission.Fault(where, "The build run does not exist.", "Run submit.py again.")]
+        return [submission.Fault(where, "The build run does not exist.", rebuild(name))]
     run = run[0] if isinstance(run, list) else run
     if run.get("status") != "completed":
         raise Wait("build", "The build run of %s is not finished." % name, "the build ends. It is looked at again by itself.")
 
     def fault(problem):
-        return [submission.Fault(where, problem, "Run submit.py again.")]
+        return [submission.Fault(where, problem, rebuild(name))]
     if run.get("conclusion") != "success":
         return fault("The build run did not succeed.")
     if run.get("head_sha") != spec["source"]["git_commit"]:
@@ -402,7 +403,7 @@ def measurement(get, name, spec, url):
     rid, rows = ci_bundle.run_id(url, aq.REPO), []
     for page in as_pages(get("repos/%s/actions/runs/%s/jobs?per_page=100" % (aq.REPO, rid))):
         for job in page["jobs"]:
-            rows += get("repos/%s/check-runs/%d/annotations?per_page=100" % (aq.REPO, job["id"]))
+            rows += [dict(row, job=job.get("name")) for row in get("repos/%s/check-runs/%d/annotations?per_page=100" % (aq.REPO, job["id"]))]
     result = submission.notes(rows).get(name, {}).get("result")
     good = result and result["bundle"] == spec["bundle"]["sha256"] and result["source"] == spec["source"]["git_commit"]
     return result if good else None
@@ -476,22 +477,15 @@ def examine(entry, get, ledger, scratch):
                       ends="main merged into the branch, or a new branch from main. Then run submit.py again. It builds again.")
     changes = diff(base, head)
     jobs = submission.jobs_in(p for status, _, p in changes if not status.startswith("D"))
-    many, jobs = len(jobs), jobs[:MAX_JOBS]
+    every, jobs = jobs, jobs[:MAX_JOBS]
     folders, tree = head_files(head, jobs)
     files = {path: raw for path, (_, raw) in tree.items()}
     faults = submission.scope(changes, files, {n: w or "" for n, w in others(main, jobs).items()})
     outside = bool(faults)
-    if many > MAX_JOBS:
-        faults.append(submission.Fault("workloads/", "The pull request holds %d jobs; at most %d are reviewed together."
-                                       % (many, MAX_JOBS), "Split it into several pull requests."))
+    faults += submission.whole(every, files)
     for name in jobs:
         faults += submission.check(name, files, pinned=True)
         faults += history(name, general_job.sha(files["workloads/%s/job.yaml" % name]), ledger, main, number)
-    text = [raw for raw in files.values() if submission.is_text(raw)]
-    if len(text) > MAX_FILES or sum(map(len, text)) > MAX_BYTES:
-        faults.append(submission.Fault("workloads/", "The jobs hold %d text files with %d KiB together; one review reads at "
-                                       "most %d files and %d KiB." % (len(text), sum(map(len, text)) >> 10, MAX_FILES,
-                                                                      MAX_BYTES >> 10), "Submit the jobs separately."))
     if faults:
         raise Changes(told(faults), "OUTSIDE THIS PATH" if outside else "CHANGES NEEDED")
     case = dict(pr=number, head=head, main=main, folders=folders, tree=tree, jobs={})
@@ -525,13 +519,14 @@ def bundle(get, name, job, scratch, room):
     job["bundle"] = unpack(job["zip"], spec, name, room)
     job["measured"] = None
     faults = submission.readable({"bundle/" + path: raw for path, raw in job["bundle"].items()}, spec)
+    faults += submission.room(name, spec, job["zip"].stat().st_size + sum(map(len, job["bundle"].values())))
     if not job["home"]:
         return faults
     job["measured"] = measurement(get, name, spec, job["run"])
     if job["measured"] is None:
         return faults + [submission.Fault(
-            "workloads/%s/submission.json" % name, "The build run holds no measurement of this bundle.", "Run submit.py again.")]
-    return faults + submission.measured(name, spec, job["measured"])
+            "workloads/%s/submission.json" % name, "The build run holds no measurement of this bundle.", rebuild(name))]
+    return list(dict.fromkeys(faults + submission.measured(name, spec, job["measured"])))
 
 
 def registered(main):
@@ -751,24 +746,38 @@ def layout(case, top, scratch):
     many = len(case["jobs"]) > 1
     for number, (name, job) in enumerate(case["jobs"].items()):
         spec, prefix = job["spec"], "bundle/" + (name + "/" if many else "")
-        commit, size, count = spec["source"]["git_commit"], 0, 0
+        commit, read, covered, other = spec["source"]["git_commit"], [], dict(known), {}
+        if not job["home"]:
+            repo = ci_bundle.source_repo(spec, name)
+            files, left = snapshot(repo, commit, scratch, room)
+            root = "source/" + (name + "/" if many else "")
+            caller = (job["cert"].get("buildConfigURI") or "").split("@")[0].partition("github.com/%s/" % repo)[2]
+            read = build_source(name, spec, files, caller)
+            for each, raw in files.items():
+                put(root + each, raw, read=each in read)
+                (covered if each in read else other).setdefault(general_job.sha(raw), root + each)
         for path, raw in sorted(job["bundle"].items()):
-            same = known.get(general_job.sha(raw))
+            digest = general_job.sha(raw)
+            same = covered.get(digest)      # only a copy that is read itself spares the reader this one
+            twin = same or other.get(digest)
             kind = "text" if submission.is_text(raw) else "binary"
             put(prefix + path, raw, read=kind == "text" and not same)
-            listing.append("%s%s: %d bytes, %s, %s" % (prefix, path, len(raw), kind, "equals " + same if same else "in no submitted file"))
-            if kind == "text" and raw and not same:
-                size, count = size + len(raw), count + 1
-        if count > submission.MAX_TEXT_FILES or size > submission.MAX_TEXT_BYTES:
-            raise Changes(told([submission.Fault(
-                "workloads/" + name, "The bundle holds %d text files with %d KiB that are not in the source; the review must read "
-                "them and cannot read that many." % (count, size >> 10), "Put them in the source, generate them in the task, or leave them out.")]))
+            listing.append("%s%s: %d bytes, %s, %s" % (prefix, path, len(raw), kind, "equals " + twin if twin else "in no submitted file"))
+        sent = {path: raw for path, (_, raw) in case["tree"].items()}
+        faults = submission.extra_text(name, job["bundle"], {**sent, **{root + each: files[each] for each in read}})
+        if faults:
+            raise Changes(told(faults))
         binaries += describe_binaries(name, job["bundle"], put)
         lines, complete = describe_manifest(name, spec)
         manifest += lines + [""]
         here = "job/workloads/%s/job.yaml" % name
         if complete and job["raw"].count(b"\n") > 2000:
             partial.add(here)
+        elif not complete and sum(len(raw) for raw in sent.values() if submission.is_text(raw)) > submission.MAX_TEXT_BYTES:
+            raise Changes(told([submission.Fault(
+                "workloads/%s/job.yaml" % name, "The tasks use more than %d different texts in one placeholder, so the review has to read the whole "
+                "job file, and with the other text it is over %d KiB." % (VALUES, submission.MAX_TEXT_BYTES >> 10),
+                "Pass numbers, or texts that differ only in their digits, or use fewer tasks.")]))
         build += ["== " + name, "source: %s at %s, folder %s" % (quoted(spec["source"]["repository"]), commit, quoted(spec["source"].get("working_directory"))),
                   "run: " + job["run"], "build.command: " + quoted(spec["build"]["command"])]
         if job["home"]:
@@ -784,16 +793,9 @@ def layout(case, top, scratch):
                       "The change of the job file after the build:",
                       *("  " + quoted(line.decode(errors="replace")) for line in change.split(b"\n")[4:404])]
         else:
-            repo = ci_bundle.source_repo(spec, name)
-            files, left = snapshot(repo, commit, scratch, room)
-            root = "source/" + (name + "/" if many else "")
-            path = (job["cert"].get("buildConfigURI") or "").split("@")[0].partition("github.com/%s/" % repo)[2]
-            read = build_source(name, spec, files, path)
-            for each, raw in files.items():
-                put(root + each, raw, read=each in read)
             build += ["The source repository is in %s. Left out of it (links, odd names, agent files): %s" % (root, quoted(left[:50]) if left else "nothing"),
                       "Its text files in the folder %s are in must-read.txt. Other files there are not, and can matter as well." % quoted(spec["source"]["working_directory"]),
-                      "caller: %s, written by the submitter. Check what it passes on." % quoted(root + path),
+                      "caller: %s, written by the submitter. Check what it passes on." % quoted(root + caller),
                       "If it calls cluster-job.yml, the command came from the job file on a branch at that moment. Nothing proves that it was the one above."]
         for index, row in enumerate(job["also_read"], 1):
             root = "also_read/%s%d/" % (name + "/" if many else "", index)
@@ -1189,7 +1191,7 @@ def failed(entry, why, now):
     if entry["failed"] >= TRIES:
         entry["phase"] = "failed"
         say(entry, "REVIEW FAILED", entry["failed"], "The review gave no usable verdict %d times. The last time, %s. Nothing is approved."
-            % (TRIES, why), "a new commit on this pull request, or the cluster agent starts it again.")
+            % (TRIES, why), "a new commit on this pull request. Running submit.py --rebuild with the job's name makes one, also when nothing has to change.")
     else:
         say(entry, "REVIEW FAILED", entry["failed"], "The review gave no usable verdict: %s. Nothing is approved." % why,
             "it is tried again by itself after %s, %d more time%s." % (
@@ -1280,7 +1282,8 @@ def step(state, entry, get, send, ledger, clock, turn):
         log("#%d: %s: %s" % (entry["pr"], type(error).__name__, intake.clean(str(error), 400)))
         if aq.final(error):
             entry.update(phase="refused", reviewing=False)
-            say(entry, "CHANGES NEEDED", "", bullets([str(error)]), Changes([]).ends)
+            say(entry, "CHANGES NEEDED", "", bullets([str(error)]), "a new commit on this pull request that corrects this. For a fault of the "
+                "build run or its artifact, run submit.py --rebuild with the job's name.")
         else:
             fault(entry, aq.public(error), int(clock()))
     entry["begun"] = False
@@ -1297,7 +1300,7 @@ def fault(entry, why, now):
         entry.update(phase="failed", was=entry["phase"])
         say(entry, "REVIEW FAILED", "gave up", "The controller or GitHub had a fault each time for %d hours, the last time: %s. The controller "
             "has given up on this commit." % (GIVE_UP // 3600, why), "the cluster agent starts it again%s." % (
-                "" if entry["merge"] else ", or a new commit on this pull request"))
+                "" if entry["merge"] else ", or a new commit on this pull request, which submit.py --rebuild with the job's name makes"))
     elif entry["faults"] >= aq.NOTICE and entry["phase"] != "seen":
         say(entry, "WAITING", "fault", "The controller or GitHub has a fault: %s." % why, "the controller keeps trying by itself.")
 
@@ -1320,8 +1323,11 @@ def note(state, get, now):
             entry.update(phase="seen", next_try=0)
     for key, entry in state["entries"].items():
         if key not in current and entry["phase"] in ("seen", "new", "approved") and not entry["hand"]:
-            pr = pull(get, entry["pr"]) if entry["phase"] == "approved" else {}
-            if pr.get("merged") is True and pr["head"]["sha"] == entry["head"]:
+            pr = pull(get, entry["pr"])
+            merged = pr.get("merged") is True and pr["head"]["sha"] == entry["head"]
+            if merged and entry["phase"] != "approved":
+                unreviewed(entry, pr["merge_commit_sha"])
+            elif merged:
                 entry["hand"] = pr["merge_commit_sha"]      # a person was faster than the verifier cases: go on
             else:
                 entry["phase"] = "gone"     # closed, a draft, or a newer head
@@ -1331,6 +1337,22 @@ def note(state, get, now):
     for _, key in done[:-200]:
         del state["entries"][key]
     save(state)
+
+
+def unreviewed(entry, merge):
+    """A person merged it before its review. Say so once, when it holds a job: nothing else will ever come of it."""
+    main = aq.fetch_main(aq.SOURCE, aq.GITHUB_REF)
+    try:
+        if not aq.ancestor(merge, main):
+            return
+    except subprocess.CalledProcessError:
+        return          # GitHub's main does not show the merge yet: the next pass looks again
+    before = aq.git("rev-parse", "--verify", merge + "^1").decode().strip()
+    jobs = submission.jobs_in(p for s, _, p in diff(before, merge) if not s.startswith("D"))
+    if jobs:
+        say(entry, "CHANGES NEEDED", "merged", "The pull request was merged before its review, so %s is not registered and not queued."
+            % ", ".join(jobs), "a new branch from main, and submit.py --rebuild with the job's name there. It opens a new pull request.")
+    entry["phase"] = "gone"
 
 
 def flush(state, send, get):
@@ -1362,6 +1384,7 @@ def poll(get=intake.gh, send=aq.post, ledger=None, clock=time.time):
             log("GitHub was not read: %s" % intake.clean("%s %s" % (type(error).__name__, error), 200))
             save(state)
             return 0
+        flush(state, send, get)
         turn = []
         # Whatever had faults comes last, then what was served longest ago comes first: no submission can block another.
         for phases in (("seen",), ("merged",) + OPEN[:0:-1]):

@@ -3,6 +3,7 @@
     python3 -B provision/submit.py new PROJECT/JOB       copy the working example to workloads/PROJECT/JOB
     python3 -B provision/submit.py --check PROJECT/JOB   say what is wrong; changes and sends nothing
     python3 -B provision/submit.py PROJECT/JOB [...]     submit, and follow it until it is queued or refused
+    python3 -B provision/submit.py --rebuild PROJECT/JOB build it again and make a new commit, with nothing changed
 
 It runs in a clone of the cluster repository, on a branch that is not main. It checks the job, commits the job's
 own files, pushes, waits until GitHub has built and measured the job (cluster-job.yml), writes the pins and the
@@ -44,7 +45,9 @@ API = "https://api.github.com/"
 BASE, MAIN = "main", "refs/remotes/origin/main"
 NOTES = ".tmp/submit"               # ignored by git
 START_SECONDS = 300                 # a run appears seconds after a push
+DISPATCH_SECONDS = 90               # then the run is started by hand, when there is a login
 SAY_SECONDS = 300
+ALONE = 150                         # seconds between two looks without a login: 60 requests an hour, two for a look
 STATE = re.compile(r"JOB: (RECEIVED|WAITING|REVIEWING|CHANGES NEEDED|OUTSIDE THIS PATH|REVIEW FAILED|APPROVED|QUEUED|"
                    r"REFUSED|RETRYING|ENDED)\b")
 BAD = {"CHANGES NEEDED", "OUTSIDE THIS PATH", "REFUSED"}
@@ -145,14 +148,18 @@ class Hub:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
         self.login = self.gh or bool(self.token)
         self.how = "gh" if self.gh else "a token" if self.token else "no login"
-        self.pause = 20 if self.login else 90       # 60 requests an hour without a login
+        self.alone = not self.login                 # read without the login
+        self.pause = 20 if self.login else ALONE
 
     def call(self, path, data=None, method=None):
         method = method or ("POST" if data is not None else "GET")
         for wait in (2, 5, 15, 45, 0):
-            code, body, reset = (self.by_gh if self.gh else self.by_url)(path, data, method)
+            code, body, reset = (self.by_gh if self.gh and not (self.alone and method == "GET") else self.by_url)(path, data, method)
             if 200 <= code < 300:
                 return json.loads(body) if body else None
+            if code in (401, 403) and method == "GET" and not reset and not self.alone:
+                self.by_itself(code)
+                return self.call(path, method=method)
             if reset:
                 rest = reset - time.time() + 5
                 if rest > 3700 or method != "GET":
@@ -167,7 +174,20 @@ class Hub:
                 self.sleep(wait)
         raise Stop(4, "GitHub does not answer. Run the command again.")
 
+    def by_itself(self, code):
+        """This login may not read what everyone may: read without it. After a 401 it is good for nothing else either."""
+        say("GitHub refuses this login (HTTP %d). Reading without it from here on, which is slower." % code)
+        self.alone, self.pause = True, ALONE
+        if code == 401:
+            self.gh, self.token, self.login = False, None, False
+
     def by_gh(self, path, data, method):
+        try:
+            return self.run_gh(path, data, method)
+        except (OSError, subprocess.TimeoutExpired):
+            return 0, b"", None
+
+    def run_gh(self, path, data, method):
         done = subprocess.run(["gh", "api", "--method", method, path, *(["--input", "-"] if data is not None else [])],
                               input=None if data is None else json.dumps(data).encode(), capture_output=True,
                               stdin=subprocess.DEVNULL if data is None else None, timeout=120)
@@ -180,7 +200,7 @@ class Hub:
 
     def by_url(self, path, data, method):
         headers = {"Accept": "application/vnd.github+json", "User-Agent": "submit.py", "X-GitHub-Api-Version": "2022-11-28"}
-        if self.token:
+        if self.token and not (self.alone and method == "GET"):
             headers["Authorization"] = "Bearer " + self.token
         request = urllib.request.Request(API + path, method=method, headers=headers,
                                          data=None if data is None else json.dumps(data).encode())
@@ -207,13 +227,19 @@ class Hub:
 
 # ---- the submission -----------------------------------------------------------------------------------
 class Submit:
-    def __init__(self, names, root=ROOT, hub=None, run=None, clock=time.monotonic, limit=3 * 3600):
+    def __init__(self, names, root=ROOT, hub=None, run=None, clock=time.monotonic, limit=3 * 3600, rebuild=False):
         self.names, self.root, self.git, self.hub, self.run = names, root, Git(root), hub, run
-        self.clock, self.limit, self.branch = clock, limit, None
+        self.clock, self.limit, self.branch, self.rebuild = clock, limit, None, rebuild
 
     # -- what is here
     def prepare(self):
         """The branch and GitHub's main."""
+        for name in self.names:
+            if not self.disk(name, "job.yaml").is_file() and not self.git.ok("cat-file", "-e", "HEAD:workloads/%s/job.yaml" % name):
+                raise Stop(1, "There is no workloads/%s/job.yaml here. Check the name and the folder, or create the job with:\n  python3 -B "
+                              "provision/submit.py new %s" % (name, name))
+        if self.merging():
+            raise Stop(1, "A merge is under way in this clone. Finish it (git commit) or drop it (git merge --abort), then run this command again.")
         branch = self.git("symbolic-ref", "--short", "-q", "HEAD", check=False).stdout.decode().strip()
         if branch in ("", "main"):
             raise Stop(1, "You are %s. Work on a branch of your own: git switch -c submit/%s" % (
@@ -224,6 +250,9 @@ class Submit:
         self.git("fetch", "-q", "--no-tags", "origin", "+refs/heads/%s:%s" % (BASE, MAIN))
         if not self.git.ok("merge-base", MAIN, "HEAD"):
             raise Stop(1, "This branch shares no history with origin/main. Start from it: git switch -c NAME origin/main")
+
+    def merging(self):
+        return self.git.ok("rev-parse", "-q", "--verify", "MERGE_HEAD")
 
     def disk(self, name, *rest):
         return self.root.joinpath("workloads", name, *rest)
@@ -297,11 +326,18 @@ class Submit:
             faults.append(Fault("workloads/" + name, "%s was submitted before, and main has its ticket, so the name is closed." % name,
                                 "Use a new name, such as %s-2: rename the folder and correct the names in job.yaml." % name))
         extra = [n for n in submission.jobs_in(p for s, _, p in changes if s != "D") if n not in self.names]
+        gone = [n for n in extra if not self.disk(n, "job.yaml").exists()]
+        if gone:        # renamed or removed here, and still in the last commit
+            where = " ".join("workloads/" + n for n in gone)
+            faults.append(Fault(", ".join(gone), "This job is gone from the folder here, and the branch still holds it.",
+                                "Commit the removal: git commit -m 'Remove the old name' -- %s" % where))
+        extra = [n for n in extra if n not in gone]
         if extra:
             faults.append(Fault(", ".join(extra), "This branch also changes jobs that you did not name.",
                                 "Name every job of the branch, or give each its own branch."))
         for name in self.names:
             faults += submission.check(name, files, pinned)
+        faults += submission.whole(self.names, files)
         lasts = [n.split("/")[1] for n in self.names]
         if len(set(lasts)) != len(lasts):
             faults.append(Fault(", ".join(self.names), "Two jobs have the same last name.", "Rename one, or use two branches."))
@@ -321,7 +357,7 @@ class Submit:
                 (name, name))
 
     def fresh(self, name, files, tree):
-        """True when the pins fit what is on disk now."""
+        """True when the pins fit what is on disk now, and the named run is the one that made them."""
         folder = "workloads/" + name
         raw, note = files[folder + "/job.yaml"], files.get(folder + "/submission.json")
         spec = submission.read_yaml(raw)
@@ -348,7 +384,19 @@ class Submit:
                     return False
             elif path not in mine:
                 return False
-        return True
+        return not self.hub or self.made(name, spec, found["run"])
+
+    def made(self, name, spec, url):
+        """True when a run is of the pinned commit and measured the pinned bundle."""
+        repo, number = submission.RUN.fullmatch(url).groups()
+        try:
+            run = self.hub.call("repos/%s/actions/runs/%s" % (repo, number))
+            if run["head_sha"] != spec["source"]["git_commit"] or run["conclusion"] != "success":
+                return False
+            result = self.results(repo, run).get(name, {}).get("result")
+        except Missing:
+            return False
+        return bool(result) and (result["bundle"], result["source"]) == (spec["bundle"]["sha256"], spec["source"]["git_commit"])
 
     # -- changes to the branch
     def commit(self, message):
@@ -358,7 +406,11 @@ class Submit:
         if not paths:
             return False
         data, literal = b"".join(os.fsencode(p) + b"\0" for p in paths), dict(GIT_LITERAL_PATHSPECS="1")
-        self.git("add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", data=data, env=literal)
+        known = set(self.git.paths("ls-files", "-z"))
+        here = [p for p in paths if p in known or os.path.lexists(self.root / p)]       # git add knows no path that git rm took
+        if here:
+            self.git("add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", data=b"".join(os.fsencode(p) + b"\0" for p in here),
+                     env=literal)
         self.git("commit", "-q", "-m", message, "--pathspec-from-file=-", "--pathspec-file-nul", data=data, env=literal)
         return True
 
@@ -368,7 +420,8 @@ class Submit:
         done = self.git("merge", "-q", "--no-edit", MAIN, check=False)
         if done.returncode:
             text = hide((done.stdout + done.stderr).decode(errors="replace")).strip()[-800:]
-            self.git("merge", "--abort", check=False)
+            if self.merging():      # prepare() made sure that no other merge was under way
+                self.git("merge", "--abort", check=False)
             raise Stop(1, "origin/main does not merge into this branch by itself:\n%s\nMerge it by hand (git merge "
                           "origin/main), commit, and run this command again." % text)
         say("Merged origin/main into the branch.")
@@ -399,12 +452,15 @@ class Submit:
         head = self.git.line("rev-parse", "HEAD")
         waiting = all(submission.unpinned(submission.read_yaml(files["workloads/%s/job.yaml" % n])) for n in names)
         run = self.runs(head) if waiting and tree == self.git.line("rev-parse", "HEAD^{tree}") and self.on_line(head) else None
-        if run and run["status"] == "completed" and run["conclusion"] != "success" and self.reported(run):
-            self.git("commit", "-q", "--allow-empty", "-m", "%s: build again" % ", ".join(names))
+        if self.rebuild:
+            run = None
+        again = waiting and (self.rebuild or run and self.reported(run))      # the same files once more: only a new commit starts a run
+        if again:
             run = None
         if not run:
             self.unpin(names)
-            self.commit("%s: submit for the build" % ", ".join(names))
+            if not self.commit("%s: submit for the build" % ", ".join(names)) and again:
+                self.git("commit", "-q", "--allow-empty", "-m", "%s: build again" % ", ".join(names))
             self.merge_main()
             self.push()
             head = self.git.line("rev-parse", "HEAD")
@@ -433,7 +489,7 @@ class Submit:
             path.write_text(set_values(text, {p: ZERO40 if p[-1] == "git_commit" and len(p) == 2 else ZERO64 for p in zero_paths(spec)}))
 
     def wait_run(self, commit):
-        start, shown, told, run = self.clock(), None, self.clock(), None
+        start, shown, told, run, asked = self.clock(), None, self.clock(), None, False
         while True:
             run = self.runs(commit) or run      # GitHub's list leaves a run out now and then
             state = run and ("%s %s" % (run["status"], run["conclusion"] or "")).strip()
@@ -442,12 +498,23 @@ class Submit:
                 shown, told = state, self.clock()
             if run and run["status"] == "completed":
                 return run
+            if not run and not asked and self.hub.login and self.clock() - start > DISPATCH_SECONDS:
+                asked = True
+                self.dispatch()
             if not run and self.clock() - start > START_SECONDS:
                 raise Stop(4, "No cluster-job run started for commit %s. Check that origin is %s and that GitHub Actions is up "
                               "(https://www.githubstatus.com), then run this command again." % (commit[:12], HOME))
             if self.clock() - start > self.limit:
                 raise Stop(4, "The run is still going: %s. Run this command again to go on." % run["html_url"])
             self.hub.sleep(self.hub.pause)
+
+    def dispatch(self):
+        """Start the run by hand: GitHub can leave out the run of a push."""
+        try:
+            self.hub.call("repos/%s/actions/workflows/%s/dispatches" % (REPO, WORKFLOW.rsplit("/", 1)[1]), dict(ref=self.branch))
+            say("  no run came with the push, so this command started one")
+        except Missing as error:
+            say("  no run came with the push, and this login cannot start one (%s)" % error)
 
     def annotations(self, repo, run):
         out = []
@@ -519,17 +586,15 @@ class Submit:
         if set(result["binaries"]) != set(spec["build"]["binaries"]):
             raise Stop(1, "The run measured other binaries than job.yaml of %s lists. Run this command again." % name)
         complain(submission.measured(name, spec, result), "The measurement does not fit the job file of %s:" % name)
+        note = folder / "submission.json"
+        read = submission.submission(note.read_bytes(), pinned=False)["also_read"] if note.is_file() else []
+        note.write_text(json.dumps(dict(run=url, **(dict(also_read=read) if read else {})), indent=2) + "\n")
+        readme = folder / "README.md"
+        readme.write_text(with_measurement(readme.read_text(), spec, result, url))
+        # The pins come last: cut off before them, the job is still unpinned and the next call starts here again.
         (folder / "job.yaml").write_text(set_values(text, {
             ("source", "git_commit"): commit, ("bundle", "sha256"): result["bundle"],
             **{("build", "binaries", p): h for p, h in result["binaries"].items()}}))
-        note = folder / "submission.json"
-        read = submission.submission(note.read_bytes(), pinned=False)["also_read"] if note.is_file() else []
-        if not submission.at_home(spec):
-            source = "https://github.com/" + submission.ci_bundle.REPO.fullmatch(spec["source"]["repository"])[1]
-            read = [dict(repository=source, commit=commit)] + [r for r in read if r["repository"].lower() != source.lower()]
-        note.write_text(json.dumps(dict(run=url, **(dict(also_read=read[:submission.MAX_READ]) if read else {})), indent=2) + "\n")
-        readme = folder / "README.md"
-        readme.write_text(with_measurement(readme.read_text(), spec, result, url))
         peak, seconds = most(result, "peak_mib"), most(result, "seconds")
         say("%s: measured %s MiB (peak_ram_mib %d) and %s s (expected_seconds %d)." % (
             name, peak, spec["resources"]["peak_ram_mib"], seconds, spec["resources"]["expected_seconds"]))
@@ -583,7 +648,7 @@ class Submit:
     def follow(self, row):
         """Show the cluster's answers until every job is queued, or one is refused."""
         head, number = self.git.line("rev-parse", "HEAD"), row["number"]
-        start, told, seen = self.clock(), self.clock(), set()
+        start, told, seen, over = self.clock(), self.clock(), set(), {}
         say("Waiting for the cluster. It answers on the pull request, the first time within a few minutes.")
         while True:
             states = {}
@@ -593,15 +658,21 @@ class Submit:
                     continue
                 named = [n for n in self.names if re.search(re.escape(n) + r"(?![a-z0-9-])", body)]
                 states.update(dict.fromkeys(named or self.names, state))
+                over.update(dict.fromkeys(named or self.names, body if given_up(state, body) else ""))
                 if comment["id"] not in seen:
                     seen.add(comment["id"])
                     told = self.clock()
                     say("\n" + body)
+            lost = sorted(n for n, body in over.items() if body)
+            if lost:
+                raise Stop(1, "\nThe cluster has given up on this commit of %s. It is no refusal of the job. %s" % (", ".join(lost), (
+                    "Make a new commit of the same files, which is reviewed like a new one:\n  python3 -B provision/submit.py --rebuild %s"
+                    % " ".join(self.names)) if any("--rebuild" in over[n] for n in lost) else "Only the cluster agent can go on: ask in an issue."))
             if set(states) == set(self.names) and set(states.values()) <= GOOD | BAD:
                 bad = sorted(n for n, state in states.items() if state in BAD)
                 if bad:
                     raise Stop(1, "\nNot queued: %s. Correct what the comment says and run the command again. The cluster does not "
-                                  "look at an unchanged job twice." % ", ".join(bad))
+                                  "review an unchanged job again after a refusal." % ", ".join(bad))
                 say("\nQueued. Results: the pull request gets one more comment when the job ends.")
                 return
             if not states and self.hub.call("repos/%s/pulls/%d" % (REPO, number))["state"] != "open":
@@ -617,7 +688,7 @@ class Submit:
     def go(self, only_check=False, wait=True):
         self.prepare()
         tree = self.tree()
-        if self.landed(tree):
+        if self.landed(tree) and not self.rebuild:
             say("Main has everything on this branch.")
             if not only_check:
                 self.hub = self.hub or Hub()
@@ -627,13 +698,14 @@ class Submit:
             return
         files = self.check(tree)
         self.remarks(files)
-        stale = [n for n in self.names if not self.fresh(n, files, tree)]
+        if not only_check:
+            self.hub = self.hub or Hub()
+            say("GitHub access: %s." % self.hub.how)
+        stale = [n for n in self.names if self.rebuild or not self.fresh(n, files, tree)]
         if only_check:
             say("The job files pass every check here. %s" % (
                 "Still to build and measure: %s." % ", ".join(stale) if stale else "The pins are current."))
             return
-        self.hub = self.hub or Hub()
-        say("GitHub access: %s." % self.hub.how)
         away = [n for n in stale if not submission.at_home(submission.read_yaml(files["workloads/%s/job.yaml" % n]))]
         if len(away) > 1:
             raise Stop(1, "Submit jobs that another repository builds one at a time: %s." % ", ".join(away))
@@ -684,6 +756,11 @@ def answer(comment, head):
     return match[1], re.sub(r"[^\n\x20-\x7e]", "?", body).strip()
 
 
+def given_up(state, body):
+    """True for a REVIEW FAILED that is not tried again. The cluster says when it tries again by itself."""
+    return state == "REVIEW FAILED" and "by itself" not in body
+
+
 def complain(faults, head="Correct these and run the command again:"):
     if faults:
         raise Stop(1, "\n".join([head] + ["- %s\n    %s\n    %s" % f for f in faults]))
@@ -713,6 +790,7 @@ def main(args=None):
     parser.add_argument("jobs", nargs="+", metavar="PROJECT/JOB", help="or: new PROJECT/JOB")
     parser.add_argument("--check", action="store_true", help="check the files here and stop")
     parser.add_argument("--run", metavar="URL", help="the run in another public repository that built the job")
+    parser.add_argument("--rebuild", action="store_true", help="build again and make a new commit, also when nothing changed")
     parser.add_argument("--no-wait", action="store_true", help="stop when the pull request is open")
     a = parser.parse_args(args)
     try:
@@ -725,13 +803,21 @@ def main(args=None):
         for name in names:
             if not general_job.NAME.fullmatch(name):
                 raise Stop(1, "%s is not a job name. Use PROJECT/JOB, for example cluster/my-job." % submission.plain(name))
-        Submit(names, run=a.run and a.run.rstrip("/")).go(only_check=a.check, wait=not a.no_wait)
+        Submit(names, run=a.run and a.run.rstrip("/"), rebuild=a.rebuild).go(only_check=a.check, wait=not a.no_wait)
         return 0
     except Stop as stop:
-        say(str(stop))
+        say(hide(str(stop)))
         return stop.code
+    except Missing as error:
+        say("GitHub does not show something that this command needs (%s). Check that origin is %s and that your login may read it, then "
+            "run the command again." % (error, HOME))
+        return 4
     except KeyboardInterrupt:
         say("Stopped. Run the command again to go on.")
+        return 4
+    except Exception as error:      # noqa: BLE001  whoever runs this gets a next step, not a traceback
+        say("This command failed in a way that it does not know (%s: %s). Run it again. If it stays, open an issue with this line." % (
+            type(error).__name__, hide(str(error))[:300]))
         return 4
 
 

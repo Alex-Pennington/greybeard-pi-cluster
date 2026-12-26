@@ -7,12 +7,15 @@ that passes in one place passes in the others. It trusts nothing: every file is 
     jobs_in(paths)                    the jobs whose job.yaml is among these paths
     scope(changes, files, others)     faults of a change as a whole: what it may touch
     check(name, files, pinned=True)   faults of one job
+    whole(names, files)               faults of the jobs of one pull request together
     sources(name, files)              the folders that belong to a job
     submission(raw)                   submission.json, parsed strictly
     odd_text(raw)                     what in a text a reader would not see, or None
     must_be_text(path, raw, spec)     whether a file is code that has to be readable text
     notes(annotations)                what a cluster-job run measured, from its public annotations
     measured(spec, result)            faults of a job file against that measurement
+    room(name, spec, size)            whether an arm64 task fits in the free memory of a board
+    extra_text(name, bundle, sent)    whether a review can read what only the bundle holds
 
 A fault says where, what is wrong and what to do about it. It quotes author text only through `plain`, so it is
 safe to publish. Every function returns all the faults it can find, not the first one.
@@ -36,7 +39,13 @@ GUIDE = HOME + "/blob/main/workloads/README.md"
 ZERO40, ZERO64 = "0" * 40, "0" * 64
 MAX_FLOOR = 675             # MiB. 77 of 80 boards offered this much free memory on 2026-12-25.
 MAX_SECONDS = general_job.TASK_HOUR
-MAX_TEXT_FILES, MAX_TEXT_BYTES = 80, 1 << 20      # what one review reads
+# Every limit of the path is here. The submitter, the build and the controller read the same ones.
+MAX_TEXT_FILES, MAX_TEXT_BYTES = 80, 1 << 20      # text of one job that a review reads, without its job.yaml
+MAX_JOB_FILE = 2 << 20                            # job.yaml: the review gets the values of a long task list in short
+MAX_JOBS, REVIEW_FILES, REVIEW_BYTES = 4, 160, 3 << 19    # jobs and text of one pull request
+BUNDLE_BYTES, BUNDLE_FILES = 256 << 20, 20000     # all bundles of one pull request, unpacked; files of one
+SNAPSHOT_FILES, SNAPSHOT_BYTES = 20000, 200 << 20 # files of one other repository; bytes of all of them together
+FETCH_BYTES = 64 << 20                            # new data that one pull request may bring
 MAX_CASES, CASE_BYTES = 32, 4 << 20               # autoqueue.cases
 MAX_READ = 3
 PI_SLOWER = 6               # A Pi 4 took about 6 times as long as the hosted arm64 runner; 4 to 5.5 were also seen.
@@ -262,8 +271,9 @@ def parse(name, files):
     raw = files.get(where)
     if raw is None:
         return None, Fault(where, "The job file is missing.", "Create it with: submit.py new %s" % name)
-    if len(raw) > MAX_TEXT_BYTES:
-        return None, Fault(where, "The job file is over 1 MiB.", "Use fewer tasks, or split the job.")
+    if len(raw) > MAX_JOB_FILE:
+        return None, Fault(where, "The job file is over %d MiB." % (MAX_JOB_FILE >> 20),
+                           "Write each task on one short line, let one task do more, or split the job.")
     try:
         spec = read_yaml(raw)
     except ValueError as error:
@@ -402,6 +412,11 @@ def manifest(name, raw, spec, pinned):
                   "Set the seconds you expect the longest task to take on the cluster.")
         elif type(res.get("timeout_seconds")) is int and expected > res["timeout_seconds"]:
             fault("resources.expected_seconds is above timeout_seconds.", "Raise timeout_seconds, or split the task.")
+        if arm and all(type(res.get(k)) is int for k in ROOM):
+            faults += room(name, spec)
+    accept = part(spec, "verifier").get("accept_exit")
+    if type(accept) is list and 64 in accept:
+        fault("verifier.accept_exit holds 64, the status of a sandbox that did not start the verifier.", "Accept with another status, such as 0.")
     source = part(spec, "source")
     if source and not ci_bundle.REPO.fullmatch(scalar(source.get("repository"))):
         fault("source.repository is not a public github.com repository.",
@@ -542,13 +557,59 @@ def reading(name, files, spec):
 
 
 def volume(name, mine):
-    text = [raw for raw in mine.values() if is_text(raw)]
+    text = [raw for path, raw in mine.items() if path != "workloads/%s/job.yaml" % name and is_text(raw)]
     size = sum(map(len, text))
     if len(text) <= MAX_TEXT_FILES and size <= MAX_TEXT_BYTES:
         return []
     return [Fault("workloads/" + name, "The job and its source hold %d text files with %d KiB; a review reads at most %d "
                   "files and %d KiB." % (len(text), size >> 10, MAX_TEXT_FILES, MAX_TEXT_BYTES >> 10),
                   "Leave out what the build and the verifier do not need, or generate it in the build.")]
+
+
+def whole(names, files):
+    """The jobs of one pull request together: one review reads them all."""
+    faults, size = [], sum(map(len, files.values()))
+    if len(names) > MAX_JOBS:
+        faults.append(Fault("workloads/", "The pull request holds %d jobs; at most %d are reviewed together." % (len(names), MAX_JOBS),
+                            "Split it into several pull requests."))
+    manifests = {"workloads/%s/job.yaml" % name for name in names}
+    text = [len(raw) for path, raw in files.items() if path not in manifests and is_text(raw)]
+    if len(text) > REVIEW_FILES or sum(text) > REVIEW_BYTES or size > MAX_ALL:
+        faults.append(Fault("workloads/", "The jobs hold %d text files with %d KiB, and %d KiB of files in all; one pull request may have %d "
+                            "text files with %d KiB, and %d MiB in all." % (len(text), sum(text) >> 10, size >> 10, REVIEW_FILES,
+                                                                          REVIEW_BYTES >> 10, MAX_ALL >> 20), "Submit the jobs separately."))
+    return faults
+
+
+def extra_text(name, bundle, sent):
+    """The text of a bundle ({path: bytes}) that equals no submitted file (sent, the same) is read in the review too."""
+    known = set(sent.values())
+    text = [len(raw) for raw in bundle.values() if raw and raw not in known and is_text(raw)]
+    if len(text) <= MAX_TEXT_FILES and sum(text) <= MAX_TEXT_BYTES:
+        return []
+    return [Fault("workloads/" + name, "The bundle holds %d text files with %d KiB that are not in the source; a review reads at most %d files "
+                  "and %d KiB of them." % (len(text), sum(text) >> 10, MAX_TEXT_FILES, MAX_TEXT_BYTES >> 10),
+                  "Put them in the source, generate them in the task, or leave them out.")]
+
+
+ROOM = ("peak_ram_mib", "scratch_mib", "min_available_mib")
+
+
+def room(name, spec, size=0):
+    """A board keeps the bundle and both folders of a task in memory, beside the task itself. So all of it has to fit in the
+    free memory that the board must have. `size` is the bundle's bytes, as the ZIP and unpacked, once they are known."""
+    res = spec["resources"]
+    if part(spec, "target").get("architecture") == general_job.X86:
+        return []
+    bundle = -(-size >> 20)
+    need = res["peak_ram_mib"] + res["scratch_mib"] + bundle
+    if need <= res["min_available_mib"]:
+        return []
+    return [Fault("workloads/%s/job.yaml" % name, "A task needs up to %d MiB on a board: peak_ram_mib %d, scratch_mib %d%s. min_available_mib is %d."
+                  % (need, res["peak_ram_mib"], res["scratch_mib"], " and the bundle %d, as the ZIP and unpacked" % bundle if size else "",
+                     res["min_available_mib"]),
+                  "Raise min_available_mib to %d or more." % need if need <= MAX_FLOOR else
+                  "Make them smaller: together they may have at most %d MiB." % MAX_FLOOR)]
 
 
 def is_text(raw):
@@ -565,6 +626,7 @@ def is_text(raw):
 TITLE = "cluster-job"
 NOTE_CHARS = 3600           # The runner cuts an annotation at 4,096 characters.
 NOTE = re.compile(re.escape(TITLE) + r" (\S+/\S+) (result|smoke) ([0-9]{1,2})/([0-9]{1,2})")
+MEASURE = re.compile(r"(?:[^/]+ / )?measure (\S+/\S+)")       # the job of cluster-job.yml, also when another workflow calls it
 
 
 def note(name, kind, text):
@@ -575,11 +637,12 @@ def note(name, kind, text):
 
 def notes(annotations):
     """{job: {"result": dict, "smoke": {relative path: bytes}}} from the annotations of a run's check runs, each
-    {"title": ..., "message": ...}. Incomplete or malformed notes are left out. Untrusted, like every run output."""
+    {"title": ..., "message": ..., "job": the name of its check run}. Only the `measure` job of a submission reports on it: the
+    build runs the submitter's command and could print anything. Incomplete or malformed notes are left out."""
     found = {}
     for row in annotations:
-        match = NOTE.fullmatch(row.get("title") or "")
-        if match and general_job.NAME.fullmatch(match[1]):
+        match, by = NOTE.fullmatch(row.get("title") or ""), MEASURE.fullmatch(row.get("job") or "")
+        if match and by and by[1] == match[1] and general_job.NAME.fullmatch(match[1]):
             found.setdefault((match[1], match[2], int(match[4])), {})[int(match[3])] = row.get("message") or ""
     out = {}
     for (name, kind, total), parts in found.items():
@@ -595,14 +658,14 @@ def notes(annotations):
 
 
 def result(data):
-    """A run's result, by exact shape: {bundle, source, binaries, tasks: [{task, group, peak_mib, seconds, verdict}],
+    """A run's result, by exact shape: {bundle, size (bytes, as the ZIP and unpacked), source, binaries, tasks: [{task, group, peak_mib, seconds, verdict}],
     unmeasured: [group], cases: {name: verdict}}. Every text in it is one short line of plain ASCII. measured() checks
     that the tasks and groups are those of the job."""
     def number(value):
         return type(value) in (int, float) and 0 <= value < 1e9
-    good = (type(data) is dict and set(data) == {"bundle", "source", "binaries", "tasks", "unmeasured", "cases"}
+    good = (type(data) is dict and set(data) == {"bundle", "size", "source", "binaries", "tasks", "unmeasured", "cases"}
             and all(type(data[k]) is str for k in ("bundle", "source"))
-            and HEX64.fullmatch(data["bundle"]) and HEX40.fullmatch(data["source"])
+            and type(data["size"]) is int and data["size"] >= 0 and HEX64.fullmatch(data["bundle"]) and HEX40.fullmatch(data["source"])
             and type(data["binaries"]) is dict and all(general_job.relative(k) and type(v) is str and HEX64.fullmatch(v)
                                                        for k, v in data["binaries"].items())
             and type(data["tasks"]) is list and data["tasks"]
@@ -646,6 +709,7 @@ def measured(name, spec, result):
     """Faults of the declared limits against what a run measured. The hosted runner is faster than a Pi 4, so an
     arm64 time counts PI_SLOWER_LEAST times at least."""
     where, faults, arm = "workloads/%s/job.yaml" % name, [], general_job.arch(spec) == general_job.ARM64
+    faults += room(name, spec, result["size"])
     tasks = {t["id"]: t for t in spec["tasks"]}
     if not set(result["unmeasured"]) <= {t["group"] for t in spec["tasks"]}:
         faults.append(Fault(where, "The run names task groups that the job file does not have.", "Run submit.py again."))
