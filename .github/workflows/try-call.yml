@@ -1,0 +1,7 @@
+name: try-call
+on: {push: {branches: [fix/try-submit-client]}}
+jobs:
+  cluster-job:
+    permissions: {actions: read, attestations: write, contents: read, id-token: write}
+    uses: ./.github/workflows/cluster-job.yml
+    with: {job: cluster/try-submit, cluster-ref: fix/try-submit-client}

@@ -1,4 +1,4 @@
-# try-broken
+# try-x86
 
 Replace this text with yours. It describes the example, which works as it is.
 
