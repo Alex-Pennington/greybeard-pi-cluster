@@ -8,13 +8,16 @@ workload it downloads the artifact of one run of the submitting repository, chec
 SHA-256 against the job file's bundle.sha256, verifies the GitHub build provenance attestation
 with `gh attestation verify`, and requires that
 
-- the signer workflow is this repository's .github/workflows/build-bundle.yml, at a commit that
-  is on main, on a GitHub-hosted runner;
+- the signer workflow is this repository's .github/workflows/build-bundle.yml on a GitHub-hosted
+  runner, and that file at the signer commit is, byte for byte, a version that GitHub main itself has
+  carried (`carried`). A signer commit that is merely on main is not enough: every commit of a merged
+  branch is on main, so a branch could change the workflow, sign with it and change it back;
 - the attested source repository and commit are the job file's source.repository and
   source.git_commit, and the source repository was public when it was signed;
 
 and only then stages the ZIP with general_job.stage, which checks the bundle and binary pins again.
-Any mismatch refuses with the reason and stages nothing. A restricted workload (REFUSE, or any job
+`obtain` is all of that without the staging, for the review of a job that is not registered yet
+(reviewer.py). Any mismatch refuses with the reason and stages nothing. A restricted workload (REFUSE, or any job
 file whose source is not a public GitHub repository) is refused: it keeps the local reproducible
 build and the existing `general_job.py stage`.
 
@@ -33,11 +36,12 @@ import sys
 import tempfile
 
 import general_job
+from inventory import ROOT
 
 SIGNER_REPO = "Alex-Pennington/greybeard-pi-cluster"
 SIGNER_PATH = ".github/workflows/build-bundle.yml"
 SIGNER_WORKFLOW = SIGNER_REPO + "/" + SIGNER_PATH
-SIGNER_BRANCH = "main"
+SIGNER_REF = "refs/ci-bundle/main"      # GitHub main as this file fetched it; nothing else writes it
 ISSUER = "https://token.actions.githubusercontent.com"
 # Restricted workloads: their bundles hold the separately authorized Brain reference provider kit
 # and are built locally from a private input. They never take CI intake, whatever their job file says.
@@ -118,10 +122,42 @@ def download(repo, rid, artifact, into):
     return found[0]
 
 
-def on_main(commit):
-    """True when the signer commit is on this repository's main branch."""
-    info = json.loads(gh("api", "repos/%s/compare/%s...%s" % (SIGNER_REPO, SIGNER_BRANCH, commit)))
-    return info.get("status") in ("identical", "behind")
+def git(*args, root=None):
+    """Read-only git in the controller's checkout, except for the fetch to SIGNER_REF."""
+    done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(root or ROOT), *args],
+                          capture_output=True, text=True, timeout=180, check=False,
+                          env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C"))
+    # autoqueue.final takes a message that starts with "gh " for an outage, not for a finding.
+    refuse(done.returncode == 0, "gh or git could not be asked for main: git %s exit %d" % (args[0], done.returncode))
+    return done.stdout
+
+
+def versions(path, ref, root=None):
+    """The blob IDs that `path` has had on the first-parent history of `ref`: what main itself carried after each
+    push or merge, without the commits inside a merged branch."""
+    out = git("log", "--first-parent", "--diff-merges=first-parent", "--raw", "--no-abbrev", "--no-renames",
+              "--format=", ref, "--", path, root=root)
+    rows = [line.split() for line in out.splitlines() if line.startswith(":")]
+    return {row[3] for row in rows if row[1] == "100644" and row[3].strip("0")}
+
+
+def main_versions(path):
+    """versions() on GitHub main as it is now."""
+    git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "https://github.com/%s.git" % SIGNER_REPO,
+        "+refs/heads/main:" + SIGNER_REF)
+    return versions(path, SIGNER_REF)
+
+
+def blob_at(path, commit):
+    """The blob ID of a file of this repository at a commit, from GitHub."""
+    info = json.loads(gh("api", "repos/%s/contents/%s?ref=%s" % (SIGNER_REPO, path, commit)))
+    return info.get("sha") if isinstance(info, dict) and info.get("type") == "file" else None
+
+
+def carried(path, commit):
+    """True when `path` at `commit` is a version that GitHub main has carried."""
+    blob = blob_at(path, commit)
+    return bool(blob) and blob in main_versions(path)
 
 
 def check(result, sha256, repo, commit):
@@ -147,8 +183,8 @@ def check(result, sha256, repo, commit):
         return "attested source commit is %s, not the pinned %s" % (cert.get("sourceRepositoryDigest"), commit)
     if cert.get("sourceRepositoryVisibilityAtSigning") != "public":
         return "source repository was not public when the bundle was signed"
-    if not on_main(digest):
-        return "signer workflow commit %s is not on %s of %s" % (digest, SIGNER_BRANCH, SIGNER_REPO)
+    if not carried(SIGNER_PATH, digest):
+        return "%s at the signer commit %s is not a version that main of %s has carried" % (SIGNER_PATH, digest, SIGNER_REPO)
     return None
 
 
@@ -168,25 +204,32 @@ def attested(zip_path, sha256, repo, commit):
     return results[reasons.index(None)]["verificationResult"]["signature"]["certificate"]
 
 
-def fetch(name, run, artifact=None, scratch=None):
-    """Download, verify and stage one registered workload's CI bundle. Returns the staged SHA-256."""
-    spec, _ = general_job.approved(name)
+def obtain(name, spec, run, folder, artifact=None):
+    """Download the bundle of a job file into the empty directory `folder` and verify it. Returns (the ZIP, the
+    certificate that fits). Stages nothing and needs no registration."""
     repo = source_repo(spec, name)
     commit, want = spec["source"]["git_commit"], spec["bundle"]["sha256"]
     rid = run_id(run, repo)
     public(repo)
+    into = Path(folder) / "artifact"
+    into.mkdir()
+    zip_path = download(repo, rid, artifact or "bundle-" + spec["job_name"], into)
+    got = general_job.digest(zip_path)
+    refuse(got == want, "bundle SHA-256 %s differs from the job file's bundle.sha256 %s" % (got, want))
+    return zip_path, attested(zip_path, want, repo, commit)
+
+
+def fetch(name, run, artifact=None, scratch=None):
+    """Download, verify and stage one registered workload's CI bundle. Returns the staged SHA-256."""
+    spec, _ = general_job.approved(name)
     folder = Path(tempfile.mkdtemp(prefix="ci-bundle-", dir=scratch))
     try:
-        into = folder / "artifact"
-        into.mkdir()
-        zip_path = download(repo, rid, artifact or "bundle-" + spec["job_name"], into)
-        got = general_job.digest(zip_path)
-        refuse(got == want, "bundle SHA-256 %s differs from the job file's bundle.sha256 %s" % (got, want))
-        cert = attested(zip_path, want, repo, commit)
+        zip_path, cert = obtain(name, spec, run, folder, artifact)
         staged = general_job.stage(name, zip_path)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    print("verified: %s from %s@%s, signer %s@%s" % (name, repo, commit, SIGNER_WORKFLOW, cert["buildSignerDigest"]),
+    print("verified: %s from %s@%s, signer %s@%s" % (
+        name, source_repo(spec, name), spec["source"]["git_commit"], SIGNER_WORKFLOW, cert["buildSignerDigest"]),
           file=sys.stderr)
     return staged
 
