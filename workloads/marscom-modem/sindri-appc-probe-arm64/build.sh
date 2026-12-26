@@ -6,6 +6,21 @@ trap 'rm -rf "$work"' EXIT
 git init -q "$work/src"
 git -C "$work/src" fetch -q --depth=1 https://github.com/Alex-Pennington/mARScom-modem b27729a2a157c06c3eaf627c3638b86887f6d7db
 git -C "$work/src" checkout -q --detach b27729a2a157c06c3eaf627c3638b86887f6d7db
+# Freeze the public fixture's Gaussian draw order across compilers.
+python3 -I - "$work/src/third_party/m110b-appc/src/channel.cpp" <<'PYTHON'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1])
+text = source.read_text()
+original = 'for (auto& w : white) w = cd(rng.gauss(), rng.gauss()) / std::sqrt(2.0);'
+if text.count(original) != 1:
+    raise SystemExit('unexpected channel source')
+source.write_text(text.replace(original, '''for (auto& w : white) {
+    const double imag = rng.gauss();
+    const double real = rng.gauss();
+    w = cd(real, imag) / std::sqrt(2.0);
+  }'''))
+PYTHON
 bash "$work/src/tests/sindri/build.sh" "$work" current
 cp task.py verify.py "$work/"
 cp "$work/current/paired" "$work/"
