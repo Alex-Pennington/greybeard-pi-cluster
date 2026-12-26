@@ -667,7 +667,8 @@ def layout(case, top, scratch):
                 put(root + path, raw)
             path = (job["cert"].get("buildConfigURI") or "").split("@")[0].partition("github.com/%s/" % repo)[2]
             build += ["The source repository is in %s. Left out of it (links, odd names, agent files): %s" % (root, ", ".join(left[:50]) or "nothing"),
-                      "caller: %s%s, written by the submitter. Check what it passes to build-bundle.yml." % (root, path)]
+                      "caller: %s%s, written by the submitter. Check what it passes on." % (root, path),
+                      "If it calls cluster-job.yml, the command came from the job file on a branch at that moment. Nothing proves that it was the one above."]
             if path in files:
                 must.append(root + path)
             else:
