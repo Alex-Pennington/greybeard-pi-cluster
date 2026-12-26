@@ -637,7 +637,7 @@ def room(name, spec, size=0):
 
 # The part of a README that submit.py writes. Another build of the same job changes only the numbers and the run in it.
 OPEN, CLOSE = "<!-- measured: submit.py writes this part -->", "<!-- /measured -->"
-MEASURED = ("Measured peak RSS %s MiB and %s s for the longest task, on GitHub's hosted %s runner: %s of %s tasks, one per "
+MEASURED = ("Measured peak RSS %s MiB and %s s for the longest task measured, on GitHub's hosted %s runner: %s of %s tasks, one per "
             "group ([run](%s)).")
 _NUMBER, _COUNT = r"[0-9]{1,9}(?:\.[0-9]{1,3})?", r"[0-9]{1,6}"
 WROTE = re.compile("\n" + re.escape(MEASURED) % (_NUMBER, _NUMBER, "(?:arm64|x86_64)", _COUNT, _COUNT, RUN.pattern) + "\n")

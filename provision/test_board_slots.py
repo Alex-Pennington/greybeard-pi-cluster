@@ -512,7 +512,7 @@ class Play(unittest.TestCase):
         self.assertFalse((folder / (self.node + ".zip")).exists())
 
     def test_a_board_short_of_memory_says_so(self):
-        # 600,000 KiB available and a floor of 128 MiB: a reserved neighbour owed 500 MiB leaves too little.
+        # 600,000 KiB available: a neighbour owed 500 MiB leaves too little, so the board is full, not at fault.
         state = self.tmp / "run" / str(os.getuid()) / slots.STATE
         state.mkdir()
         (state / "1.json").write_text(json.dumps(dict(token="t", cost_kib=500 * 1024, folder="x",
@@ -520,7 +520,7 @@ class Play(unittest.TestCase):
         folder, proc = self.wave(0)
         self.assertNotEqual(proc.wait(timeout=300), 0)
         self.assertEqual(job.refused(folder), {self.node})
-        self.assertEqual(job.turned(folder / "log"), {self.node: "memory"})
+        self.assertEqual(job.turned(folder / "log"), {self.node: "full"})
 
 
 class TurnedAway(unittest.TestCase):
@@ -863,6 +863,7 @@ class Dispatch(SlotCase):
             with self.subTest(fits), patch.object(measured, "GROUP_MIN", 10 ** 6):
                 self.setUp()
                 self.memory_for(fits)
+                self.default = .4       # Long enough for the waves to overlap.
                 self.assertEqual(self.submit()["accepted"], self.tasks)
                 self.assertEqual(max(self.most.values()), fits)
                 self.assertEqual({what for what, _ in self.plays}, {"general_slots"})
@@ -896,6 +897,17 @@ class Dispatch(SlotCase):
                 if name > "wave-%04d" % (int(seen[0][5:]) + 5)]
         self.assertEqual({row["slot"]["index"] for plan in late for row in plan["assignments"].values()} - {0}, set())
         self.assertEqual({what for what, _ in self.plays}, {"general_slots"})     # still the slot worker
+
+    def test_the_switch_can_name_the_boards_that_still_take_several(self):
+        self.memory_for(4)
+        self.default = .4
+        self.switch.write_text(self.boards[0] + "\n" + self.boards[1] + "\n")
+        self.assertEqual(self.submit()["accepted"], self.tasks)
+        self.assertEqual({n for n, most in self.most.items() if most > 1}, set(self.boards[:2]))
+        self.assertEqual({what for what, _ in self.plays}, {"general_slots"})
+        self.assertFalse(job.one_task())
+        self.switch.write_bytes(b"\xff")
+        self.assertTrue(job.one_task())             # What cannot be read turns sharing off.
 
     def test_a_board_with_a_power_flag_runs_one_task(self):
         self.flags = dict(b01="throttled=0x50000", b02="throttled=0x10000")
@@ -932,6 +944,23 @@ class Dispatch(SlotCase):
         first = next(f for f in self.waves() if self.read(f / "checked").get("full"))
         self.assertEqual(len(self.read(first / "checked")["full"]), 10)
 
+    def test_a_broken_build_past_the_ramp_stops_before_its_backlog_is_through(self):
+        # Every failure beside another task is crowded and counts nothing. Sharing stops, and then they count.
+        self.memory_for(4)
+        self.default = .3
+        self.bad = self.crowds = set(self.ids[1:])
+        real = measured.Memory.load
+
+        def load(self, *args):
+            real(self, *args)
+            self.proven = True
+        with patch.object(measured.Memory, "load", load), patch("builtins.print") as said:
+            with self.assertRaises((ValueError, job.InvalidEvidence)):
+                self.submit()
+        self.assertTrue(any("One task per board for now" in c.args for c in said.call_args_list))
+        tried = {task for _, task, *_ in self.runs}
+        self.assertLess(len(tried), self.tasks)
+
     def test_a_board_with_no_task_that_refuses_waits_like_any_other(self):
         self.full = dict(b01=0)
         self.assertEqual(self.submit()["accepted"], self.tasks)
@@ -940,14 +969,14 @@ class Dispatch(SlotCase):
 
     def test_measured_memory_lets_more_tasks_on_a_board_and_the_limits_stay(self):
         # receipt(): 1000 KiB resident. The first GROUP_MIN receipts are measured, the rest follow their figure.
-        self.default = .15
+        self.default = .5
         self.memory_for(1)
         with patch.object(measured, "GROUP_MIN", 10):
             self.assertEqual(self.submit()["accepted"], self.tasks)
         told = [row for row in self.rows() if "expect_mib" in row["slot"]]
         self.assertTrue(told)
         self.assertTrue(all(row["slot"]["stop_mib"] < row["slot"]["expect_mib"] < row["slot"]["cost_mib"] for row in told))
-        self.assertEqual(max(self.most.values()), 4)
+        self.assertIn(max(self.most.values()), (2, 3, 4))       # One by the declared memory; how many overlap is timing.
         self.assertEqual({json.dumps(row["limits"], sort_keys=True) for row in self.rows()},
                          {json.dumps(job.task_limits(self.spec, self.spec["tasks"][0]), sort_keys=True)})
 

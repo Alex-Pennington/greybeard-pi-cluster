@@ -1,4 +1,10 @@
 {
+  "cluster/collatz-blocks": {
+    "manifest": "bf13e9b8ca0d9b92bcf1f025d5619f1453991fc2614898219aacf251d08828a7",
+    "pr": 88,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51974193045",
+    "try": 1
+  },
   "cluster/flops-arm64": {
     "manifest": "cbab974cb8e8b3a2d9764ef759fab65dcdbc5c975cdd6e1c5d959de56df2ae79",
     "pr": 75,

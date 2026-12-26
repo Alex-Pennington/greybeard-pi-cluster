@@ -406,9 +406,20 @@ def worker_digest(target=ARM64):
     return h.hexdigest()
 
 
+def sharing():
+    """The boards that may hold several tasks: None for all of them, and by the operator's switch (the marker
+    local/controller/one-task) the ones it names. An empty marker, or one that cannot be read, names none."""
+    try:
+        return set((POOL / ONE_TASK).read_text().split())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return set()
+
+
 def one_task():
-    """The operator's switch: every board takes one task at a time while the marker is there."""
-    return (POOL / ONE_TASK).exists()
+    """True when no board may hold several tasks: a request that starts now uses the plain worker."""
+    return sharing() == set()
 
 
 def alone(name, spec, task):
@@ -1115,10 +1126,12 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
         pending.sort(key=pack.rank)   # Stable: equal ranks keep manifest order.
     pending.sort(key=lambda task: task in last)
     ramp = getattr(pack, "ramp", None)
+    # Continuous dispatch gives a size, and puts the boards without a task first.
+    free = list(available) if pack or size is not None else sorted(available)
     if size is None:
         done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
         size = ramp(done, len(available)) if ramp else ramp_size(done, len(available))
-    free, tasks = list(available), {}      # In the caller's order.
+    tasks = {}
     for task in pending:
         if len(tasks) >= size:
             break
