@@ -416,9 +416,9 @@ class Submit:
             path.write_text(set_values(text, {p: ZERO40 if p[-1] == "git_commit" and len(p) == 2 else ZERO64 for p in zero_paths(spec)}))
 
     def wait_run(self, commit):
-        start, shown, told = self.clock(), None, self.clock()
+        start, shown, told, run = self.clock(), None, self.clock(), None
         while True:
-            run = self.runs(commit)
+            run = self.runs(commit) or run      # GitHub's list leaves a run out now and then
             state = run and ("%s %s" % (run["status"], run["conclusion"] or "")).strip()
             if state != shown or self.clock() - told > SAY_SECONDS:
                 say("  %s%s" % (state or "waiting for the run to start", " " + run["html_url"] if run else ""))
