@@ -1,6 +1,7 @@
 """Offline tests of the build-and-measure step. Docker, systemd and the verifier sandbox are replaced; the task
 itself and the example's verifier really run."""
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -8,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -131,6 +133,11 @@ class Measure(unittest.TestCase):
         self.edit("task.py verify.py <<", "task.py <<", "build.sh")
         self.assertIn("does not hold verify.py", " ".join(self.measure()))
 
+    def test_a_bundle_that_a_review_could_not_read(self):
+        self.edit("task.py verify.py <<P".replace("<<P", "<<"), "task.py verify.py made.py <<", "build.sh")
+        (self.job / "made.py").write_bytes(b"x = 1 # \rimport os\n")
+        self.assertIn("made.py: The file holds a lone carriage return", " ".join(self.measure()))
+
     def test_the_tasks_that_are_measured(self):
         spec = dict(smoke=dict(task="s"), tasks=[dict(id="a1", group="a"), dict(id="a2", group="a"), dict(id="s", group="s")]
                     + [dict(id="g%d" % n, group="g%d" % n) for n in range(6)])
@@ -186,6 +193,27 @@ class Words(unittest.TestCase):
                                                   "##[error]Process completed with exit code 2.", "##[group]Post", "x"))
         self.assertEqual(job_ci.reason(log), "task.c:3: error\nProcess completed with exit code 2.")
         self.assertEqual(job_ci.reason(""), "(nothing)")
+
+    def test_a_log_is_fetched_without_the_token(self):
+        seen = []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(302 if self.path == "/log" else 200)
+                self.send_header("Location", "http://%s/stored" % self.headers["Host"])
+                self.end_headers()
+                self.wfile.write(b"" if self.path == "/log" else b"\x1b[31mred")
+
+            def log_message(self, *_):
+                pass
+        with http.server.HTTPServer(("127.0.0.1", 0), Server) as server:
+            thread = threading.Thread(target=lambda: [server.handle_request() for _ in range(2)], daemon=True)
+            thread.start()
+            with patch.dict(os.environ, GH_TOKEN="t"), patch.object(job_ci, "API", "http://127.0.0.1:%d/" % server.server_port):
+                self.assertEqual(job_ci.api("log"), "\x1b[31mred")
+            thread.join(10)
+        self.assertEqual(seen, [("/log", "Bearer t"), ("/stored", None)])
 
     def test_a_command_cannot_start_another(self):
         with contextlib.redirect_stdout(io.StringIO()) as said:

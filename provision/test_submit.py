@@ -95,6 +95,7 @@ class Command(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", str(self.bare), str(self.root)], check=True, capture_output=True)
         self.git("switch", "-q", "-c", "main")
         self.write("provision/registry.json", "{}\n")
+        self.write("provision/tickets.json", "{}\n")
         shutil.copy(HERE.parent / ".gitignore", self.root / ".gitignore")
         shutil.copytree(HERE.parent / "workloads/_template", self.root / "workloads/_template",
                         ignore=shutil.ignore_patterns("__pycache__"))
@@ -312,6 +313,63 @@ class Command(unittest.TestCase):
         main_gets("workloads/cluster/foo/task.py", "other\n")
         self.assertIn("does not merge into this branch by itself", self.submit(code=1))
         self.assertEqual(self.git("status", "--porcelain"), "")
+
+    def merge_pull_request(self, *extra):
+        """What the cluster does with an approved job."""
+        other = self.base / "cluster"
+        subprocess.run(["git", "clone", "-q", str(self.bare), str(other)], check=True)
+        for args in (["merge", "-q", "--no-ff", "-m", "merge", "origin/work"], ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True)
+        if self.hub.pulls:
+            self.hub.pulls[0].update(state="closed", merged_at="now")
+        return other
+
+    def ticket(self, other):
+        (other / "provision/tickets.json").write_text(json.dumps({NAME: dict(pr=7)}) + "\n")
+        for args in (["commit", "-q", "-am", "ticket"], ["push", "-q", "origin", "main"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True)
+
+    def test_after_the_merge_it_goes_on_following(self):
+        self.submit()
+        self.ticket(self.merge_pull_request())
+        self.hub.comment("QUEUED", NAME)
+        self.assertIn("Queued.", self.submit(wait=True))
+        self.assertEqual((len(self.hub.built), len(self.hub.pulls)), (1, 1))
+        self.assertIn("Main has everything", self.submit(only_check=True))
+        self.hub.pulls.clear()
+        self.assertIn("nothing to submit", self.submit(code=1))
+
+    def test_a_name_with_a_ticket_is_closed(self):
+        self.submit()
+        self.ticket(self.merge_pull_request())
+        self.file("task.py").write_text(self.file("task.py").read_text() + "# more\n")
+        self.assertIn("the name is closed", self.submit(code=1))
+        self.assertIn("Use a new name, such as cluster/foo-2", self.submit(only_check=True, code=1))
+
+    def test_a_build_from_a_branch_that_was_merged_is_made_again(self):
+        """Main contains the commit this branch starts from, but main itself never stood there."""
+        self.git("stash", "-q", "-u")
+        self.git("switch", "-q", "-c", "earlier")
+        self.write("docs/a.md", "a")
+        self.commit_all("one")
+        middle = self.git("rev-parse", "HEAD")
+        self.write("docs/a.md", "b")
+        self.commit_all("two")
+        self.git("switch", "-q", "work")
+        self.git("reset", "-q", "--hard", middle)
+        self.git("stash", "pop", "-q")
+        with patch.object(submit.Submit, "on_line", return_value=True), patch.object(submit.Submit, "check", lambda s, t, pinned=False: (
+                setattr(s, "registered", set()), s.git.files(t, s.folders()))[1]):
+            self.submit()                   # as if main had stood at `middle`
+        old = self.spec()["source"]["git_commit"]
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "earlier")
+        self.git("push", "-q", "origin", "main")
+        self.git("switch", "-q", "work")
+        self.submit()
+        new = self.spec()["source"]["git_commit"]
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.git("merge-base", "origin/main", new), self.git("rev-parse", "origin/main"))
 
     def test_a_refused_push(self):
         (self.bare / "hooks").mkdir(exist_ok=True)

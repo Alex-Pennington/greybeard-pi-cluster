@@ -22,6 +22,8 @@ python3 -B provision/submit.py PROJECT/my-job                  # submits, and fo
 
 **Running the command again is always the right next step**: after you correct something, after a timeout, after your session was cut off. It finds out what is done and goes on. The build takes a few minutes and the review up to an hour or so, longer when others wait. If your tool stops long commands, run it in the background, or run it again.
 
+Before a build the command merges `origin/main` into your branch, and it builds again when the branch did not start from main itself. Do not rebase or force-push a branch that was submitted.
+
 The command commits only the files of your job, each by its path. It exits with 0 when it is done, 1 when you must correct something, 3 when one step is yours and 4 when nothing is decided yet.
 
 ## What to write
@@ -38,6 +40,15 @@ The command commits only the files of your job, each by its path. It exits with 
 | `README.md` | The question, how to reproduce one task, what the verifier checks, and what would make the answer wrong. |
 
 `submit.py` writes the zeros in `job.yaml` (commit and hashes), the measured lines of the README and `submission.json`. Leave them to it.
+
+The review reads every file as it is, so:
+
+- **Text is plain UTF-8** with visible characters, tabs and newlines: no lone carriage return, no zero-width or direction characters, no other source encoding.
+- **Code is text.** A script, and any file that a command starts, is readable source or a program that your build compiled. No `.pyc`.
+- **Names say what a file is.** Text does not end in `.pdf`, `.svg` or the like. No `CLAUDE.md`, `AGENTS.md` or other file with orders for an agent.
+- **`job.yaml` is plain YAML:** no anchors, aliases, tags or repeated keys, and each value on one line. Only `build.command` may have several.
+
+These rules hold for the files in the bundle too.
 
 Source that several jobs share goes in a folder of its own, `workloads/PROJECT/NAME/`. Name it in `source.working_directory`. A folder that a registered job is built from cannot change: copy it.
 
@@ -91,7 +102,9 @@ The verifier is a Python script in the bundle. It runs on the controller: x86_64
 | Bundle | 512 MiB unpacked, 20,000 files |
 | Verifier | 600 s and 1,024 MiB for each result |
 | All cases together | 25 minutes |
-| Text files of the job and its source | 80 files, 1 MiB |
+| One submitted file | 4 MiB |
+| All files of the job and its source | 32 MiB, `qualify/` included |
+| Text files among them | 80 files, 1 MiB |
 | Attempts per task | 3 |
 | Reviews | 10 in 24 hours for everyone, 4 in 24 hours for one pull request |
 
@@ -122,7 +135,8 @@ Build the job where its source is, and keep the job folder here. Set `source.rep
 | `Correct these and run the command again` | Each entry gives the place, the problem and the fix. All problems are listed at once. |
 | `The change touches files that belong to none of its jobs` | Take those files off the branch. Start a clean branch if it holds other work. |
 | `The change edits a folder that a registered job ... is built from` | Copy the folder to a new name and use the copy. |
-| `is already registered` | A name that was queued is closed. Use a new one, such as `my-job-2`. |
+| `the name is closed`, `is already registered` | A job that was submitted once keeps its name for good. Use a new one, such as `my-job-2`. |
+| `Main has everything on this branch` | The job is merged. The command goes on to show the answers. |
 | `.gitignore keeps these files out` | Rename the file, or `git add -f` it if the build needs it. Never add recordings, logs, keys or raw results. |
 | `origin/main does not merge into this branch by itself` | Run `git merge origin/main`, settle the conflict, commit, run the command again. |
 | `git push was refused` | Pull if the branch on GitHub is ahead. A cloud session pushes only to its own branch: switch to it. |
@@ -143,7 +157,7 @@ The cluster comments on your pull request within a few minutes. The first line i
 | `JOB: RECEIVED` | The cluster has the pull request. | Wait. |
 | `JOB: WAITING` | Something must end first, and the comment says what: the build, another review, a daily limit, a conflict with main, or a hold. | Wait, unless it names a step for you. |
 | `JOB: REVIEWING` | The files, the source and the bundle are being read. | Wait. Do not push: a new commit starts over. |
-| `JOB: CHANGES NEEDED` | A check or the review found a fault. The reasons are listed. | Correct them and run the command again. |
+| `JOB: CHANGES NEEDED` | A check or the review found a fault. The reasons are listed. | Correct them and run the command again. An unchanged job is not reviewed again, on this pull request or a new one. |
 | `JOB: OUTSIDE THIS PATH` | The pull request changes something that this path does not take. | Remove those files, or ask in an issue. |
 | `JOB: REVIEW FAILED` | The review itself broke. It is tried again by itself, twice at most. | Wait. If the comment says that the tries are used up, do what it says. |
 | `JOB: APPROVED` | The job passed. It is merged and registered next. | Wait. |
