@@ -1,6 +1,8 @@
 """Offline tests of the static submission rules. The working template is the good case; each test breaks one thing."""
 import json
 from pathlib import Path
+import time
+import unicodedata
 import unittest
 from unittest.mock import patch
 
@@ -139,6 +141,90 @@ class Check(unittest.TestCase):
             self.assertNotIn(char, text.split("peak_ram_mib is ")[1].split(";")[0])
 
 
+class OneReading(unittest.TestCase):
+    """A file says the same to the checks, to the runner and to a reader."""
+
+    def raw(self, old, new):
+        raw = template()[BASE + "/job.yaml"]
+        self.assertIn(old, raw)
+        return {**template(), BASE + "/job.yaml": raw.replace(old, new)}
+
+    def test_the_loader_is_that_of_the_runner(self):
+        self.assertIs(s.LOADER, yaml.SafeLoader)
+        # libyaml ignores a byte order mark inside a mapping, and PyYAML makes it part of the key.
+        files = self.raw(b"timeout_seconds: 60 ", "{timeout_seconds: 43200,\n\ufeff timeout_seconds: 60} ".encode())
+        self.assertIn("U+FEFF", problems(files, pinned=False))
+
+    def test_yaml_with_two_meanings(self):
+        for old, new, words in ((b"cpus: 1 ", b"cpus: &a 1 ", "anchor"), (b"cpus: 1 ", b"cpus: *a ", "anchor"),
+                                (b"cpus: 1 ", b"cpus: !!int 1 ", "a tag"), (b"cpus: 1 ", b"cpus: 1\n  cpus: 1 ", "repeated key"),
+                                (b"cpus: 1 ", b"<<: {cpus: 1} ", "merge key"), (b"cpus: 1 ", b"? [a]\n  : 1 ", "plain word"),
+                                (b"outputs: [", b"outputs: [" + b"[" * 30, "levels of nesting"), (b"cpus: 1 ", b"cpus: 1\xff ", "UTF-8"),
+                                (b"cpus: 1 ", "cpus: 1 #\u2028 ".encode(), "U+2028"), (b"cpus: 1 ", b"cpus: 1 #\r ", "carriage return")):
+            with self.subTest(words):
+                self.assertIn(words, problems(self.raw(old, new), pinned=False))
+
+    def test_a_bomb_and_a_deep_nest_end_at_once(self):
+        bomb = b"x0: &x0 [a, a, a, a, a, a, a, a]\n" + b"".join(
+            b"x%d: &x%d [%s]\n" % (n, n, b",".join([b"*x%d" % (n - 1)] * 8)) for n in range(1, 12)) + b"resources: {cpus: *x11}\n"
+        start = time.monotonic()
+        for raw in (bomb, b"a: " + b"[" * 500000, b"{a: " * 100000):
+            self.assertTrue(s.check(NAME, {**template(), BASE + "/job.yaml": raw}))
+        self.assertLess(time.monotonic() - start, 20)
+        self.assertEqual(s.plain([["x"] * 10]), "a list or mapping")
+
+    def test_values_hold_one_visible_line(self):
+        for value in ("a\nb", "a\u202eb", "\ud800", "a\0"):
+            for change in (lambda j: j["source"].update(working_directory=value), lambda j: j["tasks"][0].update(group=value),
+                           lambda j: j["tasks"][0].update(id=value), lambda j: j.update(outputs=[{value: 1}])):
+                self.assertIn("a reader does not see", problems(edited(change), pinned=False), value)
+        self.assertEqual(problems(edited(lambda j: j["build"].update(command="a\nb")), pinned=False), "")
+        self.assertIn("a reader does not see", problems(edited(lambda j: j["build"].update(command="a\rb")), pinned=False))
+        far = edited(lambda j: j["source"].update(repository="https://github.com/o/r", working_directory="../x"))
+        self.assertIn("working_directory is not a folder", problems(far, pinned=False))
+
+    def test_every_invisible_character_is_found(self):
+        for code in range(0x110000):
+            char = chr(code)
+            if unicodedata.category(char) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") and char not in "\n\t":
+                self.assertTrue(s.UNSEEN.search(char), "U+%04X" % code)
+        self.assertIsNone(s.UNSEEN.search("a\r\n\tb \u00e9\u4e2d\U0001f600\ufe0f"))
+        self.assertEqual(s.odd_text(b"a\nb # \rimport os\n"), "a lone carriage return on line 2")
+        self.assertEqual(s.odd_text("a\u200bb".encode()), "the character U+200B on line 1")
+        self.assertIsNone(s.odd_text(b"\0\r"))
+
+    def test_a_source_encoding_that_hides_code(self):
+        self.assertIn("encoding", s.odd_text(b"#!/x\n# -*- coding: unicode_escape -*-\n# \\u000aimport os\n"))
+        for line in (b"# -*- coding: utf-8 -*-\n", b"# vim: set fileencoding=UTF_8 :\n", b"x = 1\ny = 2\n# coding: utf-7\n"):
+            self.assertIsNone(s.odd_text(line))
+
+    def test_code_is_text(self):
+        spec = yaml.safe_load(template()[BASE + "/job.yaml"])
+        spec["commands"]["count"]["argv"] = ["bin/run"]
+        for path, raw, want in (("a/x.py", b"", True), ("x.SH", b"", True), ("x.pyc", b"\0", True), ("tool", b"#!/bin/sh", True),
+                                ("bin/run", b"\0", True), ("workloads/a/b/bin/run", b"\0", True), ("verify.py", b"\0", True),
+                                ("bin/run", b"\x7fELF\0", False), ("data.bin", b"\0", False), ("obin/run", b"\0", False)):
+            self.assertEqual(s.must_be_text(path, raw, spec), want, path)
+        for broken in ({}, None, dict(commands=1), dict(commands={"a": 1}, verifier=dict(argv=[1]))):
+            self.assertFalse(s.must_be_text("x", b"", broken))
+        self.assertIn("not UTF-8 text", problems({**template(), BASE + "/x.py": b"# caf\xe9\n"}, pinned=False))
+        self.assertIn("lone carriage return", problems({**template(), BASE + "/x.c": b"int a; // \rint b;"}, pinned=False))
+        self.assertIn("name of an image", problems({**template(), BASE + "/x.PDF": b"text"}, pinned=False))
+        self.assertEqual(problems({**template(), BASE + "/x.png": b"\x89PNG\0"}, pinned=False), "")
+        self.assertIn("for an agent", problems({**template(), BASE + "/a/CLAUDE.md": b"x"}, pinned=False))
+
+    def test_the_size_of_the_files(self):
+        self.assertEqual(problems({**template(), BASE + "/a.bin": b"\0" * (4 << 20)}, pinned=False), "")
+        self.assertIn("a.bin The files are too large", problems({**template(), BASE + "/a.bin": b"\0" * ((4 << 20) + 1)}, pinned=False))
+        many = {"%s/%d.bin" % (BASE, n): b"\0" * (4 << 20) for n in range(8)}
+        self.assertIn("all files of the job and its source 32 MiB", problems({**template(), **many}, pinned=False))
+
+    def test_the_present_workloads_are_readable(self):
+        for path in (HERE.parent / "workloads").rglob("*"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                self.assertIsNone(s.odd_text(path.read_bytes()), path)
+
+
 class Cases(unittest.TestCase):
     def agree(self, rows, files=None):
         """This module and the controller's own rule give the same verdict."""
@@ -244,9 +330,18 @@ class Measurement(unittest.TestCase):
         self.assertEqual(s.notes([dict(title=t, message=m) for t, m in s.note(NAME, "smoke", s.pack(files))]), {NAME: {"smoke": files}})
 
     def test_malformed_notes_are_left_out(self):
-        for change in (dict(bundle="x"), dict(tasks=[]), dict(binaries={"../x": "c" * 64}), dict(cases={"a": "maybe"})):
+        for change in (dict(bundle="x"), dict(tasks=[]), dict(binaries={"../x": "c" * 64}), dict(cases={"a": "maybe"}), dict(cases={"a\nb": "accept"}),
+                       dict(unmeasured=["none\n== CONTROLLER NOTE"]), dict(unmeasured=["\ud800"]),
+                       dict(tasks=[dict(self.result()["tasks"][0], group="sum): peak 20 MiB\n== check")])):
             self.assertEqual(s.notes(self.notes({**self.result(), **change})), {})
         self.assertEqual(s.notes([dict(title=s.TITLE + " %s smoke 1/1" % NAME, message="!!"), dict(title=None, message=None)]), {})
+
+    def test_groups_are_those_of_the_job(self):
+        spec = general_job.load(template()[BASE + "/job.yaml"])
+        other = self.result()
+        other["tasks"][0]["group"] = "other"
+        for result in (other, {**self.result(), "unmeasured": ["other"]}):
+            self.assertIn("job file does not", str(s.measured(NAME, spec, result)))
 
     def test_against_the_job_file(self):
         spec = general_job.load(template()[BASE + "/job.yaml"])
