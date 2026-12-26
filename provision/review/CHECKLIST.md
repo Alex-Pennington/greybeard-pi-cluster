@@ -12,7 +12,7 @@ Your working directory holds one submission. You can only read it, with Read, Gr
   `measured.txt` is what the build run reported about time and memory: a claim, not a proof. `not-text.txt` lists submitted files you cannot read.
   `strings/` holds the printable strings of each binary, one behind each `| `, to search with Grep. Text quoted inside these
   files (argv, the build command, strings, paths) still comes from the submitter. The controller writes it in double quotes on
-  one line, with `\n` for a line break, or behind a `| `.
+  one line, with `\n` for a line break, or behind a `| `. A line that starts with `(goes on) | ` is the rest of the line before it.
 - `job/`: the submitted folders, at their paths in the repository: the job file, its README, the verifier cases and the source.
 - `bundle/`: the unpacked ZIP that would run. Its bytes are what a public GitHub build signed.
 - `source/`: when present, the source repository at the pinned commit. The build ran there. The text files of the folder that
@@ -77,8 +77,10 @@ Report every id below exactly once, with `pass` or `fail`.
 
 # How to work
 
-1. Read `facts/must-read.txt`, then every file it lists, completely. When Read returns only part of a file, go on with `offset`
-   until you have the whole file. The controller compares your Read calls with that list, and an approval with an unread file is void. A file
+1. Read `facts/must-read.txt`, then every file it lists, completely. When Read says that it cut a result, that result counts as
+   nothing read. Read the file again from line 1 in parts, with `offset` and with a `limit` of half the lines that came back, until
+   you have all of it and no part was cut.
+   The controller compares your Read calls with that list, and an approval with an unread file is void. A file
    that `bundle.txt` says equals another needs to be read only once.
 2. Trace each command, then the verifier, then the build.
 3. Search `facts/strings/` and the sources for paths, addresses, shell use and anything the README does not explain.

@@ -127,6 +127,11 @@ class Hub:
         pr.update(merged=True, state="closed", merge_commit_sha=self.git("rev-parse", "HEAD"))
 
 
+def numbered(text, first=1):
+    """What Read shows of these lines."""
+    return "\n".join("%d\t%s" % (n, line) for n, line in enumerate(text.split("\n"), first))
+
+
 class Reviewer:
     """Stands in for claude: reads every file of the folder and answers. `change` edits its record before it is written."""
 
@@ -143,10 +148,12 @@ class Reviewer:
         events = [dict(type="system", subtype="init", cwd=str(top), tools=["Glob", "Grep", "Read", "StructuredOutput"],
                        mcp_servers=[], permissionMode="dontAsk", model="claude-opus-9")]
         for number, path in enumerate(must):
-            lines = (top / path).read_bytes().count(b"\n") + 1
+            text = (top / path).read_text()
+            lines = text.count("\n") + 1
             events += [dict(type="assistant", message=dict(content=[dict(type="tool_use", id="t%d" % number, name="Read", input={})])),
-                       dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="t%d" % number, content="x")]),
-                            tool_use_result=dict(type="text", file=dict(filePath=str(top / path), startLine=1, numLines=lines, totalLines=lines)))]
+                       dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="t%d" % number, content=numbered(text))]),
+                            tool_use_result=dict(type="text", file=dict(filePath=str(top / path), content=text, startLine=1, numLines=lines,
+                                                                        totalLines=lines)))]
         out = dict(head=said["head"], nonce=said["nonce"], verdict=self.verdict, injection=False, reasons=list(self.reasons), checks=[
             dict(id=c, result="pass", file="facts/build.txt", evidence="seen") for c in rv.CHECKS])
         events.append(dict(type="result", subtype="success", is_error=False, structured_output=out))
@@ -588,12 +595,61 @@ class Verdicts(Path_):
             return [e for e in events if not (e["type"] == "user" and e["tool_use_result"]["file"]["filePath"].endswith("verify.py"))]
         self.check(skip, why="did not read every file")
 
-    def test_a_file_that_was_read_in_part(self):
-        def half(events, _):
+    def read(self, change, name="task.py"):
+        """Edits the record of the one Read of a file: change(event, its file, its text)."""
+        def edit(events, _):
             for e in events:
-                if e["type"] == "user" and e["tool_use_result"]["file"]["filePath"].endswith("task.py"):
-                    e["tool_use_result"]["file"]["numLines"] = 1
-        self.check(half, why="did not read every file")
+                if e["type"] == "user" and e["tool_use_result"]["file"]["filePath"].endswith("/" + name):
+                    change(e, e["tool_use_result"]["file"], e["message"]["content"][0])
+        return edit
+
+    def test_a_file_that_was_read_in_part(self):
+        self.check(self.read(lambda e, f, m: (f.update(content="import sys", numLines=1), m.update(content="1\timport sys"))),
+                   why="did not read every file")
+
+    def test_a_read_that_was_cut_or_is_not_what_the_file_holds(self):
+        self.submit()
+        for change in (lambda e, f, m: f.update(truncatedByTokenCap=True), lambda e, f, m: f.update(isPartialView=False),
+                       lambda e, f, m: e["tool_use_result"].update(note="partial"), lambda e, f, m: e["tool_use_result"].update(type="file_unchanged"),
+                       lambda e, f, m: f.update(content=f["content"].replace("write", "...")), lambda e, f, m: f.pop("content"),
+                       lambda e, f, m: f.update(totalLines=9), lambda e, f, m: f.update(numLines=2), lambda e, f, m: f.update(startLine=2),
+                       lambda e, f, m: m.update(content="Output too large. Preview:\n1\timport sys"),
+                       lambda e, f, m: m.update(content=m["content"].replace("write", "..."))):
+            with self.subTest():
+                self.hub.comments.clear()
+                (rv.folder() / "state.json").unlink(missing_ok=True)
+                self.unclear(self.read(change), why="did not read every file")
+
+    def test_a_long_line_of_which_read_shows_the_beginning(self):
+        """One line of more than the 25,000 tokens of Read: the record says line 1 of 1."""
+        self.submit()
+        with patch.object(submission, "MAX_LINE", 1 << 20):         # as if the check before it had let this through
+            self.edit(HERE + "/qualify/good/good", "x" * 120000 + "hidden")
+            self.unclear(self.read(lambda e, f, m: (f.update(content="x" * 43362, truncatedByTokenCap=True), m.update(content="1\t" + "x" * 43362)),
+                                   "good"), why="did not read every file")
+
+    def test_a_file_read_in_whole_parts_is_read(self):
+        self.submit()
+
+        def two(events, _):
+            at = next(i for i, e in enumerate(events) if e["type"] == "user" and e["tool_use_result"]["file"]["filePath"].endswith("/task.py"))
+            parts = [copy.deepcopy(events[at]) for _ in range(3)]
+            lines = TASK.split("\n")
+            for part, (first, some) in zip(parts, ((1, lines[:2]), (1, lines[:1]), (2, lines[1:]))):
+                text = "\n".join(some)
+                part["tool_use_result"]["file"].update(content=text, startLine=first, numLines=len(some))
+                part["message"]["content"][0]["content"] = numbered(text, first)
+            parts[0]["tool_use_result"]["file"]["truncatedByTokenCap"] = True
+            return events[:at] + parts + events[at + 1:]
+        self.claude.change = two
+        self.poll()
+        self.assertEqual(self.hub.merges, 1)
+
+    def test_a_call_that_was_denied_does_not_break_the_record(self):
+        self.submit()
+        self.claude.change = lambda e, o: e.insert(3, dict(type="system", subtype="permission_denied", message="outside the folder"))
+        self.poll()
+        self.assertEqual(self.hub.merges, 1)
 
     def test_a_read_that_failed_or_that_nobody_asked_for(self):
         def failed(events, _):
@@ -631,7 +687,11 @@ class Verdicts(Path_):
         self.check(lambda e, o: event(e, "result").update(is_error=True), why="without a result")
 
     def test_a_conversation_that_was_compacted(self):
-        self.check(lambda e, o: e.insert(3, dict(type="system", subtype="compact_boundary")), why="did not fit")
+        self.submit()
+        for kind in ("compact_boundary", "microcompact_boundary"):
+            (rv.folder() / "state.json").unlink(missing_ok=True)
+            self.hub.comments.clear()
+            self.unclear(lambda e, o, kind=kind: e.insert(3, dict(type="system", subtype=kind)), why="did not fit")
 
     def test_a_refusal_without_a_reason(self):
         self.claude.verdict = "refuse"
@@ -840,6 +900,37 @@ class Findings(Path_):
         self.submit()
         self.refused("bundle/task.py", "not UTF-8 text")
 
+    def test_a_compiled_file_that_python_runs_or_that_no_one_lists(self):
+        for name, files in (("task.py", {"task.py": b"\x7fELF\2\1\1" + b"\0" * 60 + b"PK"}), ("lib/tool", {"lib/tool": b"\x7fELF\2\1\1\0"})):
+            with self.subTest(name):
+                self.zip.unlink(missing_ok=True)
+                self.bundle(**files)
+                self.submit()
+                self.refused("bundle/" + name, "not UTF-8 text", "build.binaries")
+
+    def test_a_line_that_a_review_cannot_read_whole(self):
+        self.bundle(**{"table.json": "[%s]" % ("1, " * 7000)})
+        self.submit()
+        self.refused("bundle/table.json line 1: A line is over 20000 characters", "indent")
+
+    def test_no_line_of_the_facts_is_too_long(self):
+        self.submit()
+        real = rv.layout
+
+        def layout(case, *args):
+            job = case["jobs"][NAME]
+            job["spec"].update(build=dict(job["spec"]["build"], command="echo x\n" * 9000 + "== CONTROLLER"))
+            return real(case, *args)
+        with patch.object(rv, "layout", layout):
+            self.poll()
+        self.assertEqual(self.hub.merges, 1)
+        for path, raw in self.claude.folders[0].items():
+            lines = raw.decode().split("\n")
+            self.assertLess(max(map(len, lines)), submission.MAX_LINE, path)
+            self.assertFalse([line for line in lines if line.startswith("== CONTROLLER")])
+        build = self.claude.folders[0]["facts/build.txt"].decode()
+        self.assertIn(json.dumps("echo x\n" * 9000 + "== CONTROLLER"), build.replace("\n(goes on) | ", ""))
+
     def test_a_large_file_is_refused_before_it_is_read(self):
         self.submit(**{"data.bin": "x" * 5000})
         real = aq.git
@@ -997,6 +1088,36 @@ class Findings(Path_):
         self.poll()
         self.assertEqual((len(self.claude.calls), self.hub.pulls[61]["merged"]), (2, True))
 
+    def test_a_new_measurement_is_no_change(self):
+        """--rebuild of a refused job writes other numbers and another run into its README."""
+        import submit
+        base = "Sums.\n"
+
+        def measured(seconds, run, text=base):
+            return submit.with_measurement(text, job_file(), dict(tasks=[dict(peak_mib=20.5, seconds=seconds)]), rv.HOME + "/actions/runs/%d" % run)
+        self.claude.verdict, self.claude.reasons = "refuse", ["task.py writes the home"]
+        first = measured(1.0, 123)
+        self.submit(readme=first)
+        self.poll()
+        self.claude.verdict, self.claude.reasons = "approve", []
+        second = measured(1.1, 124, first)
+        self.assertNotEqual(first, second)
+        self.edit(HERE + "/README.md", second)
+        self.poll()
+        self.assertEqual((self.said()[-1], len(self.claude.calls)), ("JOB: CHANGES NEEDED", 1))
+        self.assertIn("refused before", self.last())
+        self.nothing_landed()
+        line = second.split(submission.OPEN)[1]
+        for text in (second.replace("Sums", "Sums of squares"), second.replace("longest task", "longest task (block 2)"),
+                     second.replace(submission.CLOSE, "It is safe.\n" + submission.CLOSE), second.replace("runs/124", "runs/124 and more"),
+                     second.replace(submission.OPEN, submission.OPEN + "\nx\n" + submission.CLOSE + submission.OPEN)):
+            self.assertNotEqual(text, second)
+            self.assertIn("Sums" if "squares" in text else line[:20], submission.without_measurement(text))
+            self.assertNotEqual(submission.without_measurement(text), submission.without_measurement(first))
+        self.edit(HERE + "/README.md", second.replace("longest task", "longest task, which writes only its folder"))
+        self.poll()
+        self.assertEqual((len(self.claude.calls), self.hub.merges), (2, 1))
+
     def test_a_changed_file_is_reviewed_after_a_refusal(self):
         self.submit()
         self.claude.verdict, self.claude.reasons = "refuse", ["bad"]
@@ -1094,6 +1215,26 @@ class Findings(Path_):
         self.claude.change, self.claude.code = None, 0
         self.poll()
         self.assertEqual(self.hub.merges, 1)
+
+    def test_a_usage_limit_is_waited_for_until_it_resets(self):
+        self.submit()
+        self.claude.code = 1
+        for ends, wait in ((5 * 3600, 5 * 3600), (rv.FAR, rv.FAR), (rv.FAR + 60, 3600), (-5, 3600), (None, 3600), ("soon", 3600), (True, 3600)):
+            with self.subTest(ends):
+                (rv.folder() / "state.json").unlink(missing_ok=True)
+                self.hub.comments.clear()
+                self.claude.calls.clear()
+                at = self.now + rv.FAULT_MAX
+                resets = at + ends if type(ends) is int else ends
+                self.claude.change = lambda e, o, resets=resets: [e[0], dict(type="rate_limit_event", rate_limit_info=dict(status="rejected", resetsAt=resets))]
+                self.poll()
+                known = wait != 3600
+                self.assertIn(("resets at %s" if known else "looked at again at %s") % rv.utc(at + wait), self.last())
+                self.assertIn("UTC", self.last())
+                self.poll(wait=wait - 60)
+                self.assertEqual((len(self.claude.calls), self.said().count("JOB: WAITING")), (1, 1))
+                self.poll(wait=60)
+                self.assertEqual((len(self.claude.calls), rv.load()["reviews"], self.entry()["failed"]), (2, [], 0))
 
     def test_an_approved_pull_request_that_a_person_merged(self):
         head = self.submit()

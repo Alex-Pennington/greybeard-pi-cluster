@@ -12,6 +12,7 @@ that passes in one place passes in the others. It trusts nothing: every file is 
     submission(raw)                   submission.json, parsed strictly
     odd_text(raw)                     what in a text a reader would not see, or None
     must_be_text(path, raw, spec)     whether a file is code that has to be readable text
+    without_measurement(text)         a README without the line that submit.py writes
     notes(annotations)                what a cluster-job run measured, from its public annotations
     measured(spec, result)            faults of a job file against that measurement
     room(name, spec, size)            whether an arm64 task fits in the free memory of a board
@@ -42,6 +43,7 @@ MAX_SECONDS = general_job.TASK_HOUR
 # Every limit of the path is here. The submitter, the build and the controller read the same ones.
 MAX_TEXT_FILES, MAX_TEXT_BYTES = 80, 1 << 20      # text of one job that a review reads, without its job.yaml
 MAX_JOB_FILE = 2 << 20                            # job.yaml: the review gets the values of a long task list in short
+MAX_LINE = 20000                                  # characters. The reviewer's Read cuts off at 25,000 tokens, also inside a line.
 MAX_JOBS, REVIEW_FILES, REVIEW_BYTES = 4, 160, 3 << 19    # jobs and text of one pull request
 BUNDLE_BYTES, BUNDLE_FILES = 256 << 20, 20000     # all bundles of one pull request, unpacked; files of one
 SNAPSHOT_FILES, SNAPSHOT_BYTES = 20000, 200 << 20 # files of one other repository; bytes of all of them together
@@ -158,23 +160,39 @@ def odd_text(raw):
 
 
 def started(spec):
-    """The files that the commands and the verifier start, as paths in the bundle."""
+    """(the scripts that python3 starts, the programs that start themselves) of the commands and the verifier, as paths in
+    the bundle."""
     entries = [e for e in part(spec, "commands").values()] + [part(spec, "verifier")]
-    out = set()
+    scripts, programs = set(), set()
     for entry in entries:
         argv = entry.get("argv") if isinstance(entry, dict) else None
         if type(argv) is list and argv and all(type(word) is str for word in argv):
-            out.add(argv[2] if argv[0] == "/usr/bin/python3" and len(argv) > 2 else argv[0])
-    return out
+            if argv[0] == "/usr/bin/python3" and len(argv) > 2:
+                scripts.add(argv[2])
+            else:
+                programs.add(argv[0])
+    return scripts, programs
+
+
+def library(path, raw):
+    """True for a shared library: an ELF file of that type with the name of one."""
+    return bool(re.search(r"\.so(\.[0-9]+)*$", path)) and raw[4:6] in (b"\1\1", b"\2\1") and raw[16:18] == b"\3\0"
 
 
 def must_be_text(path, raw, spec):
-    """True for a file that a person has to be able to read: code by its name, by #! or because a command or the
-    verifier starts it. path is in the bundle or in the repository. A compiled program (ELF) is not text."""
+    """True for a file that a person has to be able to read. path is in the bundle or in the repository. Code by its name and
+    what python3 starts is always text: Python also runs a file that begins like a program and ends like a ZIP. Any other ELF
+    file is a program when the job file pins it in build.binaries, or a shared library."""
+    def among(names):
+        return any(path == name or path.endswith("/" + name) for name in names)
+    scripts, programs = started(spec)
+    if "." + path.lower().rpartition(".")[2] in CODE or among(scripts):
+        return True
     if raw[:4] == b"\x7fELF":
-        return False
-    return ("." + path.lower().rpartition(".")[2] in CODE or raw[:2] == b"#!"
-            or any(path == name or path.endswith("/" + name) for name in started(spec)))
+        pinned = {name for name in part(part(spec, "build"), "binaries") if type(name) is str}
+        known = path[len("bundle/"):] in pinned if path.startswith("bundle/") else among(pinned)
+        return not (known or library(path, raw))
+    return raw[:2] == b"#!" or among(programs)
 
 
 def readable(files, spec):
@@ -184,14 +202,18 @@ def readable(files, spec):
     def fault(paths, problem, fix):
         if paths:
             faults.append(Fault(listed(paths), problem, fix))
-    text = {p: raw for p, raw in files.items() if is_text(raw)}
+    text, long = {p: raw for p, raw in files.items() if is_text(raw)}, []
     for path, raw in sorted(text.items()):
         odd = odd_text(raw)
         if odd:
             fault([path], "The file holds %s, which a reader does not see." % odd,
                   "Remove it. Text is UTF-8 with visible characters, tabs and newlines.")
+        long += ["%s line %d" % (path, n) for n, line in enumerate(raw.decode("utf-8").split("\n"), 1) if len(line) > MAX_LINE][:1]
+    fault(long, "A line is over %d characters, and a review cannot read it whole." % MAX_LINE,
+          "Break it into shorter lines, for example JSON with an indent, or make the data in the task.")
     fault([p for p, raw in files.items() if p not in text and must_be_text(p, raw, spec)],
-          "These files are code and are not UTF-8 text.", "Submit the source. Compile it in the build, not before.")
+          "These files are code and are not UTF-8 text.", "Submit the source and compile it in the build, not before. List each "
+          "program that the build makes in build.binaries, and name a shared library .so.")
     fault([p for p in text if "." + p.lower().rpartition(".")[2] in BLIND],
           "These are text files with the name of an image or document, which a review cannot read.",
           "Rename them, for example to .txt, or remove them.")
@@ -610,6 +632,21 @@ def room(name, spec, size=0):
                      res["min_available_mib"]),
                   "Raise min_available_mib to %d or more." % need if need <= MAX_FLOOR else
                   "Make them smaller: together they may have at most %d MiB." % MAX_FLOOR)]
+
+
+# The part of a README that submit.py writes. Another build of the same job changes only the numbers and the run in it.
+OPEN, CLOSE = "<!-- measured: submit.py writes this part -->", "<!-- /measured -->"
+MEASURED = ("Measured peak RSS %s MiB and %s s for the longest task, on GitHub's hosted %s runner: %s of %s tasks, one per "
+            "group ([run](%s)).")
+_NUMBER, _COUNT = r"[0-9]{1,9}(?:\.[0-9]{1,3})?", r"[0-9]{1,6}"
+WROTE = re.compile("\n" + re.escape(MEASURED) % (_NUMBER, _NUMBER, "(?:arm64|x86_64)", _COUNT, _COUNT, RUN.pattern) + "\n")
+
+
+def without_measurement(text):
+    """A README without the measured line, when all between the marks is exactly what submit.py writes. Else as it is."""
+    before, mark, rest = text.partition(OPEN)
+    line, end, after = rest.partition(CLOSE)
+    return before + mark + end + after if end and WROTE.fullmatch(line) else text
 
 
 def is_text(raw):

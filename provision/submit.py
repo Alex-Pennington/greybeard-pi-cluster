@@ -36,7 +36,7 @@ except ImportError:
 
 import general_job
 import submission
-from submission import Fault, HOME, REPO, ZERO40, ZERO64
+from submission import CLOSE, Fault, HOME, OPEN, REPO, ZERO40, ZERO64
 
 ROOT = Path(__file__).resolve().parent.parent
 OWNER = REPO.split("/")[0]
@@ -52,7 +52,6 @@ STATE = re.compile(r"JOB: (RECEIVED|WAITING|REVIEWING|CHANGES NEEDED|OUTSIDE THI
                    r"REFUSED|RETRYING|ENDED)\b")
 BAD = {"CHANGES NEEDED", "OUTSIDE THIS PATH", "REFUSED"}
 GOOD = {"QUEUED", "ENDED"}
-OPEN, CLOSE = "<!-- measured: submit.py writes this part -->", "<!-- /measured -->"
 
 
 class Stop(Exception):
@@ -325,6 +324,9 @@ class Submit:
         for name in sorted(self.tickets):
             faults.append(Fault("workloads/" + name, "%s was submitted before, and main has its ticket, so the name is closed." % name,
                                 "Use a new name, such as %s-2: rename the folder and correct the names in job.yaml." % name))
+        for name in sorted((self.registered - self.tickets) & self.unchanged(tree) if self.rebuild else ()):
+            faults.append(Fault("workloads/" + name, "%s is already registered in main, so the name is closed." % name,
+                                "Use a new name, such as %s-2, for a new job." % name))
         extra = [n for n in submission.jobs_in(p for s, _, p in changes if s != "D") if n not in self.names]
         gone = [n for n in extra if not self.disk(n, "job.yaml").exists()]
         if gone:        # renamed or removed here, and still in the last commit
@@ -413,6 +415,26 @@ class Submit:
                      env=literal)
         self.git("commit", "-q", "-m", message, "--pathspec-from-file=-", "--pathspec-file-nul", data=data, env=literal)
         return True
+
+    def reopen(self):
+        """--rebuild of a job that is in main, unchanged here and never registered: take its pins out, so that this branch
+        changes its job file. Returns the job files as they were."""
+        tree, was = self.tree(), {}
+        same = self.unchanged(tree)
+        if same:
+            self.others()
+            files = self.git.files(tree, self.folders())
+            for name in same - self.registered - self.tickets:      # check() refuses those, and a job with a fault
+                if not submission.check(name, files, pinned=False):
+                    path = self.disk(name, "job.yaml")
+                    was[path] = path.read_bytes()
+                    self.unpin([name])
+        return was
+
+    def unchanged(self, tree):
+        """The named jobs whose job file is as in main."""
+        changed = {path for _, _, path in self.changes(tree)}
+        return {n for n in self.names if "workloads/%s/job.yaml" % n not in changed}
 
     def merge_main(self):
         if self.git.ok("merge-base", "--is-ancestor", MAIN, "HEAD"):
@@ -649,7 +671,7 @@ class Submit:
         """Show the cluster's answers until every job is queued, or one is refused."""
         head, number = self.git.line("rev-parse", "HEAD"), row["number"]
         start, told, seen, over = self.clock(), self.clock(), set(), {}
-        say("Waiting for the cluster. It answers on the pull request, the first time within a few minutes.")
+        say("Waiting for the cluster. It answers on the pull request, the first time within a few minutes or after a review that is running.")
         while True:
             states = {}
             for comment in self.hub.all("repos/%s/issues/%d/comments" % (REPO, number)):
@@ -687,7 +709,12 @@ class Submit:
     # -- all of it
     def go(self, only_check=False, wait=True):
         self.prepare()
-        tree = self.tree()
+        was = self.reopen() if self.rebuild else {}
+        try:
+            tree = self.tree()
+        finally:
+            for path, raw in was.items() if only_check else ():
+                path.write_bytes(raw)
         if self.landed(tree) and not self.rebuild:
             say("Main has everything on this branch.")
             if not only_check:
@@ -735,8 +762,7 @@ def most(result, key):
 def with_measurement(text, spec, result, url):
     """The README with the measured line, between its marks. A README without marks gets them at the end."""
     arch = general_job.arch(spec)
-    line = ("Measured peak RSS %s MiB and %s s for the longest task, on GitHub's hosted %s runner: %d of %d tasks, one per "
-            "group ([run](%s))." % (most(result, "peak_mib"), most(result, "seconds"), arch, len(result["tasks"]), len(spec["tasks"]), url))
+    line = submission.MEASURED % (most(result, "peak_mib"), most(result, "seconds"), arch, len(result["tasks"]), len(spec["tasks"]), url)
     if OPEN in text and CLOSE in text.split(OPEN, 1)[1]:
         before, rest = text.split(OPEN, 1)
         return before + OPEN + "\n" + line + "\n" + CLOSE + rest.split(CLOSE, 1)[1]

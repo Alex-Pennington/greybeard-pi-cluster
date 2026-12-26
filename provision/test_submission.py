@@ -226,8 +226,16 @@ class OneReading(unittest.TestCase):
         spec["commands"]["count"]["argv"] = ["bin/run"]
         for path, raw, want in (("a/x.py", b"", True), ("x.SH", b"", True), ("x.pyc", b"\0", True), ("tool", b"#!/bin/sh", True),
                                 ("bin/run", b"\0", True), ("workloads/a/b/bin/run", b"\0", True), ("verify.py", b"\0", True),
-                                ("bin/run", b"\x7fELF\0", False), ("data.bin", b"\0", False), ("obin/run", b"\0", False)):
+                                ("data.bin", b"\0", False), ("obin/run", b"\0", False)):
             self.assertEqual(s.must_be_text(path, raw, spec), want, path)
+        spec["build"]["binaries"] = {"bin/run": "0" * 64, "verify.py": "0" * 64, "x.py": "0" * 64}
+        shared, program = b"\x7fELF\2\1\1" + b"\0" * 9 + b"\3\0", b"\x7fELF\2\1\1" + b"\0" * 9 + b"\2\0"
+        for path, raw, want in (("bin/run", program, False), ("workloads/a/b/bin/run", program, False), ("verify.py", program, True),
+                                ("bundle/verify.py", shared, True), ("bundle/bin/run", program, False), ("bundle/a/bin/run", program, True), ("x.py", program, True), ("tool", program, True), ("obin/run", program, True),
+                                ("lib/a.so", shared, False), ("a.so.1.2", shared, False), ("a.so", program, True), ("a.so", b"\x7fELF", True),
+                                ("a.sox", shared, True), ("tool", shared, True)):
+            self.assertEqual(s.must_be_text(path, raw, spec), want, (path, raw))
+        self.assertIn("build.binaries", problems({**template(), BASE + "/tool": program}, pinned=False))
         for broken in ({}, None, dict(commands=1), dict(commands={"a": 1}, verifier=dict(argv=[1]))):
             self.assertFalse(s.must_be_text("x", b"", broken))
         self.assertIn("not UTF-8 text", problems({**template(), BASE + "/x.py": b"# caf\xe9\n"}, pinned=False))
@@ -235,6 +243,15 @@ class OneReading(unittest.TestCase):
         self.assertIn("name of an image", problems({**template(), BASE + "/x.PDF": b"text"}, pinned=False))
         self.assertEqual(problems({**template(), BASE + "/x.png": b"\x89PNG\0"}, pinned=False), "")
         self.assertIn("for an agent", problems({**template(), BASE + "/a/CLAUDE.md": b"x"}, pinned=False))
+
+    def test_the_length_of_a_line(self):
+        for path in ("/job.yaml", "/x.json", "/qualify/good/note.txt"):
+            files = template()
+            files[BASE + path] = files.get(BASE + path, b"") + b"\n#" + "\u00e9".encode() * (s.MAX_LINE - 1) + b"\n"
+            self.assertEqual(problems(files, pinned=False), "")
+            files[BASE + path] = files[BASE + path][:-1] + b"x"
+            self.assertRegex(problems(files, pinned=False), re.escape(BASE + path) + r" line \d+ A line is over 20000 characters")
+        self.assertEqual(problems({**template(), BASE + "/x.bin": b"\0" * 30000}, pinned=False), "")
 
     def test_the_size_of_the_files(self):
         self.assertEqual(problems({**template(), BASE + "/a.bin": b"\0" * (4 << 20)}, pinned=False), "")
@@ -303,6 +320,7 @@ class Page(unittest.TestCase):
         for number, unit in ((s.MAX_JOB_FILE >> 20, "MiB"), (s.BUNDLE_BYTES >> 20, "MiB"), (s.MAX_ALL >> 20, "MiB"), (s.FETCH_BYTES >> 20, "MiB"),
                              (s.SNAPSHOT_BYTES >> 20, "MiB"), (s.MAX_TEXT_FILES, "files"), (s.REVIEW_FILES, "files")):
             self.assertRegex(self.TEXT, r"\| %d %s\b" % (number, unit))
+        self.assertIn("| {:,} characters |".format(s.MAX_LINE), self.TEXT)
 
 
 class Scope(unittest.TestCase):

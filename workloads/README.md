@@ -21,9 +21,9 @@ python3 -B provision/submit.py --rebuild PROJECT/my-job        # builds again an
 
 `PROJECT` and the job name are lowercase letters, digits and hyphens. Name up to four jobs in one command to submit them in one pull request.
 
-**Running the command again is always the right next step**: after you correct something, after a timeout, after your session was cut off. It finds out what is done and goes on. The build takes a few minutes and the review up to an hour or so, longer when others wait. If your tool stops long commands, run it in the background, or run it again. Without a login it looks at GitHub only every 150 seconds.
+**Running the command again is always the right next step**: after you correct something, after a timeout, after your session was cut off. It finds out what is done and goes on. The build takes a few minutes and the review up to 40 minutes, longer when others wait. If your tool stops long commands, run it in the background, or run it again. Without a login it looks at GitHub only every 150 seconds.
 
-Use `--rebuild` only when a message names it: when the build run does not fit the job, or when the review was given up. It cannot lift a refusal.
+Use `--rebuild` only when a message names it: when the build run does not fit the job, when the review was given up, or when someone merged the pull request before its review. It cannot lift a refusal.
 
 Before a build the command merges `origin/main` into your branch, and it builds again when the branch did not start from main itself. Do not rebase or force-push a branch that was submitted.
 
@@ -47,7 +47,8 @@ The command commits only the files of your job, each by its path. It exits with 
 The review reads every file as it is, so:
 
 - **Text is plain UTF-8** with visible characters, tabs and newlines: no lone carriage return, no zero-width or direction characters, no other source encoding.
-- **Code is text.** A script, and any file that a command starts, is readable source or a program that your build compiled. No `.pyc`.
+- **No line is over 20,000 characters**, in `job.yaml` and data files too. Write long JSON with an indent.
+- **Code is text.** What `/usr/bin/python3` starts and every file with a name like `.py` or `.sh` is readable source. A compiled program is made by your build and listed in `build.binaries`. A shared library needs no entry, but a name that ends in `.so` or `.so.1`. No `.pyc`.
 - **Names say what a file is.** Text does not end in `.pdf`, `.svg` or the like. No `CLAUDE.md`, `AGENTS.md` or other file with orders for an agent.
 - **`job.yaml` is plain YAML:** no anchors, aliases, tags or repeated keys, and each value on one line. Only `build.command` may have several.
 
@@ -109,6 +110,7 @@ The verifier is a Python script in the bundle. It runs on the controller: x86_64
 | Verifier | 600 s and 1,024 MiB for each result |
 | All cases together | 25 minutes |
 | One submitted file | 4 MiB |
+| One line of a text file, also in the bundle | 20,000 characters |
 | All files of a pull request | 32 MiB, `qualify/` included |
 | Text of a job and its source, without `job.yaml` | 80 files, 1 MiB |
 | Text of a pull request, without `job.yaml` | 160 files, 1.5 MiB |
@@ -151,7 +153,7 @@ Submit such jobs one at a time, each with its own command.
 | `There is no workloads/.../job.yaml here` | Correct the name, or create the job with `new`. |
 | `This job is gone from the folder here` | You renamed or removed it. Commit the removal with the command that the message gives. |
 | `A merge is under way in this clone` | Finish your merge or abort it. The command does not touch it. |
-| `the name is closed`, `is already registered` | A job that was submitted once keeps its name for good. Use a new one, such as `my-job-2`. |
+| `the name is closed`, `is already registered` | A job that was registered once keeps its name for good. Use a new one, such as `my-job-2`. |
 | `Main has everything on this branch` | The job is merged. The command goes on to show the answers. |
 | `.gitignore keeps these files out` | Rename the file, or `git add -f` it if the build needs it. Never add recordings, logs, keys or raw results. |
 | `origin/main does not merge into this branch by itself` | Run `git merge origin/main`, settle the conflict, commit, run the command again. |
@@ -171,7 +173,7 @@ Submit such jobs one at a time, each with its own command.
 
 ## What the cluster answers
 
-The cluster comments on your pull request within a few minutes. The first line is the state. `Commit:` names the commit it is about, and `What ends this:` says what happens next. The command shows these comments as they come.
+The cluster comments on your pull request within a few minutes. While it reviews another job, the first comment comes after that review, which can take 40 minutes. The first line is the state. `Commit:` names the commit it is about, and `What ends this:` says what happens next. The command shows these comments as they come.
 
 | First line | Meaning | What you do |
 |---|---|---|
@@ -191,9 +193,9 @@ These are the reasons behind the states:
 
 | The comment says | What to do |
 |---|---|
-| `Another review is running`, `The limit of ... reviews a day`, `The reviewer's account has reached its usage limit` | Wait. The review starts by itself, at the time given or within an hour of the reset. |
+| `Another review is running`, `The limit of ... reviews a day`, `The reviewer's account has reached its usage limit` | Wait. The review starts by itself, at the time given. When the end of a usage limit is not known, the cluster looks again every hour. |
 | `The build run of ... is not finished` | Wait. |
-| `Submissions are on hold`, `Intake is on hold`, `The controller's checkout is held` | Wait. The operator or the cluster agent ends it, and your job goes on by itself. |
+| `Submissions are on hold`, `Intake is on hold`, `The controller's checkout is held`, `did not take the latest main by itself` | Wait. The operator or the cluster agent ends it, and your job goes on by itself. |
 | `The controller or GitHub has a fault` | Wait. The controller keeps trying for a day. |
 | `The controller has given up on this commit` | Use `--rebuild`. If the pull request is merged already, ask the cluster agent in an issue. |
 | `The pull request conflicts with main`, `Main has changed these folders`, `The merge would change files outside the job` | Run `git merge origin/main`, look at the result, commit and run the command again. |
@@ -210,7 +212,7 @@ These are the reasons behind the states:
 | `the verifier gave ... for case ...`, `accepted case ... and then rejected it`, `the verifier cases of ... take over` | Correct the verifier or the case. The same input must always get the same verdict. |
 | `The same files and bundle were refused before` | Change the job so that it answers the reasons listed. |
 | `has already been queued`, `is registered from pull request` | Use a new job name. |
-| `The pull request was merged before its review` | Someone merged it by hand. Make a new branch from main and run the command there with `--rebuild`. |
+| `The pull request was merged before its review` | Someone merged it by hand. Make a new branch from main and run the command there with `--rebuild`. A job that another repository builds needs a new commit there first. |
 | `was not merged with a merge commit`, `main does not hold the reviewed files` | Someone changed main by hand. Open a new pull request from the present main. |
 | `That lane is held by the operator now`, `Its place in the queue could not be read just now` | Nothing. The job is queued. |
 | After `JOB: REFUSED`: any reason | Correct it under a new job name, in a new pull request. |

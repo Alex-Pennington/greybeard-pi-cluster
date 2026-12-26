@@ -351,6 +351,45 @@ class Command(unittest.TestCase):
         self.hub.pulls.clear()
         self.assertIn("nothing to submit", self.submit(code=1))
 
+    def rebuild(self, code=0, **more):
+        try:
+            self.quiet(submit.Submit([NAME], self.root, self.hub, rebuild=True).go, **{"wait": False, **more})
+        except submit.Stop as stop:
+            self.said += str(stop)
+            self.assertEqual(stop.code, code, self.said)
+        else:
+            self.assertEqual(code, 0, self.said)
+        return self.said
+
+    def test_rebuild_of_a_job_that_was_merged_before_its_review(self):
+        self.submit()
+        old = self.spec()["source"]["git_commit"]
+        self.merge_pull_request()
+        self.git("fetch", "-q", "origin")
+        self.git("switch", "-q", "-c", "again", "origin/main")
+        raw, head = self.file().read_bytes(), self.git("rev-parse", "HEAD")
+        self.assertIn("Still to build", self.rebuild(only_check=True))
+        self.assertEqual((self.file().read_bytes(), self.git("rev-parse", "HEAD"), self.git("status", "--porcelain")), (raw, head, ""))
+        self.assertIn("Opened pull request", self.rebuild())
+        new = self.spec()["source"]["git_commit"]
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.git("merge-base", "origin/main", new), head)
+        self.assertEqual(self.hub.git("rev-parse", "again").strip(), self.git("rev-parse", "HEAD"))
+        self.assertIn("workloads/%s/job.yaml" % NAME, self.git("diff", "--name-only", "origin/main", "HEAD").split())
+
+    def test_rebuild_of_a_job_that_is_registered_or_has_a_ticket(self):
+        self.submit()
+        other = self.merge_pull_request()
+        for file, text in (("registry.json", {NAME: "a" * 64}), ("tickets.json", {NAME: dict(pr=7)})):
+            (other / "provision/registry.json").write_text("{}\n")
+            (other / "provision" / file).write_text(json.dumps(text, indent=2) + "\n")
+            for args in (["commit", "-q", "-am", file], ["push", "-q", "origin", "main"]):
+                subprocess.run(["git", "-C", str(other), *args], check=True)
+            self.git("fetch", "-q", "origin")
+            self.git("switch", "-q", "-C", "again", "origin/main")
+            self.assertIn("the name is closed", self.rebuild(code=1))
+            self.assertEqual((self.git("status", "--porcelain"), len(self.hub.built)), ("", 1))
+
     def test_a_name_with_a_ticket_is_closed(self):
         self.submit()
         self.ticket(self.merge_pull_request())

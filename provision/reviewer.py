@@ -70,7 +70,7 @@ BUDGET, SECONDS, MEMORY = "10", 2400, "4G"
 DAY, CAP_ALL, CAP_PR = 86400, 10, 4  # reviews started in any 24 hours, failed ones included
 TRIES = 3                            # reviews of one head before it is given up
 AGAIN = 1800                         # seconds between two tries of a failed review
-LIMITED = 3600                       # seconds to the next look after the reviewer's account reached its usage limit
+LIMITED, FAR = 3600, 7 * DAY         # seconds to the next look at a usage limit whose end is not known, and the farthest end believed
 GIVE_UP, GIVE_UP_FAULTS = DAY, 20    # seconds and number of faults in a row on one head before the controller stops trying
 PAUSE, FAULT, FAULT_MAX = 300, 120, 3600     # seconds to the next look at a waiting or faulty submission
 STRINGS_BYTES, NOTED = 4 << 20, 5000 # of one binary: what facts/strings/ keeps, and how many notable ones are counted
@@ -113,7 +113,12 @@ class Unclear(Exception):
 
 
 class Limit(Exception):
-    """The reviewer's account has no usage left now. It says nothing about the submission."""
+    """The reviewer's account has no usage left now. It says nothing about the submission. `resets` are the times that the
+    record gives for the end of it."""
+
+    def __init__(self, resets=()):
+        super().__init__("usage limit")
+        self.resets = resets
 
 
 class Gone(Exception):
@@ -722,12 +727,18 @@ def remote_of(repo):
     return "https://github.com/%s.git" % repo
 
 
+def wrapped(line):
+    """A line of facts/ in pieces that one Read shows whole. The mark keeps a later piece from looking like a line of its own."""
+    size = submission.MAX_LINE // 2
+    return [line[:size]] + ["(goes on) | " + line[at:at + size] for at in range(size, len(line), size)]
+
+
 def layout(case, top, scratch):
     """Write the reviewer's folder. Returns {"must": {path: bytes}, "partial": {path}, "same": {path: sha256}}."""
     wrote, texts, must = {}, {}, {}     # sha256 of every file and of every text, and the bytes of what must be read
 
     def put(path, data, read=False):
-        data = data if isinstance(data, bytes) else ("\n".join(data) + "\n").encode()
+        data = data if isinstance(data, bytes) else ("\n".join(piece for line in data for piece in wrapped(line)) + "\n").encode()
         dest = top / path
         dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         dest.write_bytes(data)
@@ -864,24 +875,46 @@ def events_of(raw):
     return out
 
 
+def parts(event):
+    """The parts of a message. Other events, such as a denied call, have a text or nothing there."""
+    message = event.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [p for p in content if isinstance(p, dict)] if isinstance(content, list) else []
+
+
+WHOLE = {"filePath", "content", "numLines", "startLine", "totalLines"}     # a result that was cut has one more key
+
+
+def shown(part, result, top):
+    """(path, line numbers) of one result of Read, or None. It counts only in the one form known for a complete result, and
+    only when its lines are those of the file, both in the record and in the text that the reviewer got."""
+    got = result.get("file") if isinstance(result, dict) and set(result) == {"type", "file"} and result["type"] == "text" else None
+    if not isinstance(got, dict) or set(got) != WHOLE or part.get("is_error"):
+        return None
+    first, text, seen = got["startLine"], got["content"], part.get("content")
+    path = os.path.relpath(os.path.normpath(str(got["filePath"])), top)
+    if type(first) is not int or first < 1 or type(text) is not str or type(seen) is not str or not exists(top, path):
+        return None
+    lines, there = text.replace("\r\n", "\n").split("\n"), (top / path).read_bytes().decode(errors="replace").replace("\r\n", "\n").split("\n")
+    if (got["numLines"], got["totalLines"]) != (len(lines), len(there)) or lines != there[first - 1:first - 1 + len(lines)]:
+        return None
+    given = seen.split("\n")            # each line behind its number
+    if len(given) < len(lines) or not all(a.rstrip("\r").endswith(b) for a, b in zip(given, lines)):
+        return None
+    return path, range(first, first + len(lines))
+
+
 def lines_read(events, top):
-    """{path in the folder: set of line numbers} that Read really returned."""
+    """{path in the folder: set of line numbers} that Read really returned. Several results add up."""
     asked, seen = set(), {}
     for event in events:
-        content = (event.get("message") or {}).get("content")
-        for part in content if isinstance(content, list) else []:
-            if not isinstance(part, dict):
-                continue
+        for part in parts(event):
             if event.get("type") == "assistant" and part.get("type") == "tool_use" and part.get("name") == "Read":
                 asked.add(part.get("id"))
-            result = event.get("tool_use_result")
-            if (event.get("type") == "user" and part.get("type") == "tool_result" and part.get("tool_use_id") in asked
-                    and not part.get("is_error") and isinstance(result, dict) and result.get("type") == "text"):
-                got = result.get("file") or {}
-                path = os.path.relpath(os.path.normpath(str(got.get("filePath"))), top)
-                first, count = got.get("startLine"), got.get("numLines")
-                if type(first) is int and type(count) is int and 0 < first and 0 <= count < 1 << 24:
-                    seen.setdefault(path, set()).update(range(first, first + count))
+            if event.get("type") == "user" and part.get("type") == "tool_result" and part.get("tool_use_id") in asked:
+                found = shown(part, event.get("tool_use_result"), top)
+                if found:
+                    seen.setdefault(found[0], set()).update(found[1])
     return seen
 
 
@@ -910,9 +943,11 @@ def assess(code, raw, given, top, head, nonce):
     results = [e for e in events if e.get("type") == "result"]
     if len(results) == 1 and results[0].get("subtype") == "error_max_budget_usd":
         raise Unclear("the review stopped at its budget")
-    if any(e.get("type") == "rate_limit_event" and (e.get("rate_limit_info") or {}).get("status") == "rejected" for e in events):
+    limits = [e["rate_limit_info"] for e in events if e.get("type") == "rate_limit_event" and isinstance(e.get("rate_limit_info"), dict)]
+    limits = [info for info in limits if info.get("status") == "rejected"]
+    if limits:
         # Only a review that the limit ended is free. One that went on to its end has cost what a review costs.
-        raise Unclear("the reviewer's account reached its usage limit on the way") if code == 0 else Limit()
+        raise Unclear("the reviewer's account reached its usage limit on the way") if code == 0 else Limit([i.get("resetsAt") for i in limits])
     need(code == 0, "the reviewer ended with an error")
     starts = [e for e in events if e.get("type") == "system" and e.get("subtype") == "init"]
     need(starts, "the review did not start as it should")
@@ -923,11 +958,11 @@ def assess(code, raw, given, top, head, nonce):
         need(start.get("permissionMode") == "dontAsk" and start.get("cwd") == str(top), "the review did not start as it should")
         need("opus" in str(start.get("model")), "the review ran on another model than it should")
     for event in events:
-        content = (event.get("message") or {}).get("content")
-        if event.get("type") == "assistant" and isinstance(content, list):
-            need(all(p.get("name") in TOOLS for p in content if isinstance(p, dict) and p.get("type") == "tool_use"),
+        if event.get("type") == "assistant":
+            need(all(p.get("name") in TOOLS for p in parts(event) if p.get("type") == "tool_use"),
                  "the reviewer used another tool than it should")
-    need(not any(e.get("subtype") == "compact_boundary" for e in events), "the submission did not fit in one review")
+    # Both kinds take text out of the conversation that was read before.
+    need(not any(e.get("subtype") in ("compact_boundary", "microcompact_boundary") for e in events), "the submission did not fit in one review")
     need(len(results) == 1 and results[0].get("subtype") == "success" and results[0].get("is_error") is False,
          "the reviewer ended without a result")
     out = results[0].get("structured_output")
@@ -956,9 +991,13 @@ def exists(top, path):
 
 
 def content(name, job, tree):
-    """What a job is, whatever pull request, commit and run it came with: a refusal of it stands (`refusals`)."""
+    """What a job is, whatever pull request, commit, run and measurement it came with: a refusal of it stands (`refusals`)."""
     own = ["workloads/%s/%s" % (name, f) for f in ("job.yaml", "submission.json")]
     spec, _ = submission.parse(name, {own[0]: job["raw"]})
+    readme = "workloads/%s/README.md" % name
+    if readme in tree:
+        mode, raw = tree[readme]
+        tree = {**tree, readme: (mode, submission.without_measurement(raw.decode(errors="surrogateescape")).encode(errors="surrogateescape"))}
     return general_job.sha(json.dumps([
         without_pins(spec), spec["bundle"]["sha256"], submission.submission(tree[own[1]][1])["also_read"],
         {p: h for p, h in aq.hashes(tree).items() if p not in own and any(submission.inside(p, f) for f in job["folders"])},
@@ -1010,9 +1049,10 @@ def review(state, entry, case, given, top, now):
         old.unlink()
     try:
         out = assess(code, transcript.read_bytes(), given, top, case["head"], nonce)
-    except Limit:
+    except Limit as limit:
         state["reviews"].pop()
-        state["limited"] = now + LIMITED
+        ends = [int(t) for t in limit.resets if type(t) in (int, float) and now < t <= now + FAR]
+        state["limited"], state["resets"] = max(ends, default=now + LIMITED), bool(ends)
         entry["reviewing"] = False
         raise
     data = dict(binding(case), verdict=out["verdict"], checks=out["checks"], reasons=out["reasons"], injection=out["injection"], at=now)
@@ -1159,8 +1199,13 @@ def utc(seconds):
     return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(seconds))
 
 
-LIMIT = ("The reviewer's account has reached its usage limit. This is no verdict on the submission and does not count as a try.",
-         "the limit resets. It is looked at again every hour by itself.")
+def limited(state):
+    """The wait for the reviewer's account. With a known end there is one comment for each end, else one in all."""
+    until, known = state["limited"], state.get("resets")
+    return Wait("limit:%d" % (until // 600) if known else "limit",
+                "The reviewer's account has reached its usage limit. This is no verdict on the submission and does not count as a try.",
+                "the limit resets at %s. The review then starts by itself." % utc(until) if known else
+                "the limit resets. The time is not known. It is looked at again at %s, and from then on every hour, by itself." % utc(until))
 
 
 def look(entry):
@@ -1176,7 +1221,7 @@ def may_review(state, entry, now, turn):
     if entry["again"] > now:
         raise Wait()
     if state.get("limited", 0) > now:
-        raise Wait("limit", *LIMIT)
+        raise limited(state)
     free = cap(state, entry["pr"], now)
     if free:
         raise Wait("cap:%d" % (free // 600), "The limit of %d reviews a day, %d for one pull request, is reached." % (CAP_ALL, CAP_PR),
@@ -1238,7 +1283,7 @@ def work(state, entry, get, send, ledger, clock, turn):
                 try:
                     verdict = review(state, entry, case, given, room, int(clock()))
                 except Limit:
-                    raise Wait("limit", *LIMIT) from None
+                    raise limited(state) from None
                 except Unclear as error:
                     failed(entry, str(error), int(clock()))
                     return
