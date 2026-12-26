@@ -1,0 +1,130 @@
+# Build and measure submitted cluster jobs (workloads/README.md). One workflow for every job: a push builds the
+# jobs whose job.yaml is not pinned yet, and a push of pinned jobs builds nothing. provision/submit.py waits for
+# the run of its commit and reads the results from the annotations, which need no login.
+#
+# A job whose source is another public repository is built there: that repository calls this file with the job's
+# name and the branch of this repository that holds it (workloads/CI.md).
+#
+# It holds no secret. Every third-party action is pinned by full commit SHA (tag in the trailing comment).
+name: cluster-job
+
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["workloads/**"]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      job:
+        description: The job to build, PROJECT/JOB.
+        type: string
+        required: true
+      cluster-ref:
+        description: The branch of Alex-Pennington/greybeard-pi-cluster that holds workloads/PROJECT/JOB.
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.job && 'Alex-Pennington/greybeard-pi-cluster' || github.repository }}
+          ref: ${{ inputs.cluster-ref || github.sha }}
+          persist-credentials: false
+      - id: plan
+        env:
+          JOB: ${{ inputs.job }}
+        run: |
+          git fetch -q --depth=1 origin main
+          /usr/bin/python3 -B provision/job_ci.py plan --job "$JOB"
+
+  bundle:
+    name: bundle ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/build-bundle.yml
+    with:
+      job-name: ${{ matrix.job }}
+      architecture: ${{ matrix.architecture }}
+      source-commit: ${{ github.sha }}
+      build-command: ${{ matrix.command }}
+      bundle: ${{ matrix.job }}.zip
+      retention-days: 90
+
+  measure:
+    name: measure ${{ matrix.name }}
+    needs: [plan, bundle]
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    runs-on: ${{ matrix.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 350
+    env:
+      NAME: ${{ matrix.name }}
+      JOB: ${{ matrix.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.job && 'Alex-Pennington/greybeard-pi-cluster' || github.repository }}
+          ref: ${{ inputs.cluster-ref || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bundle-${{ matrix.job }}
+          path: dl
+      - name: Measure
+        run: |
+          /usr/bin/python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -qy python3-yaml
+          sudo sh provision/setup-verify-sandbox "$USER"
+          /usr/bin/python3 -B provision/job_ci.py measure "$NAME" "dl/$JOB.zip" out "$GITHUB_SHA"
+      - name: Result
+        if: always()
+        run: /usr/bin/python3 -B provision/job_ci.py say result "$NAME" out
+      - name: Files of the smoke attempt
+        if: always()
+        run: /usr/bin/python3 -B provision/job_ci.py say smoke "$NAME" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: measure-${{ matrix.job }}
+          path: |
+            out/result.json
+            out/smoke.txt
+          if-no-files-found: ignore
+          retention-days: 90
+
+  explain:
+    name: explain a failed build
+    needs: [plan, bundle]
+    if: failure() && needs.bundle.result == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.job && 'Alex-Pennington/greybeard-pi-cluster' || github.repository }}
+          ref: ${{ inputs.cluster-ref || github.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -B provision/job_ci.py explain

@@ -1,66 +1,54 @@
-# Replace nulls and empty lists. This is a review manifest, never a shell script.
-# The general runner (provision/general_job.py) reads schema_version 2 and rejects any
-# file that fails its contract. It never runs a command from this file through a shell:
-# each command is an argv list, and only the placeholders named below are substituted.
+# One cluster job. The runner reads this file and never runs it through a shell: each command is a list of words.
+# It takes exactly these sections. workloads/README.md explains every limit.
 schema_version: 2
-project: null            # lowercase-with-hyphens
-job_name: null           # lowercase-with-hyphens; the workload name is project/job_name
-source:
-  repository: null       # https:// URL of the application repository
-  git_commit: null       # full 40-character commit
-  working_directory: null
+project: PROJECT         # the two folder names, lowercase-with-hyphens
+job_name: JOB
+source:                  # what the bundle is built from
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  working_directory: workloads/PROJECT/JOB                  # the folder that holds the source
 bundle:
-  sha256: null           # SHA-256 of the worker bundle ZIP the operator stages on the controller
-# arm64 runs on the Pi 4 boards only. x86_64 runs on the confined x86 slots only (Ubuntu 24.04,
-# Python 3.12), never on a Pi; build and target architecture must match. An x86_64 workload must
-# fit one slot: resources.peak_ram_mib <= 448 and timeout_seconds <= 200, and it may write only
-# under {attempt_dir} and {work_dir} (no /tmp, so glibc tmpfile() fails). Its pinned binaries may
-# be static or dynamically linked against /lib64/ld-linux-x86-64.so.2; see MANAGEMENT.md,
-# "General runner on x86 slots".
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
 build:
-  architecture: arm64    # or x86_64
-  command: null          # how the bundle was built from git_commit (review text)
-  binaries: {}           # relative path inside the bundle -> SHA-256, one entry per executable
-  # static_only: true    # optional, x86_64 only: every binary is static, so the slot drops
-  #                      # EXECUTE on the ELF interpreter (which would let it run any readable file)
+  architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
+  command: bash workloads/PROJECT/JOB/build.sh    # runs from the repository root and writes $OUT/JOB.zip
+  binaries: {}           # each compiled program: path in the bundle -> 64 zeros in quotes; submit.py writes the hash
 target:
   architecture: arm64    # the same as build.architecture
   os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
-  dependencies: []
-tasks:                   # stable IDs; a retry reuses the same ID, seed and parameters
-  - id: null             # letters, digits and . _ + / -
-    group: null          # selects a command below
-    seed: null           # integer or list of integers; never from the worker, retry or clock
-    params: {}           # optional name -> short value, available as {param.NAME}
-commands:                # one entry per task group
-  example-group:
-    # argv[0] is /usr/bin/python3 followed by -I and a script in the bundle, or a binary
-    # listed in build.binaries. Placeholders: {task_id} {group} {seed} {attempt_dir}
-    # {work_dir} {param.NAME}. {attempt_dir} is returned to the controller; {work_dir} is not.
-    argv: []
-    exit_codes: [0]      # exits the worker returns for verification; others fail the attempt
+  dependencies: []       # what the task needs beyond Python's standard library; it must be in the bundle
+tasks:                   # a retry runs the same task again, so the same id and seed must give the same result
+  - {id: block/0, group: count, seed: 0}    # id: letters, digits and . _ + / -    params: {name: value} is optional
+  - {id: block/1, group: count, seed: 1}
+  - {id: block/2, group: count, seed: 2}
+commands:                # one per task group
+  count:
+    # The first word is /usr/bin/python3, then -I and a script in the bundle; or a program of build.binaries.
+    # Placeholders: {task_id} {group} {seed} {attempt_dir} {work_dir} {param.NAME}
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]      # a task that ends with another status failed and is tried again
 smoke:
-  task: null             # a task ID above with a known answer; it runs first
-  boards: 1              # 1, or 2 for two sequential qualifications on distinct boards
+  task: block/0          # runs first and alone; it has a known answer
+  boards: 1              # 1, or 2 to qualify on two boards
   expect_exit: 0
-verifier:
-  # Runs on the controller as a DynamicUser with no network and a read-only view of the
-  # bundle and the attempt. argv is /usr/bin/python3, -I, a script in the bundle, then
-  # arguments. Placeholders: {task_id} {group} {seed} {attempt_dir} {exit} {param.NAME}.
-  argv: []
+verifier:                # a Python script of the bundle that judges each result, on the controller
+  # Placeholders: {task_id} {group} {seed} {attempt_dir} {exit} {param.NAME}
+  argv: [/usr/bin/python3, -I, verify.py, --task-id, "{task_id}", --seed, "{seed}",
+         --attempt-dir, "{attempt_dir}", --exit, "{exit}"]
   accept_exit: [0]
   timeout_seconds: 60    # at most 600
   memory_mib: 256        # at most 1024
-resources:
-  cpus: 1                # one CPU per task
-  peak_ram_mib: null     # group RSS stop, at most 640
-  scratch_mib: null      # attempt plus work directory, at most 1024
-  timeout_seconds: null  # wall clock stop, at most 3600
-  output_mib: null       # returned attempt directory, at most 16
-  min_available_mib: null  # board admission floor before a task, 128 to 900
-  expected_seconds: null
-outputs: []  # Relative filenames and formats in the attempt directory.
-constraints:
+resources:               # of one task
+  cpus: 1                # always 1
+  peak_ram_mib: 64       # the task is stopped above this
+  scratch_mib: 16        # attempt_dir and work_dir together
+  timeout_seconds: 60    # the task is stopped after this
+  output_mib: 1          # attempt_dir, which is returned
+  min_available_mib: 256 # free memory a board must have before the task starts
+  expected_seconds: 5    # the longest task, on a Pi 4
+outputs: [result.json]
+constraints:             # always these three
   offline: true
   physical_rf: false
   privileged_access: false
