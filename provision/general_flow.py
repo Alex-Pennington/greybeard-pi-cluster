@@ -116,6 +116,7 @@ class Flow:
         self.cooling = False
         self.waves_started = 0
         self.silent, self.dirty = collections.Counter(), set()
+        self.lost_at = {}               # board -> when its last counted loss was found
         attempts, previous, used, refusals, _ = job.tally(
             self.waves, include_losses=False, board_state=(self.silent, self.dirty))
         self.attempts, self.previous, self.used, self.refusals = attempts, previous, used, refusals
@@ -388,11 +389,11 @@ class Flow:
                 self.turn_away(wave)
             result = job.reconcile_wave(self.root, wave.folder, self.spec, self.bundle, seen=wave.judged)
             for board in result.get("unreachable", ()):
-                self.lose(board)
+                self.lose(board, wave)
                 self.dirty.add(board)
                 self.used.add(board)
             for board in result.get("absent", ()):     # Never started: nothing to stop, no attempt.
-                self.lose(board)
+                self.lose(board, wave)
                 self.cooldown[board] = self.clock() + REFUSAL_COOLDOWN
             record = job.loss_record({"assignments": wave.plan}, result)
             if record:
@@ -410,7 +411,8 @@ class Flow:
                     self.account(board, row, None, refused=True)
                 else:
                     self.account(board, row, result["failed"].get(board), streak=not timed_out)
-            fresh = {n for n, row in wave.plan.items() if row["task"] not in self.known}
+            shared = set(result.get("full", ())) | set(result.get("crowded", ()))   # No evidence about the build.
+            fresh = {n for n, row in wave.plan.items() if row["task"] not in self.known and n not in shared}
             if timed_out:
                 self.wave_fault(error)
             elif (len(fresh) >= WHOLE_WAVE and not result["accepted"] and len(fresh & set(result["failed"])) > 1
@@ -421,7 +423,11 @@ class Flow:
             self.release(wave)
         return bool(finished)
 
-    def lose(self, board):
+    def lose(self, board, wave):
+        """One loss of contact takes every task on the board, each in its own wave: it counts once."""
+        if wave.started <= self.lost_at.get(board, float("-inf")):
+            return
+        self.lost_at[board] = self.clock()
         self.silent[board] += 1
         if self.silent[board] == SILENT_LIMIT:
             print("Board dropped", self.root.name, board, "after", SILENT_LIMIT, "tasks lost in a row", flush=True)
@@ -546,7 +552,8 @@ class Flow:
         previous = self.previous.copy()
         for task, boards in job.lost_boards(self.losses).items():
             previous[task] = previous[task] | boards
-        tasks = job.plan_wave(self.spec, self.accepted, self.attempts, previous, sorted(facts),
+        tasks = job.plan_wave(self.spec, self.accepted, self.attempts, previous,
+                              sorted(facts, key=lambda n: (load[n], n)),     # Boards without a task first.
                               self.smoke_done(), None, skip, admit=admit, size=size, last=self.known)
         if not tasks:
             required = pending if self.smoke_done() else [self.smoke]
@@ -704,8 +711,9 @@ class Flow:
             # The floor is for a board without a task. On one with tasks the board itself decides on room.
             live = {n: t for n, t in wave.tasks.items() if n in admitted
                     and (free[n] >= self.floor or self.slotted and n not in wave.first)}
-            with self.lock:
-                self.idle.update({n: free[n] for n in wave.first if n in live})
+            with self.lock:     # A bundle an earlier task left there is out of the reading already.
+                self.idle.update({n: free[n] + (self.packed * 1024 if n in self.used else 0)
+                                  for n in wave.first if n in live})
             for name in set(wave.tasks) - set(live):
                 self.cooldown[name] = self.clock() + AUDIT_COOLDOWN
             with self.lock:

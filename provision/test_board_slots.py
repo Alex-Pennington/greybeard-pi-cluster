@@ -373,6 +373,8 @@ class Run(Board):
         self.assertEqual((row["failure"], row["slot"]["crowded"]), ("ValueError", True))
         self.assertIn("measured memory", job.crowded(self.path / "receipt-0.zip", spec))
         self.assertIsNone(job.crowded(self.path / "receipt-0.zip", dict(spec, task="other")))
+        spec, row = self.hog(exit_codes=[7])                                # any other failure beside others, too
+        self.assertEqual((row["reason"], row["slot"]["crowded"]), ("Exit status outside the declared codes", True))
         spec, row = self.hog()                                              # not measured: no such stop
         self.assertNotIn("failure", row)
 
@@ -591,6 +593,38 @@ class TurnedAway(unittest.TestCase):
                                  (0, 0, set()) if full else (0, 1, {"b01"}))
 
 
+class LostContact(unittest.TestCase):
+    """One loss of contact takes four tasks in four waves and counts once; the next one counts again."""
+
+    def test_in_the_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folders = []
+            for number, (planned, found) in enumerate(((10, 100), (20, 101), (30, 102), (40, 103), (200, 300))):
+                folder = Path(tmp) / ("wave-%04d" % number)
+                folder.mkdir()
+                (folder / "plan").write_text(json.dumps(dict(assignments=dict(
+                    b01=dict(task="t%d" % number, key="k", limits={})))))
+                os.utime(folder / "plan", (planned, planned))
+                (folder / "checked").write_text(json.dumps(dict(
+                    lost=["b01"], unreachable=["b01"], refused=[], failed={}, verified=[], utc=found)))
+                folders.append(folder)
+            for upto, count in ((4, 1), (5, 2)):
+                silent, dirty = collections.Counter(), set()
+                job.tally(folders[:upto], board_state=(silent, dirty))
+                self.assertEqual((silent["b01"], dirty), (count, {"b01"}))
+
+    def test_in_the_dispatch(self):
+        now = [0]
+        this = types.SimpleNamespace(silent=collections.Counter(), lost_at={}, root=Path("r"), clock=lambda: now[0])
+        for started, found in ((10, 100), (20, 101), (30, 102), (40, 103)):
+            now[0] = found
+            flow.Flow.lose(this, "b01", types.SimpleNamespace(started=started))
+        self.assertEqual(this.silent["b01"], 1)
+        now[0] = 300
+        flow.Flow.lose(this, "b01", types.SimpleNamespace(started=200))
+        self.assertEqual(this.silent["b01"], 2)
+
+
 class Measured(unittest.TestCase):
     """What one task takes, from receipts."""
 
@@ -672,11 +706,24 @@ class Measured(unittest.TestCase):
         cache.write_text("{")
         self.assertEqual(self.memory().figure(self.spec["tasks"][0]), first)    # a broken cache is made again
 
+    def test_a_damaged_receipt_or_an_unwritable_cache_never_stops_a_request(self):
+        root = self.folder(1, "completed", dict(t0=self.row(100), t1=self.row(70)))
+        file = root / "accepted" / (job.key("t0") + ".zip")
+        with patch.object(measured.zipfile.ZipFile, "read", side_effect=measured.zlib.error("bad")):
+            self.assertIsNone(self.memory().figure(self.spec["tasks"][1]))
+        shutil.rmtree(self.pool / "measured")
+        file.write_bytes(b"PK")
+        with patch.object(measured.inventory, "atomic", side_effect=OSError("full")), patch("builtins.print") as said:
+            self.assertIsNotNone(self.memory().figure(self.spec["tasks"][1]))
+        self.assertIn("Measured memory not read", said.call_args.args)
+
     def test_proven_is_a_clean_pass_of_this_build_under_this_worker_code(self):
         self.folder(1, "interrupted", {})
         self.folder(2, "completed", {}, failed_tasks=1)
         self.folder(3, "completed", {}, worker="old")
         self.folder(4, "completed", {}, bundle="other")
+        credited = self.folder(6, "completed", {})
+        (credited / "carried").write_text(json.dumps(dict(tasks={"k": "other"})))
         self.assertFalse(self.memory().proven)
         self.folder(5, "completed", {}, soak=True)
         self.assertTrue(self.memory().proven)
@@ -865,6 +912,25 @@ class Dispatch(SlotCase):
         self.assertIn(("Board refused", FOLDER, "b01", "full", "with", 2, "tasks"),
                       [call.args for call in said.call_args_list])
         self.assertFalse(any(self.read(f / "checked")["refused"] for f in self.waves()))
+
+    def test_full_boards_do_not_make_a_wave_a_failed_one(self):
+        # A proven build, few results yet: a second task on ten boards that are full, and two that really fail.
+        self.boards = ["b%02d" % i for i in range(12)]
+        self.full = {n: 1 for n in self.boards[:10]}
+        self.default = .3
+        self.bad = set(self.ids[23:25])      # They fall to b10 and b11.
+        real = measured.Memory.load
+
+        def load(self, *args):
+            real(self, *args)
+            self.proven = True
+        with patch.object(measured.Memory, "load", load), patch.object(job, "FAIL_WINDOW", 100), \
+                patch.object(job, "systemic", return_value=False), patch.object(job, "fail_limit", return_value=100), \
+                patch.object(flow, "FAIL_STREAK", 100), patch("builtins.print"):
+            out = self.submit()
+        self.assertEqual((out["accepted"], set(out["failed_tasks"])), (self.tasks - 2, self.bad))
+        first = next(f for f in self.waves() if self.read(f / "checked").get("full"))
+        self.assertEqual(len(self.read(first / "checked")["full"]), 10)
 
     def test_a_board_with_no_task_that_refuses_waits_like_any_other(self):
         self.full = dict(b01=0)

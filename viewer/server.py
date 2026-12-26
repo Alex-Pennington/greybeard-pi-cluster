@@ -353,7 +353,7 @@ _flying = {}  # job folder name -> monotonic time a task of it was last seen in 
 def tasks_in_flight(item, root):
     """How many tasks of this attempt are out now, or None when its files cannot say.
 
-    x86: the lane's inflight/ ledger, one file per unit launched and not settled. Pi: the boards of every
+    x86: the lane's inflight/ ledger, one file per unit launched and not settled. Pi: the tasks of every
     unchecked wave that have no receipt yet."""
     if shown_lane(item) == spool.X86:
         units = 0
@@ -365,14 +365,13 @@ def tasks_in_flight(item, root):
         return units
     if item.get("runner") != "general" and item.get("workload") != spool.matrix_job.WORKLOAD:
         return None
-    boards = set()
+    tasks = 0       # A board may hold several tasks, each in a wave of its own.
     for folder in root.glob("wave-????"):
         if not re.fullmatch("wave-[0-9]{4}", folder.name) or (folder / "checked").exists():
             continue
         if (folder / "plan").is_file():
-            boards.update(board for board in read(folder / "plan")["assignments"]
-                          if not (folder / (board + ".zip")).is_file())
-    return len(boards)
+            tasks += sum(not (folder / (board + ".zip")).is_file() for board in read(folder / "plan")["assignments"])
+    return tasks
 
 
 def saved_waiting(item):
@@ -607,12 +606,15 @@ def finish_of(folder, fallback):
 def count_wave(folder):
     """(checked, failed) of a general-runner or matrix wave the controller has checked.
 
-    General runner: receipts verified, failed and lost; the refused are not counted. Matrix:
+    General runner: receipts verified, failed and lost; not the refused, nor the tasks that a shared Pi
+    turned away or stopped for the sake of its others (`full` and `crowded`, listed under lost too). Matrix:
     accepted receipts and failed ones.
     """
     result = read(folder / "checked")
     done = result["verified"] if "verified" in result else result["accepted"]
     lost = result.get("lost", [])
+    if isinstance(lost, list):
+        lost = [board for board in lost if board not in result.get("full", ()) and board not in result.get("crowded", ())]
     if not (isinstance(done, list) and isinstance(lost, list) and isinstance(result["failed"], dict)):
         raise ValueError
     return len(done), len(result["failed"]) + len(lost)

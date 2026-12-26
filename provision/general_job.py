@@ -920,7 +920,7 @@ def reconcile_wave(root, folder, spec, bundle, interrupted=False, seen=None):
         if interrupted and not (folder / (name + ".zip")).exists():
             result["lost"].append(name)
             continue
-        if name in away and not (folder / (name + ".zip")).exists():
+        if (name in away or reasons.get(name) in NO_ROOM) and not (folder / (name + ".zip")).exists():
             if reasons.get(name) in NO_ROOM:
                 result["lost"].append(name)
                 result.setdefault("full", []).append(name)
@@ -1118,7 +1118,7 @@ def plan_wave(spec, accepted, attempts, previous, available, smoke_done, pack=No
     if size is None:
         done = len(set(accepted) - set(carried)) if pack else len(accepted) + settled
         size = ramp(done, len(available)) if ramp else ramp_size(done, len(available))
-    free, tasks = (list(available) if pack else sorted(available)), {}
+    free, tasks = list(available), {}      # In the caller's order.
     for task in pending:
         if len(tasks) >= size:
             break
@@ -1208,7 +1208,7 @@ def tally(waves, include_losses=True, board_state=None):
     in flight and counts nothing."""
     attempts, previous, used = collections.Counter(), collections.defaultdict(set), set()
     refusals, timed_out = collections.Counter(), set()
-    losses = []
+    losses, lost_at = [], {}
     for folder in waves:
         if not (folder / "checked").exists():
             continue
@@ -1221,11 +1221,13 @@ def tally(waves, include_losses=True, board_state=None):
             used.add(worker)
             if board_state is not None:
                 silent, dirty = board_state
-                if worker in checked.get("unreachable", ()):
-                    silent[worker] += 1
-                    dirty.add(worker)
-                elif worker in checked.get("absent", ()):
-                    silent[worker] += 1
+                if worker in checked.get("unreachable", ()) or worker in checked.get("absent", ()):
+                    # One loss of contact takes every task on the board, each in its own wave: it counts once.
+                    if (folder / "plan").stat().st_mtime > lost_at.get(worker, 0):
+                        silent[worker] += 1
+                        lost_at[worker] = checked.get("utc", 0)
+                    if worker in checked.get("unreachable", ()):
+                        dirty.add(worker)
                 elif worker not in lost:
                     silent[worker] = 0
                     dirty.discard(worker)

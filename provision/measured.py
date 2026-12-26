@@ -21,6 +21,7 @@ file is a cache: remove it and it is made again.
 """
 import json
 import zipfile
+import zlib
 
 import general_job as job
 import inventory
@@ -50,12 +51,13 @@ def receipts(root):
         try:
             with zipfile.ZipFile(file) as z:
                 yield file.stem, json.loads(z.read("metrics.json"))
-        except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, zlib.error):
             continue
 
 
 def earlier(name, pin, bundle, root):
-    """(folder, status, worker digest) of every other request of this very build, oldest first."""
+    """(folder, status, worker digest) of every other request of this very build, oldest first. "clean": it
+    completed with no failed task and no receipt carried in from another request."""
     folder = job.POOL / "requests"
     for path in sorted(folder.glob("*/job")) if folder.is_dir() else ():
         try:
@@ -67,9 +69,10 @@ def earlier(name, pin, bundle, root):
                     continue
                 context = job.read(attempt / "context")
                 if (context.get("manifest"), context.get("bundle")) == (pin, bundle):
-                    done = row.get("status") == "completed" and not row.get("failed_tasks")
+                    carried = job.read(attempt / "carried")["tasks"] if (attempt / "carried").is_file() else {}
+                    done = row.get("status") == "completed" and not row.get("failed_tasks") and not carried
                     yield attempt, "clean" if done else row.get("status"), context.get("worker")
-        except (OSError, ValueError, AttributeError, TypeError):
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
             continue        # One unreadable request says nothing; the others still do.
 
 
@@ -82,7 +85,10 @@ class Memory:
         self.group = {job.key(t["id"]): t["group"] for t in spec["tasks"]}
         self.scratch = spec["resources"]["scratch_mib"]
         self.tasks, self.groups, self.proven = {}, {}, False
-        self.load(name, pin, spec["bundle"]["sha256"], root, worker)
+        try:
+            self.load(name, pin, spec["bundle"]["sha256"], root, worker)
+        except Exception as error:      # noqa: BLE001  without a figure the declared limits hold
+            print("Measured memory not read", root.name, type(error).__name__, str(error)[:200], flush=True)
 
     def add(self, key, row):
         found = taken(row, self.unpacked, self.scratch)

@@ -19,8 +19,10 @@ run and packed by that code; this file only decides where it runs and whether th
   - a board whose firmware shows any power or heat flag of this boot, or that is at SHARE_TEMP or above, takes
     no second task, and neither does one with a task that must be alone;
   - a measured task that grows past stop_mib while others are on its board is stopped, so that a wrong figure
-    costs that task a new start and not its neighbours their memory. Such a stop, and a health stop on a
-    shared board, is marked crowded: the controller counts no attempt and gives the task a board of its own;
+    costs that task a new start and not its neighbours their memory;
+  - any task that fails on a shared board is marked crowded: its neighbours may have cost it memory, time or
+    room for files. The controller counts no attempt and gives the task a board of its own, where a fault of
+    its own counts;
   - a reserve that turns the task away exits with the reason (REFUSED), which general_slots.yml names in
     the wave's log.
 
@@ -228,7 +230,7 @@ def run(path, home, index, spec, row, folder, shared):
                 base.rss = watch.real
             watch.look()
             row["slot"].update(files_kib=watch.files)
-            if watch.shared and row.get("reason") in ("Health", "Past its measured memory on a shared board"):
+            if watch.shared and "failure" in row:
                 row["slot"]["crowded"] = True
             base.pack(work, row, spec["limits"]["output_mib"] * base.MIB)
         os.replace(home / "receipt.zip", receipt)
