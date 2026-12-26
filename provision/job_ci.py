@@ -158,10 +158,11 @@ def sandbox_argv(places, limits, arm, loopback):
                 "no-new-privileges", "--user", "%d:%d" % (os.getuid(), os.getgid()), *mounts, "-v",
                 "%s:/ci/job_ci.py:ro" % Path(__file__).resolve(), "-w", "/w/bundle", IMAGE, "/usr/bin/python3", "-I",
                 "/ci/job_ci.py", "task", "/w/out/spec.json"]
-    import x86
+    import general_job
+    slot = general_job.x86_class().x86      # the limits an x86 slot sets
     writable = " ".join(str(places[k]) for k in ("attempt", "scratch", "out"))
     argv = ["sudo", "systemd-run", "--system", "--wait", "--pipe", "--collect", "--quiet", "--service-type=exec"]
-    for prop in (*x86.confinement(limits, loopback=loopback), "PrivateNetwork=yes", "ProtectSystem=strict",
+    for prop in (*slot.confinement(limits, loopback=loopback), "PrivateNetwork=yes", "ProtectSystem=strict",
                  "ReadWritePaths=" + writable, "User=%d" % os.getuid(), "Group=%d" % os.getgid(),
                  "WorkingDirectory=%s" % places["bundle"]):
         argv += ["-p", prop]
