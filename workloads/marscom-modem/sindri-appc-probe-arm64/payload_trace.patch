@@ -1,0 +1,26 @@
+--- a/tests/sindri/85/paired.cpp
++++ b/tests/sindri/85/paired.cpp
+@@ -86,13 +86,22 @@
+     std::printf("{\"test\":\"%s\",\"seed\":%llu,\"snr\":%d,\"arm\":%d,\"burst_count\":%zu,\"extra_clean\":%d,"
+                 "\"first_exact\":%d,\"second_exact\":%d,\"first_clean\":%d,\"second_clean\":%d,"
+                 "\"wrong\":%d,\"first_bits\":%zu,\"first_blocks\":%zu,\"first_end_s\":%.9f,"
+-                "\"second_start\":%ld,\"first_aligned\":%d,\"max_soft\":%.9g,\"min_block_snr\":%.9g,\"first_frames\":%d,\"second_pass_selected\":%d,\"second_join_error\":%ld,\"decode_cpu_ms\":%.3f}\n",
++                "\"second_start\":%ld,\"first_aligned\":%d,\"max_soft\":%.9g,\"min_block_snr\":%.9g,\"first_frames\":%d,\"second_pass_selected\":%d,\"second_join_error\":%ld,\"decode_cpu_ms\":%.3f,",
+                 test, (unsigned long long)channel.seed, int(channel.snr_db), arm, bursts.size(), extra_clean,
+                 first_exact, second_exact, first_clean, second_clean, wrong,
+                 initial ? initial->bits.size() : 0, initial ? initial->blocks.size() : 0,
+                 initial ? initial->end_s : -1, following ? following->start_sample : -1, aligned, max_soft,
+                 min_snr == std::numeric_limits<double>::infinity() ? -999 : min_snr,
+                 initial ? initial->frames : 0, initial && initial->second_pass, following ? following->start_sample - long(join) : -1, cpu_ms);
++    // Only report the already-decoded evidence. No receiver policy or fixture change.
++    std::printf("\"first_present\":%d,\"first_eom\":%d,\"second_present\":%d,\"second_eom\":%d,\"second_bits\":%zu,\"first_hex\":\"",
++                initial != nullptr, initial && initial->eom_seen,
++                following != nullptr, following && following->eom_seen,
++                following ? following->bits.size() : 0);
++    if (initial) for (auto b : initial->bytes) std::printf("%02x", unsigned(b));
++    std::printf("\",\"second_hex\":\"");
++    if (following) for (auto b : following->bytes) std::printf("%02x", unsigned(b));
++    std::printf("\"}\n");
+   }
+ }
+ }  // namespace

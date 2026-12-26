@@ -3,15 +3,15 @@ project: marscom-modem
 job_name: sindri-appc-probe-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "6d913c5dda4d0e5951549ce008a33de4413b1b87"
+  git_commit: "0000000000000000000000000000000000000000"
   working_directory: workloads/marscom-modem/sindri-appc-probe-arm64
 bundle:
-  sha256: "2447b8514bbf68e0d91dce1b78b5a96bb6430d4f722053f13b2934e1c7c9fb72"
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 build:
   architecture: arm64
   command: bash workloads/marscom-modem/sindri-appc-probe-arm64/build.sh
   binaries:
-    paired: "2f954853e3c12a575c1b7129fb1dab691c3b5e05766fc4f4a74025ab94d628f0"
+    paired: "0000000000000000000000000000000000000000000000000000000000000000"
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie

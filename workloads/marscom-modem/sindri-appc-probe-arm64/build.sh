@@ -21,11 +21,13 @@ source.write_text(text.replace(original, '''for (auto& w : white) {
     w = cd(real, imag) / std::sqrt(2.0);
   }'''))
 PYTHON
+(cd "$work/src" && patch -s -F0 -p1) < payload_trace.patch
 bash "$work/src/tests/sindri/build.sh" "$work" current
+cp "$work/src/tests/sindri/85/expected.json" "$work/"
 cp task.py verify.py "$work/"
 cp "$work/current/paired" "$work/"
 cd "$work"
-python3 -I - "$OUT/sindri-appc-probe-arm64.zip" task.py verify.py paired <<'P'
+python3 -I - "$OUT/sindri-appc-probe-arm64.zip" task.py verify.py paired expected.json <<'P'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     for name in sorted(sys.argv[2:]):

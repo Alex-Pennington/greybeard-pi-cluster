@@ -3,22 +3,22 @@ project: marscom-modem
 job_name: sindri-viterbi-ring-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "6d913c5dda4d0e5951549ce008a33de4413b1b87"
+  git_commit: "0000000000000000000000000000000000000000"
   working_directory: workloads/marscom-modem/sindri-viterbi-ring-arm64
 bundle:
-  sha256: "b363b6c05ab21ccbe1e24ea6e4c72b9d9d3dbea86e428ac8be40dc2e671d0c59"
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 build:
   architecture: arm64
   command: bash workloads/marscom-modem/sindri-viterbi-ring-arm64/build.sh
   binaries:
-    property-base: "5ae2f1cf3f76bdea68467bfc3e0b10a7e8ee49f0c2177911b15b06429265eb11"
-    property-ring: "8b2e6665eb1800562b0fb42ab10d5cf6dac97d3d965dac373e8c23f37964a05a"
-    bench-base: "a58033e7e1d7dbff9c8c8e28af4e7fa3031111ddca96d64bbb29251675ba5fbd"
-    bench-ring: "211404408ef4538a9e7ae0697440f500295d089244f4fab9f6596f45a416de30"
-    rx-base: "0927863cf380677aba3cc3289d02f9738cb48f6b1953f9c69dc0dc123cd8df70"
-    rx-ring: "e53279005008ae592db9d0da7125e77ffddee55da05f930b63fc544cf1e08530"
-    tx: "4318964d67c53191d8ea038ee380bef5f2d68c8eab1c07dd752ce831972a4589"
-    channel: "939e6e95fde1305cc8d0bd02352ea315f4f32500c95de19c80842dcf03f782b5"
+    property-base: "0000000000000000000000000000000000000000000000000000000000000000"
+    property-ring: "0000000000000000000000000000000000000000000000000000000000000000"
+    bench-base: "0000000000000000000000000000000000000000000000000000000000000000"
+    bench-ring: "0000000000000000000000000000000000000000000000000000000000000000"
+    rx-base: "0000000000000000000000000000000000000000000000000000000000000000"
+    rx-ring: "0000000000000000000000000000000000000000000000000000000000000000"
+    tx: "0000000000000000000000000000000000000000000000000000000000000000"
+    channel: "0000000000000000000000000000000000000000000000000000000000000000"
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
@@ -60,212 +60,257 @@ tasks:
 - id: panel/11
   group: panel
   seed: 11
+- id: panel/16
+  group: wave-clean
+  seed: 16
+- id: panel/18
+  group: wave-noise
+  seed: 18
+- id: panel/64
+  group: fading
+  seed: 64
 - id: panel/12
-  group: panel
+  group: wave-clean
   seed: 12
 - id: panel/13
-  group: panel
+  group: wave-clean
   seed: 13
 - id: panel/14
-  group: panel
+  group: wave-noise
   seed: 14
 - id: panel/15
-  group: panel
+  group: wave-noise
   seed: 15
-- id: panel/16
-  group: panel
-  seed: 16
 - id: panel/17
-  group: panel
+  group: wave-clean
   seed: 17
-- id: panel/18
-  group: panel
-  seed: 18
 - id: panel/19
-  group: panel
+  group: wave-noise
   seed: 19
 - id: panel/20
-  group: panel
+  group: wave-clean
   seed: 20
 - id: panel/21
-  group: panel
+  group: wave-clean
   seed: 21
 - id: panel/22
-  group: panel
+  group: wave-noise
   seed: 22
 - id: panel/23
-  group: panel
+  group: wave-noise
   seed: 23
 - id: panel/24
-  group: panel
+  group: wave-clean
   seed: 24
 - id: panel/25
-  group: panel
+  group: wave-clean
   seed: 25
 - id: panel/26
-  group: panel
+  group: wave-noise
   seed: 26
 - id: panel/27
-  group: panel
+  group: wave-noise
   seed: 27
 - id: panel/28
-  group: panel
+  group: wave-clean
   seed: 28
 - id: panel/29
-  group: panel
+  group: wave-clean
   seed: 29
 - id: panel/30
-  group: panel
+  group: wave-noise
   seed: 30
 - id: panel/31
-  group: panel
+  group: wave-noise
   seed: 31
 - id: panel/32
-  group: panel
+  group: wave-clean
   seed: 32
 - id: panel/33
-  group: panel
+  group: wave-clean
   seed: 33
 - id: panel/34
-  group: panel
+  group: wave-noise
   seed: 34
 - id: panel/35
-  group: panel
+  group: wave-noise
   seed: 35
 - id: panel/36
-  group: panel
+  group: wave-clean
   seed: 36
 - id: panel/37
-  group: panel
+  group: wave-clean
   seed: 37
 - id: panel/38
-  group: panel
+  group: wave-noise
   seed: 38
 - id: panel/39
-  group: panel
+  group: wave-noise
   seed: 39
 - id: panel/40
-  group: panel
+  group: wave-clean
   seed: 40
 - id: panel/41
-  group: panel
+  group: wave-clean
   seed: 41
 - id: panel/42
-  group: panel
+  group: wave-noise
   seed: 42
 - id: panel/43
-  group: panel
+  group: wave-noise
   seed: 43
 - id: panel/44
-  group: panel
+  group: wave-clean
   seed: 44
 - id: panel/45
-  group: panel
+  group: wave-clean
   seed: 45
 - id: panel/46
-  group: panel
+  group: wave-noise
   seed: 46
 - id: panel/47
-  group: panel
+  group: wave-noise
   seed: 47
 - id: panel/48
-  group: panel
+  group: wave-clean
   seed: 48
 - id: panel/49
-  group: panel
+  group: wave-clean
   seed: 49
 - id: panel/50
-  group: panel
+  group: wave-noise
   seed: 50
 - id: panel/51
-  group: panel
+  group: wave-noise
   seed: 51
 - id: panel/52
-  group: panel
+  group: wave-clean
   seed: 52
 - id: panel/53
-  group: panel
+  group: wave-clean
   seed: 53
 - id: panel/54
-  group: panel
+  group: wave-noise
   seed: 54
 - id: panel/55
-  group: panel
+  group: wave-noise
   seed: 55
 - id: panel/56
-  group: panel
+  group: wave-clean
   seed: 56
 - id: panel/57
-  group: panel
+  group: wave-clean
   seed: 57
 - id: panel/58
-  group: panel
+  group: wave-noise
   seed: 58
 - id: panel/59
-  group: panel
+  group: wave-noise
   seed: 59
 - id: panel/60
-  group: panel
+  group: wave-clean
   seed: 60
 - id: panel/61
-  group: panel
+  group: wave-clean
   seed: 61
 - id: panel/62
-  group: panel
+  group: wave-noise
   seed: 62
 - id: panel/63
-  group: panel
+  group: wave-noise
   seed: 63
-- id: panel/64
-  group: panel
-  seed: 64
 - id: panel/65
-  group: panel
+  group: fading
   seed: 65
 - id: panel/66
-  group: panel
+  group: fading
   seed: 66
 - id: panel/67
-  group: panel
+  group: fading
   seed: 67
 - id: panel/68
-  group: panel
+  group: fading
   seed: 68
 - id: panel/69
-  group: panel
+  group: fading
   seed: 69
 - id: panel/70
-  group: panel
+  group: fading
   seed: 70
 - id: panel/71
-  group: panel
+  group: fading
   seed: 71
 - id: panel/72
-  group: panel
+  group: fading
   seed: 72
 - id: panel/73
-  group: panel
+  group: fading
   seed: 73
 - id: panel/74
-  group: panel
+  group: fading
   seed: 74
 - id: panel/75
-  group: panel
+  group: fading
   seed: 75
 - id: panel/76
-  group: panel
+  group: fading
   seed: 76
 - id: panel/77
-  group: panel
+  group: fading
   seed: 77
 - id: panel/78
-  group: panel
+  group: fading
   seed: 78
 - id: panel/79
-  group: panel
+  group: fading
   seed: 79
 commands:
   panel:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  wave-clean:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  wave-noise:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  fading:
     argv:
     - /usr/bin/python3
     - -I

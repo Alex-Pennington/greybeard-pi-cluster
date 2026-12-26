@@ -22,5 +22,17 @@
     "task": "panel/0",
     "exit": 0,
     "expect": "reject"
+  },
+  {
+    "name": "fresh-good",
+    "task": "panel/7",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "fresh-wrong",
+    "task": "panel/7",
+    "exit": 0,
+    "expect": "reject"
   }
 ]
