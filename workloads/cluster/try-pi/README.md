@@ -25,7 +25,7 @@ The seed is the number of the block. Nothing is random.
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Not run yet.
+Measured peak RSS 21.9 MiB and 0.2 s for the longest task, on GitHub's hosted arm64 runner: 1 of 3 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51952321655)).
 <!-- /measured -->
 
 ## Limits
