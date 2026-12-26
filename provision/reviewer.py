@@ -499,6 +499,8 @@ def elf(raw):
                 dynamic = (offset, length)
             elif kind == 3:
                 interpreter = raw[offset:offset + min(length, 200)].rstrip(b"\0").decode("ascii", "replace")
+        if not loads:
+            return None
         needed, table = [], None
         if dynamic:
             step = 16 if wide else 8
