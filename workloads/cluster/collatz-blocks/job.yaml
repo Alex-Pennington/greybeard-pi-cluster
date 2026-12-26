@@ -1,0 +1,72 @@
+# One cluster job. The runner reads this file and never runs it through a shell: each command is a list of words.
+# It takes exactly these sections. workloads/README.md explains every limit.
+schema_version: 2
+project: cluster         # the two folder names, lowercase-with-hyphens
+job_name: collatz-blocks
+source:                  # what the bundle is built from
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "40b95db5ed37bd07062c00624b87a7d19731ea70"    # submit.py writes this pin
+  working_directory: workloads/cluster/collatz-blocks                  # the folder that holds the source
+bundle:
+  sha256: "1eb18c5611d9101f8d7a2ab39ac68ea04ad157ba3b65d4edf4563cb003af38ab"    # and this one
+build:
+  architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
+  command: bash workloads/cluster/collatz-blocks/build.sh    # runs from the repository root and writes $OUT/collatz-blocks.zip
+  binaries: {}           # each compiled program: path in the bundle -> 64 zeros in quotes; submit.py writes the hash
+target:
+  architecture: arm64    # the same as build.architecture
+  os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
+  dependencies: []       # what the task needs beyond Python's standard library; it must be in the bundle
+tasks:                   # a retry runs the same task again, so the same id and seed must give the same result
+  # block/5 comes first: it is the smoke task and has a well-known answer
+  - {id: block/5, group: chain, seed: 5}
+  - {id: block/0, group: chain, seed: 0}
+  - {id: block/1, group: chain, seed: 1}
+  - {id: block/2, group: chain, seed: 2}
+  - {id: block/3, group: chain, seed: 3}
+  - {id: block/4, group: chain, seed: 4}
+  - {id: block/6, group: chain, seed: 6}
+  - {id: block/7, group: chain, seed: 7}
+  - {id: block/8, group: chain, seed: 8}
+  - {id: block/9, group: chain, seed: 9}
+  - {id: block/10, group: chain, seed: 10}
+  - {id: block/11, group: chain, seed: 11}
+  - {id: block/12, group: chain, seed: 12}
+  - {id: block/13, group: chain, seed: 13}
+  - {id: block/14, group: chain, seed: 14}
+  - {id: block/15, group: chain, seed: 15}
+  - {id: block/16, group: chain, seed: 16}
+  - {id: block/17, group: chain, seed: 17}
+  - {id: block/18, group: chain, seed: 18}
+  - {id: block/19, group: chain, seed: 19}
+commands:                # one per task group
+  chain:
+    # The first word is /usr/bin/python3, then -I and a script in the bundle; or a program of build.binaries.
+    # Placeholders: {task_id} {group} {seed} {attempt_dir} {work_dir} {param.NAME}
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]      # a task that ends with another status failed and is tried again
+smoke:
+  task: block/5          # runs first and alone; it has a known answer
+  boards: 1              # 1, or 2 to qualify on two boards
+  expect_exit: 0
+verifier:                # a Python script of the bundle that judges each result, on the controller
+  # Placeholders: {task_id} {group} {seed} {attempt_dir} {exit} {param.NAME}
+  argv: [/usr/bin/python3, -I, verify.py, --task-id, "{task_id}", --seed, "{seed}",
+         --attempt-dir, "{attempt_dir}", --exit, "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60    # at most 600
+  memory_mib: 256        # at most 1024
+resources:               # of one task
+  cpus: 1                # always 1
+  peak_ram_mib: 32       # the task is stopped above this
+  scratch_mib: 4         # attempt_dir and work_dir together
+  timeout_seconds: 60    # the task is stopped after this
+  output_mib: 1          # attempt_dir, which is returned
+  min_available_mib: 128 # free memory a board must have before the task starts
+  expected_seconds: 15   # the longest task, on a Pi 4
+outputs: [result.json]
+constraints:             # always these three
+  offline: true
+  physical_rf: false
+  privileged_access: false
