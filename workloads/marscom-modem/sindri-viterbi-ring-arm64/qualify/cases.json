@@ -1,0 +1,26 @@
+[
+  {
+    "name": "good",
+    "task": "panel/0",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "wrong",
+    "task": "panel/0",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "other-task",
+    "task": "panel/0",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "missing",
+    "task": "panel/0",
+    "exit": 0,
+    "expect": "reject"
+  }
+]
