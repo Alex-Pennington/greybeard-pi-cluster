@@ -242,6 +242,8 @@ GENERAL_ISSUES = {
     "mars-suite/m110a-confirm-x86": 79,
     "mars-suite/appc-gate-arm64": 83,
     "cluster/collatz-blocks": 88,
+    "marscom-modem/sindri-appc-probe-arm64": 89,
+    "marscom-modem/sindri-viterbi-ring-arm64": 89,
 }
 
 
