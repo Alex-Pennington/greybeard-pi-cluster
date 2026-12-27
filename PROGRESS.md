@@ -1106,3 +1106,35 @@ Session `tyr-pi-cluster-slots-all-1226-1612` (Tyr, on Saga, started by `tyr-clus
 **Sessions started:** none. Two review agents inside this session, both finished.
 
 **Tokens** (`weekly-tokens.py 2026-12-26T16:12:00Z`, exit 0, up to this entry): 94 requests, 222 input, 536,315 cache write, 17,704,845 cache read, 122,807 output, peak context 365,683, 1 compaction. Reviewers, requests and output: 11 and 28,057; 7 and 8,036.
+
+## 2026-12-27: tyr-pi-cluster-submit-fix-1226-2342
+
+Session `tyr-pi-cluster-submit-fix-1226-2342` (Tyr, job `24eabba1`, on Saga, started by `tyr-cluster-window`).
+
+**What changed**
+
+- One limit for what a review reads in full: 320 KiB for all jobs of a pull request, bundle text included, each line counting 5 bytes more, plus 64 KiB of the controller's facts. `submit.py --check`, the build and the controller apply it, the last one before a review is spent. The message names the largest files and how much to take out. The old limits, 1 MiB and 1.5 MiB, were about three times what a review could hold.
+- A JSON result of 8 KiB or more in a verifier case is shown in short in `facts/cases.txt`: every place, every text, the range of the numbers and what differs from the accepted case. Code, prose and any copy in the bundle are still read in full. Reviewing each job by itself was not chosen: it costs more reviews and does not help one job with large cases.
+- The reviewer's compaction window is set to 800,000 tokens. Claude Code's own choice was about 390,000.
+- A review that runs out of room or budget is final for that commit, with a size to go to. The first one of a pull request does not count against its 4 reviews; it still counts in the 10 a day.
+- A commit with zero pins gets `JOB: WAITING` and is refused only after 7 hours without pins.
+- `workloads/README.md` ("What fits in one review"), `MANAGEMENT.md` and the checklist say this. No file in a pin list changes.
+- #89: approved by the controller's own review on the commit its author had pushed, merged, registered and queued, two requests. Its failed review was marked by hand in `state.json` as not counting for the pull request, by the new rule.
+
+**Verified**
+
+- `tests.yml`, run 52028710826 on `fix/review-size`: success, provision and viewer.
+- Adversarial review: no way found to bring code or words to a board unread. It found one crash (a long key above a long list took over 3 GiB) and gaps in counting and disclosure. Fixed, with tests, except that identical files count twice.
+- Tokens, measured with the reviewer's model: 0.6 to 0.72 for a byte of dense text, 1.0 for random punctuation. 424 KiB of random punctuation, more than the checks let through, was read whole with 432,512 tokens and no compaction, for 3.52 USD.
+- The review of #89: 225,878 tokens at its peak instead of a compaction at 386,262, and 2.34 USD instead of 4.70.
+
+**Next**
+
+- The wait for the pins and the message after an overrun are proven by tests only, not live.
+- Source in other repositories is not counted before the review. A reviewer that follows a very large one can still run out of room; the comment then says so.
+- Comments in a `job.yaml` of more than 2,000 lines are counted in the facts and not shown.
+- No issue filed (burn-down rule).
+
+**Sessions started:** none. One review agent inside this session, finished.
+
+**Tokens** (`weekly-tokens.py 2026-12-26T23:36:00Z`, exit 0, up to this entry): 26 requests, 52 input, 313,081 cache write, 6,136,104 cache read, 64,232 output, peak context 323,730, 0 compactions. Review agent: 9 requests, 22,732 output. Seven token measurements and the load test cost about 4.70 USD more.
