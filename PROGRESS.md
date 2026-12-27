@@ -1161,3 +1161,26 @@ Session `tyr-pi-cluster-desk-1227-0041` (Tyr, job `80496b20`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-27T00:41:00Z`, exit 0, up to this entry: 10 requests, tokens input_tokens: 20, cache_creation_input_tokens: 114827, cache_read_input_tokens: 785669, output_tokens: 10821, peak context 125476, compactions 0, no workers.
+
+## 2026-12-27: tyr-pi-cluster-desk-1227-0141
+
+Session `tyr-pi-cluster-desk-1227-0141` (Tyr, job `300106fd`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/sindri-viterbi-ring-arm64`, request `1798330847387539564-64fdade4e840`, posted on [#89](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/89#issuecomment-8108986456). 80 of 80 tasks accepted, all exit 0. Both builds gave identical output in all 12 decoder panels and all 34 receiver cases. The ring cut isolated decoder time by 74% at depth 35 and 89% at depth 128. Median receiver CPU time fell 0.4% for whole-file decoding and 1.9% for streaming.
+- Notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8108986856). Only this file changes in the repository.
+
+**Verified**
+
+- Inline read-only Python over the 80 accepted receipts, exit 0: transcripts, checksums, cross-build equality, payloads against the transmitted bytes, paired time reductions, bootstrap by board.
+- `./fleet desk poll`: `ok: 0 open`. No test suite ran; no code changed.
+
+**Next**
+
+- Both requests of #89 have their reports. The report lists receiver faults that both builds share: a 4800S whole-file accept with 2 wrong bits, a rejected 150L decode with every bit inverted, and four low-SNR cases slower than real time. They belong to mARScom-modem.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-27T01:35:00Z`, exit 0, up to this entry: 10 requests, 20 input, 113,687 cache write, 788,146 cache read, 11,653 output, peak context 124,336, 0 compactions, no workers.
