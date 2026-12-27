@@ -1138,3 +1138,26 @@ Session `tyr-pi-cluster-submit-fix-1226-2342` (Tyr, job `24eabba1`, on Saga, sta
 **Sessions started:** none. One review agent inside this session, finished.
 
 **Tokens** (`weekly-tokens.py 2026-12-26T23:36:00Z`, exit 0, up to this entry): 26 requests, 52 input, 313,081 cache write, 6,136,104 cache read, 64,232 output, peak context 323,730, 0 compactions. Review agent: 9 requests, 22,732 output. Seven token measurements and the load test cost about 4.70 USD more.
+
+## 2026-12-27: tyr-pi-cluster-desk-1227-0041
+
+Session `tyr-pi-cluster-desk-1227-0041` (Tyr, job `80496b20`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/sindri-appc-probe-arm64`, request `1798330839875783360-cd2ba8cc69e7`, posted on [#89](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/89#issuecomment-8107767527). 119 of 119 tasks accepted, all exit 0. On fresh synthetic seeds the probe check raised clean exact 3200S following bursts from 326 to 721 of 1,152, with no loss and no new wrong accept. The receiver still ends a message early when its data contains the end-of-message pattern, equally in all arms.
+- Notice on #69. Only this file changes in the repository.
+
+**Verified**
+
+- Inline read-only Python over the 119 accepted receipts, exit 0: per-cell counts, paired gains and losses, first-burst identity across arms, seed bootstrap. The reference panels reproduce the published +19.44 to +47.22 point interval.
+- `./fleet desk poll`, then `./fleet desk status`. No test suite ran; no code changed.
+
+**Next**
+
+- `marscom-modem/sindri-viterbi-ring-arm64`, request `1798330847387539564-64fdade4e840`, has completed. Its end report is not written; the end-report timer asks for it on #89 in its next round.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-27T00:41:00Z`, exit 0, up to this entry: 10 requests, tokens input_tokens: 20, cache_creation_input_tokens: 114827, cache_read_input_tokens: 785669, output_tokens: 10821, peak context 125476, compactions 0, no workers.
