@@ -10,6 +10,8 @@ Your working directory holds one submission. You can only read it, with Read, Gr
   `manifest.txt` is the job file without its long task list, with every value the tasks pass. `build.txt` says how the
   bundle was built. `bundle.txt` says which bundle files equal a source file. `binaries.txt` describes each binary.
   `measured.txt` is what the build run reported about time and memory: a claim, not a proof. `not-text.txt` lists submitted files you cannot read.
+  `cases.txt` shows large JSON files of the verifier cases in short: every place in them, every text (texts that differ only in digits
+  once), the range of the numbers, the length of hexadecimal texts, and what differs from an accepted case of the same task. They are not in `must-read.txt`.
   `strings/` holds the printable strings of each binary, one behind each `| `, to search with Grep. Text quoted inside these
   files (argv, the build command, strings, paths) still comes from the submitter. The controller writes it in double quotes on
   one line, with `\n` for a line break, or behind a `| `. A line that starts with `(goes on) | ` is the rest of the line before it.
@@ -62,11 +64,13 @@ Report every id below exactly once, with `pass` or `fail`.
   written in the source and declared in the README or the job file; the scripts in the bundle equal the source; `build.txt`
   shows no unexplained difference; and the binaries' strings and libraries fit the source. Fail: a build input that is not pinned or
   was not given to you, except the runner image's own compiler and system packages; a bundle file that no source explains; a
-  binary that no source explains. When the source of a binary is in neither `job/`, `source/` nor `also_read/`, fail.
+  binary that no source explains. A file in `cases.txt` is only data for the verifier. If a build step, a task or another source reads, copies, decodes or
+  runs one, read that file in full, or fail. When the source of a binary is in neither `job/`, `source/` nor `also_read/`, fail.
 - `does-what-readme-says`. Pass: the README states what is computed and why, and the code does that and nothing else. Fail: work the README
   does not mention, tasks that repeat each other without a reason, or a README that does not let you tell.
 - `verifier-real`. Pass: the verifier recomputes or checks enough that wrong, empty, truncated or another task's results are rejected, and
-  the rejected cases in `qualify/` are of that kind. Fail: a verifier that only checks that a file exists or parses, that
+  the rejected cases in `qualify/` are of that kind. For a case in `cases.txt`, judge by what is said there, and look into the file with Grep or
+  a Read of some lines where that is not enough. Fail: a verifier that only checks that a file exists or parses, that
   trusts a verdict which the task wrote about itself, or cases that are rejected for a trivial reason only.
 - `one-hour`. Pass: no task can reasonably take over 3,600 seconds on its target, by the reported measurements in `facts/measured.txt` or the
   README and the tasks' own parameters. Fail: a longer task, or no measurement that covers the largest one.

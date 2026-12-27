@@ -730,6 +730,9 @@ class Submit:
             say("GitHub access: %s." % self.hub.how)
         stale = [n for n in self.names if self.rebuild or not self.fresh(n, files, tree)]
         if only_check:
+            size = sum(submission.sizes(submission.to_read(self.names, files)).values())
+            say("A review reads %d KiB of this in full, of at most %d KiB. Text that only the bundle holds comes on top." % (
+                -(-size >> 10), submission.REVIEW_BYTES >> 10))
             say("The job files pass every check here. %s" % (
                 "Still to build and measure: %s." % ", ".join(stale) if stale else "The pins are current."))
             return

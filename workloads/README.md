@@ -106,14 +106,15 @@ The verifier is a Python script in the bundle. It runs on the controller: x86_64
 |---|---:|
 | `job.yaml` | 2 MiB, which holds about 40,000 tasks of one short line each |
 | Bundles of one pull request | 256 MiB unpacked together, 20,000 files in each |
-| Text in a bundle that is in no submitted file | 80 files, 1 MiB |
+| Text files in a bundle that are in no submitted file | 80 |
 | Verifier | 600 s and 1,024 MiB for each result |
 | All cases together | 25 minutes |
 | One submitted file | 4 MiB |
 | One line of a text file, also in the bundle | 20,000 characters |
 | All files of a pull request | 32 MiB, `qualify/` included |
-| Text of a job and its source, without `job.yaml` | 80 files, 1 MiB |
-| Text of a pull request, without `job.yaml` | 160 files, 1.5 MiB |
+| Text files of a job and its source, without `job.yaml` | 80 files |
+| Text files of a pull request, without `job.yaml` | 160 files |
+| Text that one review reads in full, of all jobs of the pull request together | [320 KiB](#one-review) |
 | Jobs in a pull request | 4 |
 | New data in a branch, its history included | 64 MiB |
 | Other repositories for the review | 200 MiB together, 20,000 files each |
@@ -124,9 +125,23 @@ The verifier is a Python script in the bundle. It runs on the controller: x86_64
 - **On arm64 everything is in memory.** A board keeps the bundle (the ZIP and its unpacked files), `{attempt_dir}` and `{work_dir}` in RAM, beside the task. So `peak_ram_mib` + `scratch_mib` + the bundle may not exceed `min_available_mib`, which is at most 675, because 77 of the 80 boards offer that much.
 - **A board runs up to four tasks of your job at once**, one per core, as many as their memory allows. You do nothing for it. A new job is planned by the memory it declares, and by what its tasks really took once 40 tasks of a group have run. So a `peak_ram_mib` close to the measurement, a small `scratch_mib` and a small bundle make the job faster. Each task still has its own limits.
 - **A task that measures time needs a board to itself.** Tasks on one board share its memory bus and run up to 15% slower. If a result depends on speed or on real time, write `alone: true` as a line of its own in `job.yaml` (arm64 only). A job with `network: loopback` has it already.
-- **A long task list has few kinds of text.** Pass numbers, or texts that differ only in their digits. With more than 400 other texts in one placeholder, `job.yaml` counts as text of the job.
+- **A long task list has few kinds of text.** Pass numbers, or texts that differ only in their digits. With more than 400 other texts in one placeholder, all of `job.yaml` counts as text that the review reads.
 - **Address space is limited too**, to `peak_ram_mib` plus 256 MiB.
 - **Tasks run in parallel on many boards.** The whole job takes about the sum of its task times divided by the number of tasks that run at once: the free boards, times the one to four tasks each holds. It never takes less than its longest task. A build that runs for the first time starts with a few tasks and takes longer. The smoke task runs before the rest.
+
+<a id="one-review"></a>
+### What fits in one review
+
+One review reads all jobs of a pull request, and it reads code and prose from the first line to the last. That may be 320 KiB, and each line counts 5 bytes more than it has. `--check` says how much yours is, and what is largest when it is too much. These count:
+
+- every text file of the jobs and their source, the README and small case files included;
+- `job.yaml` up to 2,000 lines. A longer one is shown in short, unless its placeholders hold more than 400 texts;
+- text in the bundle that equals no submitted file. The build and the cluster check this part, so leave room for it;
+- in a job that another repository builds, the text in `source.working_directory` there.
+
+**Large results in `qualify/` count little when they are JSON.** The review gets a case file of 8 KiB or more in short: its fields, every text in it, the range of its numbers and what differs from the accepted case of the same task. It then counts a few KiB. That works when the file is one JSON value without repeated keys, with at most 200 different fields and 200 different texts, that together take at most 16 KiB. Long hexadecimal texts and texts that differ only in digits do not count as different. Anything else, such as CSV or base64, is read in full, so keep it small. A copy of a case file in the bundle is read in full too, and so is one in a folder that another job of the pull request is built from.
+
+The cluster adds up to 64 KiB of its own notes on the binaries, the bundle and the tasks. The different texts that your tasks pass may take 48 KiB of it. A bundle with thousands of files or many binaries can go over that, and the comment then names the notes, such as `facts/bundle.txt`. Source in other repositories does not count before the review, but the reviewer follows the build into it. If the review runs out of room there, the comment says so and to what size to go. It is not tried again by itself, because the same files would end the same way.
 
 ### How memory and time are measured
 
@@ -163,6 +178,7 @@ Submit such jobs one at a time, each with its own command.
 | `git push was refused` | Pull if the branch on GitHub is ahead. A cloud session pushes only to its own branch: switch to it. |
 | `The build or the measurement failed` | The reasons follow, with the end of the build's output. Correct them and run the command again. Without a change it builds once more. |
 | `ended with status ..., which exit_codes does not list` | The end of the task's output follows. On x86_64 look first for a program or a file that a slot does not allow. |
+| `One review reads at most ... KiB of text in full` | Make the files it names smaller, or submit the jobs separately. [What fits](#one-review) says what counts. |
 | `A task needs up to ... MiB on a board` | Lower `peak_ram_mib`, `scratch_mib` or the bundle, or raise `min_available_mib` up to 675. |
 | `not reproducible: pass 1 ..., pass 2 ...` | The two builds differ. Remove times, paths and random order from the build. |
 | `The measurement does not fit the job file` | Set the limits it names, or make the task smaller. |
@@ -181,7 +197,7 @@ The cluster comments on your pull request within a few minutes. While it reviews
 | First line | Meaning | What you do |
 |---|---|---|
 | `JOB: RECEIVED` | The cluster has the pull request. | Wait. |
-| `JOB: WAITING` | Something must end first, and the comment says what: the build, another review, a daily limit, a conflict with main, or a hold. | Wait, unless it names a step for you. |
+| `JOB: WAITING` | Something must end first, and the comment says what: the build, its pins, another review, a daily limit, a conflict with main, or a hold. | Wait, unless it names a step for you. |
 | `JOB: REVIEWING` | The files, the source and the bundle are being read. | Wait. Do not push: a new commit starts over. |
 | `JOB: CHANGES NEEDED` | A check or the review found a fault. The reasons are listed. | Correct them and run the command again. An unchanged job is not reviewed again, on this pull request or a new one. |
 | `JOB: OUTSIDE THIS PATH` | The pull request changes something that this path does not take. | Remove those files, or ask in an issue. |
@@ -198,6 +214,8 @@ These are the reasons behind the states:
 |---|---|
 | `Another review is running`, `The limit of ... reviews a day`, `The reviewer's account has reached its usage limit` | Wait. The review starts by itself, at the time given. When the end of a usage limit is not known, the cluster looks again every hour. |
 | `The build run of ... is not finished` | Wait. |
+| `This commit is for the build on GitHub, and its pins are still zeros` | Nothing is wrong. Let the command run: it writes the pins when the build is done. If it was cut off, run it again. The comment says until when the cluster waits. |
+| `The review gave no verdict`, `the same files would end the same way` | Make the text smaller, to the size given, and run the command again. |
 | `Submissions are on hold`, `Intake is on hold`, `The controller's checkout is held`, `did not take the latest main by itself` | Wait. The operator or the cluster agent ends it, and your job goes on by itself. |
 | `The controller or GitHub has a fault` | Wait. The controller keeps trying for a day. |
 | `The controller has given up on this commit` | Use `--rebuild`. If the pull request is merged already, ask the cluster agent in an issue. |

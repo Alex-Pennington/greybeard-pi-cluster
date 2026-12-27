@@ -332,7 +332,7 @@ class Whole(Path_):
         self.assertIn("build.command in the built commit: the same", files["facts/build.txt"].decode())
         inner = argv[argv.index("--") + 1:]
         self.assertEqual(inner[:2], ["/usr/bin/env", "-i"])
-        self.assertEqual([a.split("=")[0] for a in inner[2:inner.index(str(rv.CLAUDE))]], ["HOME", "PATH", "LANG"])
+        self.assertEqual([a.split("=")[0] for a in inner[2:inner.index(str(rv.CLAUDE))]], ["HOME", "PATH", "LANG", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"])
         self.assertEqual(inner[inner.index("--tools") + 1], "Read,Grep,Glob")
         for flag in ("--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"):
             self.assertIn(flag, inner)
@@ -479,9 +479,9 @@ class Mechanical(Path_):
         self.refused("instructions for an agent", "name of an image")
 
     def test_a_bundle_with_too_much_unexplained_text_costs_no_review(self):
-        self.bundle(big="x\n" * submission.MAX_TEXT_BYTES)
+        self.bundle(big="x\n" * submission.REVIEW_BYTES)
         self.submit()
-        self.refused("that are not in the source")
+        self.refused("bundle/big", "at most 320 KiB")
         self.assertEqual(rv.load()["reviews"], [])
 
     def test_a_conflict_waits_for_the_submitter(self):
@@ -675,10 +675,36 @@ class Verdicts(Path_):
         self.check(lambda e, o: event(e, "system").update(model="claude-haiku-9"), why="another model")
 
     def test_the_budget(self):
-        self.check(lambda e, o: event(e, "result").update(subtype="error_max_budget_usd"), code=1, why="budget")
+        self.submit()
+        self.claude.code = 1
+        self.overrun(lambda e, o: event(e, "result").update(subtype="error_max_budget_usd"), "budget")
 
     def test_a_budget_stop_that_still_carries_an_approval(self):
-        self.check(lambda e, o: event(e, "result").update(subtype="error_max_budget_usd"), why="budget")
+        self.submit()
+        self.overrun(lambda e, o: event(e, "result").update(subtype="error_max_budget_usd"), "budget")
+
+    def overrun(self, change, why):
+        """No verdict, no second try of the same files, and a size to go to."""
+        self.claude.change = change
+        calls = len(self.claude.calls)
+        for _ in range(3):
+            self.poll()
+        self.assertEqual((self.said()[-1], len(self.claude.calls)), ("JOB: CHANGES NEEDED", calls + 1))
+        for words in (why, "no refusal of the job", "KiB or less"):
+            self.assertIn(words, self.last())
+        self.nothing_landed()
+        self.assertIsNone(aq.stored_verdict(60, self.hub.pulls[60]["head"]["sha"]))
+
+    def test_the_first_overrun_does_not_count_for_the_pull_request(self):
+        self.submit()
+        for number in range(2):
+            self.edit(HERE + "/README.md", "Measured peak RSS 2%d MiB.\n" % number)
+            self.overrun(lambda e, o: e.insert(3, dict(type="system", subtype="compact_boundary")), "did not fit")
+        rows = rv.load()["reviews"]
+        self.assertEqual([r["free"] for r in rows], [True, False])
+        self.assertIsNone(rv.cap(dict(reviews=rows + rows[1:] * 2), 60, self.now))
+        self.assertIsNotNone(rv.cap(dict(reviews=rows + rows[1:] * 3), 60, self.now))
+        self.assertIsNotNone(rv.cap(dict(reviews=rows[:1] * rv.CAP_ALL), 60, self.now))
 
     def test_an_approval_that_met_the_usage_limit(self):
         self.check(lambda e, o: e.insert(1, dict(type="rate_limit_event", rate_limit_info=dict(status="rejected"))), why="usage limit")
@@ -691,7 +717,7 @@ class Verdicts(Path_):
         for kind in ("compact_boundary", "microcompact_boundary"):
             (rv.folder() / "state.json").unlink(missing_ok=True)
             self.hub.comments.clear()
-            self.unclear(lambda e, o, kind=kind: e.insert(3, dict(type="system", subtype=kind)), why="did not fit")
+            self.overrun(lambda e, o, kind=kind: e.insert(3, dict(type="system", subtype=kind)), "did not fit")
 
     def test_a_refusal_without_a_reason(self):
         self.claude.verdict = "refuse"
@@ -828,7 +854,7 @@ class Away(Path_):
         self.assertIn("source/other/big.txt", self.claude.folders[0]["facts/must-read.txt"].decode())
 
     def test_too_much_source(self):
-        self.away(**{"src/more.c": "x" * (submission.MAX_TEXT_BYTES + 1)})
+        self.away(**{"src/more.c": "x" * (submission.REVIEW_BYTES + 1)})
         self.refused("Name a narrower source.working_directory")
 
     def test_a_missing_caller(self):
@@ -978,10 +1004,10 @@ class Findings(Path_):
         self.submit(61, "other", "sum-b")
         real = rv.examine
 
-        def examine(entry, *args):
+        def examine(entry, *args, **more):
             if entry["pr"] == 60:
                 raise KeyboardInterrupt         # as a crash of the interpreter: nothing after it runs
-            return real(entry, *args)
+            return real(entry, *args, **more)
         with patch.object(rv, "examine", examine), patch.object(rv, "build_run", lambda *a: []):
             with self.assertRaises(KeyboardInterrupt):
                 self.poll()
@@ -1194,10 +1220,68 @@ class Findings(Path_):
 
     def test_a_long_job_file_with_too_many_texts(self):
         self.submit()
-        with patch.object(rv, "VALUES", -1), patch.object(submission, "volume", lambda *_: []), patch.object(submission, "MAX_TEXT_BYTES", 200):
+        with patch.object(submission, "VALUES", -1), patch.object(submission, "LONG_LIST", 5), patch.object(submission, "REVIEW_BYTES", 1200):
             self.poll()
-        self.assertIn("different texts in one placeholder", self.last())
+        self.assertIn("job.yaml (", self.last())
         self.assertEqual(self.claude.calls, [])
+
+    def test_the_controllers_own_notes_count_too(self):
+        self.bundle(**{"b%04d" % n: b"\0" for n in range(3000)})
+        self.submit()
+        self.refused("facts/binaries.txt", "One review reads at most 384 KiB")
+        self.assertEqual(rv.load()["reviews"], [])
+
+    def results(self, **more):
+        return json.dumps(dict(rows=[dict(n=i, kind="cell") for i in range(900)], **more), indent=1)
+
+    def test_a_large_case_file_is_shown_in_short_and_need_not_be_read(self):
+        self.submit(**{"qualify/good/r.json": self.results(), "qualify/bad/r.json": self.results(note="for the reviewer")})
+        self.poll()
+        facts = self.claude.folders[0]
+        must = facts["facts/must-read.txt"].decode().split()
+        path = "job/%s/qualify/bad/r.json" % HERE
+        self.assertNotIn(path, must)
+        self.assertIn(path, facts)
+        self.assertIn("facts/cases.txt", must)
+        self.assertIn("for the reviewer", facts["facts/cases.txt"].decode())
+        self.assertEqual(self.hub.merges, 1)
+
+    def test_a_case_file_in_the_bundle_must_be_read(self):
+        self.bundle(data=self.results())
+        self.submit(**{"qualify/good/r.json": self.results()})
+        self.poll()
+        facts = self.claude.folders[0]
+        self.assertIn("bundle/data", facts["facts/must-read.txt"].decode().split())
+        self.assertRegex(facts["facts/bundle.txt"].decode(), "bundle/data: .* equals job/.*/qualify/good/r.json")
+
+    def test_a_commit_for_the_build_waits_for_its_pins(self):
+        self.submit()
+        old = self.hub.git("show", "work:%s/job.yaml" % HERE)
+        pinned = yaml.safe_load(old)
+        pinned["source"]["git_commit"], pinned["bundle"]["sha256"] = "0" * 40, "0" * 64
+        self.edit(HERE + "/job.yaml", yaml.safe_dump(pinned, sort_keys=False))
+        self.poll()
+        self.poll()
+        self.assertEqual(self.said(), ["JOB: WAITING"])
+        self.assertIn("Nothing is wrong", self.last())
+        self.assertIn("refused after " + rv.utc(self.now - rv.FAULT_MAX + rv.PINS), self.last())
+        self.edit(HERE + "/job.yaml", old + "\n")
+        self.poll()
+        self.assertEqual(self.hub.merges, 1)
+
+    def test_pins_that_never_come_and_other_faults_beside_them(self):
+        self.submit()
+        spec = yaml.safe_load(self.hub.git("show", "work:%s/job.yaml" % HERE))
+        spec["bundle"]["sha256"] = "0" * 64
+        self.edit(HERE + "/job.yaml", yaml.safe_dump(spec, sort_keys=False))
+        self.poll()
+        self.poll(wait=rv.PINS)
+        self.assertEqual(self.said(), ["JOB: WAITING", "JOB: CHANGES NEEDED"])
+        self.assertIn("not pinned", self.last())
+        self.edit(HERE + "/qualify/cases.json", "[]")
+        self.poll()
+        self.assertIn("2 to 32 cases", self.last())
+        self.assertEqual(self.said()[-1], "JOB: CHANGES NEEDED")
 
     def limit(self, events, _):
         return [events[0], dict(type="rate_limit_event", rate_limit_info=dict(status="rejected"))]
@@ -1633,13 +1717,13 @@ class Parts(unittest.TestCase):
         spec = job_file()
         spec["commands"]["sum"]["argv"].append("{param.x}")
         spec["tasks"] = [dict(id="t%d" % i, group="sum", seed=i, params=dict(x="/etc/passwd" if i == 777 else i)) for i in range(3000)]
-        lines, whole = rv.describe_manifest(NAME, spec)
+        lines, whole = submission.describe_manifest(NAME, spec)
         self.assertTrue(whole)
         self.assertIn("/etc/passwd", "\n".join(lines))
-        self.assertIn("tN (3000, such as t0)", rv.spread(t["id"] for t in spec["tasks"])[0])
+        self.assertIn("tN (3000, such as t0)", submission.spread(t["id"] for t in spec["tasks"])[0])
         for number, task in enumerate(spec["tasks"]):
             task["params"]["x"] = "".join("abcdefghij"[int(d)] for d in str(number))
-        self.assertFalse(rv.describe_manifest(NAME, spec)[1])
+        self.assertFalse(submission.describe_manifest(NAME, spec)[1])
 
     def test_the_checklist_and_the_schema_agree(self):
         text = rv.CHECKLIST.read_text()

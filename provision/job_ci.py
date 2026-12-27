@@ -342,7 +342,7 @@ def unpack(name, spec, archive, dest, sent):
                      "entries, and names of letters, digits and . _ + / -" % (tail(str(error), 200), submission.BUNDLE_BYTES >> 20,
                                                                                submission.BUNDLE_FILES)) from None
     files = {p.relative_to(dest).as_posix(): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
-    hard = submission.readable(files, spec) + submission.extra_text(name, files, sent)
+    hard = submission.readable(files, spec) + submission.extra_text(name, files, submission.to_read([name], sent))
     if hard:
         raise Failed("In the bundle: " + " ".join("%s: %s %s" % fault for fault in hard[:5]))
     for path in dest.rglob("*"):
@@ -366,7 +366,7 @@ def measure(name, archive, out, commit, root=ROOT):
     stage = Path(tempfile.mkdtemp(prefix="bci_", dir=general_job.STAGE))
     try:
         folders = submission.sources(name, {"workloads/%s/job.yaml" % name: (base / "job.yaml").read_bytes()})
-        sent = {str(p): p.read_bytes() for f in folders for p in (root / f).rglob("*") if p.is_file()}
+        sent = {p.relative_to(root).as_posix(): p.read_bytes() for f in folders for p in (root / f).rglob("*") if p.is_file()}
         size = unpack(name, spec, archive, work / "bundle", sent)
     except Failed as error:
         return [str(error)]
