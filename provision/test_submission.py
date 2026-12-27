@@ -137,7 +137,7 @@ class Check(unittest.TestCase):
         text = problems({**template(), BASE + "/big.txt": b"x" * s.REVIEW_BYTES}, pinned=False)
         for words in ("at most 320 KiB", "/big.txt (321 KiB)", "Take out"):
             self.assertIn(words, text)
-        self.assertEqual(problems({**template(), BASE + "/big.txt": b"x" * (s.REVIEW_BYTES - (40 << 10))}, pinned=False), "")
+        self.assertEqual(problems({**template(), BASE + "/big.txt": (b"x" * 99 + b"\n") * 2800}, pinned=False), "")
         self.assertIn("at most 320 KiB", problems({**template(), BASE + "/big.txt": b"\n" * (s.REVIEW_BYTES // 5)}, pinned=False))
 
     def test_a_long_job_file_has_a_limit_of_its_own(self):

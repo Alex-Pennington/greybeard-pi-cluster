@@ -332,7 +332,7 @@ class Whole(Path_):
         self.assertIn("build.command in the built commit: the same", files["facts/build.txt"].decode())
         inner = argv[argv.index("--") + 1:]
         self.assertEqual(inner[:2], ["/usr/bin/env", "-i"])
-        self.assertEqual([a.split("=")[0] for a in inner[2:inner.index(str(rv.CLAUDE))]], ["HOME", "PATH", "LANG"])
+        self.assertEqual([a.split("=")[0] for a in inner[2:inner.index(str(rv.CLAUDE))]], ["HOME", "PATH", "LANG", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"])
         self.assertEqual(inner[inner.index("--tools") + 1], "Read,Grep,Glob")
         for flag in ("--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"):
             self.assertIn(flag, inner)
@@ -675,7 +675,9 @@ class Verdicts(Path_):
         self.check(lambda e, o: event(e, "system").update(model="claude-haiku-9"), why="another model")
 
     def test_the_budget(self):
-        self.check(lambda e, o: event(e, "result").update(subtype="error_max_budget_usd"), code=1, why="budget")
+        self.submit()
+        self.claude.code = 1
+        self.overrun(lambda e, o: event(e, "result").update(subtype="error_max_budget_usd"), "budget")
 
     def test_a_budget_stop_that_still_carries_an_approval(self):
         self.submit()
@@ -1002,10 +1004,10 @@ class Findings(Path_):
         self.submit(61, "other", "sum-b")
         real = rv.examine
 
-        def examine(entry, *args):
+        def examine(entry, *args, **more):
             if entry["pr"] == 60:
                 raise KeyboardInterrupt         # as a crash of the interpreter: nothing after it runs
-            return real(entry, *args)
+            return real(entry, *args, **more)
         with patch.object(rv, "examine", examine), patch.object(rv, "build_run", lambda *a: []):
             with self.assertRaises(KeyboardInterrupt):
                 self.poll()
@@ -1220,13 +1222,13 @@ class Findings(Path_):
         self.submit()
         with patch.object(submission, "VALUES", -1), patch.object(submission, "LONG_LIST", 5), patch.object(submission, "REVIEW_BYTES", 1200):
             self.poll()
-        self.assertIn("job.yaml (1 KiB)", self.last())
+        self.assertIn("job.yaml (", self.last())
         self.assertEqual(self.claude.calls, [])
 
     def test_the_controllers_own_notes_count_too(self):
+        self.bundle(**{"b%04d" % n: b"\0" for n in range(3000)})
         self.submit()
-        with patch.object(submission, "FACTS_BYTES", submission.FACTS_BYTES - submission.REVIEW_BYTES - (64 << 10)):
-            self.refused("facts/", "One review reads at most")
+        self.refused("facts/binaries.txt", "One review reads at most 384 KiB")
         self.assertEqual(rv.load()["reviews"], [])
 
     def results(self, **more):

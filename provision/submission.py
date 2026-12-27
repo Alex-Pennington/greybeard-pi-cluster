@@ -624,12 +624,12 @@ def counted(raw):
 
 
 def sizes(reading):
-    return {**{p: counted(raw) for p, raw in reading.full.items()}, **{p: counted("\n".join(lines).encode()) for p, lines in reading.cases.items()}}
+    return {**{p: counted(raw) for p, raw in reading.full.items()}, **{p: counted("\n".join(lines).encode(errors="replace")) for p, lines in reading.cases.items()}}
 
 
 def fits(reading, many=False):
     """Faults of what is submitted, against what one review can take. The bundle and the other notes come on top."""
-    values = {path: counted("\n".join(lines).encode()) for path, lines in reading.values.items()}
+    values = {path: counted("\n".join(lines).encode(errors="replace")) for path, lines in reading.values.items()}
     faults = too_long(sizes(reading), many=many)
     if sum(values.values()) > FACTS_BYTES * 3 // 4:
         faults.append(Fault(listed(values), "The different texts in the task list alone take %d KiB of a review, and at most %d KiB fits." % (
@@ -643,9 +643,9 @@ def largest(found, most=5):
     return ", ".join("%s (%d KiB)" % (plain(p, 240), -(-n >> 10)) for p, n in rows[:most])
 
 
-def too_long(found, most=REVIEW_BYTES, many=False):
+def too_long(found, most=None, many=False):
     """The fault of a text that does not fit in one review. found is {path: size}."""
-    size = sum(found.values())
+    size, most = sum(found.values()), most or REVIEW_BYTES
     if size <= most:
         return []
     return [Fault("workloads/", "One review reads at most %d KiB of text in full, and here it would be %d KiB. The largest: %s."
@@ -787,7 +787,7 @@ def cases_in_short(name, files):
                      and outline(files.get("%s%s/%s" % (base, n, rest), b"")) is not None), None)
         lines += ["compared with %s of an accepted case of this task:" % quoted(twin), *differences(files[twin], raw)] if twin else [
             "no other accepted case of this task has this file"]
-        if counted("\n".join(lines).encode()) <= SHORT_BYTES:
+        if counted("\n".join(lines).encode(errors="replace")) <= SHORT_BYTES:
             out[path] = lines + [""]
     return out
 
