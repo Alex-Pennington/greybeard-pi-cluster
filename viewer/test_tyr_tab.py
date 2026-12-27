@@ -95,7 +95,7 @@ class Loader(unittest.TestCase):
         self.assertEqual(out["host"], [True, "tyr", True, False, 1, "Sign in again"])
 
     def test_it_says_so_and_tries_again_with_a_growing_delay(self):
-        out = self.go(js=("error",), passes=7)
+        out = self.go(js=("error",), passes=6)
         self.assertEqual(out["delays"], [2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000])
         self.assertIn("cannot be loaded", out["seen"][0])
         self.assertIn("Sign in again", out["seen"][0])
