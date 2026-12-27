@@ -67,7 +67,9 @@ at("tyr-tab").replaceChildren("link to the signed-in page");
     const h = mounts[0];
     context.view = "tyr"; const shown = h.shown(); context.view = "cluster";
     let changed = 0; h.onViewChange(() => changed++); views.on.click.forEach(run => run());
-    host = [h.root === at("tyr-tab"), h.tab.dataset.view, shown, h.shown(), changed, h.signInLink().textContent];
+    const icons = () => [at("icon-svg").href, at("icon-png").href];
+    h.asking(true); const asked = icons(); h.asking(false);
+    host = [h.root === at("tyr-tab"), h.tab.dataset.view, shown, h.shown(), changed, h.signInLink().textContent, asked, icons()];
   }
   console.log(JSON.stringify({seen, added, delays, mounts: mounts.length, host, text: at("tyr-tab").textContent,
     scripts: head.children.filter(c => c.tag === "script").length}));
@@ -92,7 +94,8 @@ class Loader(unittest.TestCase):
     def test_the_signed_in_page_loads_the_panel_and_mounts_it_once(self):
         out = self.go(passes=3)
         self.assertEqual((out["added"], out["mounts"], out["text"], out["delays"]), ([JS, CSS], 1, "panel", []))
-        self.assertEqual(out["host"], [True, "tyr", True, False, 1, "Sign in again"])
+        self.assertEqual(out["host"], [True, "tyr", True, False, 1, "Sign in again",
+                                       ["icon-ask.svg", "icon-ask-32.png"], ["icon.svg", "icon-32.png"]])
 
     def test_it_says_so_and_tries_again_with_a_growing_delay(self):
         out = self.go(js=("error",), passes=6)
@@ -122,6 +125,33 @@ class Page(unittest.TestCase):
 
     def test_the_loader_uses_no_address_from_the_root_and_no_inline_style(self):
         self.assertNotRegex((HERE / "tyr.js").read_text(), r"""["'`]/(?:api|dispatch)|\.style\b|cssText|innerHTML""")
+
+
+class Icons(unittest.TestCase):
+    TYPES = {"icon.svg": "image/svg+xml; charset=utf-8", "icon-ask.svg": "image/svg+xml; charset=utf-8",
+             "icon-32.png": "image/png", "icon-180.png": "image/png", "icon-ask-32.png": "image/png"}
+
+    def test_the_server_serves_them_whole_with_their_type(self):
+        with server.Viewer(port=0) as viewer:
+            threading.Thread(target=viewer.serve_forever, daemon=True).start()
+            for name, mime in self.TYPES.items():
+                link = http.client.HTTPConnection("127.0.0.1", viewer.server_port, timeout=10)
+                link.request("GET", "/" + name)
+                answer = link.getresponse()
+                body = (HERE / name).read_bytes()
+                self.assertEqual((answer.status, answer.getheader("Content-Type"), answer.getheader("Content-Length"),
+                                  answer.read()), (200, mime, str(len(body)), body), name)
+                link.close()
+                if name.endswith(".png"):
+                    self.assertEqual(body[:8], b"\x89PNG\r\n\x1a\n")
+            viewer.shutdown()
+
+    def test_the_page_links_them_by_relative_address(self):
+        page = (HERE / "index.html").read_text()
+        for link in ('<link rel="icon" id="icon-svg" href="icon.svg" type="image/svg+xml">',
+                     '<link rel="icon" id="icon-png" href="icon-32.png" type="image/png" sizes="32x32">',
+                     '<link rel="apple-touch-icon" href="icon-180.png">'):
+            self.assertIn(link, page)
 
 
 class Look(unittest.TestCase):

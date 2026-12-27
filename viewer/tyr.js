@@ -15,6 +15,12 @@
     });
   }
 
+  // While a question waits the tab's icon asks too.
+  function asking(on) {
+    byId("icon-svg").href = on ? "icon-ask.svg" : "icon.svg";
+    byId("icon-png").href = on ? "icon-ask-32.png" : "icon-32.png";
+  }
+
   async function mount() {
     try {
       // The script first: a sign-in page or an error page in its place defines nothing.
@@ -33,7 +39,7 @@
     }
     root.replaceChildren();
     window.tyrPanel({root, tab, shown: () => view === "tyr",
-      onViewChange: run => byId("views").addEventListener("click", run), signInLink});
+      onViewChange: run => byId("views").addEventListener("click", run), signInLink, asking});
   }
 
   root.replaceChildren(element("p", "Loading the chat…"));
