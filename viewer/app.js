@@ -427,7 +427,7 @@ let signedOut = false;
 
 // Dispatch tab: /api/dispatch, fetched only while the tab is shown. Never part of /api/status. Likewise /api/hosts and Host health.
 // Cluster watch keeps the old tab's name, "cluster" (the bare address and #cluster); Host health is #host.
-const VIEWS = ["cluster", "host", "dispatch", "workloads"];  // Workloads: workloads.js, /api/workloads
+const VIEWS = ["cluster", "host", "tyr", "dispatch", "workloads"];  // tyr: tyr.js. Workloads: workloads.js, /api/workloads
 // A tab by name, or the tab that holds the section an anchor names (#x86 opens Host health); else Cluster watch.
 function viewOf(hash) {
   const name = String(hash || "").slice(1);
@@ -747,7 +747,7 @@ for (const button of byId("views").children) {
 // A link on the page (a "Needs a look" item) changes the address; open its tab and show the section it names.
 window.addEventListener?.("hashchange", () => {
   const name = location.hash.slice(1), next = viewOf(location.hash);
-  // A click on its button, so every script that follows the tabs (chat, runs, workloads) hears of it.
+  // A click on its button, so every script that follows the tabs (tyr, runs, workloads) hears of it.
   const button = Array.from(byId("views").children).find(b => b.dataset.view === next);
   if (next !== view && button?.click) button.click(); else openView(next);
   if (name && name !== next) byId(name)?.scrollIntoView?.();

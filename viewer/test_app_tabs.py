@@ -69,8 +69,8 @@ def page():
 class Layout(unittest.TestCase):
     def test_the_buttons(self):
         buttons, _ = page()
-        self.assertEqual(buttons, [["cluster", "Cluster watch"], ["host", "Host health"], ["dispatch", "Dispatch"],
-                                   ["workloads", "Workloads"]])
+        self.assertEqual(buttons, [["cluster", "Cluster watch"], ["host", "Host health"], ["tyr", "Tyr"],
+                                   ["dispatch", "Dispatch"], ["workloads", "Workloads"]])
 
     def test_each_panel_is_on_its_tab(self):
         _, parts = page()
@@ -81,7 +81,7 @@ class Layout(unittest.TestCase):
 
     def test_each_tab_hides_the_others_and_no_app_js_shows_both_cluster_tabs(self):
         css = (HERE / "style.css").read_text()
-        for name in ("dispatch", "workloads"):
+        for name in ("tyr", "dispatch", "workloads"):
             self.assertIn("main:not([data-view=%s]) > [data-view=%s]" % (name, name), css)
         for name in ("cluster", "host"):
             # Without app.js (wkhtmltoimage) main has no data-view and shows both, as the one Cluster tab did.
@@ -119,7 +119,7 @@ class Node {
 const scrolled = [], asked = [], replaced = [], ids = {};
 const main = new Node("main");
 const at = id => { if (!ids[id]) { ids[id] = new Node("div"); ids[id].id = id; } return ids[id]; };
-for (const name of ["cluster", "host", "dispatch", "workloads"]) {
+for (const name of ["cluster", "host", "tyr", "dispatch", "workloads"]) {
   const b = new Node("button"); b.dataset.view = name; at("views").append(b);
 }
 // A few sections with their tab, so an anchor to a section opens its tab.
@@ -182,8 +182,8 @@ class Address(unittest.TestCase):
         self.assertEqual(self.go("#tiles")[0]["view"], "host")       # an id inside a section of the tab
 
     def test_a_link_followed_on_the_page_changes_the_tab(self):
-        out = self.go("", then=["#host", "#cluster", "#x86", "#workloads"])
-        self.assertEqual([o["view"] for o in out], ["cluster", "host", "cluster", "host", "workloads"])
+        out = self.go("", then=["#host", "#cluster", "#x86", "#workloads", "#tyr"])
+        self.assertEqual([o["view"] for o in out], ["cluster", "host", "cluster", "host", "workloads", "tyr"])
         self.assertEqual(out[3]["scrolled"], ["x86"])
 
     def test_host_usage_is_asked_for_on_host_health_only(self):

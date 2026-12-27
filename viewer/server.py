@@ -36,7 +36,9 @@ JOBS = {
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css"), "/runs.js": ("runs.js", "text/javascript")}
-ASSETS["/chat.js"] = ("chat.js", "text/javascript")  # the Dispatch tab's chat panel; it works on the signed-in route only
+ASSETS["/tyr.js"] = ("tyr.js", "text/javascript")  # loads the Tyr tab's chat panel on the signed-in route only
+for name in ("icon.svg", "icon-32.png", "icon-180.png", "icon-ask.svg", "icon-ask-32.png"):  # -ask: a question of Tyr's waits
+    ASSETS["/" + name] = (name, "image/svg+xml" if name.endswith(".svg") else "image/png")
 ASSETS["/launch.js"] = ("launch.js", "text/javascript")  # the Dispatch tab's form; it works on the signed-in route only
 ASSETS["/health.js"] = ("health.js", "text/javascript")  # the top of Host health (board_health.py)
 ASSETS["/workloads.js"] = ("workloads.js", "text/javascript")  # the Workloads tab (workload_view.py)
@@ -2009,7 +2011,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def reply(self, code, body, mime="application/json"):
         self.send_response_only(code)
-        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Type", mime if mime == "image/png" else mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
