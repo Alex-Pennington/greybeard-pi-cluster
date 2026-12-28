@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+cp observe.py "$work/"
 cp task.py verify.py common.py "$work/"
 git init -q "$work/src"
 cd "$work/src"
@@ -11,6 +12,7 @@ git checkout -q --detach 8441166b4dd64f29d19ceba52734959649945981
 set -eu
 root=$PWD
 cd third_party/m110-modem
+python3 -I "$work/observe.py"
 compile(){ g++ -std=c++17 -O2 -ffp-contract=off -pthread -I. -Isrc -ffile-prefix-map="$root"=. -D_USE_MATH_DEFINES "$@"; }
 compile m110d_tx/main.cpp -o "$work/m110d_tx"
 compile m110d_rx/main.cpp -o "$work/m110d_rx"

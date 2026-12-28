@@ -22,5 +22,89 @@
   "task": "check",
   "exit": 0,
   "expect": "reject"
+ },
+ {
+  "name": "ordinary",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "empty-serial",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "missing-arm",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "swapped",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "bad-block",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "bad-cut",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "bad-pcm",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "appc",
+  "task": "clean/C3200S/0",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "silent-appc",
+  "task": "clean/C3200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "missing-appc-proof",
+  "task": "clean/C3200S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "appd",
+  "task": "clean/D1S/0",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "silent-appd",
+  "task": "clean/D1S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "missing-appd-proof",
+  "task": "clean/D1S/0",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "bad-control",
+  "task": "clean/1200S/0",
+  "exit": 0,
+  "expect": "reject"
  }
 ]

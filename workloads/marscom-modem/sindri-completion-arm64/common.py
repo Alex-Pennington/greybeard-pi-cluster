@@ -58,3 +58,21 @@ def score(data,events):
                         false_end=e['eom'] and b!=data,
                         inverted=sum(x^y==255 for x,y in zip(b,data))))
     return out
+
+
+def seal(obj):
+    import hashlib, json
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(',',':'),
+                                     allow_nan=False).encode()).hexdigest()
+
+
+def positions(a, n):
+    lo = dict(A=24000,C=12000,D=0)[a.family]
+    hi = n-dict(A=48000,C=12000,D=0)[a.family]
+    turn, mid, late = (lo+int((hi-lo)*f) for f in (.36,.57,.85))
+    if a.kind=='marked':
+        turn,late = 255620,945720
+    if a.kind=='clip':
+        mid,turn = 110400,80000
+    assert 0<turn<mid<late<n
+    return turn, mid, late

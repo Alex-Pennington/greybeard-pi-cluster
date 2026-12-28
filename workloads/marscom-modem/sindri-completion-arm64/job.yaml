@@ -3,2728 +3,2803 @@ project: marscom-modem
 job_name: sindri-completion-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "9299bc8adcc85faabf1713a9d1a2dd3687c9b448"
+  git_commit: "0000000000000000000000000000000000000000"
   working_directory: workloads/marscom-modem/sindri-completion-arm64
 bundle:
-  sha256: "ba597a7d786c3b9a44942bc6e3f64db9f7a9ff3c2fa052ebd03275f0aaecf3c5"
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 build:
   architecture: arm64
   command: bash workloads/marscom-modem/sindri-completion-arm64/build.sh
   binaries:
-    m110d_rx: "2f83fb710b96ad12b6cbcdaf5a4d25dec455033c05836f2630171a614d4f4717"
-    m110d_tx: "3ab7007b7d09167c44444c1f2d5a27992c8f3a314d25a898c7b23a2d65c37cc2"
-    appc_tx: "15d06271ce88c53b354ab85e8fc748c43714500098b8be707a35a2b80bd6dd23"
-    appc_rx: "7dfbd97f2fbd080e0d58ae2a35e94241ed8dec9331b6d64e0de6c8c1aa4a52a1"
-    modem_tx_wav: "083fc021710c2ae7f8a4a03049677f2fa074d8c65e8bfed7f2fa332d933f95fb"
-    stream_vs_whole: "a453cdffb82157116ae7aa95c38d8c637d8e0e011f538e45b0697646e9f89ce9"
-    noend: "dbbbd4eb183c6676bec63577dab38432454160c0fd9f798db30973a8dad8b43e"
+    m110d_rx: "0000000000000000000000000000000000000000000000000000000000000000"
+    m110d_tx: "0000000000000000000000000000000000000000000000000000000000000000"
+    appc_tx: "0000000000000000000000000000000000000000000000000000000000000000"
+    appc_rx: "0000000000000000000000000000000000000000000000000000000000000000"
+    modem_tx_wav: "0000000000000000000000000000000000000000000000000000000000000000"
+    stream_vs_whole: "0000000000000000000000000000000000000000000000000000000000000000"
+    noend: "0000000000000000000000000000000000000000000000000000000000000000"
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
   dependencies: []
 tasks:
 - id: check
-  group: survey
+  group: smoke
   seed: 6530101
+- id: fade/75L/0
+  group: walsh
+  seed: 7000016
 - id: marked/150L/0
-  group: survey
+  group: serial
   seed: 6510101
+- id: fade/C3200VL/0
+  group: appc
+  seed: 7000186
+- id: fade/D0L/0
+  group: low
+  seed: 7000466
+- id: fade/D12L/0
+  group: wide
+  seed: 7000946
 - id: marked/150L/1
-  group: survey
+  group: serial
   seed: 6510102
 - id: clip/1200S/0
-  group: survey
+  group: serial
   seed: 6530101
 - id: clip/1200S/1
-  group: survey
+  group: serial
   seed: 6530102
 - id: clean/75S/0
-  group: survey
+  group: walsh
   seed: 7000000
 - id: clean/75S/1
-  group: survey
+  group: walsh
   seed: 7000001
 - id: clean/75S/2
-  group: survey
+  group: walsh
   seed: 7000002
 - id: noise/75S/0
-  group: survey
+  group: walsh
   seed: 7000003
 - id: noise/75S/1
-  group: survey
+  group: walsh
   seed: 7000004
 - id: noise/75S/2
-  group: survey
+  group: walsh
   seed: 7000005
 - id: fade/75S/0
-  group: survey
+  group: walsh
   seed: 7000006
 - id: fade/75S/1
-  group: survey
+  group: walsh
   seed: 7000007
 - id: fade/75S/2
-  group: survey
+  group: walsh
   seed: 7000008
 - id: clean/75L/0
-  group: survey
+  group: walsh
   seed: 7000010
 - id: clean/75L/1
-  group: survey
+  group: walsh
   seed: 7000011
 - id: clean/75L/2
-  group: survey
+  group: walsh
   seed: 7000012
 - id: noise/75L/0
-  group: survey
+  group: walsh
   seed: 7000013
 - id: noise/75L/1
-  group: survey
+  group: walsh
   seed: 7000014
 - id: noise/75L/2
-  group: survey
+  group: walsh
   seed: 7000015
-- id: fade/75L/0
-  group: survey
-  seed: 7000016
 - id: fade/75L/1
-  group: survey
+  group: walsh
   seed: 7000017
 - id: fade/75L/2
-  group: survey
+  group: walsh
   seed: 7000018
 - id: clean/150S/0
-  group: survey
+  group: serial
   seed: 7000020
 - id: clean/150S/1
-  group: survey
+  group: serial
   seed: 7000021
 - id: clean/150S/2
-  group: survey
+  group: serial
   seed: 7000022
 - id: noise/150S/0
-  group: survey
+  group: serial
   seed: 7000023
 - id: noise/150S/1
-  group: survey
+  group: serial
   seed: 7000024
 - id: noise/150S/2
-  group: survey
+  group: serial
   seed: 7000025
 - id: fade/150S/0
-  group: survey
+  group: serial
   seed: 7000026
 - id: fade/150S/1
-  group: survey
+  group: serial
   seed: 7000027
 - id: fade/150S/2
-  group: survey
+  group: serial
   seed: 7000028
 - id: clean/150L/0
-  group: survey
+  group: serial
   seed: 7000030
 - id: clean/150L/1
-  group: survey
+  group: serial
   seed: 7000031
 - id: clean/150L/2
-  group: survey
+  group: serial
   seed: 7000032
 - id: noise/150L/0
-  group: survey
+  group: serial
   seed: 7000033
 - id: noise/150L/1
-  group: survey
+  group: serial
   seed: 7000034
 - id: noise/150L/2
-  group: survey
+  group: serial
   seed: 7000035
 - id: fade/150L/0
-  group: survey
+  group: serial
   seed: 7000036
 - id: fade/150L/1
-  group: survey
+  group: serial
   seed: 7000037
 - id: fade/150L/2
-  group: survey
+  group: serial
   seed: 7000038
 - id: clean/300S/0
-  group: survey
+  group: serial
   seed: 7000040
 - id: clean/300S/1
-  group: survey
+  group: serial
   seed: 7000041
 - id: clean/300S/2
-  group: survey
+  group: serial
   seed: 7000042
 - id: noise/300S/0
-  group: survey
+  group: serial
   seed: 7000043
 - id: noise/300S/1
-  group: survey
+  group: serial
   seed: 7000044
 - id: noise/300S/2
-  group: survey
+  group: serial
   seed: 7000045
 - id: fade/300S/0
-  group: survey
+  group: serial
   seed: 7000046
 - id: fade/300S/1
-  group: survey
+  group: serial
   seed: 7000047
 - id: fade/300S/2
-  group: survey
+  group: serial
   seed: 7000048
 - id: clean/300L/0
-  group: survey
+  group: serial
   seed: 7000050
 - id: clean/300L/1
-  group: survey
+  group: serial
   seed: 7000051
 - id: clean/300L/2
-  group: survey
+  group: serial
   seed: 7000052
 - id: noise/300L/0
-  group: survey
+  group: serial
   seed: 7000053
 - id: noise/300L/1
-  group: survey
+  group: serial
   seed: 7000054
 - id: noise/300L/2
-  group: survey
+  group: serial
   seed: 7000055
 - id: fade/300L/0
-  group: survey
+  group: serial
   seed: 7000056
 - id: fade/300L/1
-  group: survey
+  group: serial
   seed: 7000057
 - id: fade/300L/2
-  group: survey
+  group: serial
   seed: 7000058
 - id: clean/600S/0
-  group: survey
+  group: serial
   seed: 7000060
 - id: clean/600S/1
-  group: survey
+  group: serial
   seed: 7000061
 - id: clean/600S/2
-  group: survey
+  group: serial
   seed: 7000062
 - id: noise/600S/0
-  group: survey
+  group: serial
   seed: 7000063
 - id: noise/600S/1
-  group: survey
+  group: serial
   seed: 7000064
 - id: noise/600S/2
-  group: survey
+  group: serial
   seed: 7000065
 - id: fade/600S/0
-  group: survey
+  group: serial
   seed: 7000066
 - id: fade/600S/1
-  group: survey
+  group: serial
   seed: 7000067
 - id: fade/600S/2
-  group: survey
+  group: serial
   seed: 7000068
 - id: clean/600L/0
-  group: survey
+  group: serial
   seed: 7000070
 - id: clean/600L/1
-  group: survey
+  group: serial
   seed: 7000071
 - id: clean/600L/2
-  group: survey
+  group: serial
   seed: 7000072
 - id: noise/600L/0
-  group: survey
+  group: serial
   seed: 7000073
 - id: noise/600L/1
-  group: survey
+  group: serial
   seed: 7000074
 - id: noise/600L/2
-  group: survey
+  group: serial
   seed: 7000075
 - id: fade/600L/0
-  group: survey
+  group: serial
   seed: 7000076
 - id: fade/600L/1
-  group: survey
+  group: serial
   seed: 7000077
 - id: fade/600L/2
-  group: survey
+  group: serial
   seed: 7000078
 - id: clean/1200S/0
-  group: survey
+  group: serial
   seed: 7000080
 - id: clean/1200S/1
-  group: survey
+  group: serial
   seed: 7000081
 - id: clean/1200S/2
-  group: survey
+  group: serial
   seed: 7000082
 - id: noise/1200S/0
-  group: survey
+  group: serial
   seed: 7000083
 - id: noise/1200S/1
-  group: survey
+  group: serial
   seed: 7000084
 - id: noise/1200S/2
-  group: survey
+  group: serial
   seed: 7000085
 - id: fade/1200S/0
-  group: survey
+  group: serial
   seed: 7000086
 - id: fade/1200S/1
-  group: survey
+  group: serial
   seed: 7000087
 - id: fade/1200S/2
-  group: survey
+  group: serial
   seed: 7000088
 - id: clean/1200L/0
-  group: survey
+  group: serial
   seed: 7000090
 - id: clean/1200L/1
-  group: survey
+  group: serial
   seed: 7000091
 - id: clean/1200L/2
-  group: survey
+  group: serial
   seed: 7000092
 - id: noise/1200L/0
-  group: survey
+  group: serial
   seed: 7000093
 - id: noise/1200L/1
-  group: survey
+  group: serial
   seed: 7000094
 - id: noise/1200L/2
-  group: survey
+  group: serial
   seed: 7000095
 - id: fade/1200L/0
-  group: survey
+  group: serial
   seed: 7000096
 - id: fade/1200L/1
-  group: survey
+  group: serial
   seed: 7000097
 - id: fade/1200L/2
-  group: survey
+  group: serial
   seed: 7000098
 - id: clean/2400S/0
-  group: survey
+  group: serial
   seed: 7000100
 - id: clean/2400S/1
-  group: survey
+  group: serial
   seed: 7000101
 - id: clean/2400S/2
-  group: survey
+  group: serial
   seed: 7000102
 - id: noise/2400S/0
-  group: survey
+  group: serial
   seed: 7000103
 - id: noise/2400S/1
-  group: survey
+  group: serial
   seed: 7000104
 - id: noise/2400S/2
-  group: survey
+  group: serial
   seed: 7000105
 - id: fade/2400S/0
-  group: survey
+  group: serial
   seed: 7000106
 - id: fade/2400S/1
-  group: survey
+  group: serial
   seed: 7000107
 - id: fade/2400S/2
-  group: survey
+  group: serial
   seed: 7000108
 - id: clean/2400L/0
-  group: survey
+  group: serial
   seed: 7000110
 - id: clean/2400L/1
-  group: survey
+  group: serial
   seed: 7000111
 - id: clean/2400L/2
-  group: survey
+  group: serial
   seed: 7000112
 - id: noise/2400L/0
-  group: survey
+  group: serial
   seed: 7000113
 - id: noise/2400L/1
-  group: survey
+  group: serial
   seed: 7000114
 - id: noise/2400L/2
-  group: survey
+  group: serial
   seed: 7000115
 - id: fade/2400L/0
-  group: survey
+  group: serial
   seed: 7000116
 - id: fade/2400L/1
-  group: survey
+  group: serial
   seed: 7000117
 - id: fade/2400L/2
-  group: survey
+  group: serial
   seed: 7000118
 - id: clean/4800S/0
-  group: survey
+  group: serial
   seed: 7000120
 - id: clean/4800S/1
-  group: survey
+  group: serial
   seed: 7000121
 - id: clean/4800S/2
-  group: survey
+  group: serial
   seed: 7000122
 - id: noise/4800S/0
-  group: survey
+  group: serial
   seed: 7000123
 - id: noise/4800S/1
-  group: survey
+  group: serial
   seed: 7000124
 - id: noise/4800S/2
-  group: survey
+  group: serial
   seed: 7000125
 - id: fade/4800S/0
-  group: survey
+  group: serial
   seed: 7000126
 - id: fade/4800S/1
-  group: survey
+  group: serial
   seed: 7000127
 - id: fade/4800S/2
-  group: survey
+  group: serial
   seed: 7000128
 - id: clean/C3200US/0
-  group: survey
+  group: appc
   seed: 7000130
 - id: clean/C3200US/1
-  group: survey
+  group: appc
   seed: 7000131
 - id: clean/C3200US/2
-  group: survey
+  group: appc
   seed: 7000132
 - id: noise/C3200US/0
-  group: survey
+  group: appc
   seed: 7000133
 - id: noise/C3200US/1
-  group: survey
+  group: appc
   seed: 7000134
 - id: noise/C3200US/2
-  group: survey
+  group: appc
   seed: 7000135
 - id: fade/C3200US/0
-  group: survey
+  group: appc
   seed: 7000136
 - id: fade/C3200US/1
-  group: survey
+  group: appc
   seed: 7000137
 - id: fade/C3200US/2
-  group: survey
+  group: appc
   seed: 7000138
 - id: clean/C3200VS/0
-  group: survey
+  group: appc
   seed: 7000140
 - id: clean/C3200VS/1
-  group: survey
+  group: appc
   seed: 7000141
 - id: clean/C3200VS/2
-  group: survey
+  group: appc
   seed: 7000142
 - id: noise/C3200VS/0
-  group: survey
+  group: appc
   seed: 7000143
 - id: noise/C3200VS/1
-  group: survey
+  group: appc
   seed: 7000144
 - id: noise/C3200VS/2
-  group: survey
+  group: appc
   seed: 7000145
 - id: fade/C3200VS/0
-  group: survey
+  group: appc
   seed: 7000146
 - id: fade/C3200VS/1
-  group: survey
+  group: appc
   seed: 7000147
 - id: fade/C3200VS/2
-  group: survey
+  group: appc
   seed: 7000148
 - id: clean/C3200S/0
-  group: survey
+  group: appc
   seed: 7000150
 - id: clean/C3200S/1
-  group: survey
+  group: appc
   seed: 7000151
 - id: clean/C3200S/2
-  group: survey
+  group: appc
   seed: 7000152
 - id: noise/C3200S/0
-  group: survey
+  group: appc
   seed: 7000153
 - id: noise/C3200S/1
-  group: survey
+  group: appc
   seed: 7000154
 - id: noise/C3200S/2
-  group: survey
+  group: appc
   seed: 7000155
 - id: fade/C3200S/0
-  group: survey
+  group: appc
   seed: 7000156
 - id: fade/C3200S/1
-  group: survey
+  group: appc
   seed: 7000157
 - id: fade/C3200S/2
-  group: survey
+  group: appc
   seed: 7000158
 - id: clean/C3200M/0
-  group: survey
+  group: appc
   seed: 7000160
 - id: clean/C3200M/1
-  group: survey
+  group: appc
   seed: 7000161
 - id: clean/C3200M/2
-  group: survey
+  group: appc
   seed: 7000162
 - id: noise/C3200M/0
-  group: survey
+  group: appc
   seed: 7000163
 - id: noise/C3200M/1
-  group: survey
+  group: appc
   seed: 7000164
 - id: noise/C3200M/2
-  group: survey
+  group: appc
   seed: 7000165
 - id: fade/C3200M/0
-  group: survey
+  group: appc
   seed: 7000166
 - id: fade/C3200M/1
-  group: survey
+  group: appc
   seed: 7000167
 - id: fade/C3200M/2
-  group: survey
+  group: appc
   seed: 7000168
 - id: clean/C3200L/0
-  group: survey
+  group: appc
   seed: 7000170
 - id: clean/C3200L/1
-  group: survey
+  group: appc
   seed: 7000171
 - id: clean/C3200L/2
-  group: survey
+  group: appc
   seed: 7000172
 - id: noise/C3200L/0
-  group: survey
+  group: appc
   seed: 7000173
 - id: noise/C3200L/1
-  group: survey
+  group: appc
   seed: 7000174
 - id: noise/C3200L/2
-  group: survey
+  group: appc
   seed: 7000175
 - id: fade/C3200L/0
-  group: survey
+  group: appc
   seed: 7000176
 - id: fade/C3200L/1
-  group: survey
+  group: appc
   seed: 7000177
 - id: fade/C3200L/2
-  group: survey
+  group: appc
   seed: 7000178
 - id: clean/C3200VL/0
-  group: survey
+  group: appc
   seed: 7000180
 - id: clean/C3200VL/1
-  group: survey
+  group: appc
   seed: 7000181
 - id: clean/C3200VL/2
-  group: survey
+  group: appc
   seed: 7000182
 - id: noise/C3200VL/0
-  group: survey
+  group: appc
   seed: 7000183
 - id: noise/C3200VL/1
-  group: survey
+  group: appc
   seed: 7000184
 - id: noise/C3200VL/2
-  group: survey
+  group: appc
   seed: 7000185
-- id: fade/C3200VL/0
-  group: survey
-  seed: 7000186
 - id: fade/C3200VL/1
-  group: survey
+  group: appc
   seed: 7000187
 - id: fade/C3200VL/2
-  group: survey
+  group: appc
   seed: 7000188
 - id: clean/C4800US/0
-  group: survey
+  group: appc
   seed: 7000190
 - id: clean/C4800US/1
-  group: survey
+  group: appc
   seed: 7000191
 - id: clean/C4800US/2
-  group: survey
+  group: appc
   seed: 7000192
 - id: noise/C4800US/0
-  group: survey
+  group: appc
   seed: 7000193
 - id: noise/C4800US/1
-  group: survey
+  group: appc
   seed: 7000194
 - id: noise/C4800US/2
-  group: survey
+  group: appc
   seed: 7000195
 - id: fade/C4800US/0
-  group: survey
+  group: appc
   seed: 7000196
 - id: fade/C4800US/1
-  group: survey
+  group: appc
   seed: 7000197
 - id: fade/C4800US/2
-  group: survey
+  group: appc
   seed: 7000198
 - id: clean/C4800VS/0
-  group: survey
+  group: appc
   seed: 7000200
 - id: clean/C4800VS/1
-  group: survey
+  group: appc
   seed: 7000201
 - id: clean/C4800VS/2
-  group: survey
+  group: appc
   seed: 7000202
 - id: noise/C4800VS/0
-  group: survey
+  group: appc
   seed: 7000203
 - id: noise/C4800VS/1
-  group: survey
+  group: appc
   seed: 7000204
 - id: noise/C4800VS/2
-  group: survey
+  group: appc
   seed: 7000205
 - id: fade/C4800VS/0
-  group: survey
+  group: appc
   seed: 7000206
 - id: fade/C4800VS/1
-  group: survey
+  group: appc
   seed: 7000207
 - id: fade/C4800VS/2
-  group: survey
+  group: appc
   seed: 7000208
 - id: clean/C4800S/0
-  group: survey
+  group: appc
   seed: 7000210
 - id: clean/C4800S/1
-  group: survey
+  group: appc
   seed: 7000211
 - id: clean/C4800S/2
-  group: survey
+  group: appc
   seed: 7000212
 - id: noise/C4800S/0
-  group: survey
+  group: appc
   seed: 7000213
 - id: noise/C4800S/1
-  group: survey
+  group: appc
   seed: 7000214
 - id: noise/C4800S/2
-  group: survey
+  group: appc
   seed: 7000215
 - id: fade/C4800S/0
-  group: survey
+  group: appc
   seed: 7000216
 - id: fade/C4800S/1
-  group: survey
+  group: appc
   seed: 7000217
 - id: fade/C4800S/2
-  group: survey
+  group: appc
   seed: 7000218
 - id: clean/C4800M/0
-  group: survey
+  group: appc
   seed: 7000220
 - id: clean/C4800M/1
-  group: survey
+  group: appc
   seed: 7000221
 - id: clean/C4800M/2
-  group: survey
+  group: appc
   seed: 7000222
 - id: noise/C4800M/0
-  group: survey
+  group: appc
   seed: 7000223
 - id: noise/C4800M/1
-  group: survey
+  group: appc
   seed: 7000224
 - id: noise/C4800M/2
-  group: survey
+  group: appc
   seed: 7000225
 - id: fade/C4800M/0
-  group: survey
+  group: appc
   seed: 7000226
 - id: fade/C4800M/1
-  group: survey
+  group: appc
   seed: 7000227
 - id: fade/C4800M/2
-  group: survey
+  group: appc
   seed: 7000228
 - id: clean/C4800L/0
-  group: survey
+  group: appc
   seed: 7000230
 - id: clean/C4800L/1
-  group: survey
+  group: appc
   seed: 7000231
 - id: clean/C4800L/2
-  group: survey
+  group: appc
   seed: 7000232
 - id: noise/C4800L/0
-  group: survey
+  group: appc
   seed: 7000233
 - id: noise/C4800L/1
-  group: survey
+  group: appc
   seed: 7000234
 - id: noise/C4800L/2
-  group: survey
+  group: appc
   seed: 7000235
 - id: fade/C4800L/0
-  group: survey
+  group: appc
   seed: 7000236
 - id: fade/C4800L/1
-  group: survey
+  group: appc
   seed: 7000237
 - id: fade/C4800L/2
-  group: survey
+  group: appc
   seed: 7000238
 - id: clean/C4800VL/0
-  group: survey
+  group: appc
   seed: 7000240
 - id: clean/C4800VL/1
-  group: survey
+  group: appc
   seed: 7000241
 - id: clean/C4800VL/2
-  group: survey
+  group: appc
   seed: 7000242
 - id: noise/C4800VL/0
-  group: survey
+  group: appc
   seed: 7000243
 - id: noise/C4800VL/1
-  group: survey
+  group: appc
   seed: 7000244
 - id: noise/C4800VL/2
-  group: survey
+  group: appc
   seed: 7000245
 - id: fade/C4800VL/0
-  group: survey
+  group: appc
   seed: 7000246
 - id: fade/C4800VL/1
-  group: survey
+  group: appc
   seed: 7000247
 - id: fade/C4800VL/2
-  group: survey
+  group: appc
   seed: 7000248
 - id: clean/C6400US/0
-  group: survey
+  group: appc
   seed: 7000250
 - id: clean/C6400US/1
-  group: survey
+  group: appc
   seed: 7000251
 - id: clean/C6400US/2
-  group: survey
+  group: appc
   seed: 7000252
 - id: noise/C6400US/0
-  group: survey
+  group: appc
   seed: 7000253
 - id: noise/C6400US/1
-  group: survey
+  group: appc
   seed: 7000254
 - id: noise/C6400US/2
-  group: survey
+  group: appc
   seed: 7000255
 - id: fade/C6400US/0
-  group: survey
+  group: appc
   seed: 7000256
 - id: fade/C6400US/1
-  group: survey
+  group: appc
   seed: 7000257
 - id: fade/C6400US/2
-  group: survey
+  group: appc
   seed: 7000258
 - id: clean/C6400VS/0
-  group: survey
+  group: appc
   seed: 7000260
 - id: clean/C6400VS/1
-  group: survey
+  group: appc
   seed: 7000261
 - id: clean/C6400VS/2
-  group: survey
+  group: appc
   seed: 7000262
 - id: noise/C6400VS/0
-  group: survey
+  group: appc
   seed: 7000263
 - id: noise/C6400VS/1
-  group: survey
+  group: appc
   seed: 7000264
 - id: noise/C6400VS/2
-  group: survey
+  group: appc
   seed: 7000265
 - id: fade/C6400VS/0
-  group: survey
+  group: appc
   seed: 7000266
 - id: fade/C6400VS/1
-  group: survey
+  group: appc
   seed: 7000267
 - id: fade/C6400VS/2
-  group: survey
+  group: appc
   seed: 7000268
 - id: clean/C6400S/0
-  group: survey
+  group: appc
   seed: 7000270
 - id: clean/C6400S/1
-  group: survey
+  group: appc
   seed: 7000271
 - id: clean/C6400S/2
-  group: survey
+  group: appc
   seed: 7000272
 - id: noise/C6400S/0
-  group: survey
+  group: appc
   seed: 7000273
 - id: noise/C6400S/1
-  group: survey
+  group: appc
   seed: 7000274
 - id: noise/C6400S/2
-  group: survey
+  group: appc
   seed: 7000275
 - id: fade/C6400S/0
-  group: survey
+  group: appc
   seed: 7000276
 - id: fade/C6400S/1
-  group: survey
+  group: appc
   seed: 7000277
 - id: fade/C6400S/2
-  group: survey
+  group: appc
   seed: 7000278
 - id: clean/C6400M/0
-  group: survey
+  group: appc
   seed: 7000280
 - id: clean/C6400M/1
-  group: survey
+  group: appc
   seed: 7000281
 - id: clean/C6400M/2
-  group: survey
+  group: appc
   seed: 7000282
 - id: noise/C6400M/0
-  group: survey
+  group: appc
   seed: 7000283
 - id: noise/C6400M/1
-  group: survey
+  group: appc
   seed: 7000284
 - id: noise/C6400M/2
-  group: survey
+  group: appc
   seed: 7000285
 - id: fade/C6400M/0
-  group: survey
+  group: appc
   seed: 7000286
 - id: fade/C6400M/1
-  group: survey
+  group: appc
   seed: 7000287
 - id: fade/C6400M/2
-  group: survey
+  group: appc
   seed: 7000288
 - id: clean/C6400L/0
-  group: survey
+  group: appc
   seed: 7000290
 - id: clean/C6400L/1
-  group: survey
+  group: appc
   seed: 7000291
 - id: clean/C6400L/2
-  group: survey
+  group: appc
   seed: 7000292
 - id: noise/C6400L/0
-  group: survey
+  group: appc
   seed: 7000293
 - id: noise/C6400L/1
-  group: survey
+  group: appc
   seed: 7000294
 - id: noise/C6400L/2
-  group: survey
+  group: appc
   seed: 7000295
 - id: fade/C6400L/0
-  group: survey
+  group: appc
   seed: 7000296
 - id: fade/C6400L/1
-  group: survey
+  group: appc
   seed: 7000297
 - id: fade/C6400L/2
-  group: survey
+  group: appc
   seed: 7000298
 - id: clean/C6400VL/0
-  group: survey
+  group: appc
   seed: 7000300
 - id: clean/C6400VL/1
-  group: survey
+  group: appc
   seed: 7000301
 - id: clean/C6400VL/2
-  group: survey
+  group: appc
   seed: 7000302
 - id: noise/C6400VL/0
-  group: survey
+  group: appc
   seed: 7000303
 - id: noise/C6400VL/1
-  group: survey
+  group: appc
   seed: 7000304
 - id: noise/C6400VL/2
-  group: survey
+  group: appc
   seed: 7000305
 - id: fade/C6400VL/0
-  group: survey
+  group: appc
   seed: 7000306
 - id: fade/C6400VL/1
-  group: survey
+  group: appc
   seed: 7000307
 - id: fade/C6400VL/2
-  group: survey
+  group: appc
   seed: 7000308
 - id: clean/C8000US/0
-  group: survey
+  group: appc
   seed: 7000310
 - id: clean/C8000US/1
-  group: survey
+  group: appc
   seed: 7000311
 - id: clean/C8000US/2
-  group: survey
+  group: appc
   seed: 7000312
 - id: noise/C8000US/0
-  group: survey
+  group: appc
   seed: 7000313
 - id: noise/C8000US/1
-  group: survey
+  group: appc
   seed: 7000314
 - id: noise/C8000US/2
-  group: survey
+  group: appc
   seed: 7000315
 - id: fade/C8000US/0
-  group: survey
+  group: appc
   seed: 7000316
 - id: fade/C8000US/1
-  group: survey
+  group: appc
   seed: 7000317
 - id: fade/C8000US/2
-  group: survey
+  group: appc
   seed: 7000318
 - id: clean/C8000VS/0
-  group: survey
+  group: appc
   seed: 7000320
 - id: clean/C8000VS/1
-  group: survey
+  group: appc
   seed: 7000321
 - id: clean/C8000VS/2
-  group: survey
+  group: appc
   seed: 7000322
 - id: noise/C8000VS/0
-  group: survey
+  group: appc
   seed: 7000323
 - id: noise/C8000VS/1
-  group: survey
+  group: appc
   seed: 7000324
 - id: noise/C8000VS/2
-  group: survey
+  group: appc
   seed: 7000325
 - id: fade/C8000VS/0
-  group: survey
+  group: appc
   seed: 7000326
 - id: fade/C8000VS/1
-  group: survey
+  group: appc
   seed: 7000327
 - id: fade/C8000VS/2
-  group: survey
+  group: appc
   seed: 7000328
 - id: clean/C8000S/0
-  group: survey
+  group: appc
   seed: 7000330
 - id: clean/C8000S/1
-  group: survey
+  group: appc
   seed: 7000331
 - id: clean/C8000S/2
-  group: survey
+  group: appc
   seed: 7000332
 - id: noise/C8000S/0
-  group: survey
+  group: appc
   seed: 7000333
 - id: noise/C8000S/1
-  group: survey
+  group: appc
   seed: 7000334
 - id: noise/C8000S/2
-  group: survey
+  group: appc
   seed: 7000335
 - id: fade/C8000S/0
-  group: survey
+  group: appc
   seed: 7000336
 - id: fade/C8000S/1
-  group: survey
+  group: appc
   seed: 7000337
 - id: fade/C8000S/2
-  group: survey
+  group: appc
   seed: 7000338
 - id: clean/C8000M/0
-  group: survey
+  group: appc
   seed: 7000340
 - id: clean/C8000M/1
-  group: survey
+  group: appc
   seed: 7000341
 - id: clean/C8000M/2
-  group: survey
+  group: appc
   seed: 7000342
 - id: noise/C8000M/0
-  group: survey
+  group: appc
   seed: 7000343
 - id: noise/C8000M/1
-  group: survey
+  group: appc
   seed: 7000344
 - id: noise/C8000M/2
-  group: survey
+  group: appc
   seed: 7000345
 - id: fade/C8000M/0
-  group: survey
+  group: appc
   seed: 7000346
 - id: fade/C8000M/1
-  group: survey
+  group: appc
   seed: 7000347
 - id: fade/C8000M/2
-  group: survey
+  group: appc
   seed: 7000348
 - id: clean/C8000L/0
-  group: survey
+  group: appc
   seed: 7000350
 - id: clean/C8000L/1
-  group: survey
+  group: appc
   seed: 7000351
 - id: clean/C8000L/2
-  group: survey
+  group: appc
   seed: 7000352
 - id: noise/C8000L/0
-  group: survey
+  group: appc
   seed: 7000353
 - id: noise/C8000L/1
-  group: survey
+  group: appc
   seed: 7000354
 - id: noise/C8000L/2
-  group: survey
+  group: appc
   seed: 7000355
 - id: fade/C8000L/0
-  group: survey
+  group: appc
   seed: 7000356
 - id: fade/C8000L/1
-  group: survey
+  group: appc
   seed: 7000357
 - id: fade/C8000L/2
-  group: survey
+  group: appc
   seed: 7000358
 - id: clean/C8000VL/0
-  group: survey
+  group: appc
   seed: 7000360
 - id: clean/C8000VL/1
-  group: survey
+  group: appc
   seed: 7000361
 - id: clean/C8000VL/2
-  group: survey
+  group: appc
   seed: 7000362
 - id: noise/C8000VL/0
-  group: survey
+  group: appc
   seed: 7000363
 - id: noise/C8000VL/1
-  group: survey
+  group: appc
   seed: 7000364
 - id: noise/C8000VL/2
-  group: survey
+  group: appc
   seed: 7000365
 - id: fade/C8000VL/0
-  group: survey
+  group: appc
   seed: 7000366
 - id: fade/C8000VL/1
-  group: survey
+  group: appc
   seed: 7000367
 - id: fade/C8000VL/2
-  group: survey
+  group: appc
   seed: 7000368
 - id: clean/C9600US/0
-  group: survey
+  group: appc
   seed: 7000370
 - id: clean/C9600US/1
-  group: survey
+  group: appc
   seed: 7000371
 - id: clean/C9600US/2
-  group: survey
+  group: appc
   seed: 7000372
 - id: noise/C9600US/0
-  group: survey
+  group: appc
   seed: 7000373
 - id: noise/C9600US/1
-  group: survey
+  group: appc
   seed: 7000374
 - id: noise/C9600US/2
-  group: survey
+  group: appc
   seed: 7000375
 - id: fade/C9600US/0
-  group: survey
+  group: appc
   seed: 7000376
 - id: fade/C9600US/1
-  group: survey
+  group: appc
   seed: 7000377
 - id: fade/C9600US/2
-  group: survey
+  group: appc
   seed: 7000378
 - id: clean/C9600VS/0
-  group: survey
+  group: appc
   seed: 7000380
 - id: clean/C9600VS/1
-  group: survey
+  group: appc
   seed: 7000381
 - id: clean/C9600VS/2
-  group: survey
+  group: appc
   seed: 7000382
 - id: noise/C9600VS/0
-  group: survey
+  group: appc
   seed: 7000383
 - id: noise/C9600VS/1
-  group: survey
+  group: appc
   seed: 7000384
 - id: noise/C9600VS/2
-  group: survey
+  group: appc
   seed: 7000385
 - id: fade/C9600VS/0
-  group: survey
+  group: appc
   seed: 7000386
 - id: fade/C9600VS/1
-  group: survey
+  group: appc
   seed: 7000387
 - id: fade/C9600VS/2
-  group: survey
+  group: appc
   seed: 7000388
 - id: clean/C9600S/0
-  group: survey
+  group: appc
   seed: 7000390
 - id: clean/C9600S/1
-  group: survey
+  group: appc
   seed: 7000391
 - id: clean/C9600S/2
-  group: survey
+  group: appc
   seed: 7000392
 - id: noise/C9600S/0
-  group: survey
+  group: appc
   seed: 7000393
 - id: noise/C9600S/1
-  group: survey
+  group: appc
   seed: 7000394
 - id: noise/C9600S/2
-  group: survey
+  group: appc
   seed: 7000395
 - id: fade/C9600S/0
-  group: survey
+  group: appc
   seed: 7000396
 - id: fade/C9600S/1
-  group: survey
+  group: appc
   seed: 7000397
 - id: fade/C9600S/2
-  group: survey
+  group: appc
   seed: 7000398
 - id: clean/C9600M/0
-  group: survey
+  group: appc
   seed: 7000400
 - id: clean/C9600M/1
-  group: survey
+  group: appc
   seed: 7000401
 - id: clean/C9600M/2
-  group: survey
+  group: appc
   seed: 7000402
 - id: noise/C9600M/0
-  group: survey
+  group: appc
   seed: 7000403
 - id: noise/C9600M/1
-  group: survey
+  group: appc
   seed: 7000404
 - id: noise/C9600M/2
-  group: survey
+  group: appc
   seed: 7000405
 - id: fade/C9600M/0
-  group: survey
+  group: appc
   seed: 7000406
 - id: fade/C9600M/1
-  group: survey
+  group: appc
   seed: 7000407
 - id: fade/C9600M/2
-  group: survey
+  group: appc
   seed: 7000408
 - id: clean/C9600L/0
-  group: survey
+  group: appc
   seed: 7000410
 - id: clean/C9600L/1
-  group: survey
+  group: appc
   seed: 7000411
 - id: clean/C9600L/2
-  group: survey
+  group: appc
   seed: 7000412
 - id: noise/C9600L/0
-  group: survey
+  group: appc
   seed: 7000413
 - id: noise/C9600L/1
-  group: survey
+  group: appc
   seed: 7000414
 - id: noise/C9600L/2
-  group: survey
+  group: appc
   seed: 7000415
 - id: fade/C9600L/0
-  group: survey
+  group: appc
   seed: 7000416
 - id: fade/C9600L/1
-  group: survey
+  group: appc
   seed: 7000417
 - id: fade/C9600L/2
-  group: survey
+  group: appc
   seed: 7000418
 - id: clean/C9600VL/0
-  group: survey
+  group: appc
   seed: 7000420
 - id: clean/C9600VL/1
-  group: survey
+  group: appc
   seed: 7000421
 - id: clean/C9600VL/2
-  group: survey
+  group: appc
   seed: 7000422
 - id: noise/C9600VL/0
-  group: survey
+  group: appc
   seed: 7000423
 - id: noise/C9600VL/1
-  group: survey
+  group: appc
   seed: 7000424
 - id: noise/C9600VL/2
-  group: survey
+  group: appc
   seed: 7000425
 - id: fade/C9600VL/0
-  group: survey
+  group: appc
   seed: 7000426
 - id: fade/C9600VL/1
-  group: survey
+  group: appc
   seed: 7000427
 - id: fade/C9600VL/2
-  group: survey
+  group: appc
   seed: 7000428
 - id: clean/C12800US/0
-  group: survey
+  group: appc
   seed: 7000430
 - id: clean/C12800US/1
-  group: survey
+  group: appc
   seed: 7000431
 - id: clean/C12800US/2
-  group: survey
+  group: appc
   seed: 7000432
 - id: noise/C12800US/0
-  group: survey
+  group: appc
   seed: 7000433
 - id: noise/C12800US/1
-  group: survey
+  group: appc
   seed: 7000434
 - id: noise/C12800US/2
-  group: survey
+  group: appc
   seed: 7000435
 - id: fade/C12800US/0
-  group: survey
+  group: appc
   seed: 7000436
 - id: fade/C12800US/1
-  group: survey
+  group: appc
   seed: 7000437
 - id: fade/C12800US/2
-  group: survey
+  group: appc
   seed: 7000438
 - id: clean/D0S/0
-  group: survey
+  group: low
   seed: 7000440
 - id: clean/D0S/1
-  group: survey
+  group: low
   seed: 7000441
 - id: clean/D0S/2
-  group: survey
+  group: low
   seed: 7000442
 - id: noise/D0S/0
-  group: survey
+  group: low
   seed: 7000443
 - id: noise/D0S/1
-  group: survey
+  group: low
   seed: 7000444
 - id: noise/D0S/2
-  group: survey
+  group: low
   seed: 7000445
 - id: fade/D0S/0
-  group: survey
+  group: low
   seed: 7000446
 - id: fade/D0S/1
-  group: survey
+  group: low
   seed: 7000447
 - id: fade/D0S/2
-  group: survey
+  group: low
   seed: 7000448
 - id: clean/D0M/0
-  group: survey
+  group: low
   seed: 7000450
 - id: clean/D0M/1
-  group: survey
+  group: low
   seed: 7000451
 - id: clean/D0M/2
-  group: survey
+  group: low
   seed: 7000452
 - id: noise/D0M/0
-  group: survey
+  group: low
   seed: 7000453
 - id: noise/D0M/1
-  group: survey
+  group: low
   seed: 7000454
 - id: noise/D0M/2
-  group: survey
+  group: low
   seed: 7000455
 - id: fade/D0M/0
-  group: survey
+  group: low
   seed: 7000456
 - id: fade/D0M/1
-  group: survey
+  group: low
   seed: 7000457
 - id: fade/D0M/2
-  group: survey
+  group: low
   seed: 7000458
 - id: clean/D0L/0
-  group: survey
+  group: low
   seed: 7000460
 - id: clean/D0L/1
-  group: survey
+  group: low
   seed: 7000461
 - id: clean/D0L/2
-  group: survey
+  group: low
   seed: 7000462
 - id: noise/D0L/0
-  group: survey
+  group: low
   seed: 7000463
 - id: noise/D0L/1
-  group: survey
+  group: low
   seed: 7000464
 - id: noise/D0L/2
-  group: survey
+  group: low
   seed: 7000465
-- id: fade/D0L/0
-  group: survey
-  seed: 7000466
 - id: fade/D0L/1
-  group: survey
+  group: low
   seed: 7000467
 - id: fade/D0L/2
-  group: survey
+  group: low
   seed: 7000468
 - id: clean/D1US/0
-  group: survey
+  group: wide
   seed: 7000470
 - id: clean/D1US/1
-  group: survey
+  group: wide
   seed: 7000471
 - id: clean/D1US/2
-  group: survey
+  group: wide
   seed: 7000472
 - id: noise/D1US/0
-  group: survey
+  group: wide
   seed: 7000473
 - id: noise/D1US/1
-  group: survey
+  group: wide
   seed: 7000474
 - id: noise/D1US/2
-  group: survey
+  group: wide
   seed: 7000475
 - id: fade/D1US/0
-  group: survey
+  group: wide
   seed: 7000476
 - id: fade/D1US/1
-  group: survey
+  group: wide
   seed: 7000477
 - id: fade/D1US/2
-  group: survey
+  group: wide
   seed: 7000478
 - id: clean/D1S/0
-  group: survey
+  group: wide
   seed: 7000480
 - id: clean/D1S/1
-  group: survey
+  group: wide
   seed: 7000481
 - id: clean/D1S/2
-  group: survey
+  group: wide
   seed: 7000482
 - id: noise/D1S/0
-  group: survey
+  group: wide
   seed: 7000483
 - id: noise/D1S/1
-  group: survey
+  group: wide
   seed: 7000484
 - id: noise/D1S/2
-  group: survey
+  group: wide
   seed: 7000485
 - id: fade/D1S/0
-  group: survey
+  group: wide
   seed: 7000486
 - id: fade/D1S/1
-  group: survey
+  group: wide
   seed: 7000487
 - id: fade/D1S/2
-  group: survey
+  group: wide
   seed: 7000488
 - id: clean/D1M/0
-  group: survey
+  group: wide
   seed: 7000490
 - id: clean/D1M/1
-  group: survey
+  group: wide
   seed: 7000491
 - id: clean/D1M/2
-  group: survey
+  group: wide
   seed: 7000492
 - id: noise/D1M/0
-  group: survey
+  group: wide
   seed: 7000493
 - id: noise/D1M/1
-  group: survey
+  group: wide
   seed: 7000494
 - id: noise/D1M/2
-  group: survey
+  group: wide
   seed: 7000495
 - id: fade/D1M/0
-  group: survey
+  group: wide
   seed: 7000496
 - id: fade/D1M/1
-  group: survey
+  group: wide
   seed: 7000497
 - id: fade/D1M/2
-  group: survey
+  group: wide
   seed: 7000498
 - id: clean/D1L/0
-  group: survey
+  group: wide
   seed: 7000500
 - id: clean/D1L/1
-  group: survey
+  group: wide
   seed: 7000501
 - id: clean/D1L/2
-  group: survey
+  group: wide
   seed: 7000502
 - id: noise/D1L/0
-  group: survey
+  group: wide
   seed: 7000503
 - id: noise/D1L/1
-  group: survey
+  group: wide
   seed: 7000504
 - id: noise/D1L/2
-  group: survey
+  group: wide
   seed: 7000505
 - id: fade/D1L/0
-  group: survey
+  group: wide
   seed: 7000506
 - id: fade/D1L/1
-  group: survey
+  group: wide
   seed: 7000507
 - id: fade/D1L/2
-  group: survey
+  group: wide
   seed: 7000508
 - id: clean/D2US/0
-  group: survey
+  group: wide
   seed: 7000510
 - id: clean/D2US/1
-  group: survey
+  group: wide
   seed: 7000511
 - id: clean/D2US/2
-  group: survey
+  group: wide
   seed: 7000512
 - id: noise/D2US/0
-  group: survey
+  group: wide
   seed: 7000513
 - id: noise/D2US/1
-  group: survey
+  group: wide
   seed: 7000514
 - id: noise/D2US/2
-  group: survey
+  group: wide
   seed: 7000515
 - id: fade/D2US/0
-  group: survey
+  group: wide
   seed: 7000516
 - id: fade/D2US/1
-  group: survey
+  group: wide
   seed: 7000517
 - id: fade/D2US/2
-  group: survey
+  group: wide
   seed: 7000518
 - id: clean/D2S/0
-  group: survey
+  group: wide
   seed: 7000520
 - id: clean/D2S/1
-  group: survey
+  group: wide
   seed: 7000521
 - id: clean/D2S/2
-  group: survey
+  group: wide
   seed: 7000522
 - id: noise/D2S/0
-  group: survey
+  group: wide
   seed: 7000523
 - id: noise/D2S/1
-  group: survey
+  group: wide
   seed: 7000524
 - id: noise/D2S/2
-  group: survey
+  group: wide
   seed: 7000525
 - id: fade/D2S/0
-  group: survey
+  group: wide
   seed: 7000526
 - id: fade/D2S/1
-  group: survey
+  group: wide
   seed: 7000527
 - id: fade/D2S/2
-  group: survey
+  group: wide
   seed: 7000528
 - id: clean/D2M/0
-  group: survey
+  group: wide
   seed: 7000530
 - id: clean/D2M/1
-  group: survey
+  group: wide
   seed: 7000531
 - id: clean/D2M/2
-  group: survey
+  group: wide
   seed: 7000532
 - id: noise/D2M/0
-  group: survey
+  group: wide
   seed: 7000533
 - id: noise/D2M/1
-  group: survey
+  group: wide
   seed: 7000534
 - id: noise/D2M/2
-  group: survey
+  group: wide
   seed: 7000535
 - id: fade/D2M/0
-  group: survey
+  group: wide
   seed: 7000536
 - id: fade/D2M/1
-  group: survey
+  group: wide
   seed: 7000537
 - id: fade/D2M/2
-  group: survey
+  group: wide
   seed: 7000538
 - id: clean/D2L/0
-  group: survey
+  group: wide
   seed: 7000540
 - id: clean/D2L/1
-  group: survey
+  group: wide
   seed: 7000541
 - id: clean/D2L/2
-  group: survey
+  group: wide
   seed: 7000542
 - id: noise/D2L/0
-  group: survey
+  group: wide
   seed: 7000543
 - id: noise/D2L/1
-  group: survey
+  group: wide
   seed: 7000544
 - id: noise/D2L/2
-  group: survey
+  group: wide
   seed: 7000545
 - id: fade/D2L/0
-  group: survey
+  group: wide
   seed: 7000546
 - id: fade/D2L/1
-  group: survey
+  group: wide
   seed: 7000547
 - id: fade/D2L/2
-  group: survey
+  group: wide
   seed: 7000548
 - id: clean/D3US/0
-  group: survey
+  group: wide
   seed: 7000550
 - id: clean/D3US/1
-  group: survey
+  group: wide
   seed: 7000551
 - id: clean/D3US/2
-  group: survey
+  group: wide
   seed: 7000552
 - id: noise/D3US/0
-  group: survey
+  group: wide
   seed: 7000553
 - id: noise/D3US/1
-  group: survey
+  group: wide
   seed: 7000554
 - id: noise/D3US/2
-  group: survey
+  group: wide
   seed: 7000555
 - id: fade/D3US/0
-  group: survey
+  group: wide
   seed: 7000556
 - id: fade/D3US/1
-  group: survey
+  group: wide
   seed: 7000557
 - id: fade/D3US/2
-  group: survey
+  group: wide
   seed: 7000558
 - id: clean/D3S/0
-  group: survey
+  group: wide
   seed: 7000560
 - id: clean/D3S/1
-  group: survey
+  group: wide
   seed: 7000561
 - id: clean/D3S/2
-  group: survey
+  group: wide
   seed: 7000562
 - id: noise/D3S/0
-  group: survey
+  group: wide
   seed: 7000563
 - id: noise/D3S/1
-  group: survey
+  group: wide
   seed: 7000564
 - id: noise/D3S/2
-  group: survey
+  group: wide
   seed: 7000565
 - id: fade/D3S/0
-  group: survey
+  group: wide
   seed: 7000566
 - id: fade/D3S/1
-  group: survey
+  group: wide
   seed: 7000567
 - id: fade/D3S/2
-  group: survey
+  group: wide
   seed: 7000568
 - id: clean/D3M/0
-  group: survey
+  group: wide
   seed: 7000570
 - id: clean/D3M/1
-  group: survey
+  group: wide
   seed: 7000571
 - id: clean/D3M/2
-  group: survey
+  group: wide
   seed: 7000572
 - id: noise/D3M/0
-  group: survey
+  group: wide
   seed: 7000573
 - id: noise/D3M/1
-  group: survey
+  group: wide
   seed: 7000574
 - id: noise/D3M/2
-  group: survey
+  group: wide
   seed: 7000575
 - id: fade/D3M/0
-  group: survey
+  group: wide
   seed: 7000576
 - id: fade/D3M/1
-  group: survey
+  group: wide
   seed: 7000577
 - id: fade/D3M/2
-  group: survey
+  group: wide
   seed: 7000578
 - id: clean/D3L/0
-  group: survey
+  group: wide
   seed: 7000580
 - id: clean/D3L/1
-  group: survey
+  group: wide
   seed: 7000581
 - id: clean/D3L/2
-  group: survey
+  group: wide
   seed: 7000582
 - id: noise/D3L/0
-  group: survey
+  group: wide
   seed: 7000583
 - id: noise/D3L/1
-  group: survey
+  group: wide
   seed: 7000584
 - id: noise/D3L/2
-  group: survey
+  group: wide
   seed: 7000585
 - id: fade/D3L/0
-  group: survey
+  group: wide
   seed: 7000586
 - id: fade/D3L/1
-  group: survey
+  group: wide
   seed: 7000587
 - id: fade/D3L/2
-  group: survey
+  group: wide
   seed: 7000588
 - id: clean/D4US/0
-  group: survey
+  group: wide
   seed: 7000590
 - id: clean/D4US/1
-  group: survey
+  group: wide
   seed: 7000591
 - id: clean/D4US/2
-  group: survey
+  group: wide
   seed: 7000592
 - id: noise/D4US/0
-  group: survey
+  group: wide
   seed: 7000593
 - id: noise/D4US/1
-  group: survey
+  group: wide
   seed: 7000594
 - id: noise/D4US/2
-  group: survey
+  group: wide
   seed: 7000595
 - id: fade/D4US/0
-  group: survey
+  group: wide
   seed: 7000596
 - id: fade/D4US/1
-  group: survey
+  group: wide
   seed: 7000597
 - id: fade/D4US/2
-  group: survey
+  group: wide
   seed: 7000598
 - id: clean/D4S/0
-  group: survey
+  group: wide
   seed: 7000600
 - id: clean/D4S/1
-  group: survey
+  group: wide
   seed: 7000601
 - id: clean/D4S/2
-  group: survey
+  group: wide
   seed: 7000602
 - id: noise/D4S/0
-  group: survey
+  group: wide
   seed: 7000603
 - id: noise/D4S/1
-  group: survey
+  group: wide
   seed: 7000604
 - id: noise/D4S/2
-  group: survey
+  group: wide
   seed: 7000605
 - id: fade/D4S/0
-  group: survey
+  group: wide
   seed: 7000606
 - id: fade/D4S/1
-  group: survey
+  group: wide
   seed: 7000607
 - id: fade/D4S/2
-  group: survey
+  group: wide
   seed: 7000608
 - id: clean/D4M/0
-  group: survey
+  group: wide
   seed: 7000610
 - id: clean/D4M/1
-  group: survey
+  group: wide
   seed: 7000611
 - id: clean/D4M/2
-  group: survey
+  group: wide
   seed: 7000612
 - id: noise/D4M/0
-  group: survey
+  group: wide
   seed: 7000613
 - id: noise/D4M/1
-  group: survey
+  group: wide
   seed: 7000614
 - id: noise/D4M/2
-  group: survey
+  group: wide
   seed: 7000615
 - id: fade/D4M/0
-  group: survey
+  group: wide
   seed: 7000616
 - id: fade/D4M/1
-  group: survey
+  group: wide
   seed: 7000617
 - id: fade/D4M/2
-  group: survey
+  group: wide
   seed: 7000618
 - id: clean/D4L/0
-  group: survey
+  group: wide
   seed: 7000620
 - id: clean/D4L/1
-  group: survey
+  group: wide
   seed: 7000621
 - id: clean/D4L/2
-  group: survey
+  group: wide
   seed: 7000622
 - id: noise/D4L/0
-  group: survey
+  group: wide
   seed: 7000623
 - id: noise/D4L/1
-  group: survey
+  group: wide
   seed: 7000624
 - id: noise/D4L/2
-  group: survey
+  group: wide
   seed: 7000625
 - id: fade/D4L/0
-  group: survey
+  group: wide
   seed: 7000626
 - id: fade/D4L/1
-  group: survey
+  group: wide
   seed: 7000627
 - id: fade/D4L/2
-  group: survey
+  group: wide
   seed: 7000628
 - id: clean/D5US/0
-  group: survey
+  group: wide
   seed: 7000630
 - id: clean/D5US/1
-  group: survey
+  group: wide
   seed: 7000631
 - id: clean/D5US/2
-  group: survey
+  group: wide
   seed: 7000632
 - id: noise/D5US/0
-  group: survey
+  group: wide
   seed: 7000633
 - id: noise/D5US/1
-  group: survey
+  group: wide
   seed: 7000634
 - id: noise/D5US/2
-  group: survey
+  group: wide
   seed: 7000635
 - id: fade/D5US/0
-  group: survey
+  group: wide
   seed: 7000636
 - id: fade/D5US/1
-  group: survey
+  group: wide
   seed: 7000637
 - id: fade/D5US/2
-  group: survey
+  group: wide
   seed: 7000638
 - id: clean/D5S/0
-  group: survey
+  group: wide
   seed: 7000640
 - id: clean/D5S/1
-  group: survey
+  group: wide
   seed: 7000641
 - id: clean/D5S/2
-  group: survey
+  group: wide
   seed: 7000642
 - id: noise/D5S/0
-  group: survey
+  group: wide
   seed: 7000643
 - id: noise/D5S/1
-  group: survey
+  group: wide
   seed: 7000644
 - id: noise/D5S/2
-  group: survey
+  group: wide
   seed: 7000645
 - id: fade/D5S/0
-  group: survey
+  group: wide
   seed: 7000646
 - id: fade/D5S/1
-  group: survey
+  group: wide
   seed: 7000647
 - id: fade/D5S/2
-  group: survey
+  group: wide
   seed: 7000648
 - id: clean/D5M/0
-  group: survey
+  group: wide
   seed: 7000650
 - id: clean/D5M/1
-  group: survey
+  group: wide
   seed: 7000651
 - id: clean/D5M/2
-  group: survey
+  group: wide
   seed: 7000652
 - id: noise/D5M/0
-  group: survey
+  group: wide
   seed: 7000653
 - id: noise/D5M/1
-  group: survey
+  group: wide
   seed: 7000654
 - id: noise/D5M/2
-  group: survey
+  group: wide
   seed: 7000655
 - id: fade/D5M/0
-  group: survey
+  group: wide
   seed: 7000656
 - id: fade/D5M/1
-  group: survey
+  group: wide
   seed: 7000657
 - id: fade/D5M/2
-  group: survey
+  group: wide
   seed: 7000658
 - id: clean/D5L/0
-  group: survey
+  group: wide
   seed: 7000660
 - id: clean/D5L/1
-  group: survey
+  group: wide
   seed: 7000661
 - id: clean/D5L/2
-  group: survey
+  group: wide
   seed: 7000662
 - id: noise/D5L/0
-  group: survey
+  group: wide
   seed: 7000663
 - id: noise/D5L/1
-  group: survey
+  group: wide
   seed: 7000664
 - id: noise/D5L/2
-  group: survey
+  group: wide
   seed: 7000665
 - id: fade/D5L/0
-  group: survey
+  group: wide
   seed: 7000666
 - id: fade/D5L/1
-  group: survey
+  group: wide
   seed: 7000667
 - id: fade/D5L/2
-  group: survey
+  group: wide
   seed: 7000668
 - id: clean/D6US/0
-  group: survey
+  group: wide
   seed: 7000670
 - id: clean/D6US/1
-  group: survey
+  group: wide
   seed: 7000671
 - id: clean/D6US/2
-  group: survey
+  group: wide
   seed: 7000672
 - id: noise/D6US/0
-  group: survey
+  group: wide
   seed: 7000673
 - id: noise/D6US/1
-  group: survey
+  group: wide
   seed: 7000674
 - id: noise/D6US/2
-  group: survey
+  group: wide
   seed: 7000675
 - id: fade/D6US/0
-  group: survey
+  group: wide
   seed: 7000676
 - id: fade/D6US/1
-  group: survey
+  group: wide
   seed: 7000677
 - id: fade/D6US/2
-  group: survey
+  group: wide
   seed: 7000678
 - id: clean/D6S/0
-  group: survey
+  group: wide
   seed: 7000680
 - id: clean/D6S/1
-  group: survey
+  group: wide
   seed: 7000681
 - id: clean/D6S/2
-  group: survey
+  group: wide
   seed: 7000682
 - id: noise/D6S/0
-  group: survey
+  group: wide
   seed: 7000683
 - id: noise/D6S/1
-  group: survey
+  group: wide
   seed: 7000684
 - id: noise/D6S/2
-  group: survey
+  group: wide
   seed: 7000685
 - id: fade/D6S/0
-  group: survey
+  group: wide
   seed: 7000686
 - id: fade/D6S/1
-  group: survey
+  group: wide
   seed: 7000687
 - id: fade/D6S/2
-  group: survey
+  group: wide
   seed: 7000688
 - id: clean/D6M/0
-  group: survey
+  group: wide
   seed: 7000690
 - id: clean/D6M/1
-  group: survey
+  group: wide
   seed: 7000691
 - id: clean/D6M/2
-  group: survey
+  group: wide
   seed: 7000692
 - id: noise/D6M/0
-  group: survey
+  group: wide
   seed: 7000693
 - id: noise/D6M/1
-  group: survey
+  group: wide
   seed: 7000694
 - id: noise/D6M/2
-  group: survey
+  group: wide
   seed: 7000695
 - id: fade/D6M/0
-  group: survey
+  group: wide
   seed: 7000696
 - id: fade/D6M/1
-  group: survey
+  group: wide
   seed: 7000697
 - id: fade/D6M/2
-  group: survey
+  group: wide
   seed: 7000698
 - id: clean/D6L/0
-  group: survey
+  group: wide
   seed: 7000700
 - id: clean/D6L/1
-  group: survey
+  group: wide
   seed: 7000701
 - id: clean/D6L/2
-  group: survey
+  group: wide
   seed: 7000702
 - id: noise/D6L/0
-  group: survey
+  group: wide
   seed: 7000703
 - id: noise/D6L/1
-  group: survey
+  group: wide
   seed: 7000704
 - id: noise/D6L/2
-  group: survey
+  group: wide
   seed: 7000705
 - id: fade/D6L/0
-  group: survey
+  group: wide
   seed: 7000706
 - id: fade/D6L/1
-  group: survey
+  group: wide
   seed: 7000707
 - id: fade/D6L/2
-  group: survey
+  group: wide
   seed: 7000708
 - id: clean/D7US/0
-  group: survey
+  group: wide
   seed: 7000710
 - id: clean/D7US/1
-  group: survey
+  group: wide
   seed: 7000711
 - id: clean/D7US/2
-  group: survey
+  group: wide
   seed: 7000712
 - id: noise/D7US/0
-  group: survey
+  group: wide
   seed: 7000713
 - id: noise/D7US/1
-  group: survey
+  group: wide
   seed: 7000714
 - id: noise/D7US/2
-  group: survey
+  group: wide
   seed: 7000715
 - id: fade/D7US/0
-  group: survey
+  group: wide
   seed: 7000716
 - id: fade/D7US/1
-  group: survey
+  group: wide
   seed: 7000717
 - id: fade/D7US/2
-  group: survey
+  group: wide
   seed: 7000718
 - id: clean/D7S/0
-  group: survey
+  group: wide
   seed: 7000720
 - id: clean/D7S/1
-  group: survey
+  group: wide
   seed: 7000721
 - id: clean/D7S/2
-  group: survey
+  group: wide
   seed: 7000722
 - id: noise/D7S/0
-  group: survey
+  group: wide
   seed: 7000723
 - id: noise/D7S/1
-  group: survey
+  group: wide
   seed: 7000724
 - id: noise/D7S/2
-  group: survey
+  group: wide
   seed: 7000725
 - id: fade/D7S/0
-  group: survey
+  group: wide
   seed: 7000726
 - id: fade/D7S/1
-  group: survey
+  group: wide
   seed: 7000727
 - id: fade/D7S/2
-  group: survey
+  group: wide
   seed: 7000728
 - id: clean/D7M/0
-  group: survey
+  group: wide
   seed: 7000730
 - id: clean/D7M/1
-  group: survey
+  group: wide
   seed: 7000731
 - id: clean/D7M/2
-  group: survey
+  group: wide
   seed: 7000732
 - id: noise/D7M/0
-  group: survey
+  group: wide
   seed: 7000733
 - id: noise/D7M/1
-  group: survey
+  group: wide
   seed: 7000734
 - id: noise/D7M/2
-  group: survey
+  group: wide
   seed: 7000735
 - id: fade/D7M/0
-  group: survey
+  group: wide
   seed: 7000736
 - id: fade/D7M/1
-  group: survey
+  group: wide
   seed: 7000737
 - id: fade/D7M/2
-  group: survey
+  group: wide
   seed: 7000738
 - id: clean/D7L/0
-  group: survey
+  group: wide
   seed: 7000740
 - id: clean/D7L/1
-  group: survey
+  group: wide
   seed: 7000741
 - id: clean/D7L/2
-  group: survey
+  group: wide
   seed: 7000742
 - id: noise/D7L/0
-  group: survey
+  group: wide
   seed: 7000743
 - id: noise/D7L/1
-  group: survey
+  group: wide
   seed: 7000744
 - id: noise/D7L/2
-  group: survey
+  group: wide
   seed: 7000745
 - id: fade/D7L/0
-  group: survey
+  group: wide
   seed: 7000746
 - id: fade/D7L/1
-  group: survey
+  group: wide
   seed: 7000747
 - id: fade/D7L/2
-  group: survey
+  group: wide
   seed: 7000748
 - id: clean/D8US/0
-  group: survey
+  group: wide
   seed: 7000750
 - id: clean/D8US/1
-  group: survey
+  group: wide
   seed: 7000751
 - id: clean/D8US/2
-  group: survey
+  group: wide
   seed: 7000752
 - id: noise/D8US/0
-  group: survey
+  group: wide
   seed: 7000753
 - id: noise/D8US/1
-  group: survey
+  group: wide
   seed: 7000754
 - id: noise/D8US/2
-  group: survey
+  group: wide
   seed: 7000755
 - id: fade/D8US/0
-  group: survey
+  group: wide
   seed: 7000756
 - id: fade/D8US/1
-  group: survey
+  group: wide
   seed: 7000757
 - id: fade/D8US/2
-  group: survey
+  group: wide
   seed: 7000758
 - id: clean/D8S/0
-  group: survey
+  group: wide
   seed: 7000760
 - id: clean/D8S/1
-  group: survey
+  group: wide
   seed: 7000761
 - id: clean/D8S/2
-  group: survey
+  group: wide
   seed: 7000762
 - id: noise/D8S/0
-  group: survey
+  group: wide
   seed: 7000763
 - id: noise/D8S/1
-  group: survey
+  group: wide
   seed: 7000764
 - id: noise/D8S/2
-  group: survey
+  group: wide
   seed: 7000765
 - id: fade/D8S/0
-  group: survey
+  group: wide
   seed: 7000766
 - id: fade/D8S/1
-  group: survey
+  group: wide
   seed: 7000767
 - id: fade/D8S/2
-  group: survey
+  group: wide
   seed: 7000768
 - id: clean/D8M/0
-  group: survey
+  group: wide
   seed: 7000770
 - id: clean/D8M/1
-  group: survey
+  group: wide
   seed: 7000771
 - id: clean/D8M/2
-  group: survey
+  group: wide
   seed: 7000772
 - id: noise/D8M/0
-  group: survey
+  group: wide
   seed: 7000773
 - id: noise/D8M/1
-  group: survey
+  group: wide
   seed: 7000774
 - id: noise/D8M/2
-  group: survey
+  group: wide
   seed: 7000775
 - id: fade/D8M/0
-  group: survey
+  group: wide
   seed: 7000776
 - id: fade/D8M/1
-  group: survey
+  group: wide
   seed: 7000777
 - id: fade/D8M/2
-  group: survey
+  group: wide
   seed: 7000778
 - id: clean/D8L/0
-  group: survey
+  group: wide
   seed: 7000780
 - id: clean/D8L/1
-  group: survey
+  group: wide
   seed: 7000781
 - id: clean/D8L/2
-  group: survey
+  group: wide
   seed: 7000782
 - id: noise/D8L/0
-  group: survey
+  group: wide
   seed: 7000783
 - id: noise/D8L/1
-  group: survey
+  group: wide
   seed: 7000784
 - id: noise/D8L/2
-  group: survey
+  group: wide
   seed: 7000785
 - id: fade/D8L/0
-  group: survey
+  group: wide
   seed: 7000786
 - id: fade/D8L/1
-  group: survey
+  group: wide
   seed: 7000787
 - id: fade/D8L/2
-  group: survey
+  group: wide
   seed: 7000788
 - id: clean/D9US/0
-  group: survey
+  group: wide
   seed: 7000790
 - id: clean/D9US/1
-  group: survey
+  group: wide
   seed: 7000791
 - id: clean/D9US/2
-  group: survey
+  group: wide
   seed: 7000792
 - id: noise/D9US/0
-  group: survey
+  group: wide
   seed: 7000793
 - id: noise/D9US/1
-  group: survey
+  group: wide
   seed: 7000794
 - id: noise/D9US/2
-  group: survey
+  group: wide
   seed: 7000795
 - id: fade/D9US/0
-  group: survey
+  group: wide
   seed: 7000796
 - id: fade/D9US/1
-  group: survey
+  group: wide
   seed: 7000797
 - id: fade/D9US/2
-  group: survey
+  group: wide
   seed: 7000798
 - id: clean/D9S/0
-  group: survey
+  group: wide
   seed: 7000800
 - id: clean/D9S/1
-  group: survey
+  group: wide
   seed: 7000801
 - id: clean/D9S/2
-  group: survey
+  group: wide
   seed: 7000802
 - id: noise/D9S/0
-  group: survey
+  group: wide
   seed: 7000803
 - id: noise/D9S/1
-  group: survey
+  group: wide
   seed: 7000804
 - id: noise/D9S/2
-  group: survey
+  group: wide
   seed: 7000805
 - id: fade/D9S/0
-  group: survey
+  group: wide
   seed: 7000806
 - id: fade/D9S/1
-  group: survey
+  group: wide
   seed: 7000807
 - id: fade/D9S/2
-  group: survey
+  group: wide
   seed: 7000808
 - id: clean/D9M/0
-  group: survey
+  group: wide
   seed: 7000810
 - id: clean/D9M/1
-  group: survey
+  group: wide
   seed: 7000811
 - id: clean/D9M/2
-  group: survey
+  group: wide
   seed: 7000812
 - id: noise/D9M/0
-  group: survey
+  group: wide
   seed: 7000813
 - id: noise/D9M/1
-  group: survey
+  group: wide
   seed: 7000814
 - id: noise/D9M/2
-  group: survey
+  group: wide
   seed: 7000815
 - id: fade/D9M/0
-  group: survey
+  group: wide
   seed: 7000816
 - id: fade/D9M/1
-  group: survey
+  group: wide
   seed: 7000817
 - id: fade/D9M/2
-  group: survey
+  group: wide
   seed: 7000818
 - id: clean/D9L/0
-  group: survey
+  group: wide
   seed: 7000820
 - id: clean/D9L/1
-  group: survey
+  group: wide
   seed: 7000821
 - id: clean/D9L/2
-  group: survey
+  group: wide
   seed: 7000822
 - id: noise/D9L/0
-  group: survey
+  group: wide
   seed: 7000823
 - id: noise/D9L/1
-  group: survey
+  group: wide
   seed: 7000824
 - id: noise/D9L/2
-  group: survey
+  group: wide
   seed: 7000825
 - id: fade/D9L/0
-  group: survey
+  group: wide
   seed: 7000826
 - id: fade/D9L/1
-  group: survey
+  group: wide
   seed: 7000827
 - id: fade/D9L/2
-  group: survey
+  group: wide
   seed: 7000828
 - id: clean/D10US/0
-  group: survey
+  group: wide
   seed: 7000830
 - id: clean/D10US/1
-  group: survey
+  group: wide
   seed: 7000831
 - id: clean/D10US/2
-  group: survey
+  group: wide
   seed: 7000832
 - id: noise/D10US/0
-  group: survey
+  group: wide
   seed: 7000833
 - id: noise/D10US/1
-  group: survey
+  group: wide
   seed: 7000834
 - id: noise/D10US/2
-  group: survey
+  group: wide
   seed: 7000835
 - id: fade/D10US/0
-  group: survey
+  group: wide
   seed: 7000836
 - id: fade/D10US/1
-  group: survey
+  group: wide
   seed: 7000837
 - id: fade/D10US/2
-  group: survey
+  group: wide
   seed: 7000838
 - id: clean/D10S/0
-  group: survey
+  group: wide
   seed: 7000840
 - id: clean/D10S/1
-  group: survey
+  group: wide
   seed: 7000841
 - id: clean/D10S/2
-  group: survey
+  group: wide
   seed: 7000842
 - id: noise/D10S/0
-  group: survey
+  group: wide
   seed: 7000843
 - id: noise/D10S/1
-  group: survey
+  group: wide
   seed: 7000844
 - id: noise/D10S/2
-  group: survey
+  group: wide
   seed: 7000845
 - id: fade/D10S/0
-  group: survey
+  group: wide
   seed: 7000846
 - id: fade/D10S/1
-  group: survey
+  group: wide
   seed: 7000847
 - id: fade/D10S/2
-  group: survey
+  group: wide
   seed: 7000848
 - id: clean/D10M/0
-  group: survey
+  group: wide
   seed: 7000850
 - id: clean/D10M/1
-  group: survey
+  group: wide
   seed: 7000851
 - id: clean/D10M/2
-  group: survey
+  group: wide
   seed: 7000852
 - id: noise/D10M/0
-  group: survey
+  group: wide
   seed: 7000853
 - id: noise/D10M/1
-  group: survey
+  group: wide
   seed: 7000854
 - id: noise/D10M/2
-  group: survey
+  group: wide
   seed: 7000855
 - id: fade/D10M/0
-  group: survey
+  group: wide
   seed: 7000856
 - id: fade/D10M/1
-  group: survey
+  group: wide
   seed: 7000857
 - id: fade/D10M/2
-  group: survey
+  group: wide
   seed: 7000858
 - id: clean/D10L/0
-  group: survey
+  group: wide
   seed: 7000860
 - id: clean/D10L/1
-  group: survey
+  group: wide
   seed: 7000861
 - id: clean/D10L/2
-  group: survey
+  group: wide
   seed: 7000862
 - id: noise/D10L/0
-  group: survey
+  group: wide
   seed: 7000863
 - id: noise/D10L/1
-  group: survey
+  group: wide
   seed: 7000864
 - id: noise/D10L/2
-  group: survey
+  group: wide
   seed: 7000865
 - id: fade/D10L/0
-  group: survey
+  group: wide
   seed: 7000866
 - id: fade/D10L/1
-  group: survey
+  group: wide
   seed: 7000867
 - id: fade/D10L/2
-  group: survey
+  group: wide
   seed: 7000868
 - id: clean/D11US/0
-  group: survey
+  group: wide
   seed: 7000870
 - id: clean/D11US/1
-  group: survey
+  group: wide
   seed: 7000871
 - id: clean/D11US/2
-  group: survey
+  group: wide
   seed: 7000872
 - id: noise/D11US/0
-  group: survey
+  group: wide
   seed: 7000873
 - id: noise/D11US/1
-  group: survey
+  group: wide
   seed: 7000874
 - id: noise/D11US/2
-  group: survey
+  group: wide
   seed: 7000875
 - id: fade/D11US/0
-  group: survey
+  group: wide
   seed: 7000876
 - id: fade/D11US/1
-  group: survey
+  group: wide
   seed: 7000877
 - id: fade/D11US/2
-  group: survey
+  group: wide
   seed: 7000878
 - id: clean/D11S/0
-  group: survey
+  group: wide
   seed: 7000880
 - id: clean/D11S/1
-  group: survey
+  group: wide
   seed: 7000881
 - id: clean/D11S/2
-  group: survey
+  group: wide
   seed: 7000882
 - id: noise/D11S/0
-  group: survey
+  group: wide
   seed: 7000883
 - id: noise/D11S/1
-  group: survey
+  group: wide
   seed: 7000884
 - id: noise/D11S/2
-  group: survey
+  group: wide
   seed: 7000885
 - id: fade/D11S/0
-  group: survey
+  group: wide
   seed: 7000886
 - id: fade/D11S/1
-  group: survey
+  group: wide
   seed: 7000887
 - id: fade/D11S/2
-  group: survey
+  group: wide
   seed: 7000888
 - id: clean/D11M/0
-  group: survey
+  group: wide
   seed: 7000890
 - id: clean/D11M/1
-  group: survey
+  group: wide
   seed: 7000891
 - id: clean/D11M/2
-  group: survey
+  group: wide
   seed: 7000892
 - id: noise/D11M/0
-  group: survey
+  group: wide
   seed: 7000893
 - id: noise/D11M/1
-  group: survey
+  group: wide
   seed: 7000894
 - id: noise/D11M/2
-  group: survey
+  group: wide
   seed: 7000895
 - id: fade/D11M/0
-  group: survey
+  group: wide
   seed: 7000896
 - id: fade/D11M/1
-  group: survey
+  group: wide
   seed: 7000897
 - id: fade/D11M/2
-  group: survey
+  group: wide
   seed: 7000898
 - id: clean/D11L/0
-  group: survey
+  group: wide
   seed: 7000900
 - id: clean/D11L/1
-  group: survey
+  group: wide
   seed: 7000901
 - id: clean/D11L/2
-  group: survey
+  group: wide
   seed: 7000902
 - id: noise/D11L/0
-  group: survey
+  group: wide
   seed: 7000903
 - id: noise/D11L/1
-  group: survey
+  group: wide
   seed: 7000904
 - id: noise/D11L/2
-  group: survey
+  group: wide
   seed: 7000905
 - id: fade/D11L/0
-  group: survey
+  group: wide
   seed: 7000906
 - id: fade/D11L/1
-  group: survey
+  group: wide
   seed: 7000907
 - id: fade/D11L/2
-  group: survey
+  group: wide
   seed: 7000908
 - id: clean/D12US/0
-  group: survey
+  group: wide
   seed: 7000910
 - id: clean/D12US/1
-  group: survey
+  group: wide
   seed: 7000911
 - id: clean/D12US/2
-  group: survey
+  group: wide
   seed: 7000912
 - id: noise/D12US/0
-  group: survey
+  group: wide
   seed: 7000913
 - id: noise/D12US/1
-  group: survey
+  group: wide
   seed: 7000914
 - id: noise/D12US/2
-  group: survey
+  group: wide
   seed: 7000915
 - id: fade/D12US/0
-  group: survey
+  group: wide
   seed: 7000916
 - id: fade/D12US/1
-  group: survey
+  group: wide
   seed: 7000917
 - id: fade/D12US/2
-  group: survey
+  group: wide
   seed: 7000918
 - id: clean/D12S/0
-  group: survey
+  group: wide
   seed: 7000920
 - id: clean/D12S/1
-  group: survey
+  group: wide
   seed: 7000921
 - id: clean/D12S/2
-  group: survey
+  group: wide
   seed: 7000922
 - id: noise/D12S/0
-  group: survey
+  group: wide
   seed: 7000923
 - id: noise/D12S/1
-  group: survey
+  group: wide
   seed: 7000924
 - id: noise/D12S/2
-  group: survey
+  group: wide
   seed: 7000925
 - id: fade/D12S/0
-  group: survey
+  group: wide
   seed: 7000926
 - id: fade/D12S/1
-  group: survey
+  group: wide
   seed: 7000927
 - id: fade/D12S/2
-  group: survey
+  group: wide
   seed: 7000928
 - id: clean/D12M/0
-  group: survey
+  group: wide
   seed: 7000930
 - id: clean/D12M/1
-  group: survey
+  group: wide
   seed: 7000931
 - id: clean/D12M/2
-  group: survey
+  group: wide
   seed: 7000932
 - id: noise/D12M/0
-  group: survey
+  group: wide
   seed: 7000933
 - id: noise/D12M/1
-  group: survey
+  group: wide
   seed: 7000934
 - id: noise/D12M/2
-  group: survey
+  group: wide
   seed: 7000935
 - id: fade/D12M/0
-  group: survey
+  group: wide
   seed: 7000936
 - id: fade/D12M/1
-  group: survey
+  group: wide
   seed: 7000937
 - id: fade/D12M/2
-  group: survey
+  group: wide
   seed: 7000938
 - id: clean/D12L/0
-  group: survey
+  group: wide
   seed: 7000940
 - id: clean/D12L/1
-  group: survey
+  group: wide
   seed: 7000941
 - id: clean/D12L/2
-  group: survey
+  group: wide
   seed: 7000942
 - id: noise/D12L/0
-  group: survey
+  group: wide
   seed: 7000943
 - id: noise/D12L/1
-  group: survey
+  group: wide
   seed: 7000944
 - id: noise/D12L/2
-  group: survey
+  group: wide
   seed: 7000945
-- id: fade/D12L/0
-  group: survey
-  seed: 7000946
 - id: fade/D12L/1
-  group: survey
+  group: wide
   seed: 7000947
 - id: fade/D12L/2
-  group: survey
+  group: wide
   seed: 7000948
 - id: clean/D13US/0
-  group: survey
+  group: wide
   seed: 7000950
 - id: clean/D13US/1
-  group: survey
+  group: wide
   seed: 7000951
 - id: clean/D13US/2
-  group: survey
+  group: wide
   seed: 7000952
 - id: noise/D13US/0
-  group: survey
+  group: wide
   seed: 7000953
 - id: noise/D13US/1
-  group: survey
+  group: wide
   seed: 7000954
 - id: noise/D13US/2
-  group: survey
+  group: wide
   seed: 7000955
 - id: fade/D13US/0
-  group: survey
+  group: wide
   seed: 7000956
 - id: fade/D13US/1
-  group: survey
+  group: wide
   seed: 7000957
 - id: fade/D13US/2
-  group: survey
+  group: wide
   seed: 7000958
 - id: clean/D13S/0
-  group: survey
+  group: wide
   seed: 7000960
 - id: clean/D13S/1
-  group: survey
+  group: wide
   seed: 7000961
 - id: clean/D13S/2
-  group: survey
+  group: wide
   seed: 7000962
 - id: noise/D13S/0
-  group: survey
+  group: wide
   seed: 7000963
 - id: noise/D13S/1
-  group: survey
+  group: wide
   seed: 7000964
 - id: noise/D13S/2
-  group: survey
+  group: wide
   seed: 7000965
 - id: fade/D13S/0
-  group: survey
+  group: wide
   seed: 7000966
 - id: fade/D13S/1
-  group: survey
+  group: wide
   seed: 7000967
 - id: fade/D13S/2
-  group: survey
+  group: wide
   seed: 7000968
 - id: clean/D13M/0
-  group: survey
+  group: wide
   seed: 7000970
 - id: clean/D13M/1
-  group: survey
+  group: wide
   seed: 7000971
 - id: clean/D13M/2
-  group: survey
+  group: wide
   seed: 7000972
 - id: noise/D13M/0
-  group: survey
+  group: wide
   seed: 7000973
 - id: noise/D13M/1
-  group: survey
+  group: wide
   seed: 7000974
 - id: noise/D13M/2
-  group: survey
+  group: wide
   seed: 7000975
 - id: fade/D13M/0
-  group: survey
+  group: wide
   seed: 7000976
 - id: fade/D13M/1
-  group: survey
+  group: wide
   seed: 7000977
 - id: fade/D13M/2
-  group: survey
+  group: wide
   seed: 7000978
 - id: clean/D13L/0
-  group: survey
+  group: wide
   seed: 7000980
 - id: clean/D13L/1
-  group: survey
+  group: wide
   seed: 7000981
 - id: clean/D13L/2
-  group: survey
+  group: wide
   seed: 7000982
 - id: noise/D13L/0
-  group: survey
+  group: wide
   seed: 7000983
 - id: noise/D13L/1
-  group: survey
+  group: wide
   seed: 7000984
 - id: noise/D13L/2
-  group: survey
+  group: wide
   seed: 7000985
 - id: fade/D13L/0
-  group: survey
+  group: wide
   seed: 7000986
 - id: fade/D13L/1
-  group: survey
+  group: wide
   seed: 7000987
 - id: fade/D13L/2
-  group: survey
+  group: wide
   seed: 7000988
 commands:
-  survey:
+  smoke:
     argv:
     - /usr/bin/python3
     - -I
     - task.py
     - --task-id
-    - '{task_id}'
+    - "{task_id}"
     - --seed
-    - '{seed}'
+    - "{seed}"
     - --attempt-dir
-    - '{attempt_dir}'
+    - "{attempt_dir}"
     - --work-dir
-    - '{work_dir}'
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  walsh:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  serial:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  appc:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  low:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
+    exit_codes:
+    - 0
+  wide:
+    argv:
+    - /usr/bin/python3
+    - -I
+    - task.py
+    - --task-id
+    - "{task_id}"
+    - --seed
+    - "{seed}"
+    - --attempt-dir
+    - "{attempt_dir}"
+    - --work-dir
+    - "{work_dir}"
     exit_codes:
     - 0
 smoke:
@@ -2737,24 +2812,24 @@ verifier:
   - -I
   - verify.py
   - --task-id
-  - '{task_id}'
+  - "{task_id}"
   - --seed
-  - '{seed}'
+  - "{seed}"
   - --attempt-dir
-  - '{attempt_dir}'
+  - "{attempt_dir}"
   - --exit
-  - '{exit}'
+  - "{exit}"
   accept_exit:
   - 0
   timeout_seconds: 60
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 480
+  peak_ram_mib: 320
   scratch_mib: 64
   timeout_seconds: 3600
   output_mib: 4
-  min_available_mib: 620
+  min_available_mib: 460
   expected_seconds: 900
 outputs:
 - result.json
