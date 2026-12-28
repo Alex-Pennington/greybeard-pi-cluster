@@ -18,11 +18,12 @@ import os
 import resource
 import sys
 import time
+import zipfile
 import zlib
 from pathlib import Path
 
 HERE = Path(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [str(HERE), str(HERE / "conformance"), str(HERE / "pylib")]
+sys.path[:0] = [str(HERE), str(HERE / "conformance")]
 sys.dont_write_bytecode = True
 
 import hour99 as H  # noqa: E402
@@ -30,6 +31,18 @@ import hour99 as H  # noqa: E402
 FS = 9600                  # bench_set.FS, and the conformance runner's simulator rate
 CHANNEL = ["--snr", str(H.SNR_DB), "--noise-bw", "3000", "--preset", "awgn", "--foff", "20", "--ppm", "50"]
 SETUP_FAULTS = ("would not start", "did not come up")
+
+
+def unpack_numpy(work):
+    """The bundle's NumPy wheel, unpacked into the work directory without its tests, and put first on the path."""
+    (wheel,) = sorted(HERE.glob("numpy-*.whl"))
+    lib = work / "pylib"
+    with zipfile.ZipFile(wheel) as z:
+        for info in z.infolist():
+            parts = info.filename.split("/")
+            if not info.is_dir() and not (parts[0] == "numpy" and "tests" in parts[:-1]):
+                z.extract(info, lib)
+    sys.path.insert(0, str(lib))
 
 
 def make_signal(R, mode, data, work, seed):
@@ -88,6 +101,7 @@ def main():
     attempt, work = Path(a.attempt_dir), Path(a.work_dir)
     attempt.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
+    unpack_numpy(work)
     import runner_lib as R
     import stream_rx
     data = H.payload(mode, segment)

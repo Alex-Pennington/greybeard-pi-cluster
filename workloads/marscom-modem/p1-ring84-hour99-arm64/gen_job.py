@@ -15,7 +15,7 @@ import hour99 as H  # noqa: E402
 
 JOB = "p1-ring84-hour99-arm64"
 FIRST = {"slow": ("75L", 1), "serial": ("4800S", 0), "appc": ("C9600VL", 0), "appd": ("D12L", 0)}
-RESOURCES = dict(cpus=1, peak_ram_mib=448, scratch_mib=64, timeout_seconds=3600, output_mib=2, min_available_mib=675,
+RESOURCES = dict(cpus=1, peak_ram_mib=448, scratch_mib=128, timeout_seconds=3600, output_mib=2, min_available_mib=675,
                  expected_seconds=1800)
 
 
@@ -63,7 +63,7 @@ build:
   os: Raspberry Pi OS Lite 64-bit Trixie
   dependencies:
   - the system's Python 3.13
-  - NumPy 2.1.3, bundled under pylib/
+  - NumPy 2.1.3, its wheel bundled whole and unpacked by the task into work_dir
   - every binary is static
 network: loopback
 tasks:

@@ -4,7 +4,8 @@
 
 The modem's Python comes from the baseline checkout, which build.sh leaves checked out last; the candidate changes no
 Python file. Binaries: build-base/ holds the transmitters, the channel simulator and the receivers of the baseline, build-cand/ the receivers of the
-candidate. pins.json names both commits, every binary's SHA-256 and which receivers differ between the arms.
+candidate. The NumPy wheel goes in whole, as greybeard-pi-cluster's matrix jobs ship it, so its
+sources are not bundle text. pins.json names both commits, every binary's SHA-256 and which receivers differ between the arms.
 """
 import hashlib
 import json
@@ -52,14 +53,9 @@ def main(work, job, out, base, cand):
             files[f"build-{arm}/{rel}"] = (data, 0o755)
             pins[arm][tool] = sha(data)
     wheel = work / "wheel" / WHEEL[0]
-    assert sha(wheel.read_bytes()) == WHEEL[1], "NumPy wheel is not the pinned one"
-    with zipfile.ZipFile(wheel) as z:
-        for info in z.infolist():
-            parts = info.filename.split("/")
-            if info.is_dir() or (parts[0] == "numpy" and "tests" in parts[:-1]):
-                continue
-            name = "pylib/" + info.filename
-            files[name] = (z.read(info), 0o755 if name.endswith(".so") or ".so." in name else 0o644)
+    data = wheel.read_bytes()
+    assert sha(data) == WHEEL[1], "NumPy wheel is not the pinned one"
+    files[WHEEL[0]] = (data, 0o644)              # one file; the task unpacks it into its work directory
     differ = sorted(t for t in RECEIVERS if pins["base"][t] != pins["cand"][t])
     assert "m110_lan" in differ, "the candidate serial receiver is byte-identical to the baseline: the ring is not in it"
     manifest = {"commits": {"modem_base": base, "modem_cand": cand, "numpy_wheel_sha256": WHEEL[1]},
