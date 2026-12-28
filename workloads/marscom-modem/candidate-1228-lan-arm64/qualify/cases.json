@@ -1,0 +1,7 @@
+[
+  {"name": "good", "task": "unit/appa_lan_110d", "exit": 0, "expect": "accept"},
+  {"name": "one-check-fails", "task": "unit/appa_lan_110d", "exit": 0, "expect": "reject"},
+  {"name": "exit-status", "task": "unit/appa_lan_110d", "exit": 0, "expect": "reject"},
+  {"name": "cut-short", "task": "unit/appa_lan_110d", "exit": 0, "expect": "reject"},
+  {"name": "other-task", "task": "unit/appa_lan_110d", "exit": 0, "expect": "reject"}
+]

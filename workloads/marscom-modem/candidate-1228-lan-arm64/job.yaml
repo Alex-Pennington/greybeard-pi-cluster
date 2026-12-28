@@ -1,0 +1,55 @@
+# Three loopback tests of the merge candidate of mARScom-modem. README.md says what each must show.
+schema_version: 2
+project: marscom-modem
+job_name: candidate-1228-lan-arm64
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "0000000000000000000000000000000000000000"
+  working_directory: workloads/marscom-modem/candidate-1228-lan-arm64
+bundle:
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+build:
+  architecture: arm64
+  command: bash workloads/marscom-modem/candidate-1228-lan-arm64/build.sh
+
+  binaries:
+    bin/m110_lan: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/m110a_server: "0000000000000000000000000000000000000000000000000000000000000000"
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+  - the system's Python 3.13
+tasks:
+- {id: unit/appa_lan_dte, group: lan, seed: 0}
+- {id: unit/appa_lan_110d, group: lan, seed: 0}
+- {id: unit/server_output_dir, group: lan, seed: 0}
+commands:
+  lan:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]
+smoke:
+  task: unit/appa_lan_110d
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv: [/usr/bin/python3, -I, verify.py, --task-id, "{task_id}", --seed, "{seed}",
+         --attempt-dir, "{attempt_dir}", --exit, "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 96
+  scratch_mib: 64
+  timeout_seconds: 3600
+  output_mib: 2
+  min_available_mib: 320
+  expected_seconds: 900
+outputs: [result.json]
+network: loopback
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false

@@ -1,0 +1,131 @@
+# The merge candidate of mARScom-modem on the boards. plan.py lists the tasks; README.md says what each must show.
+schema_version: 2
+project: marscom-modem
+job_name: candidate-1228-arm64
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "0000000000000000000000000000000000000000"
+  working_directory: workloads/marscom-modem/candidate-1228-arm64
+bundle:
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+build:
+  architecture: arm64
+  command: bash workloads/marscom-modem/candidate-1228-arm64/build.sh
+
+  binaries:
+    candidate/m75_edge: "0000000000000000000000000000000000000000000000000000000000000000"
+    control/m75_edge: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/s5066_appa_test: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/bench_channel: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/appc_test: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_m75: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_late_start: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_signal_end: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_preamble_frames: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_multipath_acq: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_grid_step: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_dfe_context: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_table_xi_modes: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_block_gate: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_modem_tx: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_iq_loopback: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_iq_file_source: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_sample_source: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_serial_acquisition: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_appd_preamble: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_melp_synth: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_stanag4591_tables: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/test_appa_proto: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/rx_block_errors: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/melp_synth: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/m110d_tx: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/m110d_rx: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/modem_tx_wav: "0000000000000000000000000000000000000000000000000000000000000000"
+    bin/m110d_chan: "0000000000000000000000000000000000000000000000000000000000000000"
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies:
+  - the system's Python 3.13
+tasks:
+- {id: m75test/default, group: m75, seed: 0}
+- {id: edge/75L/562/cut4000/chan/11, group: edge, seed: 11}
+- {id: unit/appc_quick, group: slow, seed: 0}
+- {id: unit/appa, group: unit, seed: 0}
+- {id: unit/test_late_start, group: slow, seed: 0}
+- {id: unit/test_signal_end, group: slow, seed: 0}
+- {id: unit/appd_interop_quick, group: unit, seed: 0}
+- {id: unit/test_preamble_frames, group: unit, seed: 0}
+- {id: unit/test_multipath_acq, group: unit, seed: 0}
+- {id: unit/test_grid_step, group: unit, seed: 0}
+- {id: unit/test_dfe_context, group: unit, seed: 0}
+- {id: unit/test_table_xi_modes, group: unit, seed: 0}
+- {id: unit/test_block_gate, group: unit, seed: 0}
+- {id: unit/test_modem_tx, group: unit, seed: 0}
+- {id: unit/test_iq_loopback, group: unit, seed: 0}
+- {id: unit/test_iq_file_source, group: unit, seed: 0}
+- {id: unit/test_sample_source, group: unit, seed: 0}
+- {id: unit/test_serial_acquisition, group: unit, seed: 0}
+- {id: unit/test_appd_preamble, group: unit, seed: 0}
+- {id: unit/test_melp_synth, group: unit, seed: 0}
+- {id: unit/melp_synth_cli, group: unit, seed: 0}
+- {id: unit/test_stanag4591_tables, group: unit, seed: 0}
+- {id: unit/test_appa_proto, group: unit, seed: 0}
+- {id: unit/appa_rx_block_errors, group: unit, seed: 0}
+- {id: unit/channel, group: unit, seed: 0}
+- {id: edge/75L/562/cut2000/chan/43, group: edge, seed: 43}
+- {id: edge/75L/562/cut3900/clean/11, group: edge, seed: 11}
+- {id: edge/75S/530/cut8900/clean/530, group: edge, seed: 530}
+- {id: edge/75S/533/cut8900/clean/533, group: edge, seed: 533}
+- {id: edge/75S/575/cut8900/clean/575, group: edge, seed: 575}
+- {id: edge/75S/578/cut8900/clean/578, group: edge, seed: 578}
+- {id: edge/75S/530/cut8900/chan/530, group: edge, seed: 530}
+- {id: edge/75S/533/cut8900/chan/533, group: edge, seed: 533}
+- {id: edge/75S/575/cut8900/chan/575, group: edge, seed: 575}
+- {id: edge/75S/578/cut8900/chan/578, group: edge, seed: 578}
+- {id: edge/75S/562/cut0/chan/11, group: edge, seed: 11}
+- {id: edge/75S/562/cut0/chan/27, group: edge, seed: 27}
+- {id: edge/75S/562/cut0/chan/43, group: edge, seed: 43}
+- {id: edge/75L/562/cut0/chan/11, group: edge, seed: 11}
+- {id: edge/75L/562/cut0/chan/27, group: edge, seed: 27}
+- {id: edge/75L/562/cut0/chan/30, group: edge, seed: 30}
+commands:
+  m75:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]
+  edge:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]
+  slow:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]
+  unit:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]
+smoke:
+  task: unit/appa
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv: [/usr/bin/python3, -I, verify.py, --task-id, "{task_id}", --seed, "{seed}",
+         --attempt-dir, "{attempt_dir}", --exit, "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 440
+  scratch_mib: 48
+  timeout_seconds: 3600
+  output_mib: 2
+  min_available_mib: 600
+  expected_seconds: 900
+outputs: [result.json]
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
