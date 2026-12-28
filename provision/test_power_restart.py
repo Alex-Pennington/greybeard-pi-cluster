@@ -30,7 +30,8 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         self.setUp_board()
         for module, name, value in ((swap_recovery, "POOL", self.root), (swap_recovery, "REBOOT", None),
-                                    (restart, "REBOOT", None), (tolerance, "POOL", self.root)):
+                                    (restart, "REBOOT", None), (restart, "FAILED", None),
+                                    (tolerance, "POOL", self.root)):
             self.enter(patch.object(module, name, value))
         installed = self.root/"installed"
         installed.mkdir()
@@ -107,7 +108,6 @@ class ByHand(Fixture):
             (dict(power=dict(uptime=9000.0, lost=100.0, restored=101.0)), "times a voltage drop"),
             (dict(power=dict(uptime=9000.0, lost=100.0)), "times a voltage drop"),
             (dict(temp="76000"), "another admission field"),
-            (dict(swap=4), "another admission field"),
             (dict(available=1000), "another admission field"),
             (dict(field="bad"), "another admission field"),
         )
@@ -141,6 +141,17 @@ class ByHand(Fixture):
         self.refused("Running request")
         self.run.assert_not_called()
 
+    def test_swap_in_use_beside_the_power_hold_is_restarted_too(self):
+        self.boot(dict(self.stuck, swap=5376))
+        with self.assertRaises(SystemExit):
+            self.invoke("clear-swap")                   # it refuses the power hold
+        self.invoke("power-restart")
+        self.assertEqual(self.operations, ["power-restart"])
+
+    def test_swap_does_not_excuse_another_failing_field(self):
+        self.boot(dict(self.stuck, swap=5376, field="bad"))
+        self.refused("another admission field")
+
     def test_an_old_protected_copy_is_refused_before_anything(self):
         (swap_off.INSTALLED/"maintenance.yml").write_text("older")
         self.refused("protected copy of maintenance.yml")
@@ -164,7 +175,13 @@ class Automatic(Fixture):
 
     def age_pending(self, seconds=restart.RETURN_SECONDS):
         data = restart.read()
-        data["pending"]["utc"] -= seconds
+        data["pending"]["watched"] += seconds
+        restart.save(data)
+
+    def later(self, seconds):
+        """As if the pass before this one had been that long ago."""
+        data = restart.read()
+        data["pending"]["last"] -= seconds
         restart.save(data)
 
     def untouched(self, **kwargs):
@@ -180,7 +197,7 @@ class Automatic(Fixture):
         self.assertEqual(self.names(), ["restart", "restarted"])
         self.assertFalse(self.drain.exists())
         self.assertEqual(self.power.read_bytes(), WARNING)
-        self.assertEqual(restart.standing("board", time.time()), "restarting")
+        self.assertEqual(restart.standing("board", self.stuck, time.time()), "restarting")
         self.step()                                    # the hold is still there: only looking
         self.assertEqual(self.run.call_count, 1)
         self.play.assert_not_called()
@@ -189,6 +206,13 @@ class Automatic(Fixture):
         self.step()
         self.assertEqual(self.names()[-1], "returned")
         self.assertIsNone(restart.read()["pending"])
+
+    def test_swap_from_a_boot_where_swap_off_ran_does_not_stop_it(self):
+        (self.root/"swap-kept-off").mkdir()
+        (self.root/"swap-kept-off/board").write_text("first")
+        self.boot(dict(self.stuck, swap=5376))
+        self.step()
+        self.assertEqual(self.operations, ["power-restart"])
 
     def test_the_new_boot_is_one_the_power_recovery_takes(self):
         self.step()
@@ -245,21 +269,105 @@ class Automatic(Fixture):
             self.step()
         self.assertEqual(self.run.call_count, restart.DAILY_LIMIT)
         self.assertEqual(self.names().count("limit reached"), 1)
-        self.assertEqual(restart.standing("board", time.time()), "limit")
+        self.assertEqual(restart.standing("board", self.stuck, time.time()), "limit")
         data = restart.read()
         data["boards"]["board"] = [time.time() - restart.DAY - 1] * 2
         restart.save(data)
         self.step()
         self.assertEqual(self.run.call_count, restart.DAILY_LIMIT + 1)
 
+    def given_up_after(self, *boards):
+        restart.save(dict(restart.read(), given_up=[dict(board=b, utc=time.time()) for b in boards],
+                          pending=dict(board="board", boot="first", utc=0, watched=restart.RETURN_SECONDS)))
+        self.step()
+        self.step()
+
     def test_the_breaker_logs_once_and_stops(self):
-        restart.save(dict(restart.read(), given_up=[time.time()] * (restart.BREAKER - 1),
-                          pending=dict(board="board", boot="first", utc=0)))
-        self.step()
-        self.step()
+        self.given_up_after("second", "third")
         self.assertEqual(self.names(), ["given up", "stopped"])
         self.run.assert_not_called()
-        self.assertEqual(restart.standing("board", time.time()), "stopped")
+        self.assertEqual(restart.standing("board", self.stuck, time.time()), "stopped")
+
+    def test_one_board_given_up_twice_does_not_trip_the_breaker(self):
+        self.given_up_after("board", "second")
+        self.assertNotIn("stopped", self.names())
+        self.assertEqual(len(restart.read()["given_up"]), 3)
+        self.assertEqual(self.operations, ["power-restart"])       # it goes on restarting
+
+    def test_a_pass_an_hour_after_the_last_one_does_not_give_up(self):
+        self.step()
+        self.later(3600)
+        self.step()
+        self.assertNotIn("given up", self.names())
+        self.assertEqual(restart.read()["pending"]["watched"], restart.PASS_SECONDS)
+        for _ in range(restart.RETURN_SECONDS // restart.PASS_SECONDS - 1):
+            self.later(3600)
+            self.step()
+        self.assertEqual(self.names()[-1], "given up")
+
+    def test_a_pending_record_without_the_watch_fields(self):
+        restart.save(dict(restart.read(), pending=dict(board="board", boot="first", utc=0)))
+        self.step()
+        self.assertEqual(restart.read()["pending"]["watched"], 0)
+        self.later(60)
+        self.step()
+        self.assertAlmostEqual(restart.read()["pending"]["watched"], 60, delta=5)
+        self.assertEqual(self.names(), [])
+
+    def test_a_failed_play_with_the_boot_unchanged_is_given_up_after_a_check_in(self):
+        self.reboots = False
+        self.step()
+        self.step()
+        self.age_pending(restart.CHECKIN_SECONDS - 1)
+        self.step()
+        self.assertEqual(self.names(), ["restart", "restart failed"])
+        self.age_pending(1)
+        self.step()
+        self.assertEqual(self.names()[-1], "given up")
+        self.assertIn("Maintenance failed", self.events()[-1]["reason"])
+        self.assertIsNone(restart.read()["pending"])
+        self.assertFalse(restart.busy())
+
+    def test_a_failed_play_on_a_new_boot_waits_the_whole_time(self):
+        self.reboots = False
+        self.step()
+        self.step()
+        self.boot(dict(self.stuck, boot="second", flags="throttled=0x0"))
+        self.age_pending(restart.CHECKIN_SECONDS)
+        self.step()
+        self.assertNotIn("given up", self.names())
+
+    def test_the_wave_plans_are_read_last_and_only_until_one_board_passes(self):
+        members = {name: ("held", self.stuck) for name in ("a", "b", "c")}
+        for name in members:
+            (self.root/"power-hold"/name).write_bytes(WARNING)
+            os.utime(self.root/"power-hold"/name, (time.time() - 3600,) * 2)
+        data = dict(restart.read(), boards=dict(a=[time.time()], b=[time.time()] * restart.DAILY_LIMIT))
+        with patch.object(manage, "roster", return_value=dict.fromkeys(members, self.board)), \
+                patch.object(cli, "power_stuck"), \
+                patch.object(cli, "unfinished_wave", return_value=None) as wave, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(restart.candidate(members, data, time.time())[1], "c")    # the fewest restarts
+            wave.assert_called_once_with("c")
+            wave.reset_mock()
+            wave.side_effect = lambda name: "request" if name == "c" else None
+            self.assertEqual(restart.candidate(members, data, time.time())[1], "a")
+            self.assertEqual([c.args for c in wave.call_args_list], [("c",), ("a",)])
+            wave.reset_mock()
+            (swap_off.INSTALLED/"maintenance.yml").write_text("older")
+            self.assertIsNone(restart.candidate(members, data, time.time()))
+            wave.assert_not_called()
+
+    def test_what_the_viewer_is_told(self):
+        def told(**change):
+            return restart.standing("board", dict(self.stuck, **change), time.time())
+        self.assertEqual(told(), "due")
+        self.assertEqual(told(swap=5376), "due")
+        self.assertEqual(told(field="bad"), "refused")
+        self.assertEqual(told(power=dict(uptime=60.0)), "unknown")
+        (swap_off.INSTALLED/"maintenance.yml").write_text("older")
+        self.assertEqual(told(), "uninstalled")          # the live copy, with nothing stored yet
+        self.run.assert_not_called()
 
     def test_a_young_hold_waits(self):
         self.hold(age=restart.HOLD_AGE - 60)
@@ -286,7 +394,7 @@ class Automatic(Fixture):
     def test_each_off_switch_stops_only_its_own(self):
         (self.root/"power-restart-off").touch()
         self.untouched()
-        self.assertEqual(restart.standing("board", time.time()), "off")
+        self.assertEqual(restart.standing("board", self.stuck, time.time()), "off")
         (self.root/"power-restart-off").unlink()
         (self.root/"swap-recovery-off").touch()
         swap_recovery.save(dict(boards={}, pending=dict(board="other", boot="b", utc=0, tries=0), given_up=[]))

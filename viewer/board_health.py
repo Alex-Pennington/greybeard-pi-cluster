@@ -32,9 +32,11 @@ STUCK_WHY = "Under-voltage earlier; its power evidence is incomplete"
 STUCK_NEXT = {
     "due": "Only a restart clears this. The controller restarts it by itself.",
     "restarting": "The controller is restarting it now.",
-    "limit": "Restarted 2 times in 24 hours, so it stays out: check its power supply and lead.",
-    "stopped": "Automatic restarts stopped because several boards did not come back.",
+    "limit": "It has had 2 restart tries in 24 hours and is still held: check its power supply and lead.",
+    "stopped": "Automatic restarts stopped because 3 boards in 24 hours did not return to service.",
     "off": "Automatic restarts are turned off.",
+    "uninstalled": "Only a restart clears this. Automatic restarts are not installed on the controller.",
+    "refused": "Only a restart clears this, and something else holds it too, so the controller will not restart it.",
     "drained": "It is also drained, so the controller will not restart it.",
     "unknown": "Only a restart clears this. Whether the controller will do it is not known right now.",
 }
@@ -149,13 +151,13 @@ def ago(seconds):
     return "%d s" % seconds if seconds < 60 else "%d min" % (seconds // 60) if seconds < 3600 else "%d h" % (seconds // 3600)
 
 
-def stuck_next(pool, name, now):
+def stuck_next(pool, name, row, now):
     """The words for a board that only a restart can clear. A state that cannot be read does not stop the page."""
     try:
         if (pool / "drain" / name).exists():
             return STUCK_NEXT["drained"]
         import power_restart
-        return STUCK_NEXT[power_restart.standing(name, now, pool)]
+        return STUCK_NEXT[power_restart.standing(name, row, now, pool)]
     except Exception:  # noqa: BLE001
         return STUCK_NEXT["unknown"]
 
@@ -167,7 +169,7 @@ def power_reason(manage, row, pool, name, now):
         return "Under-voltage now", "Under-voltage now", POWER_NEXT
     detail = row.get("power") if isinstance(row.get("power"), dict) else {}
     if row.get("flags") in power_window.VOLTAGE_HISTORY and host_usage._number(detail.get("lost"), 0, 2**31) is None:
-        return STUCK_WHY, STUCK_WHY, stuck_next(pool, name, now)
+        return STUCK_WHY, STUCK_WHY, stuck_next(pool, name, row, now)
     up, back = (host_usage._number(detail.get(k), 0, 2**31) for k in ("uptime", "restored"))
     if up is not None and back is not None and up >= back:
         return ("Under-voltage earlier; power good for %s at its last reading" % ago(up - back),

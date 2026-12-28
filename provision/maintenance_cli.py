@@ -70,7 +70,8 @@ def swap_only(name, rec, status, row):
 
 def power_stuck(name, rec, status, row):
     """Accept only a held board whose power hold can never end without a reboot: the firmware keeps the
-    history bit of an earlier low voltage, and this boot's kernel log has no drop to time the recovery from."""
+    history bit of an earlier low voltage, and this boot's kernel log has no drop to time the recovery from.
+    Swap in use is allowed beside it: the same reboot clears both, and clear-swap refuses a power hold."""
     import math
     import tolerance
     from indicators import confirmed, release_markers
@@ -97,10 +98,12 @@ def power_stuck(name, rec, status, row):
         raise SystemExit("This boot's log times a voltage drop: the automatic power recovery can qualify it.")
     if confirmed(rec, row).get("mode") != "flash":
         raise SystemExit("Incomplete administrative proof of the flashing indicator for this boot.")
-    temp = row.get("temp", "")
+    temp, swap = row.get("temp", ""), row.get("swap")
+    if type(swap) is int and swap > 0:
+        swap = 0
     if (not isinstance(temp, str) or not temp.isdigit() or not 0 < int(temp) < 75000
             or row.get("available", 0) <= 131072
-            or not valid(rec, dict(row, flags="throttled=0x0"), time.time())):
+            or not valid(rec, dict(row, flags="throttled=0x0", swap=swap), time.time())):
         raise SystemExit("Fails another admission field, not only the power history.")
 
 

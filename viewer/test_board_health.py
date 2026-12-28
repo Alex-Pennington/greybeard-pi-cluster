@@ -210,15 +210,25 @@ class Current(Pool):
         stuck = dict(flags="throttled=0x50000", power=dict(uptime=90000))     # the flag, but no voltage event this boot
         self.put(A, "held", day((900, 0, stuck)))
         self.mark("power-hold", A, 900)
+        self.restartable()
         got = self.get()
         self.assertIn("power evidence is incomplete", got["why"] + " " + got["next"])
         self.assertEqual(got["next"], board_health.STUCK_NEXT["due"])
+
+    def restartable(self):
+        """The controller's own checks pass: the protected copy is current and power_stuck accepts."""
+        import maintenance_cli
+        self.installed, self.stuck_check = (patch.object(maintenance_cli, name).start()
+                                            for name in ("power_restart_installed", "power_stuck"))
+        patch.object(server.manage, "roster", return_value={A: {}}).start()
+        self.addCleanup(patch.stopall)
 
     def test_the_stuck_board_says_what_the_automatic_restart_will_do(self):
         import power_restart
         stuck = dict(flags="throttled=0x50000", power=dict(uptime=90000))
         self.put(A, "held", day((900, 0, stuck)))
         self.mark("power-hold", A, 900)
+        self.restartable()
 
         def state(**data):
             (self.pool / "power-restart.json").write_text(json.dumps(data))
@@ -227,7 +237,15 @@ class Current(Pool):
         self.assertEqual(state(pending=dict(board=A, boot="b", utc=NOW - 60)), words["restarting"])
         self.assertEqual(state(boards={A: [NOW - 100, NOW - 50]}), words["limit"])
         self.assertEqual(state(boards={A: [NOW - 90000] * 2}), words["due"])
-        self.assertEqual(state(given_up=[NOW - 10] * power_restart.BREAKER), words["stopped"])
+        lost = [dict(board=n, utc=NOW - 10) for n in (A, B, C)]
+        self.assertEqual(state(given_up=lost), words["stopped"])
+        self.assertEqual(state(given_up=[lost[0]] * power_restart.BREAKER), words["due"])
+        self.stuck_check.side_effect = SystemExit("Fails another admission field, not only the power history.")
+        self.assertEqual(state(), words["refused"])
+        self.stuck_check.side_effect = None
+        self.installed.side_effect = SystemExit("The protected copy differs.")
+        self.assertEqual(state(), words["uninstalled"])
+        self.installed.side_effect = None
         (self.pool / "power-restart-off").touch()
         self.assertEqual(state(), words["off"])
         self.mark("drain", A, 100)

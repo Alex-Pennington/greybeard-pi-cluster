@@ -9,8 +9,10 @@ the ordinary automatic power recovery (manage.apply, recovering) readmits it on 
 Called from swap_recovery.step. Neither starts a restart while the other has one under way; a swap recovery
 goes first. The reboot runs in its own thread with no lock held, and nothing here waits.
 
-At most DAILY_LIMIT restarts per board in 24 hours. A board whose hold is not gone RETURN_SECONDS after its
-restart began stays held, with the reason logged, and BREAKER of those in 24 hours stop all power restarts.
+At most DAILY_LIMIT restarts per board in 24 hours. A board whose hold is not gone after RETURN_SECONDS of
+watching stays held, with the reason logged, and BREAKER such boards in 24 hours stop all power restarts.
+Only watched time counts: the passes that look at a restarted board also run its recovery, and none runs while
+a request drains or the manager is down.
 local/controller/power-restart-off (any file) turns it off. Every decision is appended, with its reason, to
 local/controller/power-restart.jsonl; the state is in power-restart.json.
 """
@@ -24,9 +26,12 @@ import swap_recovery as swap
 DAILY_LIMIT = 2             # Restarts per board in 24 hours.
 DAY = 86400
 HOLD_AGE = 600              # A power hold younger than this waits: one failed journal read looks like no drop.
-RETURN_SECONDS = 1800       # A restarted board still power-held after this is given up.
-BREAKER = 3                 # Boards given up in 24 hours stop all power restarts: something else is wrong.
+RETURN_SECONDS = 1800       # A restarted board still power-held after this much watched time is given up.
+PASS_SECONDS = 120          # The most one pass adds to the watched time, however long since the one before.
+CHECKIN_SECONDS = 450       # A failed play with the boot still unchanged this much later is given up.
+BREAKER = 3                 # Different boards given up in 24 hours stop all power restarts: something is wrong.
 REBOOT = None               # The thread of the restart in progress, if this process started one.
+FAILED = None               # ((board, pending utc), reason) of the last restart thread that failed.
 
 
 def read(pool=None):
@@ -53,18 +58,36 @@ def recent(times, now):
     return [t for t in times if now - t < DAY]
 
 
-def standing(name, now, pool=None):
+def stopped(given_up, now):
+    """The breaker: BREAKER different boards given up in 24 hours."""
+    return len({item["board"] for item in given_up if now - item["utc"] < DAY}) >= BREAKER
+
+
+def standing(name, row, now, pool=None):
     """Read only, for the viewer: what the automatic restart will do for a board that only a restart clears.
-    "restarting", "off", "stopped", "limit" or "due"."""
+    "restarting", "off", "stopped", "uninstalled", "limit", "refused" (power_stuck says no), "unknown" (too
+    early in the boot to say) or "due"."""
+    import maintenance_cli
+    from manage import roster
     pool = pool or swap.POOL
     data = read(pool)
     if data["pending"] and data["pending"]["board"] == name:
         return "restarting"
     if (pool / "power-restart-off").exists():
         return "off"
-    if len(recent(data["given_up"], now)) >= BREAKER:
+    if stopped(data["given_up"], now):
         return "stopped"
-    return "limit" if len(recent(data["boards"].get(name, []), now)) >= DAILY_LIMIT else "due"
+    try:
+        maintenance_cli.power_restart_installed()
+    except SystemExit:
+        return "uninstalled"
+    if len(recent(data["boards"].get(name, []), now)) >= DAILY_LIMIT:
+        return "limit"
+    try:
+        maintenance_cli.power_stuck(name, roster()[name], "held", row)
+    except SystemExit as error:
+        return "unknown" if str(error).startswith("No power reading") else "refused"
+    return "due"
 
 
 def busy():
@@ -83,13 +106,15 @@ def swap_busy():
     return bool(swap.read()["pending"]) and not (swap.POOL / "swap-recovery-off").exists()
 
 
-def restart(name, run):
+def restart(name, utc, run):
     """The restart, with no lock held. A failure keeps the power hold; a later pass gives the board up."""
+    global FAILED
     try:
         run()
         log("restarted", board=name)
     except (SystemExit, Exception) as error:    # noqa: BLE001
-        log("restart failed", board=name, reason=swap.why_not(error))
+        FAILED = (name, utc), swap.why_not(error)
+        log("restart failed", board=name, reason=FAILED[1])
 
 
 def follow(data, members, now):
@@ -98,10 +123,19 @@ def follow(data, members, now):
     name = pending["board"]
     status, row = members.get(name, (None, {}))
     new_boot = row.get("boot") not in (None, "", pending["boot"])
+    since = max(now - pending.get("last", now), 0)
+    watched = pending["watched"] = pending.get("watched", 0) + min(since, PASS_SECONDS)
+    pending["last"] = now
+    if FAILED and FAILED[0] == (name, pending["utc"]):
+        pending.setdefault("failed", dict(reason=FAILED[1], watched=watched))
+    failed, why = pending.get("failed"), None
     if new_boot and not (swap.POOL / "power-hold" / name).exists():
         data["pending"] = None
         log("returned", board=name, boot=row["boot"])
-    elif now - pending["utc"] >= RETURN_SECONDS:
+    elif (failed and not new_boot and status not in (None, "offline")
+            and watched - failed["watched"] >= CHECKIN_SECONDS):
+        why = "the restart failed and the boot is unchanged: " + failed["reason"]
+    elif watched >= RETURN_SECONDS:
         if status in (None, "offline"):
             why = "offline"
         elif not new_boot:
@@ -110,16 +144,21 @@ def follow(data, members, now):
             why = "flags again on the new boot: " + str(row.get("flags"))
         else:
             why = "the power hold is still there"
+        why += " after %d s watched" % RETURN_SECONDS
+    if why:
+        was = stopped(data["given_up"], now)
         data["pending"] = None
-        data["given_up"] = recent(data["given_up"], now) + [now]
-        log("given up", board=name, reason="%s after %d s" % (why, RETURN_SECONDS), note="stays held")
-        if len(data["given_up"]) == BREAKER:
-            log("stopped", reason="%d boards did not return in 24 hours" % BREAKER)
+        data["given_up"] = [item for item in data["given_up"] if now - item["utc"] < DAY]
+        data["given_up"].append(dict(board=name, utc=now))
+        log("given up", board=name, reason=why, note="stays held")
+        if not was and stopped(data["given_up"], now):
+            log("stopped", reason="%d different boards did not return in 24 hours" % BREAKER)
 
 
 def candidate(members, data, now):
-    """The stuck board to restart next: it passes power-restart's own checks, its hold is old enough, it is in
-    no unchecked wave and it is under its daily limit. The fewest recent restarts first."""
+    """The stuck board to restart next: it passes power-restart's own checks, its hold is old enough, it is
+    under its daily limit, the protected copy can do it and it is in no unchecked wave. The fewest recent
+    restarts first. The wave plans are read last, and only until one board passes."""
     import maintenance_cli
     from manage import roster
     db, found = roster(), []
@@ -131,7 +170,7 @@ def candidate(members, data, now):
             age = now - (swap.POOL / "power-hold" / name).stat().st_mtime
         except (SystemExit, OSError):
             continue
-        if age < HOLD_AGE or maintenance_cli.unfinished_wave(name):
+        if age < HOLD_AGE:
             continue
         times = recent(data["boards"].get(name, []), now)
         if len(times) >= DAILY_LIMIT:
@@ -141,7 +180,21 @@ def candidate(members, data, now):
                 save(data)
             continue
         found.append((len(times), name, row))
-    return min(found, key=lambda item: item[:2], default=None)
+    if not found:
+        return None
+    try:
+        maintenance_cli.power_restart_installed()
+    except SystemExit as error:
+        if not data["uninstalled"]:
+            data["uninstalled"] = True
+            log("not installed", reason=str(error))
+            save(data)
+        return None
+    if data["uninstalled"]:
+        data["uninstalled"] = False
+        save(data)
+    return next((item for item in sorted(found, key=lambda item: item[:2])
+                 if not maintenance_cli.unfinished_wave(item[1])), None)
 
 
 def step(claim=lambda name: True, unclaim=lambda name: None, held=False):
@@ -153,25 +206,15 @@ def step(claim=lambda name: True, unclaim=lambda name: None, held=False):
     data, now = read(), time.time()
     if data["pending"]:
         follow(data, state(), now)
-        if not data["pending"]:
-            save(data)
+        save(data)
         return
     if ((swap.POOL / "power-restart-off").exists() or (REBOOT is not None and REBOOT.is_alive())
-            or swap_busy() or len(recent(data["given_up"], now)) >= BREAKER):
+            or swap_busy() or stopped(data["given_up"], now)):
         return
     found = candidate(state(), data, now)
     if not found:
         return
     count, name, row = found
-    try:
-        maintenance_cli.power_restart_installed()
-    except SystemExit as error:
-        if not data["uninstalled"]:
-            data["uninstalled"] = True
-            log("not installed", reason=str(error))
-            save(data)
-        return
-    data["uninstalled"] = False
     if not claim(name):
         return
     try:
@@ -180,7 +223,7 @@ def step(claim=lambda name: True, unclaim=lambda name: None, held=False):
         # in "returned" or "given up", never a reboot nobody counted.
         before = list(data["boards"].get(name, []))
         data["boards"][name] = recent(before, now) + [now]
-        data["pending"] = dict(board=name, boot=row.get("boot"), utc=now)
+        data["pending"] = dict(board=name, boot=row.get("boot"), utc=now, last=now, watched=0)
         save(data)
         try:
             run = swap.operation(name, "power-restart", held, detach=True)
@@ -196,7 +239,7 @@ def step(claim=lambda name: True, unclaim=lambda name: None, held=False):
         log("restart", board=name, reason="power hold that cannot end without a restart", flags=row.get("flags"),
             boot=row.get("boot"), restart_today=count + 1, limit=DAILY_LIMIT, refused=failed)
         if run is not None:
-            REBOOT = threading.Thread(target=restart, args=(name, run), name="power-restart", daemon=True)
+            REBOOT = threading.Thread(target=restart, args=(name, now, run), name="power-restart", daemon=True)
             REBOOT.start()
     finally:
         unclaim(name)
