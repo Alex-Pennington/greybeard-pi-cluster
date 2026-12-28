@@ -1184,3 +1184,28 @@ Session `tyr-pi-cluster-desk-1227-0141` (Tyr, job `300106fd`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-27T01:35:00Z`, exit 0, up to this entry: 10 requests, 20 input, 113,687 cache write, 788,146 cache read, 11,653 output, peak context 124,336, 0 compactions, no workers.
+
+## 2026-12-28: tyr-pi-cluster-desk-1228-1042
+
+Session `tyr-pi-cluster-desk-1228-1042` (Tyr, job `d2b55033`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/sindri-completion-arm64`, request `1798451663870505266-be7caabc4662`, posted on [#90](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/90#issuecomment-8147778496). 896 of 896 tasks accepted, all exit 0. On synthetic signals, the 110A serial receiver accepted a cut-off message as complete in 53 of 117 seeds on streaming and 52 of 117 on file (I16). After a polarity flip, 300S accepted wrong bytes in 9 of 9 seeds (I15). The false end marker appears only in the two 150L controls built to trigger it.
+- Notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8147778756). Only this file changes in the repository.
+
+**Verified**
+
+- Read-only Python over the 896 accepted receipts, exit 0: truth regenerated from the seeds, outcomes by mode, arm and path, paired losses, live block records, Wilson intervals.
+- A separate agent recomputes the draft from the raw receipts with its own scripts. Its corrections are in the posted report.
+- `./fleet reports status`: no question or request waiting. No test suite ran; no code changed. No case was replayed from source.
+
+**Next**
+
+- The receiver faults I16 and I15 belong to mARScom-modem. The report lists what to fix first.
+- In 20 of the 99 modes the flip lands in the preamble. A retest needs longer messages to test those modes.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-28T10:40:00Z`, exit 0, up to this entry: 23 requests, 48 input, 221,747 cache write, 3,427,664 cache read, 30,386 output, peak context 232,478, 0 compactions. Review subagent: 11 requests, 22 input, 110,813 cache write, 701,898 cache read, 22,942 output, peak context 110,815, 0 compactions.
