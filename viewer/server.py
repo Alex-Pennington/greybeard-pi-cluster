@@ -248,6 +248,7 @@ GENERAL_ISSUES = {
     "marscom-modem/sindri-viterbi-ring-arm64": 89,
     "marscom-modem/sindri-completion-arm64": 90,
     "marscom-modem/tyr-85-main99-arm64": 91,
+    "marscom-modem/p1-ring84-hour99-arm64": 92,
 }
 
 
