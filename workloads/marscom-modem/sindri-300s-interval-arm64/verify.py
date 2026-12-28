@@ -35,7 +35,7 @@ def check(row,label,pcm,a):
     require(sha(' '.join(map(str,p)).encode())==
             '8c66ec6723e6c893a059b70429dc19288cedcbf6c15f22945a0882954539861b','permutation')
     data = array.array('b',bytes.fromhex(row['soft']))
-    require(len(data)==8640 and 0<row['analysis_cpu']<1500,'scope')
+    require(len(data)==8640 and 0<row['analysis_cpu']<420,'scope')
     soft = [data[j:j+720] for j in range(0,len(data),720)]
     u = [v for s in soft for v in combine(list(zip(p,s,strict=True)))]
     bits = decode(u)
@@ -71,7 +71,7 @@ if a.task_id=='smoke':
     require(norm(d)==norm(smoke(a)),'known answer')
 else:
     require((d['task'],d['seed'],d['truth'])==(a.task_id,a.seed,sha(a.truth)),'identity')
-    require(0<d['peak_kib']<=320*1024 and len(d['rows'])==4,'bounds')
+    require(0<d['peak_kib']<=96*1024 and len(d['rows'])==4,'bounds')
     clean = base64.b64decode(d['clean'],validate=True)
     for row,(label,pcm) in zip(d['rows'],signals(clean,a),strict=True):
         check(row,label,pcm,a)

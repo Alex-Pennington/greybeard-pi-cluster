@@ -5,7 +5,7 @@ root = Path(__file__).resolve().parent
 sys.path.insert(0,str(root))
 from core import require,setup,sha,summary,signals,smoke
 
-signal.alarm(1500)
+signal.alarm(420)
 a = setup(True)
 os.chdir(a.work_dir)
 

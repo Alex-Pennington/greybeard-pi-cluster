@@ -10,7 +10,7 @@ rejection or modifies file decoding. It does not establish live timing.
 
 ## Cases and decision
 
-All jobs use one CPU. Smoke checks a known trellis and interval.
+All jobs use one CPU. Smoke checks a known trellis and interval. The separate replay group starts with rep/0 for native resource measurement.
 Four replication tasks repeat 6940101–104 on a new architecture.
 Report them separately. Among the 32 new-seed tasks, fresh/15 is a local
 sizing control. The other 31 seeds are independent of local sizing.
@@ -69,8 +69,8 @@ Local x86_64 sizing for fresh/15 used about 20 MiB maximum individual
 process RSS, 8 s for the task and 5 s for verification. Worker peak_kib
 is the larger of parent and largest child, not a concurrent sum.
 The private output is about 1.3 MB. Four arms run sequentially.
-Each native process has a 180 s limit, the task alarm is 1500 s and
-the external timeout is 1800 s. No network or devices at runtime.
+Each native process has a 180 s limit, the task alarm is 420 s and
+the external timeout is 480 s. No network or devices at runtime.
 
 <!-- measured: submit.py writes this part -->
 Not run yet.

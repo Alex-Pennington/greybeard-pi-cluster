@@ -20,7 +20,7 @@ target:
   os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
   dependencies: []       # what the task needs beyond Python's standard library; it must be in the bundle
 tasks:
-  - {id: smoke, group: replay, seed: 6950000}
+  - {id: smoke, group: known, seed: 6950000}
   - {id: rep/0, group: replay, seed: 6940101}
   - {id: rep/1, group: replay, seed: 6940102}
   - {id: rep/2, group: replay, seed: 6940103}
@@ -58,6 +58,10 @@ tasks:
   - {id: fresh/30, group: replay, seed: 6950131}
   - {id: fresh/31, group: replay, seed: 6950132}
 commands:                # one per task group
+  known:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]      # a task that ends with another status failed and is tried again
   replay:
     # The first word is /usr/bin/python3, then -I and a script in the bundle; or a program of build.binaries.
     # Placeholders: {task_id} {group} {seed} {attempt_dir} {work_dir} {param.NAME}
@@ -77,12 +81,12 @@ verifier:                # a Python script of the bundle that judges each result
   memory_mib: 256        # at most 1024
 resources:               # of one task
   cpus: 1                # always 1
-  peak_ram_mib: 320       # the task is stopped above this
+  peak_ram_mib: 96       # the task is stopped above this
   scratch_mib: 64        # attempt_dir and work_dir together
-  timeout_seconds: 1800    # the task is stopped after this
+  timeout_seconds: 480    # the task is stopped after this
   output_mib: 4          # attempt_dir, which is returned
-  min_available_mib: 448 # free memory a board must have before the task starts
-  expected_seconds: 600    # the longest task, on a Pi 4
+  min_available_mib: 256 # free memory a board must have before the task starts
+  expected_seconds: 120    # the longest task, on a Pi 4
 outputs: [result.json]
 constraints:             # always these three
   offline: true
