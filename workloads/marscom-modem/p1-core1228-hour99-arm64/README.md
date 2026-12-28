@@ -101,21 +101,17 @@ Run `python3 -I summarize.py ACCEPTED_DIR` over the job's accepted results and p
 SHA-256. Its verdict per mode is `identical`, `differs`, `failed` or `incomplete`. A segment with no accepted result is missing,
 not failed. Please list separately every task that failed all three attempts, with its last exit status and the last
 lines of its log, and every segment where the arms differ, with the `exact` flag of each arm from its `result.json`,
-so that losses and gains can be read. Report CPU per arm and receiver family as figures only. Tasks
+so that each difference is described. Report CPU per arm and receiver family as figures only. Tasks
 share boards, so no speed claim follows from them.
 
-## How a difference is read
+## Pass rule
 
-The excision repair may change what the 75S and 75L receivers do. Each segment is read from its two arms, by the exact
-flag of `verify.py`:
+Regression means the arms are identical. The run passes only when all 99 modes are `identical`. A mode that is `differs`,
+`failed` or `incomplete` is not a pass, whichever arm the difference favours.
 
-* **Loss:** the baseline delivers the segment exactly and the candidate does not. One loss fails the candidate.
-* **Gain:** the candidate delivers the segment exactly and the baseline does not. It is reported.
-* A segment that differs with neither arm exact, or with both exact, is neither. It is reported with both arms' figures.
-* A segment with no accepted result cannot be read, so the run does not pass with one missing.
-
-`summarize.py` lists the segments that differ and those where both arms failed, and counts the exact segments per arm and
-mode. Equal counts do not exclude a loss offset by a gain, so each listed segment is read from its own `result.json`.
+The excision repair may change what the 75S and 75L receivers do. So the end report lists, for each differing segment,
+which arm was exact, from the `exact` flag of `verify.py` in its `result.json`. That describes the difference and does not
+pass it.
 
 ## Differences from p1-ring84-hour99-arm64-v3
 
@@ -126,7 +122,7 @@ mode. Equal counts do not exclude a loss offset by a gain, so each listed segmen
   `m110_lan` differ.
 * The job name in `gen_job.py` and `job.yaml`, the pins that follow from the build, `submission.json`, `qualify/` (from
   this job's own smoke attempt) and this file.
-* The section on how a difference is read, and the two `exact` flags in the end report.
+* The pass rule is stated here, and the end report gives the two `exact` flags of each differing segment.
 
 The modes, segments, seeds, channel, limits, `task.py`, `verify.py`, `hour99.py` and `summarize.py` are unchanged. Their
 comments and the schema name `p1-ring84` name the job they were first written for.
