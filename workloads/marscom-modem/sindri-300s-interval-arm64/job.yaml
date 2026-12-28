@@ -5,16 +5,16 @@ project: marscom-modem         # the two folder names, lowercase-with-hyphens
 job_name: sindri-300s-interval-arm64
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "2b8804ddc2c505c8fa7fe1c6093af3017613ed72"    # submit.py writes this pin
   working_directory: workloads/marscom-modem/sindri-300s-interval-arm64                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "e32b911fbb02171bb2dc7d8665269f1cabc8e9db4a8c10022b4025d2eaf70ded"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/marscom-modem/sindri-300s-interval-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-300s-interval-arm64.zip
   binaries:
-    tx: "0000000000000000000000000000000000000000000000000000000000000000"
-    rx: "0000000000000000000000000000000000000000000000000000000000000000"
+    tx: "02428e26444c28d98002cee285b3be436367d370a4434df6b64b9f327d8924b0"
+    rx: "9b4c6f0391b6248eabbf2450acf9990484bb11c3cadc896f60a937e73792c77e"
 target:
   architecture: arm64    # the same as build.architecture
   os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64

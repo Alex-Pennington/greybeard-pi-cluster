@@ -81,5 +81,5 @@ the deadline exception and the recorded PID no longer exists.
 Repeat with the real tx and a slow rx. No failure may write result.json. No network or devices at runtime.
 
 <!-- measured: submit.py writes this part -->
-Measured peak RSS 44.0 MiB and 7.7 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 37 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52364214999)).
+Measured peak RSS 44.1 MiB and 7.8 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 37 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52365359786)).
 <!-- /measured -->
