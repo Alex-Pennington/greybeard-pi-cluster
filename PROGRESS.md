@@ -1288,3 +1288,32 @@ Session `tyr-pi-cluster-feed-1228-1317` (Tyr, job `f8fd33f0`, on Saga).
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-28T13:10:00Z`, exit 0, up to this entry: 12 requests, 30 input, 121,300 cache write, 1,149,357 cache read, 14,139 output, peak context 132,031, 0 compactions. Review subagent: 3 requests, 6 input, 60,806 cache write, 65,756 cache read, 5,565 output, peak context 60,808, 0 compactions.
+
+## 2026-12-28: tyr-pi-cluster-boards-1228-1232
+
+Session `tyr-pi-cluster-boards-1228-1232` (Tyr, job `9aa27e31`, on Saga). Order from Alex: restart the held boards "anytime they need it".
+
+**What changed**
+
+- 13 boards held for an earlier low voltage with no drop time in the kernel log are back in service, one restart each. Every existing restart command refused such a board.
+- `./fleet maintain BOARD power-restart` and its automatic form (`provision/power_restart.py`, called from `swap_recovery.py`), with changes in `maintenance_cli.py`, `run_maintenance.py`, `maintenance.yml` and `viewer/board_health.py`. Rules in `MANAGEMENT.md`, "Automatic power restart": one board at a time, 2 tries per board in 24 hours, a stop after 3 different boards fail. The power hold stays until the ordinary recovery ends it. The voltage check of every other operation is unchanged.
+- Live on Saga since 13:17 UTC, the protected copies included. New Pi tasks were paused from 13:05 to 13:17 UTC. No file that pins a request changed.
+
+**Verified**
+
+- `tests.yml` on `fix/power-restart`, [run 52299820760](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52299820760), success: provision 2316 tests OK, 8 skipped; viewer 715 tests OK, 48 skipped.
+- An independent review of the first version found faults in the give-up count, the stop rule and the page texts, and some gaps. Six are fixed; the coordinator read the fixes, with no second independent review.
+- `ansible-playbook --syntax-check` on the installed `maintenance.yml`: passed.
+- `local/controller/power-restart.jsonl`: 13 restarts, 13 returned, none failed, 13:17 to 14:50 UTC. Afterwards all 13 read `throttled=0x0` on the new boot and have no power hold.
+- `./fleet status`: 67 ready and 13 held before, 79 ready and 1 held after. The one is another board with a timed drop, which the ordinary recovery retests.
+- Not tried on a board: the refusal during low voltage, the daily limit, the stop after 3 boards.
+
+**Next**
+
+- A board that uses up its 2 tries stays held, and the Host health page says to check its power supply and lead. None has so far.
+- A restart run by hand is not counted in the limit.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. Three subagents (build, review, fixes), all finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-28T12:30:00Z`, exit 0, up to this entry: 33 requests, 86 input, 449,359 cache write, 5,873,809 cache read, 26,635 output, peak context 240,103, 0 compactions. Build: 19 requests, 38 input, 142,741 cache write, 1,848,911 cache read, 41,519 output, peak context 142,743. Review: 8 requests, 16 input, 165,601 cache write, 656,003 cache read, 26,344 output, peak context 165,603. Fixes: 16 requests, 32 input, 85,967 cache write, 1,066,351 cache read, 22,118 output, peak context 94,414. No compactions.
