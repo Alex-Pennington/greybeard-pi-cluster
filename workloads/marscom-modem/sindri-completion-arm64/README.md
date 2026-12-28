@@ -2,7 +2,7 @@
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Not run yet.
+Measured peak RSS 33.1 MiB and 0.6 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 896 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52261382579)).
 <!-- /measured -->
 
 ## Question and coverage
