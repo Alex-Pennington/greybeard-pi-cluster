@@ -239,15 +239,18 @@ python3 -I -B viewer/publish_feed.py --url URL [--outbox FILE] [--token-file FIL
 - It reads the Bearer token from `~/.config/marscom-cluster/token`. The directory must be mode 0700 and the file mode 0600, both owned by the running user. The token is never printed or logged.
 - It sends the file's exact bytes with a 10 second timeout. After no answer, a timeout, a 5xx or a 429 it resends after 15, 30 and 60 seconds, switching to a newer valid snapshot if one has appeared, then stops for that run.
 - `publish-state.json` beside the snapshot file holds the last sequence the site accepted and the sequences it rejected. A snapshot that is not newer is not sent.
-- A 400, 413 or 409 answer is logged with the site's reason, truncated, and that sequence is never resent. A 401 or 403 writes `publish-state.json.stop`. While that file exists every run refuses to send. Fix the token, then remove the file.
+- A 400, 413 or 409 answer is logged with the site's reason, truncated, and that sequence is never resent.
+- The site also answers 401 to a good token while its login service starts, for example after a reboot. So a 401 does not stop the feed at once: the run ends without retrying the 401 and the next run tries again, for up to 30 minutes from the first 401 (`publish-state.json.refused` holds the times). An answer of 200, 400, 409 or 413 ends the refusal, and so does a gap of more than 10 minutes between two 401s. The site's contract says to stop at a 401; this is a deliberate difference.
+- A 401 that lasts 30 minutes, or any 403, writes `publish-state.json.stop`. A 403 means the site recognized the token and it belongs to another account, so waiting does not help. While that file exists every run refuses to send. Fix the token, then remove the file.
+- The unit shows as failed during a refusal, and `./fleet status` reports the feed as STALE after three minutes without a send.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Sent, or nothing new to send |
-| 1 | Not delivered after the retries. The next run continues |
+| 1 | Not delivered after the retries, or a 401 that has not yet lasted 30 minutes. The next run continues |
 | 2 | Refused before sending: token files, invalid or missing snapshot, version mismatch, bad URL or stop marker |
 | 3 | The site rejected the snapshot or the request |
-| 4 | Token fault. The stop marker is written |
+| 4 | Token fault: a 403 or a lasting 401. The stop marker is written |
 
 [The unit templates](systemd/) run the producer and then the publisher once a minute. They are templates. No unit is installed or enabled by this repository, and the site address is left for the owner to supply. The tests use a stub on loopback and compare the output with the site's validator when that repository is available locally.
 

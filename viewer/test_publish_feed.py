@@ -134,19 +134,16 @@ class Answers(Case):
             self.go(stub.url)
         self.assertNotIn("x" * 200, self.output)
 
-    def test_token_faults_stop_publishing(self):
-        for status in (401, 403):
-            self.stop_marker().unlink(missing_ok=True)
-            self.state.unlink(missing_ok=True)
-            with Stub([(status, "bad token")]) as stub:
-                self.assertEqual(self.go(stub.url), pub.TOKEN)
-                self.assertTrue(self.stop_marker().exists())
-                self.assertEqual(self.go(stub.url), pub.REFUSED)
-                self.assertIn("token", self.output)
-                self.assertEqual(len(stub.seen), 1)
-            self.stop_marker().unlink()
-            with Stub([(200, "{}")]) as stub:
-                self.assertEqual(self.go(stub.url), pub.OK)
+    def test_a_403_stops_publishing_at_once(self):
+        with Stub([(403, "not the cluster feed")]) as stub:
+            self.assertEqual(self.go(stub.url), pub.TOKEN)
+            self.assertIn("403", self.stop_marker().read_text())
+            self.assertEqual(self.go(stub.url), pub.REFUSED)
+            self.assertIn("token", self.output)
+            self.assertEqual(len(stub.seen), 1)
+        self.stop_marker().unlink()
+        with Stub([(200, "{}")]) as stub:
+            self.assertEqual(self.go(stub.url), pub.OK)
         self.assertEqual(self.sleeps, [])
 
     def test_405_is_not_retried_or_recorded(self):
@@ -202,6 +199,76 @@ class Answers(Case):
                                sleep=lambda s: self.file.write_bytes(b"{broken"))
         self.assertEqual(code, pub.OK)
         self.assertEqual({b for _, _, b in stub.seen}, {snapshot()})
+
+
+class Refusal(Case):
+    """A 401 is retried by later runs for a limited time, one request a run, then stops the feed."""
+
+    def at(self, url, step):
+        self.file.write_bytes(snapshot(step))
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out):
+            code = pub.run(url, self.file, self.token, self.state, sleep=self.sleeps.append,
+                           clock=lambda: NOW + step)
+        self.output = out.getvalue()
+        self.assertNotIn(SECRET, self.output)
+        return code
+
+    def refused(self):
+        return self.state.with_name(self.state.name + ".refused")
+
+    def test_a_site_reboot_does_not_stop_the_feed(self):
+        with Stub([(200, "{}"), (401, "bad token"), (401, "bad token"), (200, "{}")]) as stub:
+            codes = [self.at(stub.url, step) for step in (0, 60, 120, 180)]
+            self.assertEqual(len(stub.seen), 4)  # one request a run
+        self.assertEqual(codes, [pub.OK, pub.UNDELIVERED, pub.UNDELIVERED, pub.OK])
+        self.assertFalse(self.stop_marker().exists())
+        self.assertFalse(self.refused().exists())
+        self.assertEqual(self.sleeps, [])
+
+    def test_a_lasting_401_stops_the_feed(self):
+        with Stub([(401, "bad token")]) as stub:
+            for step in range(0, pub.REFUSED_FOR, 60):
+                self.assertEqual(self.at(stub.url, step), pub.UNDELIVERED, step)
+                self.assertFalse(self.stop_marker().exists())
+            self.assertIn("STALE", self.output)  # it shows long before it stops
+            self.assertEqual(self.at(stub.url, pub.REFUSED_FOR), pub.TOKEN)
+            self.assertIn("401", self.stop_marker().read_text())
+            sent = len(stub.seen)
+            self.assertEqual(sent, pub.REFUSED_FOR // 60 + 1)
+            self.assertEqual(self.at(stub.url, pub.REFUSED_FOR + 60), pub.REFUSED)
+            self.assertEqual(len(stub.seen), sent)
+            self.stop_marker().unlink()  # a person cleared it: the next 401 gets the full time again
+            self.assertEqual(self.at(stub.url, pub.REFUSED_FOR + 120), pub.UNDELIVERED)
+
+    def test_an_accepted_token_ends_the_refusal(self):
+        for status in (200, 400, 409, 413):
+            self.state.unlink(missing_ok=True)
+            with Stub([(401, ""), (status, "x"), (401, "")]) as stub:
+                self.at(stub.url, 0)
+                self.at(stub.url, 60)
+                self.assertFalse(self.refused().exists(), status)
+                self.at(stub.url, 120)
+            self.assertEqual(json.loads(self.refused().read_text()), {"first": NOW + 120, "last": NOW + 120})
+
+    def test_a_server_error_does_not_end_the_refusal(self):
+        with Stub([(401, ""), (503, ""), (503, ""), (503, ""), (503, ""), (401, "")]) as stub:
+            for step in (0, 60, 240):
+                self.assertEqual(self.at(stub.url, step), pub.UNDELIVERED)
+        self.assertEqual(json.loads(self.refused().read_text()), {"first": NOW, "last": NOW + 240})
+
+    def test_two_reboots_far_apart_are_two_refusals(self):
+        with Stub([(401, "")]) as stub:
+            self.assertEqual(self.at(stub.url, 0), pub.UNDELIVERED)
+            self.assertEqual(self.at(stub.url, 3000), pub.UNDELIVERED)
+        self.assertFalse(self.stop_marker().exists())
+
+    def test_a_damaged_or_future_record_starts_again(self):
+        for text in ("{", "[]", '{"first": "x", "last": 1}', json.dumps(dict(first=NOW + 9, last=NOW + 9))):
+            self.refused().write_text(text)
+            with Stub([(401, "")]) as stub:
+                self.assertEqual(self.at(stub.url, 0), pub.UNDELIVERED)
+            self.assertEqual(json.loads(self.refused().read_text()), {"first": NOW, "last": NOW})
 
 
 class Guards(Case):
