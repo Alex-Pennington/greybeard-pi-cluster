@@ -4,7 +4,7 @@
    "binary": "25d3616dc8bded75588d3a1ba66368479ea9e98e01248b266003b520ebefef07",
    "bit_errors": 0,
    "bits_sent": 144000,
-   "cpu_s": 2.357,
+   "cpu_s": 2.352,
    "delivered_bits": 144000,
    "eom": true,
    "exact": true,
@@ -13,17 +13,17 @@
    "found": "2400S",
    "got_bytes": 18000,
    "got_sha256": "0303ad227fd489618674ac7f7819396ad324527d8450bfcea79bc66c3c01a52d",
-   "maxrss_kib": 64608,
+   "maxrss_kib": 65396,
    "messages": 1,
    "missing": 0,
-   "wall_s": 5.763,
+   "wall_s": 5.746,
    "wrong": 0
   },
   "cand": {
-   "binary": "1448a962285139bd98e87fcb5f9f6c6e85acccaa507cc44e57a8c984295578fe",
+   "binary": "9ae51a6266ab474b4a5112adb287424534feea496c1433c71d92a69f44d52333",
    "bit_errors": 400000,
    "bits_sent": 144000,
-   "cpu_s": 2.204,
+   "cpu_s": 2.352,
    "delivered_bits": 544000,
    "eom": true,
    "exact": false,
@@ -32,10 +32,10 @@
    "found": "2400S",
    "got_bytes": 68000,
    "got_sha256": "3e231b24210117d2dcf894d15ac4a12d0b1ca7e727d5705c1a2d7b8d4a8ee7bc",
-   "maxrss_kib": 64888,
+   "maxrss_kib": 65396,
    "messages": 1,
    "missing": 0,
-   "wall_s": 5.58,
+   "wall_s": 5.721,
    "wrong": 0
   }
  },
@@ -85,7 +85,7 @@
  "identical": false,
  "input_bytes": 5972014,
  "input_sha256": "2db991e882abe2fd5d359fa183e19b74fbac6d5f8660ad4b5ccf73da63abdf95",
- "make_s": 0.496,
+ "make_s": 0.497,
  "mode": "2400S",
  "order": [
   "cand",
@@ -95,7 +95,7 @@
  "phase": 1624,
  "pins": {
   "modem_base": "8441166b4dd64f29d19ceba52734959649945981",
-  "modem_cand": "10108a145847b6289dad0a79e87206e9a10f9016",
+  "modem_cand": "7277795f3b98a300d80f2be224141048cc38aed0",
   "numpy_wheel_sha256": "c181ba05ce8299c7aa3125c27b9c2167bca4a4445b7ce73d5febc411ca692e43"
  },
  "schema": "p1-ring84-segment/1",
