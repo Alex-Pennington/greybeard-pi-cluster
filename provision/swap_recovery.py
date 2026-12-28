@@ -153,6 +153,18 @@ def release(data, members, held, now):
 
 
 def step(claim=lambda name: True, unclaim=lambda name: None, held=False):
+    """The swap recovery's step, then the power restart's (power_restart.py). One board restarts at a time
+    across both, and a swap recovery goes first. A fault in the power restart ends here."""
+    swap_step(claim, unclaim, held)
+    try:
+        import power_restart
+        power_restart.step(claim, unclaim, held)
+    except (SystemExit, Exception) as error:    # noqa: BLE001
+        from manage import report_fault
+        report_fault("arm64", error)
+
+
+def swap_step(claim, unclaim, held):
     """At most one action: the next part of the pending recovery, or the start of one on an idle board.
     claim() keeps a board the running request is using out of it, and keeps a chosen board out of that
     request's plans until its drain is written. held: the caller holds the workload lock. Never waits."""
@@ -174,6 +186,9 @@ def step(claim=lambda name: True, unclaim=lambda name: None, held=False):
             save(data)
         return
     if len([t for t in data["given_up"] if now - t < DAY]) >= BREAKER:
+        return
+    import power_restart
+    if power_restart.busy():
         return
     found = candidate(members, data, now)
     if not found:

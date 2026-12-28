@@ -32,7 +32,21 @@
                                           text=True, timeout=5).strip()
           if not power_ok(dict(flags=flags, power=power_sample(flags))):
               raise SystemExit("Power check failed. Maintenance drain retained.")
-      when: operation not in ['llama-stop', 'llama-purge']
+      when: operation not in ['llama-stop', 'llama-purge'] and operation != 'power-restart'
+      changed_when: false
+
+    # A power restart is for a board whose history bit never clears without one, so it cannot pass the check
+    # above. It still refuses low voltage or throttling now: a restart during a dip can corrupt the card.
+    - name: Require no low voltage or throttling now before a power restart
+      ansible.builtin.command:
+        argv: [/usr/bin/python3, -I, -B, "-"]
+        stdin: |
+          {{ lookup('ansible.builtin.file', playbook_dir + '/power_window.py') }}
+          flags = subprocess.check_output(["/usr/bin/vcgencmd", "get_throttled"],
+                                          text=True, timeout=5).strip()
+          if flags != "throttled=0x0" and flags not in VOLTAGE_HISTORY:
+              raise SystemExit("Low voltage or throttling now. Power restart refused.")
+      when: operation == 'power-restart'
       changed_when: false
 
     - name: Verify effective administrative login is valid before maintenance
@@ -135,7 +149,7 @@
         connect_timeout: 8
         post_reboot_delay: 8
         test_command: /usr/bin/id -u
-      when: operation == 'reboot'
+      when: operation in ['reboot', 'power-restart']
 
     - name: Collect software status without refreshing package indexes
       ansible.builtin.command:

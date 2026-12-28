@@ -216,6 +216,23 @@ A board that used any swap is held until it is rebooted. That rule is unchanged.
 
 A drain it wrote reads like any clear-swap drain. To take a board over, remove the drain or run `./fleet maintain BOARD release`; the manager sees it gone and leaves the board. Release takes a minute or two and runs beside the dispatch.
 
+## Automatic power restart
+
+The firmware keeps the history bit of an earlier low voltage until the next boot. A board that has it (`0x10000` or `0x50000`), with no timed voltage drop in this boot's kernel log, can never show five good minutes, so its power hold never ends by itself. Since 2026-12-28 the manager restarts such a board (`provision/power_restart.py`). After the restart the history bit is gone, and the [ordinary power recovery](COMMISSIONING.md#return-a-flashing-board-to-service) readmits the board.
+
+By hand: `./fleet maintain BOARD power-restart`. It refuses unless the board is held with a recognized power hold, has no drain, reads `0x10000` or `0x50000` five minutes or more into this boot with no drop time, shows the flashing PWR LED proof for this boot, passes every other admission check and is not on an unreconciled wave. Swap in use is allowed: the reboot clears it too, and `clear-swap` refuses a power hold. A board whose power warning is [tolerated](COMMISSIONING.md#tolerate-historical-under-voltage-on-a-named-board) is refused.
+
+- It writes no drain and never touches the power hold. The hold keeps the board out of service throughout.
+- The low-voltage check of every other maintenance operation is unchanged. For this operation alone, the protected play requires that the live flags show no low voltage or throttling now: exactly `0x0`, `0x10000` or `0x50000`. A restart during a dip can corrupt the card.
+- The manager restarts one board at a time, and only once its hold is 10 minutes old. It never runs beside a swap recovery, and a swap recovery goes first. The reboot runs in its own thread with no lock held.
+- At most 2 automatic restarts per board in 24 hours, a failed try included. After that the board stays held: check its power supply and lead. A restart run by hand is not counted in the limit.
+- A board whose hold is not gone after 30 minutes of watching stays held too. Each manager pass adds at most 2 minutes, so a drain or a stopped manager does not use up the time. A play that failed and left the boot unchanged is given up 7.5 minutes after the failure, with its reason. Three different boards given up in 24 hours stop all power restarts.
+- Every decision and its reason is appended to `local/controller/power-restart.jsonl`. The state is `power-restart.json`. Create `local/controller/power-restart-off` to turn the automatic restarts off. `swap-recovery-off` does not affect them, and this switch does not affect swap recovery.
+
+**Install on the controller.** The play runs from the protected copy under `/opt/greybeard-admin`. While that copy differs from the checkout, `power-restart` is refused before anything happens, the manager logs `not installed`, and `swap-off` and llama.cpp `prepare` refuse as well. Under `./fleet autoqueue hold`, from the merged checkout:
+
+    sudo install -o root -g root -m 0644 provision/maintenance.yml provision/run_maintenance.py /opt/greybeard-admin/
+
 ## General runner
 
 `provision/general_job.py` is one reviewed named adapter for any workload whose `job.yaml` meets the schema_version 2 contract in [the template](workloads/_template/job.yaml). The job file declares; only reviewed runner code executes. A workload runs only when its `job.yaml` hashes to its entry in `provision/registry.json`, so adding a workload is a reviewed change to that file. Check a file and get its pin with `python3 -B provision/general_job.py check workloads/PROJECT/JOB/job.yaml`. Stage the bundle once with `python3 -B provision/general_job.py stage PROJECT/JOB BUNDLE.zip`. Staging refuses a bundle or binary that differs from the job file's pins.
