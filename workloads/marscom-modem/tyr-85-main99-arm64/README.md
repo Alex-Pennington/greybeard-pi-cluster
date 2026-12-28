@@ -27,3 +27,9 @@ mkdir -p out work
 python3 -I task.py --task-id profile/C3200VL --seed 8500018 --attempt-dir out --work-dir work
 python3 -I verify.py --task-id profile/C3200VL --seed 8500018 --attempt-dir out --exit 0
 ```
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 158.6 MiB and 52.1 s for the longest task measured, on GitHub's hosted arm64 runner: 6 of 151 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52280523739)).
+<!-- /measured -->
