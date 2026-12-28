@@ -135,4 +135,5 @@ comments and the schema name `p1-ring84` name the job they were first written fo
 ## Measured
 
 <!-- measured: submit.py writes this part -->
+Measured peak RSS 253.0 MiB and 55.2 s for the longest task measured, on GitHub's hosted arm64 runner: 5 of 5940 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52401141636)).
 <!-- /measured -->
