@@ -2,6 +2,13 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-28 UTC · A restart of the public site no longer stops the cluster feed
+
+- Found: the site restarted at about 12:27 UTC and answered 401 to a good token while its login service was starting. The publisher took one 401 as a token fault, wrote its stop marker and sent nothing from 12:26 to 13:19 UTC. The marker was removed by hand and the same token was accepted.
+- Change: [publish_feed.py](viewer/PUBLIC-FEED.md#publisher) tries again after a 401, once a minute, and stops only when the refusal has lasted 30 minutes. A 403 still stops it at once: the site knew the token and it belongs to another account. The site's contract tells publishers to stop at the first 401, so this is a deliberate difference.
+- Tests: `tests.yml` on the branch, 721 viewer tests, OK. An independent review found no blocker.
+- Limit: a login outage of more than 30 minutes still stops the feed until someone removes the marker.
+
 ## 2026-12-28 UTC · Automatic restart for a power hold that cannot end
 
 A board with the firmware's low-voltage history bit and no timed drop in this boot's kernel log could never qualify, and every restart route refused it for the same bit. The operator ordered a restart whenever such a board needs it. Added `./fleet maintain BOARD power-restart` and its [automatic form](MANAGEMENT.md#automatic-power-restart): no drain, the power hold untouched, no restart while low voltage is present, two per board per day. The ordinary power recovery readmits the board. Tested offline only. The protected copy under `/opt/greybeard-admin` must be installed before it can act. No board has been restarted by it.
