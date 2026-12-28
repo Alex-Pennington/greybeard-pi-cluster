@@ -16,9 +16,9 @@ import hour99 as H  # noqa: E402
 JOB = "p1-ring84-hour99-arm64-v3"
 SMOKE = ("2400S", 0)        # its own group, so that the measurement also runs 4800S, the first task of "serial"
 FIRST = {"slow": ("75L", 1), "serial": ("4800S", 0), "appc": ("C9600VL", 0), "appd": ("D12L", 0)}
-# peak_ram_mib is 448, raised from 320 for v3 on the owner's ruling of 2026-12-28 ("Raise limit, rerun"). In v2 four
-# segments (75L/11, 75L/27, 75L/30, 75S/43) went over 320 in both arms: the baseline modem's 75 bps canceller buffer adds
-# about 88 MiB, and the process tree peaks at 340 to 351 MiB. See findings-75L-memory.md.
+# peak_ram_mib is 448, raised from 320 for v3. In v2 four segments (75L/11, 75L/27, 75L/30, 75S/43) went over 320 in both
+# arms: the 75 bps canceller buffer adds about 88 MiB, and the process tree peaked at 339.5 to 342.6 MiB on x86 builds
+# (findings-75L-memory.md). 448 leaves room above that.
 RESOURCES = dict(cpus=1, peak_ram_mib=448, scratch_mib=128, timeout_seconds=3600, output_mib=2, min_available_mib=675,
                  expected_seconds=1800)
 

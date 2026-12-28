@@ -98,10 +98,10 @@ share boards, so no speed claim follows from them.
 
 ## Memory limit
 
-`peak_ram_mib` is 448 (v2 had 320). In v2 four segments (75L/11, 75L/27, 75L/30, 75S/43) were killed at 320 MiB in both
-arms. The baseline modem's 75 bps canceller buffer adds about 88 MiB, and the process tree peaks at 340 to 351 MiB
-(`findings-75L-memory.md`). The owner agreed to this one change on 2026-12-28 ("Raise limit, rerun"). No other limit, mode,
-segment or step changed from v2.
+`peak_ram_mib` is 448 (v2 had 320). In v2 four segments (75L/11, 75L/27, 75L/30, 75S/43) went over 320 MiB in both
+arms. The 75 bps canceller buffer adds about 88 MiB, and the process tree peaked at 339.5 to 342.6 MiB in runs of x86
+builds of the same modem commits (`findings-75L-memory.md`). 448 leaves room above that. No other limit, mode, segment or
+step changed from v2.
 
 ## Measured
 
