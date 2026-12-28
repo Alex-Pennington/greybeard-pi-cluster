@@ -16,7 +16,8 @@ from indicator_controller import HERE, PRIVATE, PINS, HOME, check, inventory, re
 def run(name, operation, packages):
     require(re.fullmatch(r"gb-[0-9a-f]{12}", name))
     require(operation in ("probe", "refresh", "install", "upgrade", "reboot", "restore-pv", "swap-off", "swap-on",
-                          "llama-start", "llama-stop", "llama-purge", "cgroup-memory-on", "cgroup-memory-off"))
+                          "llama-start", "llama-stop", "llama-purge", "cgroup-memory-on", "cgroup-memory-off",
+                          "power-restart"))
     scope = read(HERE/"scope.json")
     llama = {}
     if operation == "llama-start":
@@ -31,7 +32,9 @@ def run(name, operation, packages):
     proof = read(HOME/"verified"/(name+".json"))
     # Ending a window must work on a board whose power or heat turned its LED on or flashing meanwhile.
     ending = operation in ("llama-stop", "llama-purge")
-    require(proof["verified"] and proof["uid"] == 0 and (proof["mode"] == "off" or ending))
+    # A power restart is only for a board whose PWR LED flashes for its power hold.
+    allowed = ("flash",) if operation == "power-restart" else ("off",)
+    require(proof["verified"] and proof["uid"] == 0 and (proof["mode"] in allowed or ending))
     require(all(r[k] == proof[k] for k in ("digest", "boot", "card", "serial", "address")))
     key = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "maintenance"
     with tempfile.TemporaryDirectory(dir=PRIVATE) as folder:

@@ -212,8 +212,29 @@ class Current(Pool):
         self.mark("power-hold", A, 900)
         got = self.get()
         self.assertIn("power evidence is incomplete", got["why"] + " " + got["next"])
-        self.assertIn("will not return by itself", got["next"])
-        self.assertNotEqual(got["next"], board_health.POWER_NEXT)
+        self.assertEqual(got["next"], board_health.STUCK_NEXT["due"])
+
+    def test_the_stuck_board_says_what_the_automatic_restart_will_do(self):
+        import power_restart
+        stuck = dict(flags="throttled=0x50000", power=dict(uptime=90000))
+        self.put(A, "held", day((900, 0, stuck)))
+        self.mark("power-hold", A, 900)
+
+        def state(**data):
+            (self.pool / "power-restart.json").write_text(json.dumps(data))
+            return self.get()["next"]
+        words = board_health.STUCK_NEXT
+        self.assertEqual(state(pending=dict(board=A, boot="b", utc=NOW - 60)), words["restarting"])
+        self.assertEqual(state(boards={A: [NOW - 100, NOW - 50]}), words["limit"])
+        self.assertEqual(state(boards={A: [NOW - 90000] * 2}), words["due"])
+        self.assertEqual(state(given_up=[NOW - 10] * power_restart.BREAKER), words["stopped"])
+        (self.pool / "power-restart-off").touch()
+        self.assertEqual(state(), words["off"])
+        self.mark("drain", A, 100)
+        self.assertEqual(self.get()["next"], words["drained"])
+        (self.pool / "drain" / A).unlink()
+        with patch.object(power_restart, "standing", side_effect=ValueError):
+            self.assertEqual(self.get()["next"], words["unknown"])
 
     def test_a_hold_that_began_before_the_window_is_not_dated(self):
         for change in (dict(temp="78000"), dict(swap=4), dict(available=100 << 10), dict(synced="no"), BAD):

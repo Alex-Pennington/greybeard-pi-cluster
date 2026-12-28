@@ -68,6 +68,57 @@ def swap_only(name, rec, status, row):
     return swap
 
 
+def power_stuck(name, rec, status, row):
+    """Accept only a held board whose power hold can never end without a reboot: the firmware keeps the
+    history bit of an earlier low voltage, and this boot's kernel log has no drop to time the recovery from."""
+    import math
+    import tolerance
+    from indicators import confirmed, release_markers
+    from manage import valid
+    from power_window import GOOD_SECONDS, VOLTAGE_HISTORY
+    if status != "held":
+        raise SystemExit("Not held (" + status + ").")
+    if not (POOL/"power-hold"/name).is_file():
+        raise SystemExit("No power hold. Power-restart is only for a power hold.")
+    if (POOL/"drain"/name).exists():
+        raise SystemExit("Drain already in effect. It would stop the automatic power recovery.")
+    if tolerance.tolerated(name):
+        raise SystemExit("Its power warning is tolerated by the operator. No restart is needed for it.")
+    if not release_markers(name, row):
+        raise SystemExit("Unrecognized or unrelated hold.")
+    if row.get("flags") not in VOLTAGE_HISTORY:
+        raise SystemExit("The flags are not those of an earlier low voltage alone. No restart during a dip.")
+    detail = row.get("power")
+    up = detail.get("uptime") if isinstance(detail, dict) else None
+    if type(up) not in (int, float) or not math.isfinite(up) or up < GOOD_SECONDS:
+        raise SystemExit("No power reading from %d seconds or more into this boot." % GOOD_SECONDS)
+    lost = detail.get("lost")
+    if type(lost) in (int, float) and 0 <= lost <= 2**31:
+        raise SystemExit("This boot's log times a voltage drop: the automatic power recovery can qualify it.")
+    if confirmed(rec, row).get("mode") != "flash":
+        raise SystemExit("Incomplete administrative proof of the flashing indicator for this boot.")
+    temp = row.get("temp", "")
+    if (not isinstance(temp, str) or not temp.isdigit() or not 0 < int(temp) < 75000
+            or row.get("available", 0) <= 131072
+            or not valid(rec, dict(row, flags="throttled=0x0"), time.time())):
+        raise SystemExit("Fails another admission field, not only the power history.")
+
+
+def power_restart_installed():
+    """Refuse before anything is done when the protected copy cannot run a power restart."""
+    import swap_off
+    from manage import HERE
+    for name in ("maintenance.yml", "run_maintenance.py"):
+        try:
+            same = (swap_off.INSTALLED/name).read_bytes() == (HERE/name).read_bytes()
+        except OSError:
+            same = False
+        if not same:
+            raise SystemExit("The protected copy of " + name + " under " + str(swap_off.INSTALLED) +
+                             " differs from this checkout. Install it first (MANAGEMENT.md, "
+                             "\"Automatic power restart\").")
+
+
 def unfinished_wave(name):
     """Name a running wave request whose recorded, unreconciled wave assigns this board.
 
@@ -133,7 +184,8 @@ def main():
     parser.add_argument("target")
     parser.add_argument("operation", choices=("probe", "refresh", "install", "upgrade",
                                               "restore-pv", "reboot", "release", "power-inspected",
-                                              "clear-swap", "swap-status", "swap-off", "swap-on",
+                                              "clear-swap", "power-restart",
+                                              "swap-status", "swap-off", "swap-on",
                                               "cgroup-memory-on", "cgroup-memory-off"))
     parser.add_argument("packages", nargs="*")
     args = parser.parse_args()
@@ -150,9 +202,9 @@ def main():
 
 def locked(args, held=False, detach=False):
     """One operation under the configure and workload locks. held: the caller already holds the workload
-    lock. detach (clear-swap, for the manager's swap recovery): make every check and write the drain under
-    the locks, then return the reboot as a call to make with neither held. The drain keeps the board out of
-    every plan and configuration run while it reboots."""
+    lock. detach (clear-swap and power-restart, for the manager's recoveries): make every check under the
+    locks, then return the reboot as a call to make with neither held. clear-swap's drain, and for
+    power-restart the power hold, keeps the board out of every plan and configuration run while it reboots."""
     if args.operation.startswith("swap-"):
         import swap_off     # One board or "all"; takes the same two locks.
         return swap_off.run(args)
@@ -169,6 +221,19 @@ def locked(args, held=False, detach=False):
         clear = args.operation == "clear-swap"
         if args.operation.startswith("cgroup-memory-"):
             own = CGROUP
+        if args.operation == "power-restart":
+            # No drain: it would stop the automatic power recovery. The power hold stays as it is.
+            power_restart_installed()
+            power_stuck(name, db[name], st, row)
+            job = unfinished_wave(name)
+            if job:
+                raise SystemExit("Running request " + job + " may still use this board. Wait for its wave.")
+            import json
+            folder = new_dir("maintenance")
+            atomic(folder/"power-restart", json.dumps(dict(
+                boot=row["boot"], flags=row["flags"], power=row["power"], utc=time.time())))
+            run = functools.partial(maintain, name, "power-restart", [], folder)
+            return run if detach else run()
         if inspected:
             holds = inspected_holds(args.target, db[name], st, row)
         elif clear:
@@ -256,19 +321,22 @@ def maintain(name, operation, packages, folder, limit=None):
                  "-p", "LoadCredential=maintenance:/etc/greybeard-admin/maintenance",
                  "/usr/bin/python3", "-I", "-B", "/opt/greybeard-admin/run_maintenance.py",
                  name, operation, *packages]
+    restart = operation == "power-restart"
+    kept = "The board stays held." if restart else "Drain retained."
     with (folder/"log").open("wb") as log:
         try:
             proc = subprocess.run(args_list, stdout=log, stderr=log, stdin=subprocess.DEVNULL,
                                   start_new_session=True,   # Ctrl-C must not drop the locks under a root play.
-                                  timeout=REBOOT_TIMEOUT if operation == "reboot" else None)
+                                  timeout=REBOOT_TIMEOUT if restart or operation == "reboot" else None)
         except subprocess.TimeoutExpired:
-            raise SystemExit("Maintenance timed out. Private log saved. Drain retained.") from None
+            raise SystemExit("Maintenance timed out. Private log saved. " + kept) from None
     atomic(POOL/"latest-maintenance", str(folder))
     lines = (folder/"log").read_text(errors="replace").splitlines()
     recap = next((v for v in reversed(lines) if v.startswith(name+" ") and "changed=" in v), "")
     if proc.returncode or not recap or not re.search(r"unreachable=0\s+failed=0", recap):
-        raise SystemExit("Maintenance failed. Private log saved. Drain retained.")
+        raise SystemExit("Maintenance failed. Private log saved. " + kept)
     print("Ansible", operation, "passed.", " ".join(recap.split()[2:]),
+          "The power hold stays until five minutes of good power." if restart else
           "Worker stays drained until release.")
 
 

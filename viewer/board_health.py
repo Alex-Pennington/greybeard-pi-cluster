@@ -28,8 +28,16 @@ POWER_NEXT = "The controller retests it after five minutes of good power."
 # power_window.power_ok(row, returning=True) needs the time of this boot's last voltage drop. A board that has the
 # firmware's history bit but no drop in this boot's kernel log can never show one while its power stays good.
 STUCK_WHY = "Under-voltage earlier; its power evidence is incomplete"
-STUCK_NEXT = ("No voltage drop is recorded in this boot's kernel log, so it cannot qualify: it will not return by itself, "
-              "however long its power stays good.")
+# Only a restart clears the bit. What the next step says depends on power_restart.standing().
+STUCK_NEXT = {
+    "due": "Only a restart clears this. The controller restarts it by itself.",
+    "restarting": "The controller is restarting it now.",
+    "limit": "Restarted 2 times in 24 hours, so it stays out: check its power supply and lead.",
+    "stopped": "Automatic restarts stopped because several boards did not come back.",
+    "off": "Automatic restarts are turned off.",
+    "drained": "It is also drained, so the controller will not restart it.",
+    "unknown": "Only a restart clears this. Whether the controller will do it is not known right now.",
+}
 _lock = host_usage._lock    # the histories are shared by every request, and with /api/hosts
 
 
@@ -141,14 +149,25 @@ def ago(seconds):
     return "%d s" % seconds if seconds < 60 else "%d min" % (seconds // 60) if seconds < 3600 else "%d h" % (seconds // 3600)
 
 
-def power_reason(manage, row):
+def stuck_next(pool, name, now):
+    """The words for a board that only a restart can clear. A state that cannot be read does not stop the page."""
+    try:
+        if (pool / "drain" / name).exists():
+            return STUCK_NEXT["drained"]
+        import power_restart
+        return STUCK_NEXT[power_restart.standing(name, now, pool)]
+    except Exception:  # noqa: BLE001
+        return STUCK_NEXT["unknown"]
+
+
+def power_reason(manage, row, pool, name, now):
     """(why, the same words for every board held this way, next)."""
     import power_window
     if "active_undervoltage" in manage.alerts(row.get("flags")):
         return "Under-voltage now", "Under-voltage now", POWER_NEXT
     detail = row.get("power") if isinstance(row.get("power"), dict) else {}
     if row.get("flags") in power_window.VOLTAGE_HISTORY and host_usage._number(detail.get("lost"), 0, 2**31) is None:
-        return STUCK_WHY, STUCK_WHY, STUCK_NEXT
+        return STUCK_WHY, STUCK_WHY, stuck_next(pool, name, now)
     up, back = (host_usage._number(detail.get(k), 0, 2**31) for k in ("uptime", "restored"))
     if up is not None and back is not None and up >= back:
         return ("Under-voltage earlier; power good for %s at its last reading" % ago(up - back),
@@ -214,7 +233,7 @@ def board(server, pool, name, state, row, bins, silent, now):
         hold = pool / "power-hold" / name
         cause = server.hold_reason(name, hold.exists(), row, alerts, temp, swap, None if free is None else free * 1024)
         if cause == "power":
-            why, group, then = power_reason(manage, row)
+            why, group, then = power_reason(manage, row, pool, name, now)
             out.update(why=why, why_group=group, since=min((t for t in (mtime(hold), run) if t), default=None), next=then)
         elif cause == "temperature":
             out.update(why="Too hot: %.0f \u00b0C, limit 75 \u00b0C" % temp, since=run, next="It returns when it cools down.")

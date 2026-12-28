@@ -2,6 +2,10 @@
 
 Append dated changes, evidence, limitations and the next decision. Keep raw identifiers and logs in restricted storage.
 
+## 2026-12-28 UTC · Automatic restart for a power hold that cannot end
+
+A board with the firmware's low-voltage history bit and no timed drop in this boot's kernel log could never qualify, and every restart route refused it for the same bit. The operator ordered a restart whenever such a board needs it. Added `./fleet maintain BOARD power-restart` and its [automatic form](MANAGEMENT.md#automatic-power-restart): no drain, the power hold untouched, no restart while low voltage is present, two per board per day. The ordinary power recovery readmits the board. Tested offline only. The protected copy under `/opt/greybeard-admin` must be installed before it can act. No board has been restarted by it.
+
 ## 2026-12-26 UTC · One 80B model across 70 boards
 
 - Request: Alex, 2026-12-25: one big model across all boards that qualify, alongside the x86 hosts.
