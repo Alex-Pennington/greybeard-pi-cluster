@@ -87,5 +87,5 @@ share boards, so no speed claim follows from them.
 ## Measured
 
 <!-- measured: submit.py writes this part -->
-Measured peak RSS 251.3 MiB and 55.2 s for the longest task measured, on GitHub's hosted arm64 runner: 5 of 5940 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52292240468)).
+Measured peak RSS 253.9 MiB and 55.2 s for the longest task measured, on GitHub's hosted arm64 runner: 5 of 5940 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52294620014)).
 <!-- /measured -->
