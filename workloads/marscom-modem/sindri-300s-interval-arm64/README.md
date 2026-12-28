@@ -73,5 +73,5 @@ Each native process has a 180 s limit, the task alarm is 420 s and
 the external timeout is 480 s. No network or devices at runtime.
 
 <!-- measured: submit.py writes this part -->
-Not run yet.
+Measured peak RSS 44.0 MiB and 7.7 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 37 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52364214999)).
 <!-- /measured -->
