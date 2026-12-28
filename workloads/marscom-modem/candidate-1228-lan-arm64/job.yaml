@@ -41,7 +41,7 @@ verifier:
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 96
+  peak_ram_mib: 128
   scratch_mib: 64
   timeout_seconds: 3600
   output_mib: 2
