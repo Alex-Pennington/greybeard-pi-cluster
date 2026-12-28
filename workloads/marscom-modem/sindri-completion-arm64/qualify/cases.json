@@ -1,0 +1,26 @@
+[
+ {
+  "name": "good",
+  "task": "check",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "wrong-sum",
+  "task": "check",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "other-task",
+  "task": "check",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "no-result",
+  "task": "check",
+  "exit": 0,
+  "expect": "reject"
+ }
+]

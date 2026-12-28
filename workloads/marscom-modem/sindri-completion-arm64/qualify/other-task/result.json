@@ -1,0 +1,92 @@
+{
+ "task": "clip/1200S/0",
+ "seed": 6530101,
+ "rows": {
+  "full": {
+   "whole": [
+    {
+     "hex": "5edf34b010615e741dcf357c50d2652c48f3e13b39d240ee2d7510ede52780c82448c94475918c5b9a2ebd121642d1e9844fde0283e424a53e2d7e06107b29c5402675f408e2e4b63a1c8f68d92aa59ea7b0dbd49693e0fa87877bbe09f34f28db8179d906748bb7d405bb358faa5865a4c4ac4a22d58311b9496253c35a99c5532d438fe7147c77b548e827451a686b87882bc76872576586997e2f59dac1ad34a8262e7f6a7975614adad0240f0a4dca46c8906ce630e7b66c0f5128fa3a5c77150ee2b161b2155ca57642c7bd166f48ce9429a5c59c496dbdee7658a994158cf4ec7210db3310cb9bf4f88bf4e1aee354a5be72ae155f3fdc469d46e7b58aa03dfbc217ca3a59cfd70bebc4f2323ec5ee281f6705b4dd519cea62b2cd926a12059c66d1a63615f3e27361228d023dad002fb7f4f0fe0957fd30cb805c18aefe1caf171f00e1431ee2d2b1484260e2da5b9543b7255d100c7f7b3f9b0ebe99418d11f9f0a03f3f",
+     "n": 360,
+     "ok": true,
+     "eom": true
+    }
+   ],
+   "stream": [
+    {
+     "hex": "5edf34b010615e741dcf357c50d2652c48f3e13b39d240ee2d7510ede52780c82448c94475918c5b9a2ebd121642d1e9844fde0283e424a53e2d7e06107b29c5402675f408e2e4b63a1c8f68d92aa59ea7b0dbd49693e0fa87877bbe09f34f28db8179d906748bb7d405bb358faa5865a4c4ac4a22d58311b9496253c35a99c5532d438fe7147c77b548e827451a686b87882bc76872576586997e2f59dac1ad34a8262e7f6a7975614adad0240f0a4dca46c8906ce630e7b66c0f5128fa3a5c77150ee2b161b2155ca57642c7bd166f48ce9429a5c59c496dbdee7658a994158cf4ec7210db3310cb9bf4f88bf4e1aee354a5be72ae155f3fdc469d46e7b58aa03dfbc217ca3a59cfd70bebc4f2323ec5ee281f6705b4dd519cea62b2cd926a12059c66d1a63615f3e27361228d023dad002fb7f4f0fe0957fd30cb805c18aefe1caf171f00e1431ee2d2b1484260e2da5b9543b7255d100c7f7b3f9b0ebe99418d11f9f0a03f3f",
+     "n": 360,
+     "ok": true,
+     "eom": true
+    }
+   ],
+   "blocks": [
+    {
+     "at": "2.440",
+     "bytes": "90",
+     "q": "40.00/4.50",
+     "span_q": "36.18",
+     "pass": "1",
+     "last": "0",
+     "eom": "0",
+     "hex": "5edf34b010615e741dcf357c50d2652c48f3e13b39d240ee2d7510ede52780c82448c94475918c5b9a2ebd121642d1e9844fde0283e424a53e2d7e06107b29c5402675f408e2e4b63a1c8f68d92aa59ea7b0dbd49693e0fa8787"
+    },
+    {
+     "at": "3.040",
+     "bytes": "90",
+     "q": "40.00/4.50",
+     "span_q": "36.18",
+     "pass": "1",
+     "last": "0",
+     "eom": "0",
+     "hex": "7bbe09f34f28db8179d906748bb7d405bb358faa5865a4c4ac4a22d58311b9496253c35a99c5532d438fe7147c77b548e827451a686b87882bc76872576586997e2f59dac1ad34a8262e7f6a7975614adad0240f0a4dca46c890"
+    },
+    {
+     "at": "3.640",
+     "bytes": "90",
+     "q": "40.00/4.50",
+     "span_q": "36.18",
+     "pass": "1",
+     "last": "0",
+     "eom": "0",
+     "hex": "6ce630e7b66c0f5128fa3a5c77150ee2b161b2155ca57642c7bd166f48ce9429a5c59c496dbdee7658a994158cf4ec7210db3310cb9bf4f88bf4e1aee354a5be72ae155f3fdc469d46e7b58aa03dfbc217ca3a59cfd70bebc4f2"
+    },
+    {
+     "at": "4.400",
+     "bytes": "90",
+     "q": "40.00/4.50",
+     "span_q": "36.18",
+     "pass": "1",
+     "last": "1",
+     "eom": "1",
+     "hex": "323ec5ee281f6705b4dd519cea62b2cd926a12059c66d1a63615f3e27361228d023dad002fb7f4f0fe0957fd30cb805c18aefe1caf171f00e1431ee2d2b1484260e2da5b9543b7255d100c7f7b3f9b0ebe99418d11f9f0a03f3f"
+    }
+   ],
+   "early": 4,
+   "ended": "1",
+   "detected": "9",
+   "stop": 245040,
+   "pcm": "8dc5b0f15ad8a88642f9af94aac07fef058b3a054649cd518b113512b80d006c",
+   "fs": 48000,
+   "scores": {
+    "whole": [
+     {
+      "exact": true,
+      "short": false,
+      "wrong": false,
+      "false_end": false,
+      "inverted": 0
+     }
+    ],
+    "stream": [
+     {
+      "exact": true,
+      "short": false,
+      "wrong": false,
+      "false_end": false,
+      "inverted": 0
+     }
+    ]
+   }
+  }
+ }
+}
