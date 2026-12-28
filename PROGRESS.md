@@ -1209,3 +1209,28 @@ Session `tyr-pi-cluster-desk-1228-1042` (Tyr, job `d2b55033`, on Saga, started b
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-28T10:40:00Z`, exit 0, up to this entry: 23 requests, 48 input, 221,747 cache write, 3,427,664 cache read, 30,386 output, peak context 232,478, 0 compactions. Review subagent: 11 requests, 22 input, 110,813 cache write, 701,898 cache read, 22,942 output, peak context 110,815, 0 compactions.
+
+## 2026-12-28: tyr-pi-cluster-desk-1228-1137
+
+Session `tyr-pi-cluster-desk-1228-1137` (Tyr, job `dee9fcc0`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/tyr-85-main99-arm64`, request `1798456199606415979-ce02898ed3ed`, posted on [#91](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/91#issuecomment-8149031951). 151 of 151 tasks accepted, all exit 0. On synthetic signals, probe assistance recovers 137 of 216 following 3200S bursts, against 30 unmodified and 44 direct, with no losses and no wrong accepts. Decoding time about doubles on decoys.
+- Notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8149032229). Only this file changes in the repository.
+
+**Verified**
+
+- Read-only Python over the 151 accepted receipts, exit 0: every panel summary and seal recomputed, paired gains and losses, seed-resampled intervals, CPU by arm, profile delivery against regenerated truth.
+- A separate agent recomputes the report from the raw traces, after the first posting. It confirms the recovery counts and finds two factual errors (decoy end markers called false, half-capture report count) and some gaps. The comment is corrected in place and says so.
+- `./fleet reports status`: no question or request waiting. No test suite ran; no code changed.
+
+**Next**
+
+- Merging the patch belongs to mARScom-modem #85, which also requires the modem regression suite on the integrated PR.
+- Untested here: messages cut after data starts to decode, and other kinds of decoy.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-28T11:35:00Z`, exit 0, up to this entry: 15 requests, 32 input, 161,387 cache write, 1,717,022 cache read, 21,764 output, peak context 172,118, 0 compactions. Review subagent: 5 requests, 10 input, 94,608 cache write, 232,889 cache read, 12,755 output, peak context 94,610, 0 compactions.
