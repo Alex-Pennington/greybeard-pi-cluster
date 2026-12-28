@@ -34,7 +34,7 @@ result being rejected.
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Not run yet.
+Measured peak RSS 89.6 MiB and 19.8 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 3 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52406342730)).
 <!-- /measured -->
 
 On x86 the longest, `appa_lan_dte`, takes 122 s and the largest peaks at 54 MiB.

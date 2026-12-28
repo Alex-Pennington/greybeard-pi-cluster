@@ -70,7 +70,7 @@ python3 -I verify.py --task-id edge/75L/562/cut4000/chan/11 --seed 11 --attempt-
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Not run yet.
+Measured peak RSS 333.7 MiB and 119.0 s for the longest task measured, on GitHub's hosted arm64 runner: 4 of 41 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52406342730)).
 <!-- /measured -->
 
 The largest process tree measured on x86 is the control's streaming 75L receiver, 314 MiB. The longest task on x86 is
