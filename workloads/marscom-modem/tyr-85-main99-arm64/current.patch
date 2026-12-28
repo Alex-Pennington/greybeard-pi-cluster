@@ -1,0 +1,64 @@
+--- a/third_party/m110b-appc/src/appc_rx.h
++++ b/third_party/m110b-appc/src/appc_rx.h
+@@ -59,6 +59,9 @@
+   // erasures the code has codewords to spare and a wrong one fits the rest (see docs/RESULTS.md).
+   double clean_max_erased_frac = 0.05;
+   int max_bursts = 1000;
++  // Offline buffered experiments only. Preserve stock acquisition by default.
++  enum class BusyRecovery { off, direct, probes };
++  BusyRecovery busy_recovery = BusyRecovery::off;
+ };
+ 
+ struct BlockReport {
+--- a/third_party/m110b-appc/src/appc_rx.cpp
++++ b/third_party/m110b-appc/src/appc_rx.cpp
+@@ -1216,6 +1216,8 @@
+   long scan = 0, busy_until = 0, origin = 0;
+   size_t index = 0;
+   bool after_eom = false;
++  bool last_clean = false;
++  using Recovery = RxConfig::BusyRecovery;
+   std::vector<Detection> dets;
+   size_t candidate = 0;
+   while (read || index < size_t(cfg.max_bursts)) {
+@@ -1238,7 +1240,11 @@
+       continue;
+     }
+     const Detection dt = dets[candidate++];
+-    if (dt.n < busy_until) continue;
++    const bool inside_busy = dt.n < busy_until;
++    const bool assisted = inside_busy && dt.metric < std::max(0.82, cfg.detect_threshold);
++    // Streaming discards old samples. Never attempt a partial replay there.
++    if (inside_busy && (read || last_clean || cfg.busy_recovery == Recovery::off ||
++        (assisted && (cfg.busy_recovery != Recovery::probes || dt.metric < 0.45)))) continue;
+     if (dbg) std::fprintf(stderr, "det n=%ld metric=%.3f f=%.2f\n", origin + dt.n, dt.metric, dt.freq);
+     ensure(dt.n + long(kSyncLen + kModeBlockLen + 96) * kSps);
+ 
+@@ -1326,6 +1332,11 @@
+     const long k_sync = (n0 - start2) / kSps;  // symbol index of first sync symbol in r (2k = sample)
+     // (n0 - start2) is a multiple of 2*... make sure sample index 2*k_sync == (n0-start2)/2
+     long ref_off = (n0 - start2) / 2 - 2 * k_sync;  // 0 or 1 depending on parity
++    if (assisted) {
++      // Apply this extra check before the existing header and post-EOM checks.
++      extend_r(n0 + long(kSyncLen + kModeBlockLen + 7 * kFrameLen + 64) * kSps);
++      if (probe_presence(r, k_sync, int(ref_off), 6) < cfg.probe_presence_min) continue;
++    }
+     if (after_eom) {
+       extend_r(n0 + long(kSyncLen + kModeBlockLen + 64) * kSps);
+     } else if (dt.metric < cfg.detect_threshold) {
+@@ -1904,9 +1915,14 @@
+     }
+     if (bu.probes > 0 && bu.probe_sign_errors * 100 > cfg.max_probe_sign_errors_frac_pct * bu.probes) ok = false;
+     bu.clean = ok;
++    // A probe-only retry may inspect a truncated decoy. Keep its failed
++    // report private and retain the previous busy interval and EOM state.
++    if (assisted && !bu.clean) continue;
++    last_clean = bu.clean;
+     after_eom = bu.eom_seen;
+     emit(std::move(bu), index++);
+-    busy_until = n0 + (k - k_sync) * kSps + 2 * slip_t2;
++    const long end = n0 + (k - k_sync) * kSps + 2 * slip_t2;
++    busy_until = inside_busy ? std::max(busy_until, end) : end;
+   }
+ }
+ 

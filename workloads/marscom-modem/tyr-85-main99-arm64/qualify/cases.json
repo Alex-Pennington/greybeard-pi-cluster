@@ -1,0 +1,32 @@
+[
+  {
+    "name": "good",
+    "task": "profile/C3200VL",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "wrong-sum",
+    "task": "profile/C3200VL",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "other-task",
+    "task": "profile/C3200VL",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "panel",
+    "task": "grid/C3200US",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "bad-count",
+    "task": "grid/C3200US",
+    "exit": 0,
+    "expect": "reject"
+  }
+]
