@@ -1,0 +1,11 @@
+arm,profile,executable,argv,env,source,meaning
+stock,MF,m110a_rx,,,study bundle (5c4f472),The study's stock recording receiver
+stock,ML,observed_lan,,,study bundle (cd6a88d),The study's stock live receiver with its observer lines
+short,MF,study_rx,,M110_STUDY=short,study bundle (4293d72),The study's short technique
+short,ML,study_lan,,M110_STUDY=short,study bundle (4293d72),The study's short technique
+repeat,MF,study_rx,,M110_STUDY=repeat,study bundle (4293d72),The study's repeat technique
+repeat,ML,study_lan,,M110_STUDY=repeat,study bundle (4293d72),The study's repeat technique
+cand,MF,candidate_rx,--trace,,candidate pin,The upgrade as it ships: defaults and the opt-in trace
+cand,ML,candidate_lan,--rx-trace,,candidate pin,The upgrade as it ships: defaults and the opt-in trace
+off,MF,candidate_rx,--trace --short-dfe --repeat-dfe,,candidate pin,The upgrade with both techniques switched off
+off,ML,candidate_lan,--rx-trace --rx-short-dfe --rx-repeat-dfe,,candidate pin,The upgrade with both techniques switched off
