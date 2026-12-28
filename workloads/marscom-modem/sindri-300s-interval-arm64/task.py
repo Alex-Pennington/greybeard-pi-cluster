@@ -5,13 +5,20 @@ root = Path(__file__).resolve().parent
 sys.path.insert(0,str(root))
 from core import require,setup,sha,summary,signals,smoke
 
+
+def deadline(signum, frame):
+    # Unwind subprocess.run so it kills and reaps the active child.
+    raise TimeoutError('420 s workload deadline')
+
+
+signal.signal(signal.SIGALRM, deadline)
 signal.alarm(420)
 a = setup(True)
 os.chdir(a.work_dir)
 
 
 def run(name,*args):
-    p = subprocess.run([root/name,*args],capture_output=True,timeout=180)
+    p = subprocess.run([root/name,*args],capture_output=True,timeout=60)
     require(p.returncode in ((0,1) if name=='rx' else (0,)),name)
     return p.stdout.decode().splitlines(),p.stderr.decode().splitlines()
 

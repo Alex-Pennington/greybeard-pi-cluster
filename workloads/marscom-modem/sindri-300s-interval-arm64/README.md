@@ -69,8 +69,16 @@ Local x86_64 sizing for fresh/15 used about 20 MiB maximum individual
 process RSS, 8 s for the task and 5 s for verification. Worker peak_kib
 is the larger of parent and largest child, not a concurrent sum.
 The private output is about 1.3 MB. Four arms run sequentially.
-Each native process has a 180 s limit, the task alarm is 420 s and
-the external timeout is 480 s. No network or devices at runtime.
+Each native process has a 60 s limit. Five serial calls can use 300 s.
+The 420 s task alarm raises TimeoutError so subprocess.run kills and
+reaps an active child before unwinding. The external timeout is 480 s.
+
+For a local timeout test, copy task.py and core.py to a temporary
+folder. Substitute a slow test program for tx that records its PID
+and sleeps for 30 s. Run rep/0 as above in that folder, send SIGALRM
+to the Python task after tx starts and check that the task exits with
+the deadline exception and the recorded PID no longer exists.
+Repeat with the real tx and a slow rx. No failure may write result.json. No network or devices at runtime.
 
 <!-- measured: submit.py writes this part -->
 Measured peak RSS 44.0 MiB and 7.7 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 37 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52364214999)).
