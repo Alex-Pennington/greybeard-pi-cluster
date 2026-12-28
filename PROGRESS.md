@@ -1261,3 +1261,30 @@ Session `tyr-pi-cluster-desk-1228-1318` (Tyr, job `3885eb25`, on Saga, started b
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-28T13:17:00Z`, exit 0, up to this entry: 24 requests, 50 input, 190,382 cache write, 3,481,925 cache read, 23,589 output, peak context 201,113, 0 compactions. Review subagent: 12 requests, 24 input, 108,283 cache write, 720,777 cache read, 18,126 output, peak context 108,285, 0 compactions.
+
+## 2026-12-28: tyr-pi-cluster-feed-1228-1317
+
+Session `tyr-pi-cluster-feed-1228-1317` (Tyr, job `f8fd33f0`, on Saga).
+
+**What changed**
+
+- The public cluster feed is on again. It sent nothing from 12:26 to 13:19 UTC, because one 401 during a restart of the site had written its stop marker. The marker is set aside as `publish-state-v7.json.stop.cleared-1228`. The token is unchanged.
+- `viewer/publish_feed.py`: a 401 is tried again once a minute and stops the feed only after it has lasted 30 minutes. A 403 still stops it at once. Tests in `viewer/test_publish_feed.py`, rules in `viewer/PUBLIC-FEED.md`.
+- Live on Saga since the 13:30 UTC run. The timer runs the file fresh each minute, so no service restarted.
+
+**Verified**
+
+- `tests.yml` on `fix/feed-401-retry`, [run 52303666252](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52303666252), success: viewer 721 tests OK, 48 skipped; provision 2316 tests OK, 8 skipped. Only documentation changed after that run.
+- `journalctl --user -u cluster-watch-publish.service`: snapshots accepted from 13:19 UTC, and at 13:30 on the merged code. `./fleet status`: feed `fresh`.
+- An independent review of the diff found no blocker. Its one documentation point is corrected.
+- Not tested: a real restart of the site against the new code.
+
+**Next**
+
+- The site's contract (`docs/cluster-feed.md` in greybeard-marscomap) still tells publishers to stop at the first 401. The difference is deliberate and recorded in `viewer/PUBLIC-FEED.md`.
+- A login outage of more than 30 minutes still stops the feed until the marker is removed by hand.
+- No issue filed.
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-28T13:10:00Z`, exit 0, up to this entry: 12 requests, 30 input, 121,300 cache write, 1,149,357 cache read, 14,139 output, peak context 132,031, 0 compactions. Review subagent: 3 requests, 6 input, 60,806 cache write, 65,756 cache read, 5,565 output, peak context 60,808, 0 compactions.
