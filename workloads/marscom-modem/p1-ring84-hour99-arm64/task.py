@@ -54,7 +54,7 @@ class Children:
 
         class Popen(outer._popen):
             def __init__(self, *args, **kw):
-                if kw.get("preexec_fn") is None:        # live_110a.Modem sets its own, which does the same
+                if kw.get("preexec_fn") is None:        # live_110a.Modem sets its own (SIGTERM)
                     kw["preexec_fn"] = outer._die_with_parent
                 super().__init__(*args, **kw)
                 outer.started.append(self)

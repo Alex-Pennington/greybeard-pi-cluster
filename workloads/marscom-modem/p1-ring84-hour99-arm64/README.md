@@ -37,7 +37,8 @@ Each task:
    not applied, because its code would not fit the review;
 3. feeds the one cable file to the baseline and to the candidate live receiver, in turn, through the modem's
    `conformance/stream_rx.py`, as `hours_decode.py` does. Even seeds run the baseline first and odd seeds the candidate;
-4. writes `result.json` and each arm's delivered bytes, zlib-compressed. `task.py` starts every process through a wrapper that sets the parent-death signal (SIGKILL), and
+4. writes `result.json` and each arm's delivered bytes, zlib-compressed. `task.py` starts every process through a wrapper that sets the parent-death signal (SIGKILL), except `m110_lan`,
+which `tools/live_110a.py` starts with its own hook (SIGTERM), and
 kills and waits for every child in a `finally` path, so a receiver is not left running when feeding it raises.
 
 Serial receivers talk to their DTE over 127.0.0.1, hence `network: loopback`. The conformance runner starts `m110_lan`

@@ -14,6 +14,7 @@ import sys
 import zlib
 from pathlib import Path
 
+sys.dont_write_bytecode = True      # the verifier only reads the bundle
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hour99 as H  # noqa: E402
 
