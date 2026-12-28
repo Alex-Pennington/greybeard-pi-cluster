@@ -4,7 +4,7 @@
 There is no default URL. The Bearer token is read from a private file and never printed.
 Exit codes: 0 sent or nothing new, 1 not delivered (try again next run), 2 refused before
 sending (bad setup, invalid snapshot, version mismatch or stop marker), 3 the site rejected the request,
-4 token fault (401 or 403; a stop marker is written), 5 stale (the last successful send is older than
+4 token fault (a 403, or 401 answers lasting REFUSED_FOR seconds; a stop marker is written), 5 stale (the last successful send is older than
 three publish intervals, so the unit shows as failed; a run that already failed keeps its own code).
 """
 import argparse
@@ -38,6 +38,10 @@ STATES = {2: STATE_NAME_V2, 3: STATE_NAME_V3, 4: STATE_NAME_V4, 5: STATE_NAME_V5
 DELAYS = (15, 30, 60)
 TIMEOUT = 10
 REASON_MAX = 120
+# The site answers 401 to a good token while its login service starts, as it does after a reboot. So a 401
+# is tried again by the next run, one request a run, and is a token fault only once it has lasted this long.
+REFUSED_FOR = 30 * 60
+REFUSED_GAP = 10 * 60  # 401s further apart than this are separate refusals (the site or this host was down)
 KEEP_REJECTED = 16
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
@@ -121,6 +125,7 @@ class State:
     def __init__(self, path):
         self.path = Path(path)
         self.stop = self.path.with_name(self.path.name + ".stop")
+        self.refused = self.path.with_name(self.path.name + ".refused")
         self.acked, self.rejected = 0, []
         try:
             data = json.loads(self.path.read_text())
@@ -154,10 +159,28 @@ class State:
             self.rejected.append(seq)
         self.save()
 
-    def halt(self):
+    def refused_for(self, now):
+        """Note a 401 at `now`. Returns the seconds since the first 401 of this unbroken refusal."""
+        now = int(now)
+        try:
+            data = json.loads(self.refused.read_text())
+            first, last = data["first"], data["last"]
+            if type(first) is not int or type(last) is not int or not first <= last <= now or now - last > REFUSED_GAP:
+                first = now
+        except (OSError, ValueError, KeyError, TypeError):
+            first = now
+        feed_freshness.write(self.refused, dict(first=first, last=now))
+        return now - first
+
+    def token_known(self):
+        """The site got past the token check, or a person has to act: the next 401 starts a new refusal."""
+        self.refused.unlink(missing_ok=True)
+
+    def halt(self, status):
         fd = os.open(self.stop, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as stream:
-            stream.write("Token fault: the site answered 401 or 403. Fix the token, then remove this file.\n")
+            stream.write("Token fault: the site answered %d. Fix the token, then remove this file.\n" % status)
+        self.token_known()
 
 
 def reason(raw):
@@ -248,6 +271,8 @@ def _run(url, outbox, token_path, state_path, sleep, clock, timeout, fresh):
     while True:
         seq = doc["seq"]
         status, text = post(url, token, body, timeout)
+        if status in (200, 400, 409, 413):
+            state.token_known()
         if status == 200:
             state.ack(seq)
             try:
@@ -264,8 +289,14 @@ def _run(url, outbox, token_path, state_path, sleep, clock, timeout, fresh):
             state.reject(seq)
             log("site refused seq %d as out of order (409): %s" % (seq, text))
             return REJECTED
+        if status == 401:
+            lasted = state.refused_for(clock())
+            if lasted < REFUSED_FOR:
+                log("site refused the token (401) for seq %d: %s. Refused for %d s; the next run tries again, "
+                    "until %d s" % (seq, text, lasted, REFUSED_FOR))
+                return UNDELIVERED
         if status in (401, 403):
-            state.halt()
+            state.halt(status)
             log("token fault (%d). Publishing is stopped. Fix the token and remove %s" % (status, state.stop))
             return TOKEN
         if status is not None and status != 429 and status < 500:
