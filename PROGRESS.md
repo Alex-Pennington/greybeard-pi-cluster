@@ -1234,3 +1234,30 @@ Session `tyr-pi-cluster-desk-1228-1137` (Tyr, job `dee9fcc0`, on Saga, started b
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-28T11:35:00Z`, exit 0, up to this entry: 15 requests, 32 input, 161,387 cache write, 1,717,022 cache read, 21,764 output, peak context 172,118, 0 compactions. Review subagent: 5 requests, 10 input, 94,608 cache write, 232,889 cache read, 12,755 output, peak context 94,610, 0 compactions.
+
+## 2026-12-28: tyr-pi-cluster-desk-1228-1318
+
+Session `tyr-pi-cluster-desk-1228-1318` (Tyr, job `3885eb25`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/p1-ring84-hour99-arm64`, request `1798462248805693016-e04942f64318`, posted on [#92](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/92#issuecomment-8151757384). An operator stopped the request at 131 of 5,940 tasks. In those 131 segments, 116 of them at 75 bps, the baseline and the candidate deliver identical, exact bytes. No mode is complete, so the run gives no verdict on the ring.
+- The report names a memory problem: `75L/11`, `75L/27`, `75L/30` and `75S/43` exceed the job's 320 MiB limit on every attempt, 11 in all. All four hit it in the running v2 request too, by 13:25 UTC.
+- Notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8151757674). Only this file changes in the repository.
+
+**Verified**
+
+- `python3 -I workloads/marscom-modem/p1-ring84-hour99-arm64/summarize.py ACCEPTED_COPY`, exit 0: 131 accepted, 99 modes `incomplete`, none differing.
+- Read-only Python over the receipts, exit 0: all 262 delivered streams equal the regenerated pattern; 150 assignments are 131 accepted, 12 failed and 7 refused.
+- A separate agent checks the draft against the raw receipts before posting. It finds one factual error (tasks did not share boards) and stronger evidence that `75L/30` stops in the baseline receiver. Both are in the posted report.
+- `./fleet reports status`: no question or request waiting. No test suite ran; no code changed.
+
+**Next**
+
+- 75S and 75L cannot reach `identical` in v2 unless a later attempt at those four segments succeeds. A higher limit needs a new submission by the submitting project.
+- What uses the memory is not known; the receipts do not record it.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-28T13:17:00Z`, exit 0, up to this entry: 24 requests, 50 input, 190,382 cache write, 3,481,925 cache read, 23,589 output, peak context 201,113, 0 compactions. Review subagent: 12 requests, 24 input, 108,283 cache write, 720,777 cache read, 18,126 output, peak context 108,285, 0 compactions.
