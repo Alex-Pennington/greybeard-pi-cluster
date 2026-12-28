@@ -1,0 +1,136 @@
+{
+ "task": "check",
+ "seed": 6530101,
+ "rows": [
+  [
+   "full",
+   {
+    "whole": [
+     {
+      "hex": "5edf34b010615e741dcf357c50d2652c48f3e13b39d240ee2d7510ede52780c82448c94475918c5b9a2ebd121642d1e9844fde0283e424a53e2d7e06107b29c5402675f408e2e4b63a1c8f68d92aa59ea7b0dbd49693e0fa87877bbe09f34f28db8179d906748bb7d405bb358faa5865a4c4ac4a22d58311b9496253c35a99c5532d438fe7147c77b548e827451a686b87882bc76872576586997e2f59dac1ad34a8262e7f6a7975614adad0240f0a4dca46c8906ce630e7b66c0f5128fa3a5c77150ee2b161b2155ca57642c7bd166f48ce9429a5c59c496dbdee7658a994158cf4ec7210db3310cb9bf4f88bf4e1aee354a5be72ae155f3fdc469d46e7b58aa03dfbc217ca3a59cfd70bebc4f2323ec5ee281f6705b4dd519cea62b2cd926a12059c66d1a63615f3e27361228d023dad002fb7f4f0fe0957fd30cb805c18aefe1caf171f00e1431ee2d2b1484260e2da5b9543b7255d100c7f7b3f9b0ebe99418d11f9f0a03f3f",
+      "n": 360,
+      "ok": true,
+      "eom": true,
+      "sequence": 1
+     }
+    ],
+    "stream": [
+     {
+      "hex": "5edf34b010615e741dcf357c50d2652c48f3e13b39d240ee2d7510ede52780c82448c94475918c5b9a2ebd121642d1e9844fde0283e424a53e2d7e06107b29c5402675f408e2e4b63a1c8f68d92aa59ea7b0dbd49693e0fa87877bbe09f34f28db8179d906748bb7d405bb358faa5865a4c4ac4a22d58311b9496253c35a99c5532d438fe7147c77b548e827451a686b87882bc76872576586997e2f59dac1ad34a8262e7f6a7975614adad0240f0a4dca46c8906ce630e7b66c0f5128fa3a5c77150ee2b161b2155ca57642c7bd166f48ce9429a5c59c496dbdee7658a994158cf4ec7210db3310cb9bf4f88bf4e1aee354a5be72ae155f3fdc469d46e7b58aa03dfbc217ca3a59cfd70bebc4f2323ec5ee281f6705b4dd519cea62b2cd926a12059c66d1a63615f3e27361228d023dad002fb7f4f0fe0957fd30cb805c18aefe1caf171f00e1431ee2d2b1484260e2da5b9543b7255d100c7f7b3f9b0ebe99418d11f9f0a03f3f",
+      "n": 360,
+      "ok": true,
+      "eom": true,
+      "sequence": 1
+     }
+    ],
+    "native": {
+     "cat_hash": "9b9a9209c78f3f5a",
+     "blocks": "4",
+     "blocks_bytes": "360",
+     "blocks_same": "1",
+     "blocks_pass": "1",
+     "mode": "9",
+     "ended_early": "1",
+     "frames": "245040",
+     "whole_hash": "9b9a9209c78f3f5a",
+     "whole_bytes": "360",
+     "whole_ok": "1",
+     "whole_eom": "1",
+     "stream_hash": "9b9a9209c78f3f5a",
+     "stream_bytes": "360",
+     "stream_ok": "1",
+     "stream_eom": "1"
+    },
+    "fallback": 0,
+    "blocks_equal": 1,
+    "blocks": [
+     {
+      "at": "2.440",
+      "bytes": "90",
+      "q": "40.00/4.50",
+      "span_q": "36.18",
+      "pass": "1",
+      "last": "0",
+      "eom": "0",
+      "hex": "5edf34b010615e741dcf357c50d2652c48f3e13b39d240ee2d7510ede52780c82448c94475918c5b9a2ebd121642d1e9844fde0283e424a53e2d7e06107b29c5402675f408e2e4b63a1c8f68d92aa59ea7b0dbd49693e0fa8787"
+     },
+     {
+      "at": "3.040",
+      "bytes": "90",
+      "q": "40.00/4.50",
+      "span_q": "36.18",
+      "pass": "1",
+      "last": "0",
+      "eom": "0",
+      "hex": "7bbe09f34f28db8179d906748bb7d405bb358faa5865a4c4ac4a22d58311b9496253c35a99c5532d438fe7147c77b548e827451a686b87882bc76872576586997e2f59dac1ad34a8262e7f6a7975614adad0240f0a4dca46c890"
+     },
+     {
+      "at": "3.640",
+      "bytes": "90",
+      "q": "40.00/4.50",
+      "span_q": "36.18",
+      "pass": "1",
+      "last": "0",
+      "eom": "0",
+      "hex": "6ce630e7b66c0f5128fa3a5c77150ee2b161b2155ca57642c7bd166f48ce9429a5c59c496dbdee7658a994158cf4ec7210db3310cb9bf4f88bf4e1aee354a5be72ae155f3fdc469d46e7b58aa03dfbc217ca3a59cfd70bebc4f2"
+     },
+     {
+      "at": "4.400",
+      "bytes": "90",
+      "q": "40.00/4.50",
+      "span_q": "36.18",
+      "pass": "1",
+      "last": "1",
+      "eom": "1",
+      "hex": "323ec5ee281f6705b4dd519cea62b2cd926a12059c66d1a63615f3e27361228d023dad002fb7f4f0fe0957fd30cb805c18aefe1caf171f00e1431ee2d2b1484260e2da5b9543b7255d100c7f7b3f9b0ebe99418d11f9f0a03f3f"
+     }
+    ],
+    "early": 4,
+    "ended": "1",
+    "detected": "9",
+    "source": "8dc5b0f15ad8a88642f9af94aac07fef058b3a054649cd518b113512b80d006c",
+    "frames": 245040,
+    "truth": "3e42918cd883adf1822859c849d1a81302f9208cd59310fd006a71b51f0b9410",
+    "chunks": [
+     "69edf4be31080b0c93baf1b05a6953c69f25380cf1451f8a02808f7dfb1d0543",
+     "dede648f59503cda5f75a91b22d9c875a08fb728469843322cf085ad21d42b3a",
+     "abcbec71a7ffd7f9c517e9dedfc4ac7225981f1af54b50e9ac546e13c323c731",
+     "cab3392341aaabab5dc0ec0b00fba32f71dd5442447003980fcc75a219827578"
+    ],
+    "binding": "0e61220752e558e6086ecd3ee703afbea6aaa9285db8263ebbf0df8aa4b216d4",
+    "stop": 245040,
+    "pcm": "8dc5b0f15ad8a88642f9af94aac07fef058b3a054649cd518b113512b80d006c",
+    "fs": 48000,
+    "scores": {
+     "whole": [
+      {
+       "exact": true,
+       "short": false,
+       "wrong": false,
+       "false_end": false,
+       "inverted": 0
+      }
+     ],
+     "stream": [
+      {
+       "exact": true,
+       "short": false,
+       "wrong": false,
+       "false_end": false,
+       "inverted": 0
+      }
+     ]
+    }
+   }
+  ]
+ ],
+ "control": [
+  "9411f16a1e36428fa14a009a6e9af1e0dcdc7aa83cc346037e222713fd785742",
+  "9411f16a1e36428fa14a009a6e9af1e0dcdc7aa83cc346037e222713fd785742"
+ ],
+ "bounds": [
+  80000,
+  110400,
+  171084
+ ]
+}
