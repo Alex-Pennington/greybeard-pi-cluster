@@ -1,0 +1,62 @@
+[
+ {
+  "name": "good",
+  "task": "seg/2400S/00",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "good-odd-seed",
+  "task": "seg/75L/01",
+  "exit": 0,
+  "expect": "accept"
+ },
+ {
+  "name": "wrong-count",
+  "task": "seg/2400S/00",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "changed-bytes",
+  "task": "seg/2400S/00",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "other-task",
+  "task": "seg/2400S/01",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "false-identical",
+  "task": "seg/75L/01",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "other-binary",
+  "task": "seg/2400S/00",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "swapped-order",
+  "task": "seg/75L/01",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "smoke-adverse",
+  "task": "seg/2400S/00",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
+  "name": "adverse-measured",
+  "task": "seg/75L/01",
+  "exit": 0,
+  "expect": "accept"
+ }
+]
