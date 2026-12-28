@@ -2,7 +2,7 @@
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Measured peak RSS 33.1 MiB and 0.6 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 896 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52261382579)).
+Measured peak RSS 196.8 MiB and 55.0 s for the longest task measured, on GitHub's hosted arm64 runner: 6 of 896 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52268462415)).
 <!-- /measured -->
 
 The six groups start with check, fade/75L/0, marked/150L/0, fade/C3200VL/0,
@@ -38,6 +38,17 @@ The request reserves 320 MiB for execution plus 64 MiB of scratch.
 The 900-second estimate allows about 1.5 times the longest local sample
 after multiplying by six for Pi sizing. This is a planning allowance,
 subject to the hosted ARM64 checks and actual board receipts.
+
+Hosted ARM64 sizing from the linked run covers each task and its children.
+
+| First task | Peak MiB | Seconds |
+|---|---:|---:|
+| check | 35.9 | 1.1 |
+| fade/75L/0 | 196.8 | 55 |
+| marked/150L/0 | 76.5 | 13.4 |
+| fade/C3200VL/0 | 35.8 | 24.3 |
+| fade/D0L/0 | 57.3 | 48.7 |
+| fade/D12L/0 | 55.9 | 42.8 |
 
 ## Question and coverage
 
