@@ -160,7 +160,6 @@ tasks:
   - {id: seg/600L/00, group: serial, seed: 840700, params: {mode: 600L, seg: 0}}
   - {id: seg/1200S/00, group: serial, seed: 840800, params: {mode: 1200S, seg: 0}}
   - {id: seg/1200L/00, group: serial, seed: 840900, params: {mode: 1200L, seg: 0}}
-  - {id: seg/2400S/00, group: serial, seed: 841000, params: {mode: 2400S, seg: 0}}
   - {id: seg/2400L/00, group: serial, seed: 841100, params: {mode: 2400L, seg: 0}}
   - {id: seg/150S/01, group: serial, seed: 840201, params: {mode: 150S, seg: 1}}
   - {id: seg/150L/01, group: serial, seed: 840301, params: {mode: 150L, seg: 1}}
@@ -811,6 +810,7 @@ tasks:
   - {id: seg/2400S/59, group: serial, seed: 841059, params: {mode: 2400S, seg: 59}}
   - {id: seg/2400L/59, group: serial, seed: 841159, params: {mode: 2400L, seg: 59}}
   - {id: seg/4800S/59, group: serial, seed: 841259, params: {mode: 4800S, seg: 59}}
+  - {id: seg/2400S/00, group: smoke, seed: 841000, params: {mode: 2400S, seg: 0}}
   - {id: seg/C9600VL/00, group: appc, seed: 844200, params: {mode: C9600VL, seg: 0}}
   - {id: seg/C3200US/00, group: appc, seed: 841300, params: {mode: C3200US, seg: 0}}
   - {id: seg/C3200VS/00, group: appc, seed: 841400, params: {mode: C3200VS, seg: 0}}
@@ -5972,6 +5972,10 @@ tasks:
   - {id: seg/D13M/59, group: appd, seed: 849759, params: {mode: D13M, seg: 59}}
   - {id: seg/D13L/59, group: appd, seed: 849859, params: {mode: D13L, seg: 59}}
 commands:
+  smoke:
+    argv: [/usr/bin/python3, -I, task.py, --mode, "{param.mode}", --segment, "{param.seg}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]
   slow:
     argv: [/usr/bin/python3, -I, task.py, --mode, "{param.mode}", --segment, "{param.seg}", --seed, "{seed}",
            --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
@@ -6000,7 +6004,7 @@ verifier:
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 448
+  peak_ram_mib: 320
   scratch_mib: 128
   timeout_seconds: 3600
   output_mib: 2

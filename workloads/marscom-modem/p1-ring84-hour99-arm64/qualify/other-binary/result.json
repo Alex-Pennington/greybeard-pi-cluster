@@ -1,10 +1,10 @@
 {
  "arms": {
   "base": {
-   "binary": "9cb56b87c1a0c1e912160a161341d03360cd35f17d37e95d8b6b71b1f2c90276",
+   "binary": "25d3616dc8bded75588d3a1ba66368479ea9e98e01248b266003b520ebefef07",
    "bit_errors": 0,
    "bits_sent": 144000,
-   "cpu_s": 2.523,
+   "cpu_s": 2.359,
    "delivered_bits": 144000,
    "eom": true,
    "exact": true,
@@ -13,17 +13,17 @@
    "found": "2400S",
    "got_bytes": 18000,
    "got_sha256": "8783d6deb072df8a4f7023514e6b024b40206659503dfa2ab5eb93cddc16b912",
-   "maxrss_kib": 65888,
+   "maxrss_kib": 65132,
    "messages": 1,
    "missing": 0,
-   "wall_s": 4.632,
+   "wall_s": 5.763,
    "wrong": 0
   },
   "cand": {
-   "binary": "67209c2f1b17b6b8d59e73d71f53dc06330d143161a061219e1c0a1c78b65bc9",
+   "binary": "70fefebe025b300662b84210e89e9ae97486366ab1a3d88557dedb8cd6163d52",
    "bit_errors": 0,
    "bits_sent": 144000,
-   "cpu_s": 2.463,
+   "cpu_s": 2.205,
    "delivered_bits": 144000,
    "eom": true,
    "exact": true,
@@ -32,10 +32,10 @@
    "found": "2400S",
    "got_bytes": 18000,
    "got_sha256": "8783d6deb072df8a4f7023514e6b024b40206659503dfa2ab5eb93cddc16b912",
-   "maxrss_kib": 65888,
+   "maxrss_kib": 65132,
    "messages": 1,
    "missing": 0,
-   "wall_s": 4.625,
+   "wall_s": 5.579,
    "wrong": 0
   }
  },
@@ -55,8 +55,8 @@
    "20",
    "--ppm",
    "50",
-   "runs/2400S-0/work/low.wav",
-   "runs/2400S-0/work/chan.wav"
+   "../scratch/low.wav",
+   "../scratch/chan.wav"
   ],
   "reported": {
    "active_s": "0.500-61.710",
@@ -65,10 +65,10 @@
    "foff_hz": "20.000",
    "freq_range_hz": "20.00..20.00",
    "fs": "9600",
-   "in": "runs/2400S-0/work/low.wav",
+   "in": "../scratch/low.wav",
    "noise_bw_hz": "3000",
    "noise_power_dbfs_fullband": "-51.36",
-   "out": "runs/2400S-0/work/chan.wav",
+   "out": "../scratch/chan.wav",
    "out_gain_db": "0.00",
    "paths": "0",
    "ppm": "50.000",
@@ -85,7 +85,7 @@
  "identical": true,
  "input_bytes": 5972014,
  "input_sha256": "2db991e882abe2fd5d359fa183e19b74fbac6d5f8660ad4b5ccf73da63abdf95",
- "make_s": 0.482,
+ "make_s": 0.495,
  "mode": "2400S",
  "order": [
   "base",
@@ -96,8 +96,7 @@
  "pins": {
   "modem_base": "8441166b4dd64f29d19ceba52734959649945981",
   "modem_cand": "10108a145847b6289dad0a79e87206e9a10f9016",
-  "numpy_wheel_sha256": "local",
-  "radioberry": "76dccac0736710b564671bb205f0e9b74951b72f"
+  "numpy_wheel_sha256": "c181ba05ce8299c7aa3125c27b9c2167bca4a4445b7ce73d5febc411ca692e43"
  },
  "schema": "p1-ring84-segment/1",
  "seed": 841000,

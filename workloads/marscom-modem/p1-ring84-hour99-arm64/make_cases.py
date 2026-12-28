@@ -1,9 +1,10 @@
-"""Write qualify/ from two real attempts: the smoke task seg/2400S/00 and one odd-seed task, seg/75L/01. Standard library.
+"""Write qualify/ from the real smoke attempt seg/2400S/00, the one attempt the cluster's measurement keeps. Standard library.
 
-    python3 -I make_cases.py SMOKE_ATTEMPT_DIR ODD_ATTEMPT_DIR
+    python3 -I make_cases.py SMOKE_ATTEMPT_DIR
 
-Each rejected case changes one thing. Two cases show that a wrong decode is a measurement, not a fault: the same
-consistent adverse change is refused on the smoke task, which must be exact, and accepted on another task.
+One accept case, the attempt as it came, and nine rejected cases, each changing one thing. One of them is a real-looking
+wrong decode, restated consistently: the verifier accepts such a result on any other task as a measurement, and rejects
+it here only because the smoke task must be exact.
 """
 import json
 import shutil
@@ -45,39 +46,34 @@ def adverse(d, mode, segment):
     edit(d, fn)
 
 
-def main(smoke, odd):
-    cases = [dict(name="good", task="seg/2400S/00", exit=0, expect="accept"),
-             dict(name="good-odd-seed", task="seg/75L/01", exit=0, expect="accept")]
+def main(smoke):
+    cases = [dict(name="good", task="seg/2400S/00", exit=0, expect="accept")]
     copy(smoke, "good")
-    copy(odd, "good-odd-seed")
-    d = copy(smoke, "wrong-count")
-    edit(d, lambda r: r["arms"]["cand"].update(wrong=r["arms"]["cand"]["wrong"] + 1))
-    cases.append(dict(name="wrong-count", task="seg/2400S/00", exit=0, expect="reject"))
-    d = copy(smoke, "changed-bytes")
-    got = bytearray(zlib.decompress((d / "got-base.z").read_bytes()))
-    got[0] ^= 1
-    (d / "got-base.z").write_bytes(zlib.compress(bytes(got), 9))
-    cases.append(dict(name="changed-bytes", task="seg/2400S/00", exit=0, expect="reject"))
-    copy(smoke, "other-task")
-    cases.append(dict(name="other-task", task="seg/2400S/01", exit=0, expect="reject"))
-    d = copy(odd, "false-identical")
-    edit(d, lambda r: r["arms"]["cand"].update(got_sha256="0" * 64))
-    cases.append(dict(name="false-identical", task="seg/75L/01", exit=0, expect="reject"))
-    d = copy(smoke, "other-binary")
-    edit(d, lambda r: r["arms"]["cand"].update(binary=r["arms"]["base"]["binary"][::-1]))
-    cases.append(dict(name="other-binary", task="seg/2400S/00", exit=0, expect="reject"))
-    d = copy(odd, "swapped-order")
-    edit(d, lambda r: r.update(order=r["order"][::-1]))
-    cases.append(dict(name="swapped-order", task="seg/75L/01", exit=0, expect="reject"))
-    adverse(copy(smoke, "smoke-adverse"), "2400S", 0)
-    cases.append(dict(name="smoke-adverse", task="seg/2400S/00", exit=0, expect="reject"))
-    adverse(copy(odd, "adverse-measured"), "75L", 1)
-    cases.append(dict(name="adverse-measured", task="seg/75L/01", exit=0, expect="accept"))
+
+    def reject(name, fn=None, task="seg/2400S/00"):
+        d = copy(smoke, name)
+        if fn:
+            fn(d)
+        cases.append(dict(name=name, task=task, exit=0, expect="reject"))
+    reject("wrong-count", lambda d: edit(d, lambda r: r["arms"]["cand"].update(wrong=r["arms"]["cand"]["wrong"] + 1)))
+
+    def flip(d):
+        got = bytearray(zlib.decompress((d / "got-base.z").read_bytes()))
+        got[0] ^= 1
+        (d / "got-base.z").write_bytes(zlib.compress(bytes(got), 9))
+    reject("changed-bytes", flip)
+    reject("other-task", task="seg/2400S/01")
+    reject("false-identical", lambda d: edit(d, lambda r: r["arms"]["cand"].update(got_sha256="0" * 64)))
+    reject("other-binary", lambda d: edit(d, lambda r: r["arms"]["cand"].update(binary=r["arms"]["base"]["binary"][::-1])))
+    reject("swapped-order", lambda d: edit(d, lambda r: r.update(order=r["order"][::-1])))
+    reject("smoke-adverse", lambda d: adverse(d, "2400S", 0))
+    reject("other-pins", lambda d: edit(d, lambda r: r["pins"].update(modem_cand=r["pins"]["modem_base"])))
+    reject("short-segment", lambda d: edit(d, lambda r: r.update(segment_s=30)))
     (HERE / "qualify" / "cases.json").write_text(json.dumps(cases, indent=1) + "\n")
     print(f"{len(cases)} cases")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
-    main(*sys.argv[1:])
+    main(sys.argv[1])

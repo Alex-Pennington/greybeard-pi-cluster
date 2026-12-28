@@ -14,12 +14,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hour99 as H  # noqa: E402
 
 JOB = "p1-ring84-hour99-arm64"
+SMOKE = ("2400S", 0)        # its own group, so that the measurement also runs 4800S, the first task of "serial"
 FIRST = {"slow": ("75L", 1), "serial": ("4800S", 0), "appc": ("C9600VL", 0), "appd": ("D12L", 0)}
-RESOURCES = dict(cpus=1, peak_ram_mib=448, scratch_mib=128, timeout_seconds=3600, output_mib=2, min_available_mib=675,
+RESOURCES = dict(cpus=1, peak_ram_mib=320, scratch_mib=128, timeout_seconds=3600, output_mib=2, min_available_mib=675,
                  expected_seconds=1800)
 
 
-def group(mode):
+def group(mode, seg=None):
+    if (mode, seg) == SMOKE:
+        return "smoke"
     if mode in ("75S", "75L"):
         return "slow"
     return H.receiver(mode)
@@ -30,7 +33,7 @@ def ordered():
     by = {}
     for seg in range(H.SEGMENTS):
         for mode in H.MODES:
-            by.setdefault(group(mode), []).append((mode, seg))
+            by.setdefault(group(mode, seg), []).append((mode, seg))
     for g, first in FIRST.items():
         by[g].remove(first)
         by[g].insert(0, first)
@@ -72,7 +75,7 @@ tasks:
         for mode, seg in tasks:
             w(f"  - {{id: seg/{mode}/{seg:02d}, group: {g}, seed: {H.seed(mode, seg)}, params: {{mode: {mode}, seg: {seg}}}}}\n")
     w("commands:\n")
-    for g in FIRST:
+    for g in ("smoke", *FIRST):
         w(f"""  {g}:
     argv: [/usr/bin/python3, -I, task.py, --mode, "{{param.mode}}", --segment, "{{param.seg}}", --seed, "{{seed}}",
            --attempt-dir, "{{attempt_dir}}", --work-dir, "{{work_dir}}"]

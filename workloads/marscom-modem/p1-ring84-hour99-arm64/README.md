@@ -47,8 +47,8 @@ receiver binaries must be the pinned ones, the arm order must follow the seed, a
 the two arms. A wrong decode is accepted as a measurement. The smoke task `seg/2400S/00` must be exact in both arms and
 identical. Exit 3 means the stream path could not set itself up; it is a failed attempt and is retried.
 
-Qualify cases come from the real smoke attempt and one odd-seed attempt. Each rejected case changes one thing. The same
-consistent wrong decode is rejected on the smoke task and accepted on another task.
+Qualify cases come from the real smoke attempt, the one attempt the measurement keeps. Each rejected case changes one
+thing. One is a consistently restated wrong decode, rejected only because the smoke task must be exact.
 
 ## Reproduce one task from the unpacked bundle
 

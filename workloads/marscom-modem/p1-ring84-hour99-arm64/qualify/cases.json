@@ -6,12 +6,6 @@
   "expect": "accept"
  },
  {
-  "name": "good-odd-seed",
-  "task": "seg/75L/01",
-  "exit": 0,
-  "expect": "accept"
- },
- {
   "name": "wrong-count",
   "task": "seg/2400S/00",
   "exit": 0,
@@ -31,7 +25,7 @@
  },
  {
   "name": "false-identical",
-  "task": "seg/75L/01",
+  "task": "seg/2400S/00",
   "exit": 0,
   "expect": "reject"
  },
@@ -43,7 +37,7 @@
  },
  {
   "name": "swapped-order",
-  "task": "seg/75L/01",
+  "task": "seg/2400S/00",
   "exit": 0,
   "expect": "reject"
  },
@@ -54,9 +48,15 @@
   "expect": "reject"
  },
  {
-  "name": "adverse-measured",
-  "task": "seg/75L/01",
+  "name": "other-pins",
+  "task": "seg/2400S/00",
   "exit": 0,
-  "expect": "accept"
+  "expect": "reject"
+ },
+ {
+  "name": "short-segment",
+  "task": "seg/2400S/00",
+  "exit": 0,
+  "expect": "reject"
  }
 ]
