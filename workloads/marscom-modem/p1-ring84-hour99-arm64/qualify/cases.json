@@ -54,6 +54,12 @@
   "expect": "reject"
  },
  {
+  "name": "oversized-stream",
+  "task": "seg/2400S/00",
+  "exit": 0,
+  "expect": "reject"
+ },
+ {
   "name": "short-segment",
   "task": "seg/2400S/00",
   "exit": 0,

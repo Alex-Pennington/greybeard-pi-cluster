@@ -2,7 +2,7 @@
 
     python3 -I make_cases.py SMOKE_ATTEMPT_DIR
 
-One accept case, the attempt as it came, and nine rejected cases, each changing one thing. One of them is a real-looking
+One accept case, the attempt as it came, and ten rejected cases, each changing one thing. One of them is a real-looking
 wrong decode, restated consistently: the verifier accepts such a result on any other task as a measurement, and rejects
 it here only because the smoke task must be exact.
 """
@@ -68,6 +68,9 @@ def main(smoke):
     reject("swapped-order", lambda d: edit(d, lambda r: r.update(order=r["order"][::-1])))
     reject("smoke-adverse", lambda d: adverse(d, "2400S", 0))
     reject("other-pins", lambda d: edit(d, lambda r: r["pins"].update(modem_cand=r["pins"]["modem_base"])))
+    def bomb(d):                                   # 15 MB of zeros in 15 KB: more than the bound of this segment
+        (d / "got-cand.z").write_bytes(zlib.compress(bytes(15_000_000), 9))
+    reject("oversized-stream", bomb)
     reject("short-segment", lambda d: edit(d, lambda r: r.update(segment_s=30)))
     (HERE / "qualify" / "cases.json").write_text(json.dumps(cases, indent=1) + "\n")
     print(f"{len(cases)} cases")

@@ -13,6 +13,9 @@ Synthetic, offline, one primary run. A regression comparison, not a conformance 
 * Data: the hour of greybeard-radioberry `docs/HOURS_99.md`, made by `hour99.py` in the standard library. The preflight
   checks it against `tools/bench_set.py` at radioberry `76dccac0`. Mode list: greybeard-pi-cluster `19fd35c8`
   `workloads/mars-suite/recording-decode/modes.py`, copied in `hour99.py`.
+* NumPy: the wheel `numpy-2.1.3-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl`, SHA-256
+  `c181ba05ce8299c7aa3125c27b9c2167bca4a4445b7ce73d5febc411ca692e43`, is shipped whole in the bundle (`make_bundle.py`
+  refuses any other file) and unpacked by `task.py` into the task's work directory. `pins.json` records the same hash.
 * Both arms are static arm64 builds of the same compiler run. `pins.json` in the bundle names every binary's SHA-256 and
   which receivers differ. The ring is in the serial modem only: on x86 only `m110_lan` differed, and `appc_rx` and
   `m110d_rx` were byte-identical. Their two arms are therefore a control for determinism.
@@ -34,13 +37,21 @@ Each task:
    not applied, because its code would not fit the review;
 3. feeds the one cable file to the baseline and to the candidate live receiver, in turn, through the modem's
    `conformance/stream_rx.py`, as `hours_decode.py` does. Even seeds run the baseline first and odd seeds the candidate;
-4. writes `result.json` and each arm's delivered bytes, zlib-compressed.
+4. writes `result.json` and each arm's delivered bytes, zlib-compressed. `task.py` starts every process through a wrapper that sets the parent-death signal (SIGKILL), and
+kills and waits for every child in a `finally` path, so a receiver is not left running when feeding it raises.
 
-Serial receivers talk to their DTE over 127.0.0.1, hence `network: loopback`.
+Serial receivers talk to their DTE over 127.0.0.1, hence `network: loopback`. The conformance runner starts `m110_lan`
+with `--bind 127.0.0.1` (`tools/live_110a.py`, `Modem`). In `third_party/m110-modem/m110_lan/main.cpp` that one flag is
+the address of all three of its sockets: the TCP data port and the rci port (the listener function binds `cfg.bind`) and
+the UDP port (`inet_pton` of `cfg.bind`, then `bind`). None of them is open to another host. The modem source is in the
+review through `submission.json` (`also_read`: mARScom-modem at the baseline and at the candidate).
 
 ## What the verifier checks
 
-`verify.py` makes the segment's payload again from the pattern. It decompresses each arm's delivered bytes and checks
+`verify.py` reads `result.json` and each `got-*.z` with a bound: a result of more than 1 MiB, or a delivered stream of more
+than the segment's length plus 4 KiB, is rejected, and so is a stream that is not one whole zlib stream. A result with
+`failed` set in either arm holds no measurement and is rejected too (the task runs again); `summarize.py` leaves such a
+result out and lists it under `refused`. `verify.py` makes the segment's payload again from the pattern. It decompresses each arm's delivered bytes and checks
 their SHA-256 and length against the record. It counts wrong, missing and extra bits itself, positionally from the first
 delivered bit as the modem runner does, and requires the record to match. The exact flag must follow from the record. The
 receiver binaries must be the pinned ones, the arm order must follow the seed, and the `identical` flag must follow from

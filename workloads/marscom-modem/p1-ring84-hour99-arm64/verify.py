@@ -18,7 +18,29 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hour99 as H  # noqa: E402
 
 SMOKE = ("2400S", 0)
+RESULT_MAX = 1 << 20       # bytes: a result.json is a few kilobytes
+SLACK = 4096               # bytes a receiver may deliver beyond what was sent before the result is refused
 RECEIVER = dict(serial="m110_lan", appc="appc_rx", appd="m110d_rx")
+
+
+def read_bounded(path, limit):
+    """The file's bytes, or ValueError when it is longer than limit. Never reads more than limit + 1 bytes."""
+    with open(path, "rb") as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{Path(path).name} is longer than {limit} bytes")
+    return data
+
+
+def unzip_bounded(path, limit):
+    """The zlib stream in path, or ValueError when it gives more than limit bytes or is not one whole stream."""
+    d = zlib.decompressobj()
+    out = d.decompress(read_bounded(path, limit + 1024), limit + 1)
+    if len(out) > limit or d.unconsumed_tail:
+        raise ValueError(f"{Path(path).name} gives more than {limit} bytes")
+    if not d.eof:
+        raise ValueError(f"{Path(path).name} is not a whole zlib stream")
+    return out
 
 
 def check(a):
@@ -30,7 +52,7 @@ def check(a):
     here = Path(os.path.dirname(os.path.abspath(__file__)))
     pins = json.loads((here / "pins.json").read_text())
     att = Path(a.attempt_dir)
-    r = json.loads((att / "result.json").read_text())
+    r = json.loads(read_bounded(att / "result.json", RESULT_MAX))
     if r.get("schema") != "p1-ring84-segment/1":
         return "schema"
     if (r["mode"], r["segment"], r["seed"]) != (mode, segment, seed):
@@ -49,7 +71,7 @@ def check(a):
         want_bin = pins["binaries"][arm][RECEIVER[H.receiver(mode)]]
         if rec["binary"] != want_bin:
             return f"{arm}: receiver binary is not the pinned one"
-        got = zlib.decompress((att / f"got-{arm}.z").read_bytes())
+        got = unzip_bounded(att / f"got-{arm}.z", len(sent) + SLACK)
         if H.sha256(got) != rec["got_sha256"] or len(got) != rec["got_bytes"]:
             return f"{arm}: delivered bytes differ from the record"
         for k, v in H.errors(sent, got).items():
@@ -60,6 +82,8 @@ def check(a):
         if not isinstance(rec["cpu_s"], (int, float)) or rec["cpu_s"] < 0:
             return f"{arm}: cpu_s"
     b, c = r["arms"]["base"], r["arms"]["cand"]
+    if b["failed"] is not None or c["failed"] is not None:
+        return "a receiver failed in one arm: no measurement, the task is run again"
     same = all(b[k] == c[k] for k in ("got_sha256", "found", "messages", "eom", "failed"))
     if r["identical"] != same:
         return "identical flag does not follow from the arms"

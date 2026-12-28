@@ -3,7 +3,8 @@
     python3 -I summarize.py ACCEPTED_DIR [ACCEPTED_DIR ...] > summary.json
 
 ACCEPTED_DIR holds one folder per accepted attempt, each with result.json (any depth). A segment with no accepted result
-is MISSING, never a failure. For each mode: segments accepted of 60 and the data seconds they cover; per arm the exact
+is MISSING, never a failure. A result with `failed` set in either arm is no measurement: it is left out, so its segment is
+missing, and it is listed under `refused` with its SHA-256. For each mode: segments accepted of 60 and the data seconds they cover; per arm the exact
 segments and the summed wrong, missing and extra bits; the segments where the arms differ, by number; the SHA-256 of
 every result.json read, so a reader can match the table to the controller's files. The verdict per mode:
 
@@ -22,11 +23,14 @@ import hour99 as H  # noqa: E402
 
 
 def main(dirs):
-    seen = {}
+    seen, refused = {}, []
     for d in dirs:
         for f in sorted(Path(d).rglob("result.json")):
             data = f.read_bytes()
             r = json.loads(data)
+            if any(r["arms"][arm]["failed"] is not None for arm in H.ARMS):
+                refused.append(dict(mode=r["mode"], segment=r["segment"], result_sha256=hashlib.sha256(data).hexdigest()))
+                continue
             key = (r["mode"], r["segment"])
             if key in seen and seen[key][1] != hashlib.sha256(data).hexdigest():
                 sys.exit(f"two different accepted results for {key}")
@@ -50,7 +54,7 @@ def main(dirs):
                           results_sha256=[h for _, h in rows]))
     pins = sorted({json.dumps(r["pins"], sort_keys=True) for r, _ in seen.values()})
     out = dict(schema="p1-ring84-summary/1", segments_accepted=len(seen), segments_planned=99 * H.SEGMENTS,
-               pins=[json.loads(p) for p in pins], verdicts=totals, modes=modes,
+               pins=[json.loads(p) for p in pins], verdicts=totals, refused=refused, modes=modes,
                duration="segmented: 60 separate 60 s transmissions per mode, not one continuous reception")
     json.dump(out, sys.stdout, indent=1, sort_keys=True)
     sys.stdout.write("\n")

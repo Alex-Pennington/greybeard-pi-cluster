@@ -13,9 +13,12 @@ Exit 0: both receivers were run and result.json says what they delivered, right 
 not set itself up (ports, the Appendix A DTE); the attempt holds no measurement and is tried again.
 """
 import argparse
+import ctypes
 import json
 import os
 import resource
+import signal
+import subprocess
 import sys
 import time
 import zipfile
@@ -31,6 +34,56 @@ import hour99 as H  # noqa: E402
 FS = 9600                  # bench_set.FS, and the conformance runner's simulator rate
 CHANNEL = ["--snr", str(H.SNR_DB), "--noise-bw", "3000", "--preset", "awgn", "--foff", "20", "--ppm", "50"]
 SETUP_FAULTS = ("would not start", "did not come up")
+
+
+class Children:
+    """Every process this task starts is killed and waited for when the task ends, however it ends, and each dies with the
+    task (PR_SET_PDEATHSIG) if the task is killed. The modem's runner starts its receivers itself and leaves them behind
+    when feeding them raises; subprocess.Popen is wrapped here so that none of them is missed."""
+    PR_SET_PDEATHSIG = 1
+    started = []
+    _popen = subprocess.Popen
+
+    @classmethod
+    def _die_with_parent(cls):
+        ctypes.CDLL(None, use_errno=True).prctl(cls.PR_SET_PDEATHSIG, signal.SIGKILL)
+
+    @classmethod
+    def install(cls):
+        outer = cls
+
+        class Popen(outer._popen):
+            def __init__(self, *args, **kw):
+                if kw.get("preexec_fn") is None:        # live_110a.Modem sets its own, which does the same
+                    kw["preexec_fn"] = outer._die_with_parent
+                super().__init__(*args, **kw)
+                outer.started.append(self)
+
+        subprocess.Popen = Popen
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))   # so that the finally path runs
+
+    @classmethod
+    def reap(cls):
+        """Kill and wait for every child still running. Returns how many had to be killed."""
+        killed = 0
+        for p in cls.started:
+            if p.poll() is None:
+                killed += 1
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            for pipe in (p.stdin, p.stdout, p.stderr):
+                try:
+                    pipe and pipe.close()
+                except OSError:
+                    pass
+        cls.started.clear()
+        return killed
 
 
 def unpack_numpy(work):
@@ -98,7 +151,14 @@ def main():
     mode, segment, seed = a.mode, int(a.segment), int(a.seed)
     if mode not in H.MODES or not 0 <= segment < H.SEGMENTS or seed != H.seed(mode, segment):
         sys.exit(f"not a task of this job: {mode} {segment} {seed}")
-    attempt, work = Path(a.attempt_dir), Path(a.work_dir)
+    Children.install()
+    try:
+        return run(mode, segment, seed, Path(a.attempt_dir), Path(a.work_dir))
+    finally:
+        Children.reap()
+
+
+def run(mode, segment, seed, attempt, work):
     attempt.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     unpack_numpy(work)
