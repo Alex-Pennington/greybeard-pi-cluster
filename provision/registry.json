@@ -31,6 +31,7 @@
   "mars-suite/receiver-timing-arm64": "fd13ffd1f569d5dae13713cdc0b30be403ae9e6e12e324abb5944cab83658c61",
   "mars-suite/receiver-timing-x86": "e6785a1d9f7b937fe5f847f972c5d83cb9d0acfe23dad080cf1e9a4691d3c4f9",
   "marscom-modem/sindri-appc-probe-arm64": "61d14ae12a53e01cf52176ee19a847286d1b0dc947bbcaaeca59d7a244cbebc0",
+  "marscom-modem/sindri-completion-arm64": "a42aefd0dd3c29f9ba4d09204172e92758a637c460aefbc35de0a20b0aba9763",
   "marscom-modem/sindri-viterbi-ring-arm64": "58499059f87ae51f67d5e9c35866c53a533ab2d5dddbb5301f08c7fe88d9012b",
   "marscom-modem/wid0-endpoint-arm64": "cc80b077dff4d550d6e826bcdea1521976b223a6ac53804935cbd9b36547117d",
   "marscom-modem/wid0-endpoint-x86": "016b24beb7b8cb11e62480a5c66847b5a5cd0afb132ff6fa0cdfd018ab10227b",

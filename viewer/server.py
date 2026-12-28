@@ -246,6 +246,7 @@ GENERAL_ISSUES = {
     "cluster/collatz-blocks": 88,
     "marscom-modem/sindri-appc-probe-arm64": 89,
     "marscom-modem/sindri-viterbi-ring-arm64": 89,
+    "marscom-modem/sindri-completion-arm64": 90,
 }
 
 
