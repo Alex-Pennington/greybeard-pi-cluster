@@ -106,4 +106,5 @@ segment or step changed from v2.
 ## Measured
 
 <!-- measured: submit.py writes this part -->
+Measured peak RSS 251.7 MiB and 55.1 s for the longest task measured, on GitHub's hosted arm64 runner: 5 of 5940 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52338126952)).
 <!-- /measured -->
