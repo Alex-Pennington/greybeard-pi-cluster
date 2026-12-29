@@ -37,6 +37,7 @@
   "marscom-modem/p1-ring84-hour99-arm64-v2": "ea20895ffb390773b67739dfbfd3ed4ed237e195faaffa13bf6b0c6a28d773f0",
   "marscom-modem/p1-ring84-hour99-arm64-v3": "bb3cb04491f8245a8a7c8b0c3254778d7cd8a0efade7920c0f76574f1a730177",
   "marscom-modem/sindri-300s-interval-arm64": "75addb19adc048cd463ab8ede20b2af452bce1f6a396b48880745068da379a47",
+  "marscom-modem/sindri-300s-terminal-arm64": "69b95abbd5e2d5f5ab25bbd17d87a10f7a8c22e3b8482716e08d71d7bbf05838",
   "marscom-modem/sindri-appc-probe-arm64": "61d14ae12a53e01cf52176ee19a847286d1b0dc947bbcaaeca59d7a244cbebc0",
   "marscom-modem/sindri-completion-arm64": "a42aefd0dd3c29f9ba4d09204172e92758a637c460aefbc35de0a20b0aba9763",
   "marscom-modem/sindri-i23-global-arm64": "16f62fdc2987616dd82d60d4825d0d23d419f8194c273098fc8e19bd17964450",
