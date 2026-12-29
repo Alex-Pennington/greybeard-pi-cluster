@@ -72,4 +72,5 @@ has a 60 s timeout. Worker peak_kib is the larger of parent and
 largest child peak, not simultaneous memory.
 
 <!-- measured: submit.py writes this part -->
+Measured peak RSS 44 MiB and 8 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 29 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52475429337)).
 <!-- /measured -->
