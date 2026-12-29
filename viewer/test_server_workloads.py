@@ -442,6 +442,63 @@ class Submissions(Scratch):
         self.request("p/new", status="queued")
         self.says("queued", "Queued")
 
+    def test_a_folder_nobody_registered_does_not_wait_for_review(self):
+        self.workload("p/new", register=False)
+        self.says("look", "In the repository, but never registered")
+        self.assertEqual(self.only()["disposition"], "under-review")
+        self.pr(101, phase="gone", said=["CHANGES NEEDED:merged"])
+        self.says("look", "Merged without a review, so it will not be queued")
+        self.pr(101, phase="gone", jobs=None, said=["CHANGES NEEDED:merged"])     # merged before anybody looked
+        with patch.object(sources, "history", return_value=({"p/new": {101: NOW - 100}}, {}, None)):
+            self.says("look", "Merged without a review, so it will not be queued")
+        self.pr(101, phase="refused", jobs=["p/new"], said=[], hand=B, why="a case failed")     # approved, merged by hand
+        self.state["open"] = []
+        self.says("look", "Merged but never queued: a case failed")
+
+    def test_the_cap_cuts_no_row_for_a_pull_request(self):
+        for n in range(4):
+            self.workload("p/w%d" % n)
+        self.pr(101)
+        with patch.object(view, "ROWS", 3):
+            data = self.build()
+        rows = data["rows"]
+        every = self.build()
+        base = [r["workload"] for r in every["rows"] if r["kind"] != "submission"][:3]
+        self.assertEqual([r["workload"] for r in rows if r["kind"] != "submission"], base)
+        self.assertEqual([r["workload"] for r in rows if r["kind"] == "submission"], ["p/new"])
+        self.assertEqual((data["rows_total"], data["counts"], data["stages"], data["poke"]),
+                         (every["rows_total"], every["counts"], every["stages"], every["poke"]))
+        self.assertEqual(data["rows_total"], len(every["rows"]))
+
+    def test_a_second_pull_request_leaves_the_registered_job_its_own(self):
+        self.workload("p/new")
+        self.pr(101, phase="done", merge=B, since=NOW - 900, served=NOW - 700)
+        for ticket in (False, True):
+            if ticket:
+                self.ticket("p/new", 101)
+            for more, state in ((dict(phase="new"), "Checked, its review starts in a few minutes"),
+                                (dict(phase="refused", why="No."), "Sent back: No.")):
+                self.pr(102, C, **more)
+                rows = {r["kind"]: r for r in self.build()["rows"] if r["workload"] == "p/new"}
+                self.assertEqual((rows["general"]["pull"], rows["general"]["state"], rows["general"]["sent_back"]),
+                                 (101, "Approved, joins the queue in a few minutes", False))
+                self.assertEqual((rows["submission"]["pull"], rows["submission"]["state"]), (102, state))
+
+    def test_a_newer_head_without_the_job_takes_the_refusal_away(self):
+        self.pr(101, phase="refused", since=NOW - 900, why="No.")
+        self.says("look", "Sent back: No.")
+        self.pr(101, B, "ignored", jobs=[])
+        self.assertNotIn("p/new", self.rows())
+
+    def test_a_hold_is_named_for_a_merged_job_without_a_ticket(self):
+        self.pr(101, phase="done", merge=B, since=NOW - 9000, served=NOW - 3700)
+        for hold in (self.pool / "autoqueue" / "hold", self.pool / "submissions" / "hold"):
+            hold.parent.mkdir(exist_ok=True)
+            hold.touch()
+            self.says("queued", "Approved, waiting: intake is on hold")
+            hold.unlink()
+        self.says("look", "Merged but never queued")
+
     def test_an_old_run_and_a_new_pull_request_are_two_rows(self):
         self.workload("p/new")
         self.request("p/new")
@@ -489,6 +546,10 @@ class Submissions(Scratch):
             self.says("queued", "Waiting: no x86 host is ready", "p/far-x86")
             self.power = ("ready", None)
             self.assertEqual(self.only("p/far-x86")["stage"], "running")
+        with patch.object(server, "activity", return_value=None):              # its activity cannot be read
+            self.assertEqual(self.only("p/far-x86")["stage"], "running")
+            self.power = ("off", None)
+            self.says("queued", "Waiting for the x86 cluster, which is off", "p/far-x86")
         self.power = ("off", None)
         with patch.object(server, "activity", return_value=dict(state="running", tasks=3, completed=None, total=None)):
             self.assertEqual(self.only("p/far-x86")["stage"], "running")        # a task is out

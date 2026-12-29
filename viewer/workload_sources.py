@@ -95,8 +95,9 @@ def declared(folder):
 
 def reviews(pool, now):
     """(facts, problem). facts: entries (the newest head of each pull request that counts), first (pull request ->
-    when it was first seen or opened), open (numbers, or None when nobody recorded them), hold, limited."""
-    empty = dict(entries=[], first={}, open=None, hold=False, limited=None, busy=False)
+    when it was first seen or opened), open (numbers, or None when nobody recorded them), hold, limited, unreviewed
+    (pull request -> the jobs on record of one that a person merged before its review)."""
+    empty = dict(entries=[], first={}, open=None, hold=False, limited=None, busy=False, unreviewed={})
     folder = Path(pool) / "submissions"
     data, problem = read(folder / "state.json", STATE_MAX)
     if data is None:
@@ -104,7 +105,7 @@ def reviews(pool, now):
     rows = data.get("entries")
     if not isinstance(rows, dict):
         return empty, "state.json holds no entries"
-    newest, first, bad = {}, {}, 0
+    newest, first, bad, jobless, unreviewed = {}, {}, 0, {}, {}
     for raw in rows.values():
         pr = number(raw.get("pr")) if isinstance(raw, dict) else None
         head = raw.get("head") if pr else None
@@ -116,15 +117,24 @@ def reviews(pool, now):
         seen = first.setdefault(pr, dict(opened=None, seen=since))
         seen["seen"], seen["opened"] = min(seen["seen"], since), opened or seen["opened"]
         if raw["phase"] not in PHASES:       # gone, or no job in it
+            if raw["phase"] == "ignored":
+                jobless[pr] = max(since, jobless.get(pr, 0))
+            elif isinstance(raw.get("said"), list) and "CHANGES NEEDED:merged" in raw["said"]:  # reviewer.unreviewed()
+                unreviewed[pr] = names(raw.get("jobs"))
             continue
         entry = dict(pr=pr, head=head, since=since, phase=raw["phase"], jobs=names(raw.get("jobs")), why=line(raw.get("why")),
                      said=[s for s in raw["said"] if isinstance(s, str)] if isinstance(raw.get("said"), list) else [],
                      reviewing=raw.get("reviewing") is True, checked=raw.get("checked") is True,
                      faults=raw["faults"] if type(raw.get("faults")) is int else 0, again=stamp(raw.get("again")),
-                     next_try=stamp(raw.get("next_try")), merged=isinstance(raw.get("merge"), str),
+                     next_try=stamp(raw.get("next_try")),
+                     merged=isinstance(raw.get("merge"), str) or isinstance(raw.get("hand"), str),     # hand: by a person
                      at=stamp(raw.get("faulty")) or stamp(raw.get("served")) or since)
         if pr not in newest or since >= newest[pr]["since"]:
             newest[pr] = entry
+    for pr, since in jobless.items():       # a later head holds no job: what was sent back before it is gone
+        old = newest.get(pr)
+        if old and old["since"] < since and old["phase"] in ("refused", "failed") and not old["merged"]:
+            del newest[pr]
     for entry in newest.values():
         if entry["jobs"] and entry["why"]:
             continue
@@ -143,7 +153,7 @@ def reviews(pool, now):
     limited = stamp(data.get("limited"))
     return dict(entries=sorted(newest.values(), key=lambda e: e["pr"]), first=first, open=is_open,
                 hold=(folder / "hold").exists(), limited=limited if limited and limited > now else None,
-                busy=any(e["reviewing"] and e["phase"] == "new" for e in newest.values())), problem
+                busy=any(e["reviewing"] and e["phase"] == "new" for e in newest.values()), unreviewed=unreviewed), problem
 
 
 def tickets(pool):

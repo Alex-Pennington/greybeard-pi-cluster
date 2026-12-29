@@ -506,17 +506,18 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
   .wl-table .wl-group { display: block; padding-top: 14px; }
   .wl-group button { width: 100%; min-height: 44px; }
   .wl-title { display: block; padding: 11px 0; }
-  .wl-table .wl-row { display: grid; grid-template-columns: fit-content(42%) minmax(0, 1fr) auto auto; gap: 1px 12px; align-items: center; border-top: 1px solid var(--line); padding: 10px 0 0; }
+  .wl-table .wl-row { display: grid; grid-template-columns: fit-content(42%) max-content minmax(0, 1fr) auto auto; gap: 1px 8px; align-items: center; border-top: 1px solid var(--line); padding: 10px 0 0; }
   .wl-table .wl-row.poke { box-shadow: inset 3px 0 0 var(--amber); padding-left: 12px; }
   .wl-table .wl-row td, .wl-table .wl-row.poke td:first-child { width: auto; min-width: 0; padding: 0; box-shadow: none; text-align: left; }
   .wl-table td::before { content: none; }
   .wl-table .wl-job { grid-column: 1 / -1; font-size: 15px; }
   .wl-table .wl-state { grid-column: 1 / -1; grid-row: 2; color: var(--ink); font-size: 14px; }
-  .wl-table .wl-row .wl-from, .wl-table .wl-row .wl-at { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  .wl-table .wl-row .wl-from, .wl-table .wl-row .wl-at { font-size: 13px; color: var(--muted); }
+  .wl-table .wl-row .wl-from { overflow: hidden; text-overflow: ellipsis; }
   .wl-table .wl-row .wl-from { grid-area: 3 / 1; }
   .wl-table .wl-row .wl-at { grid-area: 3 / 2; }
-  .wl-table .wl-row .wl-pr { grid-area: 3 / 3; }
-  .wl-table .wl-row .wl-act { grid-area: 3 / 4; }
+  .wl-table .wl-row .wl-pr { grid-area: 3 / 4; }
+  .wl-table .wl-row .wl-act { grid-area: 3 / 5; }
   .wl-table .wl-from::before { content: "From "; }
   .wl-pr a { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; }
   .wl-more { min-height: 44px; }

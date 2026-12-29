@@ -43,7 +43,8 @@ What the page shows first is `stage` and `state`, one short line for a reader wh
 
 A pull request has rows of its own (kind "submission", one per job in it) until its workload can stand for it:
 submission_rows(). One that was sent back shows only while the reviewer's list says that it is open. A workload with
-no request yet takes the facts of its pull request into its own row.
+no request yet takes the facts of its pull request into its own row; a registered one only those of the pull request
+that registered it. A job in workloads/ that is not registered, with no such pull request and no ticket, needs a look.
 
 The public feed's version 7 (feed7_view.py) reads this body too: `pr` stays the ledger's number, and `problems` holds only
 what must stop the feed's list. The pull request that a job came with is `pull`, and the other sources' problems are
@@ -576,8 +577,8 @@ def x86_waits(w, power):
     primary = w["primary"]
     if power not in ("off", "held") or primary is None or primary["lane"] != general_job.X86:
         return None
-    doing = primary.get("activity") or {}
-    if primary["status"] != "queued" and not (primary["status"] == "running" and doing.get("state") == "waiting"):
+    doing = primary.get("activity") or {}       # none when it cannot be read: then nothing shows a task out
+    if primary["status"] != "queued" and not (primary["status"] == "running" and doing.get("state") in (None, "waiting")):
         return None
     done = share(primary)
     return ("Waiting for the x86 cluster, which is off" if power == "off" else "Waiting: no x86 host is ready") + (
@@ -636,6 +637,9 @@ def stage(w, now, power, ticket=None, facts=None, entry=None, review=None):
             found = entry_line(entry, review, facts, now)
         if found:
             return ("look" if w["poke"] and found[0] == "review" else found[0]), found[1]
+    if kind == "under-review" and w["in_dir"] and primary is None:
+        return "look", ("Merged without a review, so it will not be queued" if w["unreviewed"] else
+                        "In the repository, but never registered")
     if kind == "under-review":
         pr = w["ledger"].get("pr")
         return "look" if w["poke"] else "review", "Not registered yet" + (", pull request %d" % pr if pr else "")
@@ -658,6 +662,8 @@ def entry_line(e, review, facts, now):
             return "look", "Merged but never queued: " + (e["why"] or "the reason is on the pull request")
         return "look", ("Sent back: " if phase == "refused" else "The review failed: ") + (e["why"] or "the reason is on the pull request")
     if phase in ("merged", "done"):
+        if facts["hold"] or review["hold"]:
+            return "queued", "Approved, waiting: intake is on hold"
         if not facts["known"]:
             return "queued", "Approved and merged"
         if now - e["at"] > NEVER_QUEUED_S:
@@ -777,6 +783,9 @@ def row(server, name, ctx, now):
         e["pr"] for e in ctx["review"]["entries"] if name in e["jobs"] and (e["phase"] in ("merged", "done") or e is entry)}
     w["prs"] = sorted(with_job | ({led["pr"]} if led.get("pr") else set()), reverse=True)
     w["pull"] = max(with_job, default=None) or led.get("pr")
+    if pin is not None and primary is None:      # a later pull request of the same job does not take its place
+        w["pull"] = ticket["pr"] if ticket else entry["pr"] if entry else w["pull"]
+    w["unreviewed"] = any(pr in merged or name in jobs for pr, jobs in ctx["review"]["unreviewed"].items())
     w["submitted"], w["submitted_from"] = submitted(w["pull"], ctx["review"], merged, items)
     declared = sources.declared(dirs[name].parent) if name in dirs else None
     if entry and not declared:
@@ -799,7 +808,7 @@ BARE = dict(kind="unknown", lanes=[], issue=None, pr=None, pull=None, prs=[], la
             owner=dict(agent=None, host=None, kind=None, text=None, live=None, state=None))
 
 
-def attach(review, tickets, by_name, names):
+def attach(review, tickets, by_name, names, reg):
     """({workload: its pull request's entry}, [(entry, job or None)]): which pull requests a workload's own row can
     stand for, and which need rows of their own. A job whose pull request has a ticket or a request since is neither, and
     neither is a pull request that was sent back and is not known to be open."""
@@ -815,7 +824,9 @@ def attach(review, tickets, by_name, names):
                 # A held checkout has tickets for jobs that it does not hold yet: those have no other row.
                 if ticket and ticket["pr"] >= e["pr"] and (name in names or ticket["status"] != "new") or items and str(items[-1].get("id")) >= "%d" % (e["since"] * 10**9):
                     continue
-            if name in names and not any(not i.get("soak") for i in items):
+            # A registered job's row stands only for the pull request that registered it.
+            registered = name in reg and not (e["phase"] in ("merged", "done") or ticket and ticket["pr"] == e["pr"])
+            if name in names and not registered and not any(not i.get("soak") for i in items):
                 mine[name] = e          # sorted by number, so the newest stands
             else:
                 own.append((e, name))
@@ -920,12 +931,12 @@ def snapshot(server, now=None, background=True):
     merges, heads, git_problem = sources.history(Path(general_job.WORKLOADS).parent, wanted, background)
     for e in review["entries"]:
         e["jobs"] = e["jobs"] or heads.get(e["head"], {}).get("jobs", [])
-    mine, own = attach(review, tickets, by_name, names)
+    mine, own = attach(review, tickets, by_name, names, reg)
     power, power_problem = x86_power()
     ctx = dict(registry=reg, dirs=dirs, requests=by_name, soaks=soaks, ledger=ledger, x86=x86_hosts_staged(),
                host=host, sessions=names_live, background=background, review=review, tickets=tickets, facts=facts,
                merges=merges, heads=heads, mine=mine, power=power)
-    rows = submission_rows(ctx, own, now)
+    rows = []
     for name in names:
         try:
             rows.append(shape(row(server, name, ctx, now)))
@@ -934,10 +945,14 @@ def snapshot(server, now=None, background=True):
                              pin=dict(registered=name in reg, short=short(reg.get(name)), file_short=None, matches=None),
                              stage="look", state="This row cannot be read (%s)" % type(error).__name__))
     rows.sort(key=order)
+    # The pull requests' rows come on top of the cap, so no workload row (the public feed reads them) makes way for one.
+    asked = submission_rows(ctx, own, now)
+    shown = sorted(rows[:ROWS] + asked, key=order)
+    rows += asked
     counts = dict.fromkeys(ORDER, 0)
     for r in rows:
         counts[r["disposition"]] = counts.get(r["disposition"], 0) + 1
-    return dict(version=VERSION, generated_at=int(now), stale=False, rows=rows[:ROWS], rows_total=len(rows),
+    return dict(version=VERSION, generated_at=int(now), stale=False, rows=shown, rows_total=len(rows),
                 counts=counts, stages={s: sum(r["stage"] == s for r in rows) for s in STAGES},
                 poke=sum(r["poke"] for r in rows),
                 rules=dict(poke_after_s=POKE_AFTER_S, quiet_after_s=QUIET_AFTER_S, poke=list(POKE)),

@@ -1,8 +1,8 @@
 "use strict";
 // Workloads tab: every job that was submitted, by stage, newest first. Reads /api/workloads only, and only while the
 // tab is shown. Read-only. What a row says is worked out on the server (workload_view.py); this file groups, sorts,
-// searches and folds. Those choices are kept in localStorage. A refresh touches only the rows that changed, so it
-// moves no focus, closes nothing and does not disturb the search box.
+// searches and folds. Those choices are kept in localStorage. A refresh touches only the rows that changed, and none
+// with selected text in it, so it moves no focus, closes nothing and does not disturb the search box.
 // Text from jobs and pull requests goes in through textContent only.
 // Plain ES2015 with XMLHttpRequest, like runs.js, so older engines (and the wkhtmltoimage renderer) run it.
 (function () {
@@ -121,7 +121,10 @@
     if (view.sort === "job") return parts(w).job.toLowerCase();
     if (view.sort === "from") return who(w) && who(w).toLowerCase();
     if (view.sort === "pr") return w.pull || w.issue;
-    if (view.sort === "state") return RANK[w.stage] + w.state.toLowerCase();
+    if (view.sort === "state") {     // "Finished 28 Dec 23:20" goes by its time, not by how it reads
+      const text = w.state.toLowerCase();
+      return RANK[w.stage] + (finite(w.ended) && text.indexOf("finished ") === 0 ? "finished " + ("00000000000" + Math.floor(w.ended)).slice(-12) : text);
+    }
     return w.submitted;
   }
   function compare(a, b) {     // what is not known comes last, whatever the direction
@@ -287,9 +290,17 @@
     });
     return out;
   }
-  function place(body, rows) {
+  function selected(node) {
+    const s = window.getSelection ? window.getSelection() : null;
+    return !!s && !s.isCollapsed && s.containsNode(node, true);
+  }
+  // `hold` (a refresh, not a click): a row with selected text in it keeps its nodes until the selection is gone.
+  function place(body, rows, hold) {
     const active = document.activeElement, fold = active && active.getAttribute && active.getAttribute("data-fold");
     const more = active && active.getAttribute && active.getAttribute("data-open");
+    const inside = active && active.href ? Object.keys(drawn).filter(k => drawn[k].node.contains(active))[0] : null;
+    const href = inside ? active.href : null;
+    if (hold) rows = rows.map(r => has(drawn, r.key) && drawn[r.key] !== r && selected(drawn[r.key].node) ? drawn[r.key] : r);
     const wanted = {};
     rows.forEach(r => { wanted[r.key] = r; });
     Object.keys(drawn).forEach(key => {      // first what goes, so that what stays need not be moved
@@ -304,10 +315,10 @@
       if (body.childNodes[i] !== r.node) body.insertBefore(r.node, body.childNodes[i] || null);
       drawn[r.key] = r;
     });
-    if (!fold && !more) return;
-    if (document.activeElement === active) return;
-    const again = Array.prototype.filter.call(body.querySelectorAll("button"), b =>
-      fold ? b.getAttribute("data-fold") === fold : b.getAttribute("data-open") === more)[0];
+    if ((!fold && !more && !inside) || document.activeElement === active) return;
+    const again = inside ? has(drawn, inside) && Array.prototype.filter.call(drawn[inside].node.querySelectorAll("a"), a => a.href === href)[0]
+      : Array.prototype.filter.call(body.querySelectorAll("button"), b =>
+        fold ? b.getAttribute("data-fold") === fold : b.getAttribute("data-open") === more)[0];
     if (again) again.focus({preventScroll: true});
   }
   function text(node, words) { if (node.textContent !== words) node.textContent = words; }
@@ -339,15 +350,33 @@
       span(r.quiet_after_s) + ". Owners and blocker notes come from the operator's ledger (./fleet workload note)." +
       (live.available === false && live.reason ? " Whether a session is live is not known here: " + live.reason + "." : ""));
   }
-  function render() {
+  // Details that are open on a pull request's row stay open on the row that takes its place.
+  function follow() {
+    const now = {};
+    data.rows.forEach(w => { now[keyOf(w)] = true; });
+    let moved = false;
+    Object.keys(view.open).forEach(key => {
+      const m = /^pr(\d+):(.*)$/.exec(key);
+      if (!m || now[key]) return;
+      const n = Number(m[1]), unnamed = m[2] === "PR " + m[1];
+      const next = data.rows.filter(w => unnamed ? w.pull === n : w.workload === m[2] && (w.prs || []).indexOf(n) >= 0)[0];
+      if (!next) return;
+      view.open[keyOf(next)] = view.open[key];
+      delete view.open[key];
+      moved = true;
+    });
+    if (moved) keep();
+  }
+  function render(hold) {
     if (!data) return;
     const d = new Date(data.generated_at * 1000);
     text($("wl-age"), "As of " + two(d.getUTCHours()) + ":" + two(d.getUTCMinutes()) + ". Times are UTC." + (data.stale ? " Stale." : ""));
     try { controls(); notes(); } catch (e) { /* the table still renders */ }
+    follow();
     const words = view.find.toLowerCase().split(/\s+/).filter(Boolean);
     const shown = data.rows.filter(w => SHOW[view.filter][1](w) && found(w, words));
     // A search or a filter shows every hit, also in a folded group. Its headers then do not fold.
-    place($("wl-rows"), tableRows(shown, !words.length && !view.filter));
+    place($("wl-rows"), tableRows(shown, !words.length && !view.filter), hold);
     const cut = data.rows_total > data.rows.length;
     $("wl-empty").hidden = shown.length > 0 && !cut;
     text($("wl-empty"), !data.rows.length ? "No jobs found." : !shown.length ? "No job matches." :
@@ -382,7 +411,7 @@
     get("api/workloads").then(answer => {
       if (!valid(answer)) throw new Error("shape");
       data = answer;
-      render();
+      render(true);
     }).catch(() => {
       text($("wl-age"), data ? "Retrying. This is the last answer." : "Workloads unavailable");
     }).then(() => { timer = setTimeout(poll, 5000); });

@@ -885,6 +885,7 @@ def retry(name):
             if entry["workload"] == name and entry["status"] in ("refused", "new"):
                 entry.update(status="new", tries=0, next_try=0,
                              said=[s for s in entry["said"] if s not in ("refused", "retrying")])
+                entry.pop("why", None)
                 count += 1
         save(state)
     return count

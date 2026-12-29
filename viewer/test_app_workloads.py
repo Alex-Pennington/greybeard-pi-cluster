@@ -17,7 +17,7 @@ HOSTILE = "<img src=x onerror=alert(1)>"
 APP = r"""
 const vm = require("vm"), fs = require("fs");
 const plan = JSON.parse(fs.readFileSync(0, "utf8"));
-let made = 0, active = null;
+let made = 0, active = null, picked = null;
 class Node {
   constructor(tag) { Object.assign(this, {tag, childNodes: [], parentNode: null, dataset: {}, hidden: false, className: "", on: {}, attrs: {}, id: "", n: ++made}); }
   get firstChild() { return this.childNodes[0] || null; }
@@ -54,7 +54,8 @@ const localStorage = {getItem(k) { if (plan.locked) throw new Error("locked"); r
 let body = null; const timers = [];
 class XHR { open(m, path) { this.path = path; } setRequestHeader() {}
   send() { this.status = body ? 200 : 503; this.responseText = JSON.stringify(body); Promise.resolve().then(() => this.onload()); } }
-const context = {document, window: {localStorage}, localStorage, location: {hash: ""}, XMLHttpRequest: XHR, console, clearTimeout() {},
+const getSelection = () => ({isCollapsed: !picked, containsNode: node => node.contains(picked)});
+const context = {document, window: {localStorage, getSelection}, localStorage, location: {hash: ""}, XMLHttpRequest: XHR, console, clearTimeout() {},
   setTimeout: run => { timers.push(run); return timers.length; }};
 vm.createContext(context);
 const fire = (node, type) => { let n = node; const event = {target: node}; while (n) { (n.on[type] || []).forEach(run => run(event)); n = n.parentNode; } };
@@ -63,7 +64,7 @@ const look = () => ({
   rows: at("wl-rows").childNodes.map(tr => ({kind: tr.className.split(" ")[0], text: tr.childNodes.map(td => td.textContent), n: tr.n,
     links: tr.querySelectorAll("a").map(a => a.href), tags: [...new Set(["img", "script"].filter(t => tr.querySelectorAll(t).length))],
     fold: (tr.querySelectorAll("button")[0] || {attrs: {}}).attrs["aria-expanded"]})),
-  focus: active && (active.id || active.getAttribute("data-open") || active.getAttribute("data-fold")), find: at("wl-find").value,
+  focus: active && (active.id || active.getAttribute("data-open") || active.getAttribute("data-fold") || active.href), find: at("wl-find").value,
   sorted: at("wl-columns").childNodes.filter(th => th.attrs["aria-sort"]).map(th => [th.childNodes[0].getAttribute("data-sort"), th.attrs["aria-sort"]]),
   options: at("wl-filter").options.map(o => o.textContent), age: at("wl-age").textContent, problems: at("wl-problems").hidden ? "" : at("wl-problems").textContent,
   poke: at("wl-poke").hidden ? "" : at("wl-poke").textContent, empty: at("wl-empty").hidden ? "" : at("wl-empty").textContent, kept: kept[plan.store] || null});
@@ -78,6 +79,8 @@ const settle = () => new Promise(done => setImmediate(() => setImmediate(done)))
     else if (what === "sort") fire(at("wl-columns").childNodes.filter(th => th.childNodes[0].getAttribute("data-sort") === a)[0].childNodes[0], "click");
     else if (what === "set") { at(a).value = b; fire(at(a), a === "wl-find" ? "input" : "change"); }
     else if (what === "focus") (button(a, b) || at(a)).focus();
+    else if (what === "link") at("wl-rows").querySelectorAll("a").filter(x => x.href.endsWith(a))[b].focus();
+    else if (what === "select") picked = a === null ? null : at("wl-rows").querySelectorAll("span").concat(at("wl-rows").querySelectorAll("dd")).filter(x => x.textContent === a)[0];
     else fire(button(what, a), "click");
     await settle();
     out.push(look());
@@ -212,6 +215,48 @@ class Page(unittest.TestCase):
         nodes = [{r["n"] for r in o["rows"]} for o in out]
         self.assertEqual(len(nodes[2] - nodes[3]), 2)           # the changed row and the header whose count changed
         self.assertEqual((out[3]["focus"], out[5]["focus"], out[7]["focus"]), (key, "job:p/run", "wl-find"))
+
+    def test_a_refresh_gives_the_focus_back_to_a_link(self):
+        key, repo = "job:q/new", "https://github.com/Alex-Pennington/greybeard-pi-cluster/"
+        changed = [dict(r, state="one more") if r["workload"] == "q/new" else r for r in ROWS]
+        for at in (0, 1):               # the link in the row, then the one in the open details
+            out = self.go(answer(*ROWS), ["data-open", key], ["link", "pull/100", at], ["data", answer(*changed)])
+            self.assertEqual(out[3]["focus"], repo + "pull/100")
+            self.assertNotEqual([r["n"] for r in out[2]["rows"]], [r["n"] for r in out[3]["rows"]])
+
+    def test_a_refresh_leaves_a_row_with_selected_text_until_the_selection_is_gone(self):
+        key = "job:q/new"
+        changed = [dict(r, state="one more", reason="another") if r["workload"] == "q/new" else
+                   dict(r, state="two more") if r["workload"] == "p/mid" else r for r in ROWS]
+        for chosen in ("finished now", "because"):      # in the row, then in its details
+            out = self.go(answer(*ROWS), ["data-open", key], ["select", chosen if chosen != "finished now" else "new", None],
+                          ["data", answer(*changed)], ["select", None], ["data", answer(*changed)])
+            kept = lambda look: [r["n"] for r in look["rows"] if r["text"][0] == "newq" or r["kind"] == "wl-details"]
+            said = lambda look: " ".join(t for r in look["rows"] for t in r["text"])
+            row = 0 if chosen == "finished now" else 1
+            self.assertEqual(kept(out[3])[row], kept(out[2])[row])
+            self.assertIn("two more", said(out[3]))                 # the others do change
+            self.assertNotEqual(kept(out[5])[row], kept(out[2])[row])
+            self.assertIn("one more", said(out[5]))
+
+    def test_open_details_follow_a_pull_request_to_its_job(self):
+        asks = lambda name: job(name, "review", 1, pr=101, kind="submission")
+        for before, after in ((asks("p/x"), job("p/x", "queued", 1, pr=101)), (asks("PR 101"), asks("p/x"))):
+            out = self.go(answer(before), ["data-open", "pr101:" + before["workload"]], ["data", answer(after)])
+            self.assertEqual(len([r for r in out[2]["rows"] if r["kind"] == "wl-details"]), 1, before["workload"])
+        out = self.go(answer(asks("p/x")), ["data-open", "pr101:p/x"], ["data", answer(job("p/x", pr=7))])   # another one's run
+        self.assertEqual([r for r in out[2]["rows"] if r["kind"] == "wl-details"], [])
+
+    def test_state_sorts_finish_dates_by_time(self):
+        rows = [job("p/a", hours=50, state="Finished 9 Dec 10:00"), job("p/b", hours=30, state="Finished 10 Dec 10:00"),
+                job("p/c", hours=1, state="Finished today 09:00")]
+        out = self.go(answer(*rows), ["sort", "state"], ["sort", "state"])
+        self.assertEqual([self.names(o) for o in out[1:]], [["ap", "bp", "cp"], ["cp", "bp", "ap"]])
+
+    def test_a_narrow_window_does_not_cut_a_date(self):
+        style = (HERE / "style.css").read_text()     # the date keeps its own width; only the name may be cut
+        self.assertIn("grid-template-columns: fit-content(42%) max-content minmax(0, 1fr) auto auto;", style)
+        self.assertNotIn(".wl-at { font-size: 13px; color: var(--muted); overflow: hidden", style)
 
     def test_a_lost_answer_keeps_the_page(self):
         out = self.go(answer(*ROWS), ["data", None], ["data", dict(version=2)])

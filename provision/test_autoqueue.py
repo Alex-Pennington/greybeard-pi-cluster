@@ -268,7 +268,8 @@ class Autoqueue(unittest.TestCase):
         self.review(head)
         path = aq.verdict_file(60, head)
         path.write_text(path.read_text().replace("runs/123", "runs/124"))
-        aq.retry(NAME)
+        self.assertTrue(aq.retry(NAME))
+        self.assertNotIn("why", [e for e in aq.load()["tickets"].values() if e["workload"] == NAME][-1])
         self.refused("another build run")
 
     def test_a_damaged_verdict_is_a_fault_and_approves_nothing(self):
