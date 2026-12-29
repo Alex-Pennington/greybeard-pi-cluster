@@ -1368,3 +1368,37 @@ Session `tyr-pi-cluster-desk-1229-1014` (Tyr, job `d426ab5e`, on Saga, started b
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-29T10:14:00Z`, exit 0, up to this entry: 13 requests, 28 input, 144,338 cache write, 1,388,634 cache read, 16,037 output, peak context 155,071, 0 compactions. Review subagent: 6 requests, 12 input, 62,420 cache write, 224,625 cache read, 10,931 output, peak context 62,422, 0 compactions.
+
+## 2026-12-29: tyr-pi-cluster-wltab-1229-0959
+
+Session `tyr-pi-cluster-wltab-1229-0959` (Tyr, on Saga). Task on Alex's order: make the Workloads tab of the watch page useful.
+
+**Changed, live since 11:05 UTC**
+
+- `viewer/workload_view.py`, `viewer/workload_sources.py` (new), `viewer/workloads.js`, `viewer/index.html`, `viewer/style.css`: jobs are grouped by stage, newest submission first: waiting for review, queued, running, needs a look, finished in the last 7 days, older (folded). Every column sorts. A menu groups by submitter or project, a search box covers folded groups, and pin, bundle, soak and requests are under Details. The choices survive a refresh and a reload.
+- Pull requests that wait for review, are sent back (with the reason) or are merged and not yet queued have rows of their own.
+- An x86 job reads as waiting for the x86 cluster while no x86 host is ready.
+- `provision/reviewer.py`, `provision/autoqueue.py`: their state files also keep job names, reasons, opening times and the list of open pull requests, for the page only.
+- `provision/submission.py`, `provision/submit.py`: an optional submitter, `--by NAME` or `GREYBEARD_SUBMITTER`, written as `submitted_by` in `submission.json`.
+- Owner ledger, not in Git: the submitters of `candidate-1228-arm64`, `candidate-1228-lan-arm64`, `p1-core1228-hour99-arm64` and `p1-ring84-hour99-arm64-v3`, taken from the sessions that ran `submit.py`.
+
+**Verified**
+
+- GitHub `tests` run 52505443259 on the merged branch head: provision and viewer pass, on the branch and on main.
+- Independent review of the first version: no fault in data or the submission path, four page faults and seven smaller ones. All eleven are fixed with tests. The fixes had no second independent review.
+- The live page in headless Chrome at 1280 and 390 px with real data: 57 rows, no sideways scrolling, typing and link focus kept across refreshes, search and grouping kept across a reload, no script error.
+- The feed's workloads block is byte-identical to the earlier code on the same scratch data. The publisher reports fresh after the deploy.
+- A submissions pass after the deploy writes the list of open pull requests and exits 0. No pinned file changes and only the viewer restarts.
+
+**Known limits**
+
+- No pull request was open at the deploy, so the waiting and sent-back rows are seen only in tests and sample data.
+- `p1-ring84-hour99-arm64` and its `-v2` show "Not known": no record says who submitted them.
+- For about half an hour the ledger notes of four jobs held pull request numbers, which the public feed carries. The numbers (94, 96, 97) are public, and are removed from the notes.
+- After a rollback, the older reviewer refuses a submission that holds `submitted_by`.
+
+**Next:** no follow-ups.
+
+**Sessions started today:** none. Three subagents (build, review, fixes), all finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-29T09:59:00Z`, exit 0, up to this entry: 29 requests, 70 input, 275,087 cache write, 6,043,347 cache read, 30,241 output, peak context 285,818, 0 compactions. Build: 42 requests, 92 input, 322,736 cache write, 9,789,485 cache read, 97,564 output, peak 322,738. Review: 21 requests, 42 input, 189,248 cache write, 2,718,622 cache read, 34,306 output, peak 189,250. Fixes: 26 requests, 54 input, 173,553 cache write, 3,538,034 cache read, 34,408 output, peak 173,555. No compactions.
