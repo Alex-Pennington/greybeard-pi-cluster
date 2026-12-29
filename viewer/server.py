@@ -253,6 +253,8 @@ GENERAL_ISSUES = {
     "marscom-modem/p1-ring84-hour99-arm64-v3": 94,
     "marscom-modem/p1-core1228-hour99-arm64": 96,
     "marscom-modem/sindri-300s-interval-arm64": 95,
+    "marscom-modem/candidate-1228-arm64": 97,
+    "marscom-modem/candidate-1228-lan-arm64": 97,
 }
 
 

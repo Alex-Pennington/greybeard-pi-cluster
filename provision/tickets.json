@@ -53,6 +53,18 @@
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/51451561560",
     "try": 1
   },
+  "marscom-modem/candidate-1228-arm64": {
+    "manifest": "f55ade9604f069d190c2b2eeb5c3e046c80ecc3c00e0db98c6aef50cbc80863a",
+    "pr": 97,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52424774091",
+    "try": 1
+  },
+  "marscom-modem/candidate-1228-lan-arm64": {
+    "manifest": "64e17ac630d047d66eaff89ce13d2668f1a265b4faa4794fcdcc607a2f0dfb42",
+    "pr": 97,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52424774091",
+    "try": 1
+  },
   "marscom-modem/p1-core1228-hour99-arm64": {
     "manifest": "41f00eee1b09eebcd708c091861b84be6d2d6910fb6d5607982c4df850d2e195",
     "pr": 96,
