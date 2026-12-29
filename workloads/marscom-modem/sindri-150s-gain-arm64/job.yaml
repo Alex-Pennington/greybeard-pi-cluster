@@ -5,17 +5,17 @@ project: marscom-modem         # the two folder names, lowercase-with-hyphens
 job_name: sindri-150s-gain-arm64
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "7104a988fde30061d75786a9efa98c5d32b40399"    # submit.py writes this pin
   working_directory: workloads/marscom-modem/sindri-150s-gain-arm64                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "f3a025a52628db0952217e2826664d75ed8331f30c38c5894d36258e5e350a05"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/marscom-modem/sindri-150s-gain-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-150s-gain-arm64.zip
   binaries:
-    tx: "0000000000000000000000000000000000000000000000000000000000000000"
-    rx: "0000000000000000000000000000000000000000000000000000000000000000"
-    trial: "0000000000000000000000000000000000000000000000000000000000000000"
+    tx: "02428e26444c28d98002cee285b3be436367d370a4434df6b64b9f327d8924b0"
+    rx: "8d5c121548068ad2220efeba4eb20a1fa4136b82f6a252ae8be52c6f0f15292f"
+    trial: "2d8a5f3503d4429ac523fc97ee53f551233de0e8f362a4e28eeee1baac433d72"
 target:
   architecture: arm64    # the same as build.architecture
   os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64

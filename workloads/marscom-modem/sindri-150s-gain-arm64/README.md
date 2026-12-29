@@ -62,3 +62,9 @@ replays the Viterbi decisions, checks the first marker at 1920 and
 recomputes all 22 record gates and paired scores. It cannot independently
 rerun TX, the analog front end or file decode. Keep receipts private.
 The task uses a 420 s alarm, 60 s per child and a 480 s external budget.
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 54.1 MiB and 4.8 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 33 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52484725354)).
+<!-- /measured -->
