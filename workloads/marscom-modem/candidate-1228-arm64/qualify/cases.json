@@ -1,0 +1,16 @@
+[
+  {"name": "unit-good", "task": "unit/appa", "exit": 0, "expect": "accept"},
+  {"name": "unit-fewer-checks", "task": "unit/appa", "exit": 0, "expect": "reject"},
+  {"name": "unit-exit-status", "task": "unit/appa", "exit": 0, "expect": "reject"},
+  {"name": "m75-good", "task": "m75test/default", "exit": 0, "expect": "accept"},
+  {"name": "m75-one-fail", "task": "m75test/default", "exit": 0, "expect": "reject"},
+  {"name": "m75-missing-pass", "task": "m75test/default", "exit": 0, "expect": "reject"},
+  {"name": "m75-excision-case", "task": "m75test/default", "exit": 0, "expect": "reject"},
+  {"name": "edge-good", "task": "edge/75L/562/cut4000/chan/11", "exit": 0, "expect": "accept"},
+  {"name": "edge-control-fails", "task": "edge/75L/562/cut4000/chan/11", "exit": 0, "expect": "accept"},
+  {"name": "edge-payload", "task": "edge/75L/562/cut4000/chan/11", "exit": 0, "expect": "reject"},
+  {"name": "edge-excised", "task": "edge/75L/562/cut4000/chan/11", "exit": 0, "expect": "reject"},
+  {"name": "edge-no-eom", "task": "edge/75L/562/cut4000/chan/11", "exit": 0, "expect": "reject"},
+  {"name": "edge-no-silence", "task": "edge/75L/562/cut4000/chan/11", "exit": 0, "expect": "reject"},
+  {"name": "edge-other-seed", "task": "edge/75L/562/cut4000/chan/11", "exit": 0, "expect": "reject"}
+]
