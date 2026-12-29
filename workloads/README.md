@@ -23,6 +23,8 @@ python3 -B provision/submit.py --rebuild PROJECT/my-job        # builds again an
 
 **Running the command again is always the right next step**: after you correct something, after a timeout, after your session was cut off. It finds out what is done and goes on. The build takes a few minutes and the review up to 40 minutes, longer when others wait. If your tool stops long commands, run it in the background, or run it again. Without a login it looks at GitHub only every 150 seconds.
 
+To show on the cluster's Workloads page who submitted a job, add `--by NAME` or set `GREYBEARD_SUBMITTER`. This is optional: `submit.py` writes the name as `submitted_by` in `submission.json` together with the pins, and keeps it on a rebuild.
+
 Use `--rebuild` only when a message names it: when the build run does not fit the job, when the review was given up, or when someone merged the pull request before its review. It cannot lift a refusal.
 
 Before a build the command merges `origin/main` into your branch, and it builds again when the branch did not start from main itself. Do not rebase or force-push a branch that was submitted.
