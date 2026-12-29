@@ -4,16 +4,16 @@ project: marscom-modem
 job_name: candidate-1228-lan-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "4e5b373a82625913c6856be198f76c0fbc986ec1"
+  git_commit: "0000000000000000000000000000000000000000"
   working_directory: workloads/marscom-modem/candidate-1228-lan-arm64
 bundle:
-  sha256: "8a730c4fbd56c471ec81f67c0e27eafb2eb4fd0aefd414132bba31deb3892b0f"
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 build:
   architecture: arm64
   command: bash workloads/marscom-modem/candidate-1228-lan-arm64/build.sh
 
   binaries:
-    bin/m110_lan: "e836b31e22431e829d4a89f86ed109d802bb0a70325b566d008e8f489017cd63"
+    bin/m110_lan: "0000000000000000000000000000000000000000000000000000000000000000"
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
