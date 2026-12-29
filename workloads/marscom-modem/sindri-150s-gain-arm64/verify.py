@@ -97,4 +97,6 @@ else:
         check(l,a)
         check(r,a)
         require(l['whole']==r['whole'] and l['header']['whole_ok']==r['header']['whole_ok'],'file')
+        if label=='noise':
+            require(l['soft']!=r['soft'],'no observed intervention')
         require(norm(row['score'])==norm(compare(a,l,r)),'rescoring')
