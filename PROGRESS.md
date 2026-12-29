@@ -1343,3 +1343,28 @@ Session `tyr-pi-cluster-desk-1229-0456` (Tyr, job `5767755d`, on Saga, started b
 **Sessions started today:** none. One review subagent, finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-29T04:56:00Z`, exit 0, up to this entry: 13 requests, 28 input, 156,130 cache write, 1,472,171 cache read, 17,666 output, peak context 166,861, 0 compactions. Review subagent: 7 requests, 14 input, 84,059 cache write, 343,128 cache read, 12,394 output, peak context 84,061, 0 compactions.
+
+## 2026-12-29: tyr-pi-cluster-desk-1229-1014
+
+Session `tyr-pi-cluster-desk-1229-1014` (Tyr, job `d426ab5e`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/sindri-300s-terminal-arm64`, request `1798538128739536684-57a7b071a7a6`, posted on [#99](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/99#issuecomment-8182129373). 29 of 29 tasks accepted. The study fails the README's rule on accepted overruns: the stock stream decoder accepts six 270-byte outputs. The terminal trial meets every other condition: 20 accepted wrong messages of the fresh payloads become exact and none is lost.
+- Notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8182129711). Only this file changes in the repository.
+
+**Verified**
+
+- `./fleet result --job 1798538128739536684-57a7b071a7a6`: `completed`, 0 failed attempts, 0 missing, 0 invalid, 0 carried over.
+- Read-only Python over the receipts, exit 0: bit errors of the delivered bytes, counted against the payloads regenerated from the seeds, equal the stored stock scores in all 112 signals.
+- A separate agent recounts the posted report from the raw receipts with its own script and finds no wrong count. Three phrases are corrected in the posted comment afterwards.
+- No test suite ran; no code changed.
+
+**Next**
+
+- The accepted overruns are a fault in the stock receiver. The fix or test is the submitting project's to decide. No issue filed (burn-down rule).
+- `marscom-modem/sindri-i23-global-arm64` (#98) and `marscom-modem/sindri-150s-gain-arm64` (#100) have ended. The end-report timer has not asked for their reports yet; the desk starts a session when it does.
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-29T10:14:00Z`, exit 0, up to this entry: 13 requests, 28 input, 144,338 cache write, 1,388,634 cache read, 16,037 output, peak context 155,071, 0 compactions. Review subagent: 6 requests, 12 input, 62,420 cache write, 224,625 cache read, 10,931 output, peak context 62,422, 0 compactions.
