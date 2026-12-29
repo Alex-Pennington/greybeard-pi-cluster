@@ -1,0 +1,92 @@
+# One cluster job. The runner reads this file and never runs it through a shell: each command is a list of words.
+# It takes exactly these sections. workloads/README.md explains every limit.
+schema_version: 2
+project: marscom-modem         # the two folder names, lowercase-with-hyphens
+job_name: sindri-i23-global-arm64
+source:                  # what the bundle is built from
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  working_directory: workloads/marscom-modem/sindri-i23-global-arm64                  # the folder that holds the source
+bundle:
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+build:
+  architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
+  command: bash workloads/marscom-modem/sindri-i23-global-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-i23-global-arm64.zip
+  binaries:
+    appc_tx: "0000000000000000000000000000000000000000000000000000000000000000"
+    appc_rx: "0000000000000000000000000000000000000000000000000000000000000000"
+    observer: "0000000000000000000000000000000000000000000000000000000000000000"
+    fit: "0000000000000000000000000000000000000000000000000000000000000000"
+target:
+  architecture: arm64    # the same as build.architecture
+  os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
+  dependencies: []       # what the task needs beyond Python's standard library; it must be in the bundle
+tasks:
+  - {id: smoke, group: known, seed: 7700100}
+  - {id: bridge/0, group: paired, seed: 7610104}
+  - {id: bridge/1, group: paired, seed: 7660101}
+  - {id: bridge/2, group: paired, seed: 7660102}
+  - {id: bridge/3, group: paired, seed: 7660103}
+  - {id: bridge/4, group: paired, seed: 7660104}
+  - {id: bridge/5, group: paired, seed: 7690101}
+  - {id: bridge/6, group: paired, seed: 7690102}
+  - {id: bridge/7, group: paired, seed: 7690103}
+  - {id: bridge/8, group: paired, seed: 7690104}
+  - {id: fresh/0, group: paired, seed: 7700101}
+  - {id: fresh/1, group: paired, seed: 7700102}
+  - {id: fresh/2, group: paired, seed: 7700103}
+  - {id: fresh/3, group: paired, seed: 7700104}
+  - {id: fresh/4, group: paired, seed: 7700105}
+  - {id: fresh/5, group: paired, seed: 7700106}
+  - {id: fresh/6, group: paired, seed: 7700107}
+  - {id: fresh/7, group: paired, seed: 7700108}
+  - {id: fresh/8, group: paired, seed: 7700109}
+  - {id: fresh/9, group: paired, seed: 7700110}
+  - {id: fresh/10, group: paired, seed: 7700111}
+  - {id: fresh/11, group: paired, seed: 7700112}
+  - {id: fresh/12, group: paired, seed: 7700113}
+  - {id: fresh/13, group: paired, seed: 7700114}
+  - {id: fresh/14, group: paired, seed: 7700115}
+  - {id: fresh/15, group: paired, seed: 7700116}
+  - {id: fresh/16, group: paired, seed: 7700117}
+  - {id: fresh/17, group: paired, seed: 7700118}
+  - {id: fresh/18, group: paired, seed: 7700119}
+  - {id: fresh/19, group: paired, seed: 7700120}
+  - {id: fresh/20, group: paired, seed: 7700121}
+  - {id: fresh/21, group: paired, seed: 7700122}
+  - {id: fresh/22, group: paired, seed: 7700123}
+  - {id: fresh/23, group: paired, seed: 7700124}
+commands:                # one per task group
+  known:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}", --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]
+  paired:
+    # The first word is /usr/bin/python3, then -I and a script in the bundle; or a program of build.binaries.
+    # Placeholders: {task_id} {group} {seed} {attempt_dir} {work_dir} {param.NAME}
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]      # a task that ends with another status failed and is tried again
+smoke:
+  task: smoke          # runs first and alone; it has a known answer
+  boards: 1              # 1, or 2 to qualify on two boards
+  expect_exit: 0
+verifier:                # a Python script of the bundle that judges each result, on the controller
+  # Placeholders: {task_id} {group} {seed} {attempt_dir} {exit} {param.NAME}
+  argv: [/usr/bin/python3, -I, verify.py, --task-id, "{task_id}", --seed, "{seed}",
+         --attempt-dir, "{attempt_dir}", --exit, "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60    # at most 600
+  memory_mib: 256        # at most 1024
+resources:               # of one task
+  cpus: 1                # always 1
+  peak_ram_mib: 64       # the task is stopped above this
+  scratch_mib: 16        # attempt_dir and work_dir together
+  timeout_seconds: 300    # the task is stopped after this
+  output_mib: 1          # attempt_dir, which is returned
+  min_available_mib: 256 # free memory a board must have before the task starts
+  expected_seconds: 60    # the longest task, on a Pi 4
+outputs: [result.json]
+constraints:             # always these three
+  offline: true
+  physical_rf: false
+  privileged_access: false
