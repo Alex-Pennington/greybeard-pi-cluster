@@ -66,4 +66,4 @@ Transport SHA-256 is `b7e8c619168498a8060781cfbfd6d2c5008cca662c305e75ba8dff1a97
 
 The private path in `local/controller/latest-matrix` identifies the attempt. Inspect `progress`, each `wave-*/checked`, the original Ansible plans, returned ZIPs, the 792 `accepted/` links, `records.jsonl`, `differences.jsonl` and the final `summary`. Reject a result that omits a base, an arm, either receiver or any required observation. Preserve per-ID differences even if exact-delivery totals agree.
 
-The submitter's `reproduce/tables.py` takes `--records "$RUN/records.jsonl" --cases "$WORK/design/base-cases.csv" --out "$REPORT"`. Keep the original generated tables in private storage. Public reports use only reviewed comparison fields and aggregates with no station identifiers, private paths or raw logs.
+The submitter's `reproduce/tables.py` takes `--records "$RUN/records.jsonl" --cases "$WORK/design/base-cases.csv" --out "$REPORT"`. Keep the original generated tables in private storage. Public reports use only reviewed comparison fields and aggregates with no station identifiers or raw logs.
