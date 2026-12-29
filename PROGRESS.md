@@ -1425,3 +1425,27 @@ Session `tyr-pi-cluster-desk-1229-1114` (Tyr, job `3e021adb`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-29T11:04:00Z`, exit 0, up to this entry: 11 requests, 22 input, 140,797 cache write, 1,030,470 cache read, 15,665 output, peak context 151,528, 0 compactions.
+
+## 2026-12-29: tyr-pi-cluster-desk-1229-1842
+
+Session `tyr-pi-cluster-desk-1229-1842` (Tyr, job `1eb931fa`, on Saga, started by the desk timer).
+
+**What changed**
+
+- The per-task exports of four WID 0 requests (#39 and #34, ARM64 and x86_64) are on Munin in `/home/rayven/cluster-exports/wid0/`, read-only and outside Git. Alex ruled the same day that these results are not private. This replaces the 2026-12-24 note that they stay on the controller. Answer on [#39](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/39#issuecomment-8196129941), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8196130213).
+- Route: rsync over the existing SSH access from Saga to Munin. No access changed.
+- The raw `metrics.json` receipts stay on the controller: they name boards and hosts. A `lineage.json` per request carries the task, bundle, timing and digest fields without them.
+- Only this file changes in the repository.
+
+**Verified**
+
+- `python3 -I verify.py` on Saga and on Munin: 709, 709, 25 and 25 tasks, all four export digests equal the published ones.
+- `sha256sum --quiet -c MANIFEST.sha256` on Munin: exit 0.
+- A pattern search and a listing of the text values in all 1,468 results: no secret, credential or host detail.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** no follow-ups. #39 stays open; closing it is the submitting project's to decide.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-29T18:42:00Z`, exit 0, up to this entry: 10 requests, 20 input, 139,929 cache write, 983,342 cache read, 11,128 output, peak context 150,660, 0 compactions.
