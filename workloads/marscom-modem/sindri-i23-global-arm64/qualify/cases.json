@@ -1,0 +1,32 @@
+[
+  {
+    "name": "good",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "other-task",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "wrong-choice",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "wrong-energy",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "wrong-index",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  }
+]
