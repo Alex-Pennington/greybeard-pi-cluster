@@ -89,6 +89,12 @@
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52341893107",
     "try": 1
   },
+  "marscom-modem/sindri-150s-gain-arm64": {
+    "manifest": "01eed49f1f6e34dee45089374b35e556c23790eca408cfa66f2aac61598522cd",
+    "pr": 100,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52484725354",
+    "try": 1
+  },
   "marscom-modem/sindri-300s-interval-arm64": {
     "manifest": "75addb19adc048cd463ab8ede20b2af452bce1f6a396b48880745068da379a47",
     "pr": 95,
