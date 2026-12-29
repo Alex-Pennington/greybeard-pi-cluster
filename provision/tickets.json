@@ -77,6 +77,12 @@
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52341893107",
     "try": 1
   },
+  "marscom-modem/sindri-300s-interval-arm64": {
+    "manifest": "75addb19adc048cd463ab8ede20b2af452bce1f6a396b48880745068da379a47",
+    "pr": 95,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52365359786",
+    "try": 1
+  },
   "marscom-modem/sindri-appc-probe-arm64": {
     "manifest": "61d14ae12a53e01cf52176ee19a847286d1b0dc947bbcaaeca59d7a244cbebc0",
     "pr": 89,
