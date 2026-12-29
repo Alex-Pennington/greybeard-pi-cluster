@@ -60,8 +60,20 @@ and work arrays. The runner measures wall time and samples combined
 RSS of the task and children. The maximum below spans all six paths.
 The other 81 cases are unmeasured until fleet execution.
 
+[ARM64 measurement](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52602098051/job/162771018505)
+on the unchanged bundle, with all six verifier decisions accepted.
+
+| Task | Peak MiB | Seconds |
+|---|---:|---:|
+| smoke | 44.8 | 2.4 |
+| anchor-29120103-pos | 53.1 | 4.2 |
+| repro-29120113-neg | 51.9 | 2.7 |
+| repro-29120114-pos | 53.1 | 3.5 |
+| repro-29120111-base | 48.7 | 4.1 |
+| repro-29120113-null | 46.9 | 2.6 |
+
 <!-- measured: submit.py writes this part -->
-Measured peak RSS 44.9 MiB and 2.4 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 87 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52600645950)).
+Measured peak RSS 53.1 MiB and 4.2 s for the longest task measured, on GitHub's hosted arm64 runner: 6 of 87 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52602098051)).
 <!-- /measured -->
 
 ## Limits
