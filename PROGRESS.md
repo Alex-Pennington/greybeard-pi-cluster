@@ -1317,3 +1317,29 @@ Session `tyr-pi-cluster-boards-1228-1232` (Tyr, job `9aa27e31`, on Saga). Order 
 **Sessions started today:** none. Three subagents (build, review, fixes), all finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-28T12:30:00Z`, exit 0, up to this entry: 33 requests, 86 input, 449,359 cache write, 5,873,809 cache read, 26,635 output, peak context 240,103, 0 compactions. Build: 19 requests, 38 input, 142,741 cache write, 1,848,911 cache read, 41,519 output, peak context 142,743. Review: 8 requests, 16 input, 165,601 cache write, 656,003 cache read, 26,344 output, peak context 165,603. Fixes: 16 requests, 32 input, 85,967 cache write, 1,066,351 cache read, 22,118 output, peak context 94,414. No compactions.
+
+## 2026-12-29: tyr-pi-cluster-desk-1229-0456
+
+Session `tyr-pi-cluster-desk-1229-0456` (Tyr, job `5767755d`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/sindri-300s-interval-arm64`, request `1798507283050726002-53afb3b8c50c`, posted on [#95](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/95#issuecomment-8174945847). 37 of 37 tasks accepted. The offline replay passes the README's test: 37 accepted wrong messages of the held-out payloads become exact, none is lost and no new wrong bit appears.
+- Detailed end reports for `marscom-modem/candidate-1228-arm64`, request `1798508202671931519-57fac9d6f979`, and `marscom-modem/candidate-1228-lan-arm64`, request `1798508209727457587-481e9316c3ad`, posted on [#97](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/97#issuecomment-8174946051). 43 of 43 tasks accepted. The candidate excises no frame; the control excises one on the seven signals that the README names for x86.
+- Notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8174946317). Only this file changes in the repository.
+
+**Verified**
+
+- `./fleet result --job REQUEST_ID` for the three requests: `completed`, 0 failed attempts, 0 missing, 0 invalid, 0 carried over.
+- Read-only Python over the receipts, exit 0: delivered bytes compared with the payloads regenerated from the seeds, for both workloads.
+- A separate agent recounts both drafts from the raw receipts with its own script before posting. It finds one wrong total, 58 wrong blocks marked as passing in stock and not 59. The posted report has 58.
+- `./fleet reports status`: no question or request waiting. No test suite ran; no code changed.
+
+**Next**
+
+- The 300S replay is an offline result at one disturbance position and one message length. Integration and live timing are the submitting project's to decide.
+- No issue filed (burn-down rule).
+
+**Sessions started today:** none. One review subagent, finished.
+
+**Tokens:** `weekly-tokens.py 2026-12-29T04:56:00Z`, exit 0, up to this entry: 13 requests, 28 input, 156,130 cache write, 1,472,171 cache read, 17,666 output, peak context 166,861, 0 compactions. Review subagent: 7 requests, 14 input, 84,059 cache write, 343,128 cache read, 12,394 output, peak context 84,061, 0 compactions.
