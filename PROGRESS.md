@@ -1473,3 +1473,25 @@ Session `tyr-pi-cluster-desk-1229-1942` (Tyr, job `a0f2f60d`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-29T19:42:00Z`, exit 0, up to this entry: reqs 12; tok {"input_tokens": 24, "cache_creation_input_tokens": 143454, "cache_read_input_tokens": 1275963, "output_tokens": 15322}; peak 154185; comp 0.
+
+## 2026-12-29: tyr-pi-cluster-desk-1229-2028
+
+Session `tyr-pi-cluster-desk-1229-2028` (Tyr, job `05c017be`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-adjacent-arm64`, request `1798574936567950805-c7e68b0fada5`, on [#101](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/101#issuecomment-8199022606), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8199022861). The candidate passes the frozen ARM64 screen: independent exact deliveries 29 to 32 of 48, no loss, no new wrong payload; 11 wrong deliveries remain.
+- The report flags one row of the preliminary x86 table: published as 5/3/4 to 6/2/4, reproduced as 4/3/5 to 5/2/5.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 87 accepted ZIPs: 87 exit 0, 87 distinct waves, no swap. `./fleet result`: 87 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (x86_64, GCC 13.3), outside the cluster queue: the job's `task.py` on the 23 smoke, selected and reproduction tasks gives the same decisions and payload digests as the Pis. `python3 -B tests/wid0_integrity/adjacent603h.py` at the pinned modem commit, exit 0, gives 4/3/5 to 5/2/5. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** the table row is Sindri's to check and correct, as the report asks. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-29T20:28:00Z`, exit 0, up to this entry: reqs 18; tok {"input_tokens": 36, "cache_creation_input_tokens": 131635, "cache_read_input_tokens": 1807544, "output_tokens": 16602}; peak 142366; comp 0.
