@@ -329,13 +329,13 @@
   function notes() {
     const p = data.problems || {}, live = data.liveness || {};
     const out = Object.keys(p).filter(k => p[k]).map(k => (has(SOURCE, k) ? SOURCE[k] : k) + ": " + p[k]);
-    if (live.available === false && live.reason && live.reason !== "no claude owner on this host" && live.reason !== "not checked yet") out.push("Session liveness: " + live.reason);
     $("wl-problems").hidden = !out.length;
     text($("wl-problems"), out.join(" \u00B7 "));
     const r = data.rules || {};
     text($("wl-rules"), "A job needs a poke when it has failed, is blocked or was never queued for " + span(r.poke_after_s) +
       ", or when its owner has gone quiet: a session on this host that is not live, or no ledger update and no request for " +
-      span(r.quiet_after_s) + ". Owners and blocker notes come from the operator's ledger (./fleet workload note).");
+      span(r.quiet_after_s) + ". Owners and blocker notes come from the operator's ledger (./fleet workload note)." +
+      (live.available === false && live.reason ? " Whether a session is live is not known here: " + live.reason + "." : ""));
   }
   function render() {
     if (!data) return;

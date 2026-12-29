@@ -469,7 +469,7 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
 .wl-group button::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 11px 3px 2px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
 .wl-group button[aria-expanded=true]::before { transform: rotate(45deg); }
 .wl-count { color: var(--muted); font-weight: 400; }
-.wl-nothing td { color: var(--muted); }
+.wl-table .wl-nothing td { color: var(--muted); text-align: left; }
 .wl-job { width: 30%; overflow-wrap: anywhere; }
 .wl-name { font-weight: 500; }
 .wl-project { display: block; color: var(--muted); font-size: 12.5px; }
