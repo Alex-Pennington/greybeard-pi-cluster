@@ -5,110 +5,125 @@ project: marscom-modem         # the two folder names, lowercase-with-hyphens
 job_name: sindri-wid0-adjacent-arm64
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0766815a9c12ac6a5e8585f4fb4b75d18effa715"    # submit.py writes this pin
+  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
   working_directory: workloads/marscom-modem/sindri-wid0-adjacent-arm64                  # the folder that holds the source
 bundle:
-  sha256: "3763e5f18ad21d0b36c80853163dbd3ce3eda43c6a8cfb39ed5e4106adc7917d"    # and this one
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/marscom-modem/sindri-wid0-adjacent-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-wid0-adjacent-arm64.zip
   binaries:
-    stock: "77d3e28935c9a999824fabfb592bee50ca5981748eef81eeede3cf5b775a621d"
-    adjacent: "748245c6998f4c575e2eb6e1d602900b875489846583356a7e03bea28e436286"
+    stock: "0000000000000000000000000000000000000000000000000000000000000000"
+    adjacent: "0000000000000000000000000000000000000000000000000000000000000000"
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
   dependencies: []
 tasks:
-  - {id: smoke, group: pair, seed: 29120200}
-  - {id: anchor-29120102-neg, group: pair, seed: 29120102}
-  - {id: anchor-29120103-neg, group: pair, seed: 29120103}
-  - {id: anchor-29120104-neg, group: pair, seed: 29120104}
-  - {id: anchor-29120107-neg, group: pair, seed: 29120107}
-  - {id: anchor-29120103-pos, group: pair, seed: 29120103}
-  - {id: anchor-29120107-pos, group: pair, seed: 29120107}
-  - {id: repro-29120111-base, group: pair, seed: 29120111}
-  - {id: repro-29120111-pos, group: pair, seed: 29120111}
-  - {id: repro-29120111-neg, group: pair, seed: 29120111}
-  - {id: repro-29120111-null, group: pair, seed: 29120111}
-  - {id: repro-29120112-base, group: pair, seed: 29120112}
-  - {id: repro-29120112-pos, group: pair, seed: 29120112}
-  - {id: repro-29120112-neg, group: pair, seed: 29120112}
-  - {id: repro-29120112-null, group: pair, seed: 29120112}
-  - {id: repro-29120113-base, group: pair, seed: 29120113}
-  - {id: repro-29120113-pos, group: pair, seed: 29120113}
-  - {id: repro-29120113-neg, group: pair, seed: 29120113}
-  - {id: repro-29120113-null, group: pair, seed: 29120113}
-  - {id: repro-29120114-base, group: pair, seed: 29120114}
-  - {id: repro-29120114-pos, group: pair, seed: 29120114}
-  - {id: repro-29120114-neg, group: pair, seed: 29120114}
-  - {id: repro-29120114-null, group: pair, seed: 29120114}
-  - {id: independent-29120201-base, group: pair, seed: 29120201}
-  - {id: independent-29120201-pos, group: pair, seed: 29120201}
-  - {id: independent-29120201-neg, group: pair, seed: 29120201}
-  - {id: independent-29120201-null, group: pair, seed: 29120201}
-  - {id: independent-29120202-base, group: pair, seed: 29120202}
-  - {id: independent-29120202-pos, group: pair, seed: 29120202}
-  - {id: independent-29120202-neg, group: pair, seed: 29120202}
-  - {id: independent-29120202-null, group: pair, seed: 29120202}
-  - {id: independent-29120203-base, group: pair, seed: 29120203}
-  - {id: independent-29120203-pos, group: pair, seed: 29120203}
-  - {id: independent-29120203-neg, group: pair, seed: 29120203}
-  - {id: independent-29120203-null, group: pair, seed: 29120203}
-  - {id: independent-29120204-base, group: pair, seed: 29120204}
-  - {id: independent-29120204-pos, group: pair, seed: 29120204}
-  - {id: independent-29120204-neg, group: pair, seed: 29120204}
-  - {id: independent-29120204-null, group: pair, seed: 29120204}
-  - {id: independent-29120205-base, group: pair, seed: 29120205}
-  - {id: independent-29120205-pos, group: pair, seed: 29120205}
-  - {id: independent-29120205-neg, group: pair, seed: 29120205}
-  - {id: independent-29120205-null, group: pair, seed: 29120205}
-  - {id: independent-29120206-base, group: pair, seed: 29120206}
-  - {id: independent-29120206-pos, group: pair, seed: 29120206}
-  - {id: independent-29120206-neg, group: pair, seed: 29120206}
-  - {id: independent-29120206-null, group: pair, seed: 29120206}
-  - {id: independent-29120207-base, group: pair, seed: 29120207}
-  - {id: independent-29120207-pos, group: pair, seed: 29120207}
-  - {id: independent-29120207-neg, group: pair, seed: 29120207}
-  - {id: independent-29120207-null, group: pair, seed: 29120207}
-  - {id: independent-29120208-base, group: pair, seed: 29120208}
-  - {id: independent-29120208-pos, group: pair, seed: 29120208}
-  - {id: independent-29120208-neg, group: pair, seed: 29120208}
-  - {id: independent-29120208-null, group: pair, seed: 29120208}
-  - {id: independent-29120209-base, group: pair, seed: 29120209}
-  - {id: independent-29120209-pos, group: pair, seed: 29120209}
-  - {id: independent-29120209-neg, group: pair, seed: 29120209}
-  - {id: independent-29120209-null, group: pair, seed: 29120209}
-  - {id: independent-29120210-base, group: pair, seed: 29120210}
-  - {id: independent-29120210-pos, group: pair, seed: 29120210}
-  - {id: independent-29120210-neg, group: pair, seed: 29120210}
-  - {id: independent-29120210-null, group: pair, seed: 29120210}
-  - {id: independent-29120211-base, group: pair, seed: 29120211}
-  - {id: independent-29120211-pos, group: pair, seed: 29120211}
-  - {id: independent-29120211-neg, group: pair, seed: 29120211}
-  - {id: independent-29120211-null, group: pair, seed: 29120211}
-  - {id: independent-29120212-base, group: pair, seed: 29120212}
-  - {id: independent-29120212-pos, group: pair, seed: 29120212}
-  - {id: independent-29120212-neg, group: pair, seed: 29120212}
-  - {id: independent-29120212-null, group: pair, seed: 29120212}
-  - {id: independent-29120213-base, group: pair, seed: 29120213}
-  - {id: independent-29120213-pos, group: pair, seed: 29120213}
-  - {id: independent-29120213-neg, group: pair, seed: 29120213}
-  - {id: independent-29120213-null, group: pair, seed: 29120213}
-  - {id: independent-29120214-base, group: pair, seed: 29120214}
-  - {id: independent-29120214-pos, group: pair, seed: 29120214}
-  - {id: independent-29120214-neg, group: pair, seed: 29120214}
-  - {id: independent-29120214-null, group: pair, seed: 29120214}
-  - {id: independent-29120215-base, group: pair, seed: 29120215}
-  - {id: independent-29120215-pos, group: pair, seed: 29120215}
-  - {id: independent-29120215-neg, group: pair, seed: 29120215}
-  - {id: independent-29120215-null, group: pair, seed: 29120215}
-  - {id: independent-29120216-base, group: pair, seed: 29120216}
-  - {id: independent-29120216-pos, group: pair, seed: 29120216}
-  - {id: independent-29120216-neg, group: pair, seed: 29120216}
-  - {id: independent-29120216-null, group: pair, seed: 29120216}
+  - {id: smoke, group: clean, seed: 29120200}
+  - {id: anchor-29120103-pos, group: selected, seed: 29120103}
+  - {id: repro-29120113-neg, group: neg, seed: 29120113}
+  - {id: repro-29120114-pos, group: pos, seed: 29120114}
+  - {id: repro-29120111-base, group: base, seed: 29120111}
+  - {id: repro-29120113-null, group: noise, seed: 29120113}
+  - {id: anchor-29120102-neg, group: selected, seed: 29120102}
+  - {id: anchor-29120103-neg, group: selected, seed: 29120103}
+  - {id: anchor-29120104-neg, group: selected, seed: 29120104}
+  - {id: anchor-29120107-neg, group: selected, seed: 29120107}
+  - {id: anchor-29120107-pos, group: selected, seed: 29120107}
+  - {id: repro-29120111-pos, group: pos, seed: 29120111}
+  - {id: repro-29120111-neg, group: neg, seed: 29120111}
+  - {id: repro-29120111-null, group: noise, seed: 29120111}
+  - {id: repro-29120112-base, group: base, seed: 29120112}
+  - {id: repro-29120112-pos, group: pos, seed: 29120112}
+  - {id: repro-29120112-neg, group: neg, seed: 29120112}
+  - {id: repro-29120112-null, group: noise, seed: 29120112}
+  - {id: repro-29120113-base, group: base, seed: 29120113}
+  - {id: repro-29120113-pos, group: pos, seed: 29120113}
+  - {id: repro-29120114-base, group: base, seed: 29120114}
+  - {id: repro-29120114-neg, group: neg, seed: 29120114}
+  - {id: repro-29120114-null, group: noise, seed: 29120114}
+  - {id: independent-29120201-base, group: base, seed: 29120201}
+  - {id: independent-29120201-pos, group: pos, seed: 29120201}
+  - {id: independent-29120201-neg, group: neg, seed: 29120201}
+  - {id: independent-29120201-null, group: noise, seed: 29120201}
+  - {id: independent-29120202-base, group: base, seed: 29120202}
+  - {id: independent-29120202-pos, group: pos, seed: 29120202}
+  - {id: independent-29120202-neg, group: neg, seed: 29120202}
+  - {id: independent-29120202-null, group: noise, seed: 29120202}
+  - {id: independent-29120203-base, group: base, seed: 29120203}
+  - {id: independent-29120203-pos, group: pos, seed: 29120203}
+  - {id: independent-29120203-neg, group: neg, seed: 29120203}
+  - {id: independent-29120203-null, group: noise, seed: 29120203}
+  - {id: independent-29120204-base, group: base, seed: 29120204}
+  - {id: independent-29120204-pos, group: pos, seed: 29120204}
+  - {id: independent-29120204-neg, group: neg, seed: 29120204}
+  - {id: independent-29120204-null, group: noise, seed: 29120204}
+  - {id: independent-29120205-base, group: base, seed: 29120205}
+  - {id: independent-29120205-pos, group: pos, seed: 29120205}
+  - {id: independent-29120205-neg, group: neg, seed: 29120205}
+  - {id: independent-29120205-null, group: noise, seed: 29120205}
+  - {id: independent-29120206-base, group: base, seed: 29120206}
+  - {id: independent-29120206-pos, group: pos, seed: 29120206}
+  - {id: independent-29120206-neg, group: neg, seed: 29120206}
+  - {id: independent-29120206-null, group: noise, seed: 29120206}
+  - {id: independent-29120207-base, group: base, seed: 29120207}
+  - {id: independent-29120207-pos, group: pos, seed: 29120207}
+  - {id: independent-29120207-neg, group: neg, seed: 29120207}
+  - {id: independent-29120207-null, group: noise, seed: 29120207}
+  - {id: independent-29120208-base, group: base, seed: 29120208}
+  - {id: independent-29120208-pos, group: pos, seed: 29120208}
+  - {id: independent-29120208-neg, group: neg, seed: 29120208}
+  - {id: independent-29120208-null, group: noise, seed: 29120208}
+  - {id: independent-29120209-base, group: base, seed: 29120209}
+  - {id: independent-29120209-pos, group: pos, seed: 29120209}
+  - {id: independent-29120209-neg, group: neg, seed: 29120209}
+  - {id: independent-29120209-null, group: noise, seed: 29120209}
+  - {id: independent-29120210-base, group: base, seed: 29120210}
+  - {id: independent-29120210-pos, group: pos, seed: 29120210}
+  - {id: independent-29120210-neg, group: neg, seed: 29120210}
+  - {id: independent-29120210-null, group: noise, seed: 29120210}
+  - {id: independent-29120211-base, group: base, seed: 29120211}
+  - {id: independent-29120211-pos, group: pos, seed: 29120211}
+  - {id: independent-29120211-neg, group: neg, seed: 29120211}
+  - {id: independent-29120211-null, group: noise, seed: 29120211}
+  - {id: independent-29120212-base, group: base, seed: 29120212}
+  - {id: independent-29120212-pos, group: pos, seed: 29120212}
+  - {id: independent-29120212-neg, group: neg, seed: 29120212}
+  - {id: independent-29120212-null, group: noise, seed: 29120212}
+  - {id: independent-29120213-base, group: base, seed: 29120213}
+  - {id: independent-29120213-pos, group: pos, seed: 29120213}
+  - {id: independent-29120213-neg, group: neg, seed: 29120213}
+  - {id: independent-29120213-null, group: noise, seed: 29120213}
+  - {id: independent-29120214-base, group: base, seed: 29120214}
+  - {id: independent-29120214-pos, group: pos, seed: 29120214}
+  - {id: independent-29120214-neg, group: neg, seed: 29120214}
+  - {id: independent-29120214-null, group: noise, seed: 29120214}
+  - {id: independent-29120215-base, group: base, seed: 29120215}
+  - {id: independent-29120215-pos, group: pos, seed: 29120215}
+  - {id: independent-29120215-neg, group: neg, seed: 29120215}
+  - {id: independent-29120215-null, group: noise, seed: 29120215}
+  - {id: independent-29120216-base, group: base, seed: 29120216}
+  - {id: independent-29120216-pos, group: pos, seed: 29120216}
+  - {id: independent-29120216-neg, group: neg, seed: 29120216}
+  - {id: independent-29120216-null, group: noise, seed: 29120216}
 commands:
-  pair:
+  clean:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  selected:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  neg:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  pos:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  base:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  noise:
     argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
     exit_codes: [0]
 smoke:
@@ -122,12 +137,12 @@ verifier:
   memory_mib: 256
 resources:
   cpus: 1
-  peak_ram_mib: 320
+  peak_ram_mib: 160
   scratch_mib: 128
   timeout_seconds: 900
   output_mib: 1
   min_available_mib: 560
-  expected_seconds: 100
+  expected_seconds: 40
 outputs: [result.json]
 constraints:
   offline: true

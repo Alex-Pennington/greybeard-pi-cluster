@@ -51,6 +51,15 @@ score, changed task and missing file.
 
 ## Memory and time
 
+The hosted ARM64 measurement covers the first task of each of six
+groups. These are smoke, anchor-29120103-pos, repro-29120113-neg,
+repro-29120114-pos, repro-29120111-base and repro-29120113-null.
+Both shifted signs include the FFT, fractional interpolation, noise
+and sequential receivers. All shifts use the same waveform length
+and work arrays. The runner measures wall time and samples combined
+RSS of the task and children. The maximum below spans all six paths.
+The other 81 cases are unmeasured until fleet execution.
+
 <!-- measured: submit.py writes this part -->
 Measured peak RSS 44.9 MiB and 2.4 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 87 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52600645950)).
 <!-- /measured -->
