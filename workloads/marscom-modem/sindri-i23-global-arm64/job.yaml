@@ -5,18 +5,18 @@ project: marscom-modem         # the two folder names, lowercase-with-hyphens
 job_name: sindri-i23-global-arm64
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "2e95cef16644ab3ddb3f33cd59a05a82a38d785f"    # submit.py writes this pin
   working_directory: workloads/marscom-modem/sindri-i23-global-arm64                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "f0dfa21a05ec6bd5db5e438180dc06063ac040af922eda370f201d7d58012142"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/marscom-modem/sindri-i23-global-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-i23-global-arm64.zip
   binaries:
-    appc_tx: "0000000000000000000000000000000000000000000000000000000000000000"
-    appc_rx: "0000000000000000000000000000000000000000000000000000000000000000"
-    observer: "0000000000000000000000000000000000000000000000000000000000000000"
-    fit: "0000000000000000000000000000000000000000000000000000000000000000"
+    appc_tx: "74ec7ee7d5107eba7c42bd6d1121714e9bb5cc10bb55f5ae9ec9cc628c712cce"
+    appc_rx: "9d73d09105892294d50f818ee81d4bd8eace6c3c1d3172a8014a421945e4a6cf"
+    observer: "3cc2c4524147d854daf1ae50f7ce782cf465c271ed583f48060ef5c1f825f4a7"
+    fit: "8beae1332ffb075106d983e21e8a689acace9c58319220213ef4333d5415f0d2"
 target:
   architecture: arm64    # the same as build.architecture
   os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64

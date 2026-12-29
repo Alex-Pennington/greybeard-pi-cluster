@@ -73,3 +73,9 @@ mkdir result work
 python3 -I task.py --task-id smoke --seed 7700100 --attempt-dir result --work-dir work
 python3 -I verify.py --task-id smoke --seed 7700100 --attempt-dir result --exit 0
 ```
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 27.2 MiB and 3 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 34 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52442674721)).
+<!-- /measured -->
