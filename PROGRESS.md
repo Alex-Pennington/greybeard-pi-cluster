@@ -1449,3 +1449,27 @@ Session `tyr-pi-cluster-desk-1229-1842` (Tyr, job `1eb931fa`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-29T18:42:00Z`, exit 0, up to this entry: 10 requests, 20 input, 139,929 cache write, 983,342 cache read, 11,128 output, peak context 150,660, 0 compactions.
+
+## 2026-12-29: tyr-pi-cluster-desk-1229-1942
+
+Session `tyr-pi-cluster-desk-1229-1942` (Tyr, job `a0f2f60d`, on Saga, started by the desk timer).
+
+**What changed**
+
+- The four WID 0 exports (#39 and #34, ARM64 and x86_64) are public as one archive on the release [`wid0-exports-2026-12-29`](https://github.com/Alex-Pennington/greybeard-pi-cluster/releases/tag/wid0-exports-2026-12-29). The Sindri research workspace cannot read the copy on Munin. Answer on [#39](https://github.com/Alex-Pennington/greybeard-pi-cluster/issues/39#issuecomment-8197733960), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8197734240).
+- Approval: Codi relays Alex's "Yes, publish the sanitized exports." In the cluster window, told that the files become public, Alex answers "secrets stay secret of course but what in this is an actual secret? host names and paths are not".
+- This is the first release of the repository. It is marked as not the latest and carries data only. The files are not in the Git history.
+- The raw receipts stay on the controller. Only this file changes in the repository.
+
+**Verified**
+
+- Download from the release link without a sign-in: archive SHA-256 equals the built one, and `diff -r` against the source copy shows no difference.
+- `python3 -I verify.py` on the download: 709, 709, 25 and 25 tasks, all four export digests equal the published ones. `sha256sum --quiet -c MANIFEST.sha256`: exit 0.
+- A listing of every field and text value in the 1,468 results and four `lineage.json` files: no secret, credential, host or board name, boot ID or private path. The payload text is evenly random over the printable characters.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** no follow-ups. #39 stays open; closing it is the submitting project's to decide.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-29T19:42:00Z`, exit 0, up to this entry: reqs 12; tok {"input_tokens": 24, "cache_creation_input_tokens": 143454, "cache_read_input_tokens": 1275963, "output_tokens": 15322}; peak 154185; comp 0.
