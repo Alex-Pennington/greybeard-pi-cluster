@@ -1402,3 +1402,26 @@ Session `tyr-pi-cluster-wltab-1229-0959` (Tyr, on Saga). Task on Alex's order: m
 **Sessions started today:** none. Three subagents (build, review, fixes), all finished.
 
 **Tokens:** `weekly-tokens.py 2026-12-29T09:59:00Z`, exit 0, up to this entry: 29 requests, 70 input, 275,087 cache write, 6,043,347 cache read, 30,241 output, peak context 285,818, 0 compactions. Build: 42 requests, 92 input, 322,736 cache write, 9,789,485 cache read, 97,564 output, peak 322,738. Review: 21 requests, 42 input, 189,248 cache write, 2,718,622 cache read, 34,306 output, peak 189,250. Fixes: 26 requests, 54 input, 173,553 cache write, 3,538,034 cache read, 34,408 output, peak 173,555. No compactions.
+
+## 2026-12-29: tyr-pi-cluster-desk-1229-1114
+
+Session `tyr-pi-cluster-desk-1229-1114` (Tyr, job `3e021adb`, on Saga, started by the desk timer).
+
+**What changed**
+
+- Detailed end report for `marscom-modem/sindri-i23-global-arm64`, request `1798538136567097991-11cdb8755b15`, posted on [#98](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/98#issuecomment-8183653404). 34 of 34 tasks accepted. The comparison meets the README's criteria: fresh exact deliveries go from 88 to 89 of 96, with no loss and no new wrong bit. The gain is one seed of 24, and three clean wrong deliveries remain.
+- Detailed end report for `marscom-modem/sindri-150s-gain-arm64`, request `1798538446714006856-a6bd820c20a3`, posted on [#100](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/100#issuecomment-8183653659). 33 of 33 tasks accepted. The trial meets the README's criteria: fresh noisy streams accepted exact go from 9 to 24 of 24, with no loss. The file path is unchanged and accepts a wrong message on the same 15 inputs.
+- Notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8183653893). Only this file changes in the repository.
+
+**Verified**
+
+- `./fleet result --job REQUEST_ID` for both: `completed`, 0 failed attempts, 0 missing, 0 invalid, 0 carried over.
+- Read-only Python over the receipts, exit 0. The bridge counts of #98 and the replication counts of #100 equal the linked x86_64 studies.
+- `./fleet reports status` after the posts: no question and no request waiting.
+- No second agent recounted the reports. No test suite ran; no code changed.
+
+**Next:** no follow-ups. Whether to adopt either change is the submitting project's to decide.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-29T11:04:00Z`, exit 0, up to this entry: 11 requests, 22 input, 140,797 cache write, 1,030,470 cache read, 15,665 output, peak context 151,528, 0 compactions.
