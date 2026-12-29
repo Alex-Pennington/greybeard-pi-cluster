@@ -56,4 +56,5 @@ results must remain valid receipts. The longest payload in each group
 is measured first. Low-SNR recovery work can vary across seeds.
 
 <!-- measured: submit.py writes this part -->
+Measured peak RSS 28 MiB and 2 s for the longest task measured, on GitHub's hosted arm64 runner: 5 of 79 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52639966679)).
 <!-- /measured -->
