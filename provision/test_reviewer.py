@@ -744,6 +744,45 @@ class Verdicts(Path_):
         self.poll()
         self.assertEqual(self.hub.merges, 1)
 
+    def test_what_the_workloads_tab_is_told(self):
+        """The job names, when it was opened, which pull requests are open and why one was sent back. None of it is a
+        text of the pull request."""
+        self.submit()
+        self.hub.pulls[60]["created_at"] = "2026-12-29T08:51:00Z"
+        self.claude.verdict, self.claude.reasons = "refuse", ["job/%s/task.py writes <b>the home</b>." % HERE, "Another."]
+        self.poll()
+        state, entry = rv.load(), self.entry()
+        self.assertEqual((entry["phase"], entry["jobs"], entry["created"]), ("refused", [NAME], intake.epoch("2026-12-29T08:51:00Z")))
+        self.assertEqual(entry["why"], "%s/task.py writes bthe home/b." % HERE)
+        self.assertEqual((state["open"], state["open_at"]), ([60], self.now))
+        self.assertNotIn("SECRET", json.dumps(state))
+        self.hub.pulls[60]["state"] = "closed"
+        self.poll()
+        self.assertEqual((self.entry()["phase"], rv.load()["open"]), ("refused", []))
+        self.hub.down = True
+        self.poll()
+        self.assertEqual(rv.load()["open_at"], self.now - rv.FAULT_MAX)     # an outage says nothing about what is open
+        self.hub.down = False
+        self.assertTrue(rv.retry(60))
+        self.assertNotIn("why", self.entry())
+
+    def test_a_state_from_before_these_facts_still_works(self):
+        self.submit()
+        self.poll()
+        state = rv.load()
+        for key in ("open", "open_at"):
+            state.pop(key)
+        for entry in state["entries"].values():
+            for key in ("jobs", "why", "created"):
+                entry.pop(key, None)
+        rv.save(state)
+        self.poll()
+        self.assertEqual((self.entry()["phase"], rv.load()["open"]), ("done", []))
+
+    def test_a_reason_that_introduces_the_next_takes_it_along(self):
+        self.assertEqual(rv.first(["The reasons were:", "a", "b"]), "The reasons were: a")
+        self.assertEqual((rv.first(["a", "b"]), rv.first([])), ("a", ""))
+
     def test_a_refusal_is_final_for_its_head(self):
         self.submit()
         self.claude.verdict, self.claude.reasons = "refuse", ["job/%s/task.py writes the home. Write to the attempt folder." % HERE]

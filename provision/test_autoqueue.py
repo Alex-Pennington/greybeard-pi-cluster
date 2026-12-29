@@ -169,6 +169,8 @@ class Autoqueue(unittest.TestCase):
         self.assertEqual(self.ledger.enqueued, [])
         self.assertTrue(self.posted and "JOB: REFUSED" in self.posted[-1][1], self.posted)
         self.assertIn(fragment, self.posted[-1][1])
+        entry = [e for e in aq.load()["tickets"].values() if e["status"] == "refused"][-1]
+        self.assertTrue(entry["why"] and entry["why"].rstrip(".") in self.posted[-1][1], entry)
 
     # the whole path
     def test_a_registered_workload_is_queued_once_and_its_end_reported(self):
@@ -266,7 +268,8 @@ class Autoqueue(unittest.TestCase):
         self.review(head)
         path = aq.verdict_file(60, head)
         path.write_text(path.read_text().replace("runs/123", "runs/124"))
-        aq.retry(NAME)
+        self.assertTrue(aq.retry(NAME))
+        self.assertNotIn("why", [e for e in aq.load()["tickets"].values() if e["workload"] == NAME][-1])
         self.refused("another build run")
 
     def test_a_damaged_verdict_is_a_fault_and_approves_nothing(self):
@@ -435,6 +438,7 @@ class Autoqueue(unittest.TestCase):
         for _ in range(10):
             aq.fault(NAME, entry, "x", 0)
             waits.append(entry["next_try"])
+        self.assertEqual(entry["why"], "x")
         self.assertEqual((waits[:3], waits[-1]), ([300, 600, 1200], aq.RETRY_MAX))
 
     def test_a_killed_pass_counts_and_lets_the_next_ticket_go_first(self):

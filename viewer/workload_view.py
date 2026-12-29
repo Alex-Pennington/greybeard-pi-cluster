@@ -1,9 +1,10 @@
 """The Workloads tab (/api/workloads): one row per workload, with a computed disposition.
 
 Served on its own endpoint, never inside /api/status, so the public feed cannot carry it. server.py calls
-snapshot(server) from workloads_snapshot(); every rule lives here. Local files only, read-only. Two jobs
-run in a background thread so a build never waits for them: hashing an x86 bundle's manifest (to say which
-x86 hosts hold it) and the optional `claude agents --json` liveness listing.
+snapshot(server) from workloads_snapshot(); every rule lives here, and what the reviewer, autoqueue and git know is
+read by workload_sources.py. Local files only, read-only, no network. Three jobs run in a background thread so a
+build never waits for them: hashing an x86 bundle's manifest (to say which x86 hosts hold it), reading git, and the
+optional `claude agents --json` liveness listing.
 
 The full set of workloads is the union of: the registry (provision/registry.json), every workloads/PROJECT/JOB
 folder with a job.yaml, every workload a request record names (spool.ids/get), every soaks.json entry,
@@ -30,6 +31,24 @@ Dispositions, first match wins (see disposition()):
 row whose owner has gone quiet: a claude owner on this host whose session is not live, or no ledger update
 and no request activity for QUIET_AFTER_S (3 days), for any row that is not completed, retired, running or
 queued.
+
+What the page shows first is `stage` and `state`, one short line for a reader who knows no internals:
+
+  review    a pull request that is not decided yet, or an under-review workload
+  queued    approved and on its way to the queue, or queued; also an x86 primary with no task out while no x86 host
+            is ready, whatever its request says
+  running   its latest primary is running
+  look      sent back, failed, blocked, not submitted, or in need of a poke
+  finished  completed or retired
+
+A pull request has rows of its own (kind "submission", one per job in it) until its workload can stand for it:
+submission_rows(). One that was sent back shows only while the reviewer's list says that it is open. A workload with
+no request yet takes the facts of its pull request into its own row; a registered one only those of the pull request
+that registered it. A job in workloads/ that is not registered, with no such pull request and no ticket, needs a look.
+
+The public feed's version 7 (feed7_view.py) reads this body too: `pr` stays the ledger's number, and `problems` holds only
+what must stop the feed's list. The pull request that a job came with is `pull`, and the other sources' problems are
+`notices`.
 """
 import datetime
 import hashlib
@@ -47,6 +66,7 @@ import zipfile
 import general_job
 import spool
 import workload_ledger
+import workload_sources as sources
 
 VERSION = 1
 POKE_AFTER_S = 24 * 3600      # failed-awaiting-fix, blocked or not-submitted for this long needs a poke
@@ -55,6 +75,15 @@ POKE = ("failed-awaiting-fix", "blocked", "not-submitted")
 SETTLED = ("completed", "retired", "running", "queued")   # an owner of these is never "quiet"
 ORDER = ("running", "queued", "failed-awaiting-fix", "blocked", "not-submitted", "under-review", "completed",
          "retired")
+STAGES = ("review", "queued", "running", "look", "finished")
+NEVER_QUEUED_S = 3600             # merged this long ago and still without a ticket: somebody has to look
+ROLES = ("tyr", "ymir", "sindri", "codex")     # agent sessions are named ROLE-what-they-do
+PLAIN = {                         # checks() in words for a reader who knows no internals
+    "job.yaml missing from workloads/": "its job file is missing",
+    "job.yaml differs from its registered pin": "its job file is not the one that was approved",
+    "bundle not staged on the controller": "its program files are not on the controller",
+    "bundle not staged on any x86 host": "its program files are on no x86 host",
+    "arm64 needs network: loopback": "it needs local network access, which a Pi does not give"}
 ROWS = 500
 SKIP = {"_template", "reviews"}   # workloads/ folders that hold no workload
 JOB_MAX = 8 * 1024 * 1024         # a larger job.yaml is not read for facts
@@ -509,6 +538,188 @@ def poke(w, now):
     return bool(reasons), "; ".join(reasons) or None
 
 
+# ---- what the page shows first ----------------------------------------------------------------------------
+def clock(t, now):
+    """"today 08:51" or "28 Dec 23:20", in UTC, which the page says once."""
+    if not stamp(t):
+        return "at an unknown time"
+    then, today = time.gmtime(t), time.gmtime(now)
+    if then[:3] == today[:3]:
+        return time.strftime("today %H:%M", then)
+    year = "" if then.tm_year == today.tm_year else " %d" % then.tm_year
+    return "%d %s%s %s" % (then.tm_mday, time.strftime("%b", then), year, time.strftime("%H:%M", then))
+
+
+def short_line(text, limit=140):
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def share(fact):
+    """"127 of 251" of a request, or None."""
+    done, total = fact.get("completed"), fact.get("total")
+    return "{:,} of {:,}".format(done, total) if done is not None and total else None
+
+
+def x86_power():
+    """("ready", "off", "held" or None, problem) of the x86 hosts, from stored evidence. "off": no host answers."""
+    try:
+        import x86
+        found = [status for status, *_ in x86.state().values()]
+    except Exception as error:  # noqa: BLE001  x86 evidence is optional on this tab
+        return None, "the x86 hosts' state cannot be read (%s)" % type(error).__name__
+    if "ready" in found:
+        return "ready", None
+    return ("off" if found and set(found) <= {"offline", "disabled"} else "held"), None
+
+
+def x86_waits(w, power):
+    """The line of an x86 primary that cannot run now, or None."""
+    primary = w["primary"]
+    if power not in ("off", "held") or primary is None or primary["lane"] != general_job.X86:
+        return None
+    doing = primary.get("activity") or {}       # none when it cannot be read: then nothing shows a task out
+    if primary["status"] != "queued" and not (primary["status"] == "running" and doing.get("state") in (None, "waiting")):
+        return None
+    done = share(primary)
+    return ("Waiting for the x86 cluster, which is off" if power == "off" else "Waiting: no x86 host is ready") + (
+        " (%s done)" % done if done else "")
+
+
+def ended_badly(primary):
+    done, why = share(primary), primary["failure"] or "no reason recorded"
+    if primary["status"] == "failed":
+        return "Failed%s: %s" % (" at " + done if done else "", why)
+    if why == "operator stop":
+        return "Stopped by the operator" + (" at " + done if done else "")
+    return "Stopped%s: %s" % (" at " + done if done else "", why)
+
+
+def ticket_line(ticket, facts):
+    """(stage, state) of a workload that has a ticket and no request, or None."""
+    if ticket["status"] == "refused":
+        return "look", "Not queued: " + (ticket["why"] or "the reason is on the pull request")
+    if ticket["status"] == "new" and not ticket["requested"]:
+        if facts["hold"]:
+            return "queued", "Approved, waits: the queue takes no new jobs now"
+        if ticket["why"]:
+            return "queued", "Approved, not queued yet, tried again by itself: " + ticket["why"]
+        return "queued", "Approved, joins the queue in a few minutes"
+    return None
+
+
+def stage(w, now, power, ticket=None, facts=None, entry=None, review=None):
+    """(stage, state) of a workload row. `entry` is a pull request that this row stands for (it has no request)."""
+    primary, kind = w["primary"], w["disposition"]
+    if kind == "retired":
+        return "finished", "Retired: " + ("no longer registered" if w["reason"] == "no longer in the registry" else w["reason"])
+    if kind in ("running", "queued"):
+        waits = x86_waits(w, power)
+        if waits:
+            return "queued", waits
+        done = share(primary)
+        if kind == "queued":
+            extra = "; ".join(PLAIN.get(c, c) for c in w["checks"])
+            return "queued", "Queued" + (", %s done" % done if done and primary["completed"] else "") + (", but " + extra if extra else "")
+        doing = primary.get("activity") or {}
+        if doing.get("state") == "rechecking":
+            done = share(doing)
+            return "running", "Checking saved results again" + (", " + done if done else "")
+        if doing.get("state") == "waiting":
+            return "running", "Running, waits for a free %s%s" % (
+                "slot" if primary["lane"] == general_job.X86 else "board", ", " + done if done else "")
+        return "running", "Running" + (", " + done if done else "")
+    if kind == "completed":
+        short_of = primary["completed"] is not None and primary["total"] and primary["completed"] < primary["total"]
+        return "finished", "Finished " + clock(w["since"], now) + (", " + share(primary) if short_of else "")
+    if not w["ledger"].get("blocker") and primary is None:
+        found = ticket_line(ticket, facts) if ticket else None
+        if found is None and entry:
+            found = entry_line(entry, review, facts, now)
+        if found:
+            return ("look" if w["poke"] and found[0] == "review" else found[0]), found[1]
+    if kind == "under-review" and w["in_dir"] and primary is None:
+        return "look", ("Merged without a review, so it will not be queued" if w["unreviewed"] else
+                        "In the repository, but never registered")
+    if kind == "under-review":
+        pr = w["ledger"].get("pr")
+        return "look" if w["poke"] else "review", "Not registered yet" + (", pull request %d" % pr if pr else "")
+    if w["ledger"].get("blocker"):
+        return "look", "Blocked: " + w["reason"]
+    if kind == "not-submitted":
+        return "look", "Changed since its last run, not queued again" if primary else "Registered, never queued"
+    if primary is not None and primary["status"] in ("failed", spool.INTERRUPTED):
+        return "look", ended_badly(primary)
+    if w["checks"]:
+        return "look", "Cannot start: " + "; ".join(PLAIN.get(c, c) for c in w["checks"])
+    return "look", "Blocked: " + w["reason"]
+
+
+def entry_line(e, review, facts, now):
+    """(stage, state) of one pull request, from the reviewer's entry."""
+    phase, said = e["phase"], e["said"]
+    if phase in ("refused", "failed"):
+        if e["merged"]:
+            return "look", "Merged but never queued: " + (e["why"] or "the reason is on the pull request")
+        return "look", ("Sent back: " if phase == "refused" else "The review failed: ") + (e["why"] or "the reason is on the pull request")
+    if phase in ("merged", "done"):
+        if facts["hold"] or review["hold"]:
+            return "queued", "Approved, waiting: intake is on hold"
+        if not facts["known"]:
+            return "queued", "Approved and merged"
+        if now - e["at"] > NEVER_QUEUED_S:
+            return "look", "Merged but never queued" + (": the controller waits for the cluster agent" if facts["held"] else "")
+        return "queued", "Approved, joins the queue in a few minutes"
+    if phase in ("approved", "qualified", "merging"):
+        if facts["hold"] or review["hold"]:
+            return "queued", "Approved, waits: the operator has paused new jobs"
+        if facts["held"] and e["next_try"]:
+            return "queued", "Approved, waits: the controller waits for the cluster agent"
+        return "queued", "Approved, last checks are running" if phase == "approved" else "Approved, joins the queue in a few minutes"
+    if e["reviewing"]:
+        return "review", "Being reviewed now"
+    if review["hold"]:
+        return "review", "Waiting: the operator has paused reviews"
+    if e["faults"] >= 3:
+        return "review", "Waiting: a fault of GitHub or the controller, tried again by itself"
+    if phase == "seen":
+        return "review", "Just arrived, checked in a few minutes"
+    last = next((s.split(":", 1)[1] for s in reversed(said) if s in ("WAITING:pins", "WAITING:build", "WAITING:conflict")), None)
+    if e["next_try"] and last and not e["faults"]:
+        return "review", "Waiting: it conflicts with main, the submitter has to merge main" if last == "conflict" else \
+            "Waiting for its build on GitHub"
+    if e["again"] and e["again"] > now:
+        return "review", "The review gave no answer, tried again " + clock(e["again"], now)
+    if review["limited"]:
+        return "review", "Waiting: the reviewer's usage limit, looked at again " + clock(review["limited"], now)
+    if review["busy"]:
+        return "review", "Waiting: another review is running"
+    frees = [int(s.rsplit(":", 1)[1]) * 600 for s in said if re.fullmatch(r"WAITING:cap:[0-9]{1,9}", s)]
+    if frees and max(frees) + 600 > now:
+        return "review", "Waiting: the daily review limit frees " + clock(max(frees), now).replace("today", "at")
+    return "review", "Checked, its review starts in a few minutes" if e["checked"] else "Received, being checked"
+
+
+def submitter(name, declared, led):
+    """dict(name, detail, source) of who submitted a workload: what the submission says, else the ledger's owner, else
+    the prefix of the job's name. None when none of them says it: the page then says "Not known"."""
+    prefix = re.match(r"(%s)-" % "|".join(ROLES), name.split("/", 1)[-1])
+    for value, source in ((declared, "declared"), (led.get("owner_agent"), "ledger"), (prefix and prefix[1], "job name")):
+        if value:
+            role = re.match(r"(?i)(%s)(?![a-z0-9])" % "|".join(ROLES), value)
+            return dict(name=role[1].capitalize() if role else value, detail=value, source=source)
+    return dict(name=None, detail=None, source=None)
+
+
+def submitted(pr, review, merged, items):
+    """(time, how it is known) of a submission: when its pull request was opened, or the nearest thing on record."""
+    known = review["first"].get(pr) or {}
+    for at, how in ((known.get("opened"), "opened"), (known.get("seen"), "first seen"), (merged.get(pr), "merged")):
+        if at:
+            return at, how
+    at = next((stamp(i.get("created")) for i in items if stamp(i.get("created"))), None)
+    return (int(at), "first request") if at else (None, None)
+
+
 # ---- the rows -------------------------------------------------------------------------------------------
 def row(server, name, ctx, now):
     reg, dirs, by_name, soaks, ledger = ctx["registry"], ctx["dirs"], ctx["requests"], ctx["soaks"], ctx["ledger"]
@@ -565,7 +776,76 @@ def row(server, name, ctx, now):
     w["checks"] = checks(w)
     w["disposition"], w["reason"], w["since"] = disposition(w)
     w["poke"], w["poke_reason"] = poke(w, now)
+    # The pull requests of this job. The newest that changed its job file is the one it was submitted with.
+    merged, ticket = ctx["merges"].get(name, {}), ctx["tickets"].get(name)
+    entry = ctx["mine"].get(name) if primary is None else None
+    with_job = set(merged) | ctx["facts"]["prs"].get(name, set()) | {
+        e["pr"] for e in ctx["review"]["entries"] if name in e["jobs"] and (e["phase"] in ("merged", "done") or e is entry)}
+    w["prs"] = sorted(with_job | ({led["pr"]} if led.get("pr") else set()), reverse=True)
+    w["pull"] = max(with_job, default=None) or led.get("pr")
+    if pin is not None and primary is None:      # a later pull request of the same job does not take its place
+        w["pull"] = ticket["pr"] if ticket else entry["pr"] if entry else w["pull"]
+    w["unreviewed"] = any(pr in merged or name in jobs for pr, jobs in ctx["review"]["unreviewed"].items())
+    w["submitted"], w["submitted_from"] = submitted(w["pull"], ctx["review"], merged, items)
+    declared = sources.declared(dirs[name].parent) if name in dirs else None
+    if entry and not declared:
+        declared = ctx["heads"].get(entry["head"], {}).get("by", {}).get(name)
+    w["submitter"] = submitter(name, declared, led)
+    w["sent_back"] = bool(entry and entry["phase"] in ("refused", "failed") and not entry["merged"])
+    w["stage"], text = stage(w, now, ctx["power"], ticket, ctx["facts"], entry, ctx["review"])
+    w["state"] = short_line(text)
+    if primary is None and w["stage"] != "finished" and w["state"] != text:
+        w["reason"] = text           # Details then has all of it
+    w["ended"] = (w["since"] or (finished or {}).get("finished")) if w["stage"] == "finished" else None
     return w
+
+
+BARE = dict(kind="unknown", lanes=[], issue=None, pr=None, pull=None, prs=[], latest=None, primary=None, last_finished=None, soaks=[],
+            since=None, checks=[], poke=False, poke_reason=None, blocker=None, notes=None, retired=None, submitted=None,
+            submitted_from=None, ended=None, sent_back=False,
+            pin=dict(registered=False, short=None, file_short=None, matches=None),
+            bundle=dict(staged=None, hosts=None, pending=False), submitter=dict(name=None, detail=None, source=None),
+            owner=dict(agent=None, host=None, kind=None, text=None, live=None, state=None))
+
+
+def attach(review, tickets, by_name, names, reg):
+    """({workload: its pull request's entry}, [(entry, job or None)]): which pull requests a workload's own row can
+    stand for, and which need rows of their own. A job whose pull request has a ticket or a request since is neither, and
+    neither is a pull request that was sent back and is not known to be open."""
+    mine, own = {}, []
+    for e in review["entries"]:
+        if e["phase"] in ("refused", "failed") and not e["merged"] and e["pr"] not in (review["open"] or ()):
+            continue
+        for name in e["jobs"] or [None]:
+            ticket, items = tickets.get(name), by_name.get(name, [])
+            if e["phase"] in ("merged", "done") or e["merged"]:
+                if name is None and any(t["pr"] == e["pr"] for t in tickets.values()):
+                    continue
+                # A held checkout has tickets for jobs that it does not hold yet: those have no other row.
+                if ticket and ticket["pr"] >= e["pr"] and (name in names or ticket["status"] != "new") or items and str(items[-1].get("id")) >= "%d" % (e["since"] * 10**9):
+                    continue
+            # A registered job's row stands only for the pull request that registered it.
+            registered = name in reg and not (e["phase"] in ("merged", "done") or ticket and ticket["pr"] == e["pr"])
+            if name in names and not registered and not any(not i.get("soak") for i in items):
+                mine[name] = e          # sorted by number, so the newest stands
+            else:
+                own.append((e, name))
+    return mine, own
+
+
+def submission_rows(ctx, own, now):
+    """The rows of pull requests that no workload row stands for."""
+    out = []
+    for e, name in own:
+        found = entry_line(e, ctx["review"], ctx["facts"], now)
+        label, led = name or "PR %d" % e["pr"], ctx["ledger"].get(name, {})
+        at, how = submitted(e["pr"], ctx["review"], {}, [])
+        by = ctx["heads"].get(e["head"], {}).get("by", {}).get(name)
+        out.append(dict(BARE, workload=label, kind="submission", pull=e["pr"], prs=[e["pr"]], submitted=at, submitted_from=how,
+                        submitter=submitter(label, by, led) if name else BARE["submitter"], stage=found[0], state=short_line(found[1]),
+                        disposition="under-review", reason=found[1], since=e["since"],
+                        sent_back=e["phase"] in ("refused", "failed") and not e["merged"]))
+    return out
 
 
 def shape(w):
@@ -583,7 +863,9 @@ def shape(w):
         poke=w["poke"], poke_reason=w["poke_reason"], owner=w["owner"],
         blocker=dict(text=w["ledger"]["blocker"], date=w["ledger"].get("blocker_date"))
         if w["ledger"].get("blocker") else None,
-        notes=w["ledger"].get("notes"), retired=w["ledger"].get("retired"))
+        notes=w["ledger"].get("notes"), retired=w["ledger"].get("retired"),
+        stage=w["stage"], state=w["state"], pull=w["pull"], prs=w["prs"], submitted=w["submitted"], submitted_from=w["submitted_from"],
+        submitter=w["submitter"], ended=w["ended"], sent_back=w["sent_back"])
 
 
 def order(w):
@@ -643,28 +925,38 @@ def snapshot(server, now=None, background=True):
     wanted = any(e.get("owner_kind") == "claude" and str(e.get("owner_host", "")).lower() == host
                  for e in ledger.values())
     names_live, live_reason, checked = sessions(wanted, background) if wanted else (None, "no claude owner on this host", None)
+    review, review_problem = sources.reviews(spool.POOL, now)
+    tickets, facts, ticket_problem = sources.tickets(spool.POOL)
+    wanted = [e["head"] for e in review["entries"] if e["phase"] != "done" or not e["jobs"]]
+    merges, heads, git_problem = sources.history(Path(general_job.WORKLOADS).parent, wanted, background)
+    for e in review["entries"]:
+        e["jobs"] = e["jobs"] or heads.get(e["head"], {}).get("jobs", [])
+    mine, own = attach(review, tickets, by_name, names, reg)
+    power, power_problem = x86_power()
     ctx = dict(registry=reg, dirs=dirs, requests=by_name, soaks=soaks, ledger=ledger, x86=x86_hosts_staged(),
-               host=host, sessions=names_live, background=background)
+               host=host, sessions=names_live, background=background, review=review, tickets=tickets, facts=facts,
+               merges=merges, heads=heads, mine=mine, power=power)
     rows = []
     for name in names:
         try:
             rows.append(shape(row(server, name, ctx, now)))
         except Exception as error:  # noqa: BLE001  one bad workload leaves its row, never the page
-            rows.append(dict(workload=name, kind="unknown", lanes=[], issue=None, pr=None,
+            rows.append(dict(BARE, workload=name, disposition="blocked", reason="row unreadable: " + type(error).__name__,
                              pin=dict(registered=name in reg, short=short(reg.get(name)), file_short=None, matches=None),
-                             bundle=dict(staged=None, hosts=None, pending=False), latest=None, primary=None,
-                             last_finished=None, soaks=[], disposition="blocked",
-                             reason="row unreadable: " + type(error).__name__, since=None, checks=[], poke=False,
-                             poke_reason=None, owner=dict(agent=None, host=None, kind=None, text=None, live=None,
-                                                          state=None),
-                             blocker=None, notes=None, retired=None))
+                             stage="look", state="This row cannot be read (%s)" % type(error).__name__))
     rows.sort(key=order)
+    # The pull requests' rows come on top of the cap, so no workload row (the public feed reads them) makes way for one.
+    asked = submission_rows(ctx, own, now)
+    shown = sorted(rows[:ROWS] + asked, key=order)
+    rows += asked
     counts = dict.fromkeys(ORDER, 0)
     for r in rows:
         counts[r["disposition"]] = counts.get(r["disposition"], 0) + 1
-    return dict(version=VERSION, generated_at=int(now), stale=False, rows=rows[:ROWS], rows_total=len(rows),
-                counts=counts, poke=sum(r["poke"] for r in rows),
+    return dict(version=VERSION, generated_at=int(now), stale=False, rows=shown, rows_total=len(rows),
+                counts=counts, stages={s: sum(r["stage"] == s for r in rows) for s in STAGES},
+                poke=sum(r["poke"] for r in rows),
                 rules=dict(poke_after_s=POKE_AFTER_S, quiet_after_s=QUIET_AFTER_S, poke=list(POKE)),
                 problems=dict(registry=registry_problem, soaks=soak_problem, ledger=ledger_problem),
+                notices=dict(submissions=review_problem, tickets=ticket_problem, history=git_problem, x86=power_problem),
                 liveness=dict(available=names_live is not None, reason=live_reason, host=host,
                               checked_at=int(checked) if checked else None))

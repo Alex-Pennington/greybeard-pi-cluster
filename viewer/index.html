@@ -438,35 +438,55 @@
       <p class="hint">From the x86 booking store. Admission subtracts booked memory from each host's budget; this page does not recompute it.</p>
     </section>
 
-    <!-- Workloads tab (workloads.js, /api/workloads): every workload with a computed disposition. -->
-    <section id="workloads" data-view="workloads" class="panel wide rv-wide" aria-labelledby="workloads-heading">
+    <!-- Workloads tab (workloads.js, /api/workloads): every submitted job, by stage, newest first. -->
+    <section id="workloads" data-view="workloads" class="panel wide" aria-labelledby="workloads-heading">
       <div class="head">
         <h2 id="workloads-heading">Workloads</h2>
-        <div class="rv-filters">
-          <span class="hint" id="wl-age">—</span>
-          <label class="hint" for="wl-filter">Show</label>
+        <span class="hint" id="wl-age">—</span>
+      </div>
+      <div class="wl-tools">
+        <input id="wl-find" type="search" placeholder="Find a job, person or PR" aria-label="Find a job, submitter or pull request" autocomplete="off" maxlength="100">
+        <label>Group by
+          <select id="wl-group">
+            <option value="stage">Stage</option><option value="submitter">Submitter</option><option value="project">Project</option>
+            <option value="none">Nothing</option>
+          </select>
+        </label>
+        <label>Show
           <select id="wl-filter">
             <option value="">All</option>
             <option value="poke">Needs a poke</option>
-            <option value="failed-awaiting-fix">Failed, awaiting fix</option>
-            <option value="blocked">Blocked</option>
-            <option value="not-submitted">Not submitted</option>
-            <option value="under-review">Under review</option>
-            <option value="running">Running</option>
+            <option value="review">Waiting for review</option>
+            <option value="sent-back">Sent back</option>
             <option value="queued">Queued</option>
+            <option value="running">Running</option>
+            <option value="failed-awaiting-fix">Failed, needs a fix</option>
+            <option value="blocked">Blocked or stopped</option>
+            <option value="not-submitted">Never queued</option>
             <option value="completed">Completed</option>
             <option value="retired">Retired</option>
           </select>
-        </div>
+        </label>
+        <label class="wl-phone">Sort by
+          <select id="wl-order">
+            <option value="submitted down">Newest first</option><option value="submitted up">Oldest first</option>
+            <option value="job up">Job, A to Z</option><option value="job down">Job, Z to A</option>
+            <option value="from up">From, A to Z</option><option value="from down">From, Z to A</option>
+            <option value="pr down">Pull request, highest first</option><option value="pr up">Pull request, lowest first</option>
+            <option value="state up">State</option><option value="state down">State, reversed</option>
+          </select>
+        </label>
+        <button type="button" id="wl-poke" aria-pressed="false" hidden></button>
       </div>
-      <div id="wl-summary" class="wl-summary"></div>
       <p id="wl-problems" class="hint lag" hidden></p>
       <table class="wl-table">
-        <thead><tr><th>Workload</th><th>Disposition</th><th>Pin</th><th>Bundle</th><th>Latest request</th><th>Soak</th></tr></thead>
+        <thead><tr id="wl-columns"><th><button type="button" data-sort="job">Job</button></th><th><button type="button" data-sort="from">From</button></th>
+          <th><button type="button" data-sort="pr">Pull request</button></th><th><button type="button" data-sort="submitted">Submitted</button></th>
+          <th><button type="button" data-sort="state">State</button></th><td></td></tr></thead>
         <tbody id="wl-rows"></tbody>
       </table>
       <p id="wl-empty" class="muted" hidden></p>
-      <p class="hint" id="wl-rules">A row needs a poke when it has been failed-awaiting-fix, blocked or not-submitted for 24 h, or when its owner has gone quiet. Owners and blocker notes come from the operator ledger (<code>./fleet workload note</code>).</p>
+      <p class="hint" id="wl-rules"></p>
     </section>
 
     <!-- Talking to Tyr. On the signed-in page tyr.js loads the panel from the chat service and it fills this section;

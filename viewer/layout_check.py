@@ -3,13 +3,15 @@
 
 It prints two loopback addresses, the open page and the signed-in look with the chat and the launch form, and runs
 until Ctrl+C, with the address of each tab. --chat is the loopback port of a chat service or its stand-in; the
-signed-in look forwards /dispatch/chat/ to it, and without it answers 502. Cluster watch and Host health show a few made-up runs, boards, waves and x86 hosts.
+signed-in look forwards /dispatch/chat/ to it, and without it answers 502. Cluster watch and Host health show a few
+made-up runs, boards, waves and x86 hosts, and Workloads shows made-up jobs in every stage.
 The data is made up and lives in a temporary folder. No controller file, status file or booking is read or
 written, and the stand-in for the spawn service starts nothing: it answers every launch the same way.
 The chat panel and its stand-in are in the private repository tyr-cluster-window (panel/sample_service.py).
 For a phone, use the browser's device view. This is not the signed-in route: no sign-in, no TLS, no nginx."""
 import argparse
 import datetime
+import hashlib
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -23,7 +25,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board_health
-import server
+import server       # puts provision/ on the path
+import general_job
+import workload_ledger
+import workload_view
 import x86_hosts
 
 PR = "https://github.com/Alex-Pennington/pc-ale-2/pull/7"
@@ -115,8 +120,83 @@ def cluster_pool(pool, now):
         (root / "context").write_text(json.dumps(dict(workload=workload, manifest="m" * 64, bundle="b" * 64, worker="w1")))
         for task in range(accepted):
             (root / "accepted" / ("%032x.zip" % task)).write_bytes(b"z")
+        os.utime(root / "accepted", (now - HOUR,) * 2)      # no task came back lately
         if state != "completed":
             (root / "progress").write_text(json.dumps(dict(total=total)))
+
+
+JOBS = (  # (workload, submitter, status or None, accepted, total, finished hours ago, failure)
+    ("marscom-modem/sindri-i23-global-arm64", None, "running", 20, 34, 0, None),
+    ("marscom-modem/tyr-85-main99-arm64", None, "queued", 0, 151, 0, None),
+    ("marscom-modem/sindri-150s-gain-arm64", None, "completed", 29, 29, 2, None),
+    ("marscom-modem/candidate-1228-arm64", "tyr-marscom-modem-1228-2201", "completed", 41, 41, 12, None),
+    ("marscom-modem/candidate-1228-lan-arm64", "tyr-marscom-modem-1228-2201", "completed", 2, 2, 12, None),
+    ("rhizomatica/mercury-rung-peak", None, "completed", 3, 3, 20 * 24, None),
+    ("mars-suite/hf-phase2-arm64", "codex-hf-phases-1222-1022", "completed", 510, 512, 15 * 24, None),
+    ("mars-suite/hf-phase3-arm64", "codex-hf-phases-1222-1022", "completed", 121, 121, 14 * 24, None),
+    ("marscom-modem/p1-ring84-hour99-arm64", None, "interrupted", 131, 5940, 30, "operator stop"),
+    ("marscom-modem/ymir-new-name-arm64", None, None, 0, 0, 0, None),       # approved, its ticket waits
+    ("cluster/never-queued-with-quite-a-long-name-for-a-narrow-window-arm64", "web-1222-ab12", None, 0, 0, 0, None))
+HOSTILE = "<img src=x onerror=alert(1)> task.py writes outside its own folder. Write to the attempt folder."
+
+
+def workload_pool(folder, pool, now):
+    """Made-up jobs, requests, pull requests and ledger notes, so /api/workloads is the real build. Returns the registry."""
+    registry, folders = {}, folder / "workloads"
+    for name in dict.fromkeys([run[0] for run in CLUSTER_RUNS] + [job[0] for job in JOBS]):
+        project, job = name.split("/")
+        raw = ("project: %s\njob_name: %s\nbundle:\n  sha256: %s\ntarget:\n  architecture: %s\n" % (
+            project, job, "b" * 64, "x86_64" if name.endswith("x86") else "arm64")).encode()
+        (folders / name).mkdir(parents=True)
+        (folders / name / "job.yaml").write_bytes(raw)
+        (pool / "workloads" / "general" / name).mkdir(parents=True)
+        (pool / "workloads" / "general" / name / ("b" * 64 + ".zip")).write_bytes(b"")
+        registry[name] = hashlib.sha256(raw).hexdigest()
+    for n, (name, by, state, accepted, total, ago, failure) in enumerate(JOBS, 101):
+        if by:
+            (folders / name / "submission.json").write_text(json.dumps(dict(run="sample", submitted_by=by)))
+        if state is None:
+            continue
+        key, end = "%019d-%012x" % (n, n), now - ago * HOUR
+        record = dict(id=key, workload=name, runner="general", lane="arm64", attempts=1, status=state, build="sample",
+                      created=end - 3 * HOUR, started=None if state == "queued" else end - 2 * HOUR)
+        if ago:
+            record["finished"] = end
+        if failure:
+            record["failure"] = failure
+        root = pool / "jobs" / (key + "-1")
+        for path in (pool / "requests" / key, root / "accepted"):
+            path.mkdir(parents=True)
+        (pool / "requests" / key / "job").write_text(json.dumps(record))
+        if state == "completed":
+            (pool / "requests" / key / "result").write_text(json.dumps(dict(
+                workload=name, tasks=total, accepted=accepted, missing=0, failed_tasks={"t%d" % t: "x" for t in range(total - accepted)})))
+        elif state != "queued":
+            (root / "progress").write_text(json.dumps(dict(total=total)))
+            for task in range(accepted):
+                (root / "accepted" / ("%032x.zip" % task)).write_bytes(b"z")
+
+    def entry(pr, phase, jobs, ago, **more):
+        return dict(dict(pr=pr, head="%040x" % pr, phase=phase, jobs=jobs, since=int(now - ago), created=int(now - ago - 60), said=[],
+                         checked=True, reviewing=False, faults=0, again=0, next_try=0, merge=None, served=int(now - 60)), **more)
+    entries = [entry(97, "done", [JOBS[3][0], JOBS[4][0]], 15 * HOUR, merge="0" * 40), entry(100, "done", [JOBS[2][0]], 5 * HOUR, merge="0" * 40),
+               entry(98, "done", [JOBS[0][0]], 4 * HOUR, merge="0" * 40), entry(99, "done", [JOBS[1][0]], 3 * HOUR, merge="0" * 40),
+               entry(101, "new", ["marscom-modem/sindri-300s-gain-arm64"], HOUR, reviewing=True),
+               entry(102, "new", ["cluster/collatz-blocks-2", "cluster/collatz-blocks-3"], 1500), entry(103, "seen", None, 60),
+               entry(104, "refused", ["cluster/tyr-disk-probe-arm64"], 7 * HOUR, why=HOSTILE), entry(105, "done", [JOBS[9][0]], 900, merge="0" * 40)]
+    tickets = [dict(workload=name, pr=e["pr"], status="new" if e["pr"] == 105 else "ended", request=None if e["pr"] == 105 else "1")
+               for e in entries if e["phase"] == "done" for name in e["jobs"]]
+    notes = {"rhizomatica/mercury-rung-sweep": dict(owner_agent="sindri-pool", owner_host="munin", owner_kind="claude", notes=HOSTILE,
+                                                    updated=int(now - DAY)),
+             CLUSTER_RUNS[0][0]: dict(owner_agent="tyr-lead-ale-public-orchestrator-1222-1119", owner_host="saga", owner_kind="claude", pr=40)}
+    notes.update({name: dict(retired="replaced by a later job", retired_date="2026-12-01") for name in server.JOBS})
+    for path, data in ((pool / "submissions" / "state.json", dict(open=[101, 102, 103, 104], open_at=int(now), entries={
+            "%d@%s" % (e["pr"], e["head"]): e for e in entries})),
+                       (pool / "autoqueue" / "state.json", dict(held=None, tickets=dict(enumerate(tickets)))),
+                       (pool / "workloads.json", dict(version=1, workloads=notes))):
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps(data))
+    return registry
 
 
 def cluster_status(data):
@@ -239,6 +319,12 @@ def main():
         patch.object(server.manage, "state", return_value=cluster_boards(pool, time.time())).start()
         patch.object(board_health, "x86_part", cluster_x86).start()
         cluster_pool(pool, time.time())
+        for target, name, value in ((general_job, "REGISTRY", workload_pool(Path(folder), pool, time.time())),
+                                    (general_job, "WORKLOADS", Path(folder) / "workloads"), (workload_ledger, "POOL", pool),
+                                    (general_job, "STORE", pool / "workloads" / "general"),
+                                    (workload_view, "x86_power", lambda: ("off", None)),
+                                    (workload_view.sources, "history", lambda *args: ({}, {}, None))):
+            patch.object(target, name, value).start()
         patch.object(server, "snapshot", lambda real=server.snapshot: cluster_status(real())).start()
         with server.Viewer(port) as local, signed_in(port + 1, local, options.chat) as look:
             threading.Thread(target=local.serve_forever, daemon=True).start()

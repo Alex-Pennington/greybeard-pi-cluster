@@ -132,9 +132,9 @@ class Command(unittest.TestCase):
             finally:
                 self.said = out.getvalue()
 
-    def submit(self, *names, code=0, run=None, **more):
+    def submit(self, *names, code=0, run=None, by=None, rebuild=False, **more):
         try:
-            self.quiet(submit.Submit(list(names or [NAME]), self.root, self.hub, run).go, **{"wait": False, **more})
+            self.quiet(submit.Submit(list(names or [NAME]), self.root, self.hub, run, by=by, rebuild=rebuild).go, **{"wait": False, **more})
         except submit.Stop as stop:
             self.said += str(stop)
             self.assertEqual(stop.code, code, self.said)
@@ -587,6 +587,23 @@ class Command(unittest.TestCase):
         steps = [("REFUSED", OTHER + ": no")]
         self.hub.on_sleep = lambda: self.hub.comment(*steps.pop(0))
         self.assertIn("Not queued: " + OTHER, self.submit(NAME, OTHER, wait=True, code=1))
+
+    def test_the_submitter_is_written_with_the_pins_and_kept_on_a_rebuild(self):
+        self.submit(by="tyr-cluster-1229")
+        self.assertEqual(json.loads(self.file("submission.json").read_text())["submitted_by"], "tyr-cluster-1229")
+        self.submit(rebuild=True)
+        note = json.loads(self.file("submission.json").read_text())
+        self.assertEqual((set(note), note["submitted_by"]), ({"run", "submitted_by"}, "tyr-cluster-1229"))
+
+    def test_the_submitter_comes_from_the_command_or_the_environment(self):
+        with patch.dict(os.environ, GREYBEARD_SUBMITTER="sindri"):
+            self.assertEqual((submit.submitter(None), submit.submitter("tyr")), ("sindri", "tyr"))
+        with patch.dict(os.environ, GREYBEARD_SUBMITTER="<b>"):     # whoever runs it may not know of it: no failure
+            self.assertIsNone(submit.submitter(None))
+        with patch.dict(os.environ):
+            os.environ.pop("GREYBEARD_SUBMITTER", None)
+            self.assertIsNone(submit.submitter(None))
+        self.assertRaises(submit.Stop, submit.submitter, "<b>")
 
     # -- another repository
     def test_a_job_that_another_repository_builds(self):

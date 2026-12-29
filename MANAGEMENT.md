@@ -363,6 +363,8 @@ The review of a public bundle is part of the [submission path](#submissions). By
 
 **Commands.** `./fleet submissions status` shows the submissions, the reviews of the last 24 hours and the hold. `hold` and `resume` stop and restart reviews and merges. `retry N` looks at a refused, failed or abandoned pull request N again and lifts a stored refusal; the caps still count. `./fleet autoqueue hold` stops merges and registration too, so it stays the one hold to take before a git write in the live checkout.
 
+**On the watch page.** The [Workloads tab](viewer/README.md#read-the-display) shows each open pull request from its first look to the queue. For it the reviewer's state keeps each entry's job names (`jobs`), when the pull request was opened (`created`) and the first reason of a refusal (`why`), and which pull requests were open at the last look at GitHub (`open`, `open_at`). An autoqueue ticket keeps the reason of its last fault or refusal (`why`). None of these decides anything.
+
 **Changing a workflow.** `build-bundle.yml` and `cluster-job.yml` are accepted only in the versions listed in `ci_bundle.WORKFLOWS`. A change to either needs its new blob ID there, or every new bundle is refused; a test checks.
 
 **What this trusts.** GitHub, its attestations, and this checkout's code and checklist. The review is a judgement, not a proof, and a Pi task has no filesystem confinement. The reviewer's confinement is Claude Code's own, with no second barrier from the system. Whoever holds the owner's login can still push to main directly; this path guards against mistakes and against steered agents, not against a stolen login.
@@ -859,7 +861,7 @@ Check with `systemctl --user list-timers greybeard-x86-refresh.timer`, `journalc
 ```
 
 - `NAME` is `PROJECT/JOB` or a special request kind. A note needs at least one option. `--blocker` without a date is dated today (UTC).
-- On the tab, `--retired` shows the row as retired. A blocker shows it as blocked unless it is retired, running or queued.
+- On the tab, `--retired` puts the row under finished. A blocker puts it under "Needs a look" unless it is retired, running or queued. `--owner-agent` is shown as the submitter when the submission names none.
 - Owner and host names take up to 80 characters; blocker, notes and retirement text take one line of up to 300. A refused value or a damaged ledger exits 2 and writes nothing. The file is at most 256 KiB and 1,000 entries.
 - Each write takes a lock, rereads the file and replaces it atomically, mode 0600. It is private and ignored by Git with the rest of `local/`.
 - **Pins:** the ledger is not a pin input. A note moves no fingerprint and restarts nothing (a test checks).

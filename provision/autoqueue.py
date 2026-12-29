@@ -752,6 +752,7 @@ def final(error):
 def fault(name, entry, why, now):
     """Something other than the submission failed: try again later, and say so once if it lasts."""
     entry["tries"] += 1
+    entry["why"] = why
     entry["next_try"] = now + min(RETRY * 2 ** (entry["tries"] - 1), RETRY_MAX)
     if entry["tries"] >= NOTICE:
         say(entry, "retrying", message("RETRYING", entry.get("head"), "`%s` is not queued yet: %s." % (name, why.rstrip(".")),
@@ -769,13 +770,14 @@ def step(state, name, row, get, ledger, policy, now):
     except Exception as error:  # noqa: BLE001  one ticket's fault never stops the others
         log("%s: %s: %s" % (name, type(error).__name__, intake.clean(str(error), 400)))
         if final(error):
-            entry["status"] = "refused"
+            entry.update(status="refused", why=public(error))       # for the Workloads tab
             say(entry, "refused", message("REFUSED", entry["head"], "`%s` was not queued: %s." % (
                 name, public(error).rstrip(".")), "a new pull request that corrects it, under a new job name."))
         else:
             fault(name, entry, public(error), now)
     else:
         entry["status"] = "queued"
+        entry.pop("why", None)
         log("%s %s request %s" % (name, "queued as" if mine else "already has", entry["request"]))
         say(entry, "queued", message("QUEUED", entry["head"], "`%s` %s request `%s`. %s" % (
             name, "passed its bundle and verifier checks and is queued as" if mine else "already has", entry["request"],
@@ -883,6 +885,7 @@ def retry(name):
             if entry["workload"] == name and entry["status"] in ("refused", "new"):
                 entry.update(status="new", tries=0, next_try=0,
                              said=[s for s in entry["said"] if s not in ("refused", "retrying")])
+                entry.pop("why", None)
                 count += 1
         save(state)
     return count
