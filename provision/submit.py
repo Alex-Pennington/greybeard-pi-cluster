@@ -226,9 +226,10 @@ class Hub:
 
 # ---- the submission -----------------------------------------------------------------------------------
 class Submit:
-    def __init__(self, names, root=ROOT, hub=None, run=None, clock=time.monotonic, limit=3 * 3600, rebuild=False):
+    def __init__(self, names, root=ROOT, hub=None, run=None, clock=time.monotonic, limit=3 * 3600, rebuild=False,
+                 by=None):
         self.names, self.root, self.git, self.hub, self.run = names, root, Git(root), hub, run
-        self.clock, self.limit, self.branch, self.rebuild = clock, limit, None, rebuild
+        self.clock, self.limit, self.branch, self.rebuild, self.by = clock, limit, None, rebuild, by
 
     # -- what is here
     def prepare(self):
@@ -609,8 +610,10 @@ class Submit:
             raise Stop(1, "The run measured other binaries than job.yaml of %s lists. Run this command again." % name)
         complain(submission.measured(name, spec, result), "The measurement does not fit the job file of %s:" % name)
         note = folder / "submission.json"
-        read = submission.submission(note.read_bytes(), pinned=False)["also_read"] if note.is_file() else []
-        note.write_text(json.dumps(dict(run=url, **(dict(also_read=read) if read else {})), indent=2) + "\n")
+        old = submission.submission(note.read_bytes(), pinned=False) if note.is_file() else {}
+        by = self.by or old.get("submitted_by")
+        note.write_text(json.dumps(dict(run=url, **(dict(also_read=old["also_read"]) if old.get("also_read") else {}),
+                                        **(dict(submitted_by=by) if by else {})), indent=2) + "\n")
         readme = folder / "README.md"
         readme.write_text(with_measurement(readme.read_text(), spec, result, url))
         # The pins come last: cut off before them, the job is still unpinned and the next call starts here again.
@@ -813,6 +816,15 @@ def new(name, root=ROOT):
         "Then:\n  python3 -B provision/submit.py --check %s\n  python3 -B provision/submit.py %s" % (name, name, name))
 
 
+def submitter(given):
+    """The name for submitted_by, or None. --by must be right; an environment value that is no name is left out, because
+    whoever runs the command may not know of it."""
+    if given is not None and not submission.named(given):
+        raise Stop(1, "--by is a name of 1 to 80 letters, digits, spaces or . _ @ : + -")
+    value = given or os.environ.get("GREYBEARD_SUBMITTER")
+    return value if submission.named(value) else None
+
+
 def main(args=None):
     args = sys.argv[1:] if args is None else args
     parser = argparse.ArgumentParser(prog="submit.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -820,6 +832,7 @@ def main(args=None):
     parser.add_argument("--check", action="store_true", help="check the files here and stop")
     parser.add_argument("--run", metavar="URL", help="the run in another public repository that built the job")
     parser.add_argument("--rebuild", action="store_true", help="build again and make a new commit, also when nothing changed")
+    parser.add_argument("--by", metavar="NAME", help="who submits, for the cluster's Workloads page (or GREYBEARD_SUBMITTER); it is written with the pins")
     parser.add_argument("--no-wait", action="store_true", help="stop when the pull request is open")
     a = parser.parse_args(args)
     try:
@@ -832,7 +845,7 @@ def main(args=None):
         for name in names:
             if not general_job.NAME.fullmatch(name):
                 raise Stop(1, "%s is not a job name. Use PROJECT/JOB, for example cluster/my-job." % submission.plain(name))
-        Submit(names, run=a.run and a.run.rstrip("/"), rebuild=a.rebuild).go(only_check=a.check, wait=not a.no_wait)
+        Submit(names, run=a.run and a.run.rstrip("/"), rebuild=a.rebuild, by=submitter(a.by)).go(only_check=a.check, wait=not a.no_wait)
         return 0
     except Stop as stop:
         say(hide(str(stop)))

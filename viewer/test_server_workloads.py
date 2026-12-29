@@ -6,6 +6,7 @@ import hashlib
 import http.client
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -19,17 +20,19 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "provision"))
 import public_feed as feed  # noqa: E402
 import server  # noqa: E402
+import workload_sources as sources  # noqa: E402
 import workload_view as view  # noqa: E402
 import workload_ledger as ledger  # noqa: E402
 import general_job  # noqa: E402
 
 NOW = 1797900000
+POWER = view.x86_power        # Scratch replaces it
 DAY = 86400
 STATUS_KEYS = ["fleet", "general", "generated_at", "job", "queue", "recent", "soak_queue", "stale",
                "throughput", "version", "waves", "x86", "yielded"]
-ROW_KEYS = ["blocker", "bundle", "checks", "disposition", "issue", "kind", "lanes", "last_finished", "latest",
-            "notes", "owner", "pin", "poke", "poke_reason", "pr", "primary", "reason", "retired", "since", "soaks",
-            "workload"]
+ROW_KEYS = ["blocker", "bundle", "checks", "disposition", "ended", "issue", "kind", "lanes", "last_finished", "latest",
+            "notes", "owner", "pin", "poke", "poke_reason", "pr", "primary", "prs", "reason", "retired", "sent_back", "since",
+            "soaks", "stage", "state", "submitted", "submitted_from", "submitter", "workload"]
 
 
 def put(path, value):
@@ -55,6 +58,7 @@ class Scratch(unittest.TestCase):
         (self.pool / "enrolled").mkdir(parents=True)
         self.registry = {}
         self.hosts = None   # x86 host -> set of bundle digests; None: no x86 evidence
+        self.power = (None, None)       # x86_power()
         self.count = 0
         for target, attribute, value in (
                 (server.spool, "POOL", self.pool), (general_job, "WORKLOADS", self.root / "workloads"),
@@ -65,11 +69,14 @@ class Scratch(unittest.TestCase):
             self.addCleanup(patcher.stop)
         for patcher in (patch.object(server.manage, "state", return_value={}),
                         patch.object(view, "x86_hosts_staged", side_effect=lambda: self.hosts),
+                        patch.object(view, "x86_power", side_effect=lambda: self.power),
                         patch.object(view, "list_sessions", return_value="no claude CLI in tests")):
             patcher.start()
             self.addCleanup(patcher.stop)
         for cache in (view._facts, view._shown, view._digests, view._pending):
             cache.clear()
+        sources.forget()
+        self.addCleanup(sources.forget)
         view._live.update(checked=None, names=None, reason="not checked yet", running=False)
         server._link_cache.clear()
 
@@ -307,6 +314,267 @@ class Dispositions(Scratch):
         self.assertEqual(rows["marscom-modem/wid0-integrity-arm64"]["disposition"], "not-submitted")
 
 
+A, B, C = "a" * 40, "b" * 40, "c" * 40
+
+
+class Submissions(Scratch):
+    """Pull requests on the submission path, who submitted, when, and what a reader sees first."""
+    def setUp(self):
+        super().setUp()
+        self.entries, self.state, self.tickets, self.queue = {}, dict(open=[], open_at=NOW - 60), {}, dict(held=None)
+
+    def pr(self, number, head=A, phase="new", jobs=("p/new",), since=NOW - 600, **more):
+        entry = dict(pr=number, head=head, phase=phase, since=since, said=[], reviewing=False, checked=True, faults=0, again=0,
+                     next_try=0, merge=None, faulty=None, served=since + 60, outbox=[])
+        if jobs is not None:
+            entry["jobs"] = list(jobs)
+        entry.update(more)
+        self.entries["%d@%s" % (number, head)] = entry
+        if phase in ("seen", "new", "approved", "qualified", "refused", "failed"):
+            self.state["open"] = sorted({*self.state["open"], number})
+
+    def ticket(self, name, number, status="new", **more):
+        self.tickets["%s@%d" % (name, number)] = dict(dict(workload=name, pr=number, head=None, status=status, request=None, said=[]), **more)
+
+    def build(self, now=NOW):
+        put(self.pool / "submissions" / "state.json", dict(self.state, entries=self.entries, reviews=[], last_run=None))
+        put(self.pool / "autoqueue" / "state.json", dict(self.queue, tickets=self.tickets))
+        return view.snapshot(server, now=now, background=False)
+
+    def only(self, name="p/new"):
+        rows = [r for r in self.build()["rows"] if r["workload"] == name]
+        self.assertEqual(len(rows), 1, rows)
+        return rows[0]
+
+    def says(self, stage, state, name="p/new"):
+        row = self.only(name)
+        self.assertEqual((row["stage"], row["state"]), (stage, state))
+        return row
+
+    def test_a_pull_request_in_review_has_a_row(self):
+        self.pr(101, reviewing=True, created=NOW - 900)
+        row = self.says("review", "Being reviewed now")
+        self.assertEqual((row["kind"], row["pr"], row["prs"], row["submitted"], row["submitted_from"], row["disposition"], row["poke"]),
+                         ("submission", 101, [101], NOW - 900, "opened", "under-review", False))
+        self.assertEqual(sorted(row), ROW_KEYS)
+        self.assertEqual(self.build()["stages"], dict(review=1, queued=0, running=0, finished=0, look=3))    # the special kinds
+
+    def test_each_wait_in_plain_words(self):
+        frees = NOW // 600 * 600 + 7200
+        clock = view.clock(frees, NOW).replace("today", "at")
+        self.pr(7, jobs=["p/other"], head=B, reviewing=True)
+        for more, state in ((dict(), "Waiting: another review is running"),
+                            (dict(phase="seen", checked=False), "Just arrived, checked in a few minutes"),
+                            (dict(next_try=NOW + 200, said=["WAITING:pins"], checked=False), "Waiting for its build on GitHub"),
+                            (dict(next_try=NOW + 200, said=["WAITING:conflict"]),
+                             "Waiting: it conflicts with main, the submitter has to merge main"),
+                            (dict(faults=3), "Waiting: a fault of GitHub or the controller, tried again by itself"),
+                            (dict(phase="approved"), None)):
+            self.pr(101, **more)
+            if state:
+                self.says("review", state)
+        self.says("queued", "Approved, last checks are running")
+        del self.entries["7@" + B]
+        for more, state in ((dict(said=["RECEIVED:", "WAITING:another"]), "Checked, its review starts in a few minutes"),
+                            (dict(checked=False), "Received, being checked"),
+                            (dict(said=["WAITING:cap:1", "WAITING:cap:%d" % (frees // 600), "WAITING:another"]),
+                             "Waiting: the daily review limit frees " + clock),
+                            (dict(said=["WAITING:cap:%d" % (NOW // 600 - 5)]), "Checked, its review starts in a few minutes")):
+            self.pr(101, **more)
+            self.says("review", state)
+        (self.pool / "submissions" / "hold").touch()
+        self.says("review", "Waiting: the operator has paused reviews")
+
+    def test_only_the_newest_head_counts_and_the_first_one_dates_it(self):
+        self.pr(101, A, "refused", since=NOW - 7200, why="old")
+        self.pr(101, B, "new", since=NOW - 600)
+        self.pr(101, C, "gone", since=NOW - 60)
+        row = self.says("review", "Checked, its review starts in a few minutes")
+        self.assertEqual((row["submitted"], row["submitted_from"]), (NOW - 7200, "first seen"))
+
+    def test_sent_back_shows_only_while_it_is_known_to_be_open(self):
+        self.pr(101, phase="refused", why="task.py writes <img onerror=x> the home\n")
+        row = self.says("look", "Sent back: task.py writes <img onerror=x> the home")
+        self.assertTrue(row["sent_back"])
+        self.state["open"] = []
+        self.assertNotIn("p/new", self.rows())
+        del self.state["open"]                  # an entry from before the list was kept: nobody knows
+        self.assertNotIn("p/new", self.rows())
+
+    def test_a_long_reason_is_short_in_the_row_and_whole_in_the_details(self):
+        self.pr(101, phase="failed", why="x " * 140)
+        row = self.only()
+        self.assertLessEqual(len(row["state"]), 140)
+        self.assertGreater(len(row["reason"]), 250)
+
+    def test_an_entry_without_names_uses_the_verdict_then_the_number(self):
+        self.pr(101, phase="refused", jobs=None)
+        put(self.pool / "submissions" / "verdicts" / ("101-%s.json" % A),
+            dict(pr=101, head=A, verdict="refuse", reasons=["It sleeps."], jobs={"p/new": {}, "../x": {}}))
+        self.says("look", "Sent back: It sleeps.")
+        self.pr(102, B, jobs=None)
+        row = self.only("PR 102")
+        self.assertEqual((row["submitter"]["name"], row["pr"], row["stage"]), (None, 102, "review"))
+
+    def test_merged_without_a_ticket(self):
+        self.pr(101, phase="done", merge=B, since=NOW - 9000, served=NOW - 300)
+        self.says("queued", "Approved, joins the queue in a few minutes")
+        self.pr(101, phase="done", merge=B, since=NOW - 9000, served=NOW - 3700)
+        self.says("look", "Merged but never queued")
+        self.ticket("p/new", 101)               # a held checkout has the ticket and not the job
+        self.queue["held"] = "the live checkout has local changes"
+        self.says("look", "Merged but never queued: the controller waits for the cluster agent")
+        self.pr(101, phase="refused", merge=B, why="main does not hold the reviewed files")
+        self.state["open"] = []
+        self.tickets.clear()
+        self.says("look", "Merged but never queued: main does not hold the reviewed files")
+
+    def test_the_workload_takes_over_without_a_second_row(self):
+        self.workload("p/new")
+        self.pr(101, phase="done", merge=B, since=NOW - 900, served=NOW - 700, created=NOW - 950)
+        self.says("queued", "Approved, joins the queue in a few minutes")
+        self.ticket("p/new", 101)
+        row = self.says("queued", "Approved, joins the queue in a few minutes")
+        self.assertEqual((row["kind"], row["pr"], row["submitted"], row["submitted_from"]), ("general", 101, NOW - 950, "opened"))
+        self.ticket("p/new", 101, "refused", why="a pinned binary differs")
+        self.says("look", "Not queued: a pinned binary differs")
+        self.ticket("p/new", 101, "queued", request="1")
+        self.request("p/new", status="queued")
+        self.says("queued", "Queued")
+
+    def test_an_old_run_and_a_new_pull_request_are_two_rows(self):
+        self.workload("p/new")
+        self.request("p/new")
+        self.pr(101)
+        rows = [r for r in self.build()["rows"] if r["workload"] == "p/new"]
+        self.assertEqual(sorted((r["stage"], r["kind"], r["pr"]) for r in rows),
+                         [("finished", "general", None), ("review", "submission", 101)])
+
+    def test_an_unregistered_folder_with_a_pull_request_is_one_row(self):
+        self.workload("p/new", register=False)
+        self.pr(101, phase="refused", why="No.")
+        row = self.says("look", "Sent back: No.")
+        self.assertEqual((row["kind"], row["pr"], row["sent_back"]), ("general", 101, True))
+
+    def test_states_of_runs(self):
+        pin = self.workload("p/stop")
+        key = self.request("p/stop", status="interrupted", failure="operator stop", manifest=pin)
+        put(self.pool / "jobs" / (key + "-1") / "progress", dict(total=2510))
+        (self.pool / "jobs" / (key + "-1") / "accepted" / "1.zip").write_bytes(b"")
+        self.says("look", "Stopped by the operator at 1 of 2,510", "p/stop")
+        self.workload("p/done")
+        self.request("p/done")
+        row = self.says("finished", "Finished " + view.clock(NOW - 2 * DAY + 2, NOW), "p/done")
+        self.assertEqual(row["ended"], NOW - 2 * DAY + 2)
+        self.assertEqual((row["submitted"], row["submitted_from"]), (NOW - 3 * DAY + 2, "first request"))
+        self.workload("p/fresh")
+        self.says("look", "Registered, never queued", "p/fresh")
+        self.workload("p/loop", loopback=True)
+        self.says("look", "Cannot start: it needs local network access, which a Pi does not give", "p/loop")
+
+    def test_times(self):
+        self.assertEqual(view.clock(NOW, NOW), time.strftime("today %H:%M", time.gmtime(NOW)))
+        self.assertRegex(view.clock(NOW - 5 * DAY, NOW), r"^\d+ Dec \d\d:\d\d$")
+        self.assertRegex(view.clock(NOW - 400 * DAY, NOW), r"^\d+ Nov 2025 \d\d:\d\d$")
+
+    def test_an_x86_run_without_hosts_is_not_running(self):
+        self.workload("p/far-x86", arch="x86_64")
+        self.request("p/far-x86", status="running")
+        with patch.object(server, "activity", return_value=dict(state="waiting", tasks=0, completed=None, total=None)):
+            self.assertEqual(self.only("p/far-x86")["stage"], "running")        # no evidence: nothing is claimed
+            self.power = ("off", None)
+            row = self.says("queued", "Waiting for the x86 cluster, which is off", "p/far-x86")
+            self.assertEqual(row["disposition"], "running")
+            self.power = ("held", None)
+            self.says("queued", "Waiting: no x86 host is ready", "p/far-x86")
+            self.power = ("ready", None)
+            self.assertEqual(self.only("p/far-x86")["stage"], "running")
+        self.power = ("off", None)
+        with patch.object(server, "activity", return_value=dict(state="running", tasks=3, completed=None, total=None)):
+            self.assertEqual(self.only("p/far-x86")["stage"], "running")        # a task is out
+
+    def test_who_submitted(self):
+        self.assertEqual(view.submitter("p/sindri-a", "tyr-b-1229", dict(owner_agent="x"))["name"], "Tyr")
+        self.assertEqual(view.submitter("p/sindri-a", None, dict(owner_agent="codex-pr19")),
+                         dict(name="Codex", detail="codex-pr19", source="ledger"))
+        self.assertEqual(view.submitter("p/sindri-a", None, {})["source"], "job name")
+        self.assertEqual(view.submitter("p/a", "Alex", {})["name"], "Alex")
+        self.assertEqual(view.submitter("p/a", "tyrannus", {})["name"], "tyrannus")
+        for name in ("p/a-sindri-b", "sindri-x/a", "p/tyre-a", "PR 7"):
+            self.assertIsNone(view.submitter(name, None, {})["name"], name)
+        self.workload("p/said")
+        put(self.root / "workloads" / "p/said" / "submission.json", dict(run="x", submitted_by="ymir-pool"))
+        self.assertEqual(self.only("p/said")["submitter"], dict(name="Ymir", detail="ymir-pool", source="declared"))
+        put(self.root / "workloads" / "p/said" / "submission.json", dict(run="x", submitted_by="<b>x</b> or so"))
+        self.assertIsNone(self.only("p/said")["submitter"]["name"])
+
+    def test_git_gives_the_pull_requests_of_old_jobs_and_the_jobs_of_a_new_one(self):
+        def git(*args):
+            return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false",
+                                   *args], check=True, capture_output=True, text=True).stdout.strip()
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        for number, subject in ((5, "Merge pull request #5 from x/y"), (9, "Merge PR #9: again"), (12, "Merge branch z")):
+            git("checkout", "-q", "-b", "b%d" % number)
+            self.workload("p/old")
+            (self.root / "workloads/p/old/job.yaml").write_bytes(job_yaml("p/old") + b"# %d\n" % number)
+            git("add", "workloads")
+            git("commit", "-q", "-m", "x")
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-ff", "-m", subject, "b%d" % number)
+        merged = int(git("show", "-s", "--format=%ct", "main~1"))
+        git("checkout", "-q", "-b", "new")
+        self.workload("p/new", register=False)
+        put(self.root / "workloads/p/new/submission.json", dict(run="x", submitted_by="tyr"))
+        git("add", "-f", "workloads")
+        git("commit", "-q", "-m", "x")
+        head = git("rev-parse", "HEAD")
+        git("checkout", "-q", "main")
+        self.pr(101, head, jobs=None)
+        row = self.only("p/old")
+        self.assertEqual((row["prs"], row["pr"], row["submitted"], row["submitted_from"]), ([9, 5], 9, merged, "merged"))
+        self.assertEqual(self.only()["submitter"]["name"], "Tyr")
+        self.note("p/old", pr=3)
+        self.assertEqual((self.only("p/old")["prs"], self.only("p/old")["pr"]), ([9, 5, 3], 9))
+
+    def test_a_damaged_source_leaves_the_page_and_says_so(self):
+        self.workload("p/one")
+        good = {r["workload"] for r in self.build()["rows"]}
+        for folder, key in (("submissions", "submissions"), ("autoqueue", "tickets")):
+            path = self.pool / folder / "state.json"
+
+            def link():
+                path.unlink()
+                path.symlink_to(self.root / "elsewhere")
+            for spoil in (path.unlink, lambda: path.write_text("{"), lambda: path.write_text("[]"), lambda: path.write_text("{}"),
+                          lambda: path.write_text('{"entries": 3, "tickets": 3}'), lambda: path.write_text("[" * 100000),
+                          lambda: path.write_text('{"entries": {"a": 1, "b": {"pr": "x"}}, "tickets": {"a": 1, "b": {"pr": 1, "workload": 2}}}'),
+                          link):
+                self.build()
+                spoil()
+                data = view.snapshot(server, now=NOW, background=False)
+                self.assertEqual({r["workload"] for r in data["rows"]}, good)
+                self.assertTrue(data["problems"][key])
+                if path.is_symlink():
+                    path.unlink()
+            self.build()
+            with patch.object(sources, "STATE_MAX", 5):
+                self.assertIn("too large", view.snapshot(server, now=NOW, background=False)["problems"][key])
+        self.power = (None, "the x86 hosts' state cannot be read (ValueError)")
+        self.assertIn("x86", self.build()["problems"]["x86"])
+        self.assertTrue(self.build()["problems"]["history"])            # the scratch folder is no repository
+        self.state["open_at"] = NOW - 5 * 3600
+        self.assertIn("5 h ago", self.build()["problems"]["submissions"])
+
+    def test_the_x86_hosts_state(self):
+        import x86
+        for states, want in ((["ready", "offline"], "ready"), (["disabled", "offline"], "off"), (["disabled", "stale"], "held"), ([], "held")):
+            with patch.object(x86, "state", return_value={n: (s, {}, {}, {}) for n, s in enumerate(states)}):
+                self.assertEqual(POWER(), (want, None))
+        with patch.object(x86, "state", side_effect=ValueError):
+            self.assertIsNone(POWER()[0])
+
+
 class Poke(Scratch):
     def test_age_threshold(self):
         self.workload("p/old-block")
@@ -401,7 +669,7 @@ class Endpoint(Scratch):
                         client.close()
                 data = json.loads(fetch("/api/workloads", 200))
                 self.assertEqual(sorted(data), ["counts", "generated_at", "liveness", "poke", "problems", "rows",
-                                                "rows_total", "rules", "stale", "version"])
+                                                "rows_total", "rules", "stages", "stale", "version"])
                 self.assertEqual(data["version"], 1)
                 self.assertEqual(sorted(data["counts"]), sorted(view.ORDER))
                 for row in data["rows"]:

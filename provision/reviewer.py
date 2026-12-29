@@ -26,6 +26,10 @@ title, body, comments and branch name are never read, and what the reviewer wrot
 is posted. Every step is on disk before it starts, so a killed pass is repeated and nothing happens twice.
 The reviewer is a judgement, not a proof: a task on a Pi still has no filesystem confinement.
 
+For the viewer's Workloads tab an entry also keeps `jobs` (the job names, from the paths), `why` (the first reason of a
+refusal or failure, one cleaned line) and `created` (when the pull request was opened), and the state keeps `open` and
+`open_at` (the pull requests that were open at the last look at GitHub). Nothing here decides by them.
+
 State is in local/controller/submissions/, owner-only. In no pin list, so no request fingerprint moves.
 """
 import argparse
@@ -154,6 +158,11 @@ def bullets(rows, most=20):
 
 def told(faults):
     return ["%s: %s %s" % (f.where, f.problem, f.fix) for f in faults]
+
+
+def first(faults):
+    """The first reason as one line. One that only introduces the next takes that with it."""
+    return words(" ".join(faults[:2] if faults and faults[0].endswith(":") else faults[:1]), 300)
 
 
 def say(entry, state, key, text, ends):
@@ -1189,7 +1198,7 @@ def look(entry):
     main = aq.fetch_main(aq.SOURCE, aq.GITHUB_REF)
     fetch_head(entry["pr"], entry["head"])
     jobs = submission.jobs_in(p for s, _, p in diff(base_of(main, entry["head"]), entry["head"]) if not s.startswith("D"))
-    entry["phase"] = "new" if jobs else "ignored"
+    entry.update(phase="new" if jobs else "ignored", jobs=jobs[:MAX_JOBS])
 
 
 def may_review(state, entry, now, turn):
@@ -1210,7 +1219,7 @@ def failed(entry, why, now):
     """Count one failed review, and say what happens next."""
     entry.update(reviewing=False, failed=entry["failed"] + 1, again=now + AGAIN)
     if entry["failed"] >= TRIES:
-        entry["phase"] = "failed"
+        entry.update(phase="failed", why=first([why]))
         say(entry, "REVIEW FAILED", entry["failed"], "The review gave no usable verdict %d times. The last time, %s. Nothing is approved."
             % (TRIES, why), "a new commit on this pull request. Running submit.py --rebuild with the job's name makes one, also when nothing has to change.")
     else:
@@ -1296,7 +1305,7 @@ def step(state, entry, get, send, ledger, clock, turn):
         work(state, entry, get, send, ledger, clock, turn)
         entry.update(faults=0, faulty=None)
     except Changes as found:
-        entry.update(phase="refused", reviewing=False)
+        entry.update(phase="refused", reviewing=False, why=first(found.faults))
         say(entry, found.state, "", bullets(found.faults), found.ends)
     except Wait as wait:
         entry.update(faults=0, faulty=None)
@@ -1309,7 +1318,7 @@ def step(state, entry, get, send, ledger, clock, turn):
     except Exception as error:  # noqa: BLE001  one submission's fault never stops the others
         log("#%d: %s: %s" % (entry["pr"], type(error).__name__, intake.clean(str(error), 400)))
         if aq.final(error):
-            entry.update(phase="refused", reviewing=False)
+            entry.update(phase="refused", reviewing=False, why=first([str(error)]))
             say(entry, "CHANGES NEEDED", "", bullets([str(error)]), "a new commit on this pull request that corrects this. For a fault of the "
                 "build run or its artifact, run submit.py --rebuild with the job's name.")
         else:
@@ -1325,7 +1334,7 @@ def fault(entry, why, now):
     entry["next_try"] = entry["served"] + min(FAULT * 2 ** (entry["faults"] - 1), FAULT_MAX)
     why = words(why).rstrip(".")
     if now - entry["faulty"] >= GIVE_UP and entry["faults"] >= GIVE_UP_FAULTS:
-        entry.update(phase="failed", was=entry["phase"])
+        entry.update(phase="failed", was=entry["phase"], why=why)
         say(entry, "REVIEW FAILED", "gave up", "The controller or GitHub had a fault each time for %d hours, the last time: %s. The controller "
             "has given up on this commit." % (GIVE_UP // 3600, why), "the cluster agent starts it again%s." % (
                 "" if entry["merge"] else ", or a new commit on this pull request, which submit.py --rebuild with the job's name makes"))
@@ -1349,6 +1358,10 @@ def note(state, get, now):
                 faulty=None, next_try=0, begun=False, served=0, old=[], was=None, round=0, since=now, said=[], outbox=[])
         elif entry["phase"] == "gone":
             entry.update(phase="seen", next_try=0)
+        opened = intake.epoch(pr.get("created_at"))
+        if opened:
+            state["entries"][key]["created"] = opened
+    state.update(open=sorted(set(current.values())), open_at=now)
     for key, entry in state["entries"].items():
         if key not in current and entry["phase"] in ("seen", "new", "approved") and not entry["hand"]:
             pr = pull(get, entry["pr"])
@@ -1436,6 +1449,7 @@ def retry(number):
                 if kept and kept["verdict"] == "refuse":
                     aq.verdict_file(*where).unlink()
             phase = entry["was"] or ("merged" if entry["merge"] else "approved" if entry["hand"] else "seen")
+            entry.pop("why", None)
             entry.update(phase=phase, was=None, failed=0, again=0, faults=0, faulty=None, next_try=0, old=[], reviewing=False,
                          checked=False, said=[], round=entry["round"] + 1)
             save(state)

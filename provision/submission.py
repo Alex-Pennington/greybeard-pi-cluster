@@ -10,6 +10,7 @@ that passes in one place passes in the others. It trusts nothing: every file is 
     whole(names, files)               faults of the jobs of one pull request together
     sources(name, files)              the folders that belong to a job
     submission(raw)                   submission.json, parsed strictly
+    named(value)                      a submitter's name, as submitted_by may hold it
     odd_text(raw)                     what in a text a reader would not see, or None
     must_be_text(path, raw, spec)     whether a file is code that has to be readable text
     without_measurement(text)         a README without the line that submit.py writes
@@ -59,6 +60,7 @@ SNAPSHOT_FILES, SNAPSHOT_BYTES = 20000, 200 << 20 # files of one other repositor
 FETCH_BYTES = 64 << 20                            # new data that one pull request may bring
 MAX_CASES, CASE_BYTES = 32, 4 << 20               # autoqueue.cases
 MAX_READ = 3
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._@:+-]{0,79}")
 PI_SLOWER = 6               # A Pi 4 took about 6 times as long as the hosted arm64 runner; 4 to 5.5 were also seen.
 PI_SLOWER_LEAST = 4
 MODES = ("100644", "100755")
@@ -382,17 +384,24 @@ def pairs(items):
     return dict(items)
 
 
+def named(value):
+    """True for a submitter's name: one short label, as the owner ledger takes (workload_ledger.LABEL)."""
+    return type(value) is str and LABEL.fullmatch(value) is not None
+
+
 def submission(raw, pinned=True):
-    """submission.json as {"run": URL, "also_read": [...]}. ValueError says what is wrong. Before the build
-    (pinned=False) `run` may be missing: submit.py writes it."""
+    """submission.json as {"run": URL, "also_read": [...]}, with "submitted_by" when the file has it. ValueError says
+    what is wrong. Before the build (pinned=False) `run` may be missing: submit.py writes it."""
     try:
         data = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
     except (RecursionError, UnicodeDecodeError, json.JSONDecodeError):
         raise ValueError("submission.json is not JSON.") from None
-    if type(data) is not dict or not set(data) <= {"run", "also_read"} or (pinned and "run" not in data):
-        raise ValueError("submission.json holds run and, if needed, also_read, and nothing else.")
+    if type(data) is not dict or not set(data) <= {"run", "also_read", "submitted_by"} or (pinned and "run" not in data):
+        raise ValueError("submission.json holds run and, if needed, also_read and submitted_by, and nothing else.")
     if "run" in data and not (type(data["run"]) is str and RUN.fullmatch(data["run"])):
         raise ValueError("run in submission.json is not https://github.com/OWNER/REPO/actions/runs/ID.")
+    if "submitted_by" in data and not named(data["submitted_by"]):
+        raise ValueError("submitted_by in submission.json is a name of 1 to 80 letters, digits, spaces or . _ @ : + -")
     rows = data.setdefault("also_read", [])
     if type(rows) is not list or len(rows) > MAX_READ or not all(
             type(r) is dict and set(r) == {"repository", "commit"} and type(r["repository"]) is str

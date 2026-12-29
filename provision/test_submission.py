@@ -474,12 +474,21 @@ class Submission(unittest.TestCase):
         good = dict(run=RUN, also_read=[row])
         self.assertEqual(s.submission(json.dumps(good).encode()), good)
         self.assertEqual(s.submission(b'{"also_read": []}', pinned=False), {"also_read": []})
-        for bad in ({}, [], dict(run=RUN + "/x"), dict(run=RUN, more=1), dict(run=RUN, also_read=[row] * 4), dict(run=1),
+        for bad in ({}, [], dict(run=RUN + "/x"), dict(run=RUN, more=1), dict(run=RUN, submitted_by=""),
+                    dict(run=RUN, submitted_by="-x"), dict(run=RUN, submitted_by="a" * 81), dict(run=RUN, submitted_by="a\nb"), dict(run=RUN, submitted_by=7),
+                    dict(run=RUN, submitted_by="<b>x</b>"), dict(run=RUN, also_read=[row] * 4), dict(run=1),
                     dict(run=RUN, also_read=[dict(row, commit="main")]), dict(run=RUN, also_read=[dict(row, ref="x")]),
                     dict(run=RUN, also_read=[dict(row, repository="https://github.com/o/r/tree/x")])):
             self.assertRaises(ValueError, s.submission, json.dumps(bad).encode())
         self.assertRaises(ValueError, s.submission, b'{"run": "%s", "run": "%s"}' % (RUN.encode(), RUN.encode()))
         self.assertRaises(ValueError, s.submission, b"\xff")
+
+    def test_the_submitter_is_optional_and_has_the_shape_of_the_owner_ledger(self):
+        import workload_ledger
+        self.assertEqual(s.LABEL.pattern, workload_ledger.LABEL.pattern)
+        good = dict(run=RUN, also_read=[], submitted_by="tyr-cluster-1229 @saga")
+        self.assertEqual(s.submission(json.dumps(good).encode()), good)
+        self.assertNotIn("submitted_by", s.submission(json.dumps(dict(run=RUN)).encode()))
 
     def test_a_run_of_another_repository(self):
         files = {**pinned(), BASE + "/submission.json": b'{"run": "https://github.com/o/r/actions/runs/1"}'}
