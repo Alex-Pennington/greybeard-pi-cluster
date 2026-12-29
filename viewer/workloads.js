@@ -168,7 +168,7 @@
     const pull = cell("Pull request", "wl-pr");
     pull.appendChild(link(w.pr, "pull") || link(w.issue, "issue") || el("span", "\u2014", "wl-none"));
     const at = cell("Submitted", finite(w.submitted) ? "wl-at" : "wl-at wl-none");
-    at.appendChild(el("span", finite(w.submitted) ? when(w.submitted) : "Not known"));
+    at.appendChild(el("span", finite(w.submitted) ? when(w.submitted) : "No date"));
     const says = cell("State", "wl-state " + (has(RANK, w.stage) ? w.stage : "look"));
     says.appendChild(el("span", w.state, "wl-says"));
     if (w.poke) says.appendChild(el("span", "Needs a poke: " + w.poke_reason, "wl-pokewhy"));

@@ -518,7 +518,6 @@ main.runs-on .old-only, main:not(.runs-on) .new-only { display: none !important;
   .wl-table .wl-row .wl-pr { grid-area: 3 / 3; }
   .wl-table .wl-row .wl-act { grid-area: 3 / 4; }
   .wl-table .wl-from::before { content: "From "; }
-  .wl-table .wl-at.wl-none::before { content: "Submitted "; }
   .wl-pr a { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; }
   .wl-more { min-height: 44px; }
   .wl-dl { grid-template-columns: minmax(0, 1fr); }
