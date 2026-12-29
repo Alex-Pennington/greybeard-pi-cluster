@@ -1,4 +1,4 @@
-# Three loopback tests of the merge candidate of mARScom-modem. README.md says what each must show.
+# Two loopback tests of the merge candidate of mARScom-modem. README.md says what each must show.
 schema_version: 2
 project: marscom-modem
 job_name: candidate-1228-lan-arm64
@@ -14,7 +14,6 @@ build:
 
   binaries:
     bin/m110_lan: "e836b31e22431e829d4a89f86ed109d802bb0a70325b566d008e8f489017cd63"
-    bin/m110a_server: "d607fbd7f22d92615180c807973d47918ee9dd18ca918d192acc8e1117e48fdd"
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie
@@ -23,7 +22,6 @@ target:
 tasks:
 - {id: unit/appa_lan_dte, group: lan, seed: 0}
 - {id: unit/appa_lan_110d, group: lan, seed: 0}
-- {id: unit/server_output_dir, group: lan, seed: 0}
 commands:
   lan:
     argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",

@@ -63,6 +63,7 @@ python3 -I verify.py --task-id edge/75L/562/cut4000/chan/11 --seed 11 --attempt-
 * NumPy or SciPy tests: `hfchansim_freq_tones`, `hfchansim_freq_loopback` (`rx`); `harris_tx_loopback`, the five
   `tx_loopback_*` tests, `rx_end_fade`, `tx_noise_gate`, `harris_melpe_scorer` (`tx`); `appa_rx_stream`, `appa_lan_75`
   (`lan`). The boards have the standard library only.
+* `server_output_dir` (`tx`): its server listens on all interfaces and has no option to bind.
 * The release suite's Python tests (`appa_tx`, `m110a_check`, `payload`, `archive_check`, `air_preflight`): not
   compiled tests.
 * Tests in none of the four sets, such as `test_mode_read` or `appd_long_*`.

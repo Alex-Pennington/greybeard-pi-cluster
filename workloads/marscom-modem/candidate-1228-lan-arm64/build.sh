@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build $OUT/candidate-1228-lan-arm64.zip: the two modem servers of the merge candidate, static, and the repository's
+# Build $OUT/candidate-1228-lan-arm64.zip: the LAN modem server of the merge candidate, static, and the repository's
 # own loopback tests of them. The commit is fetched by its hash.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -14,11 +14,11 @@ export CXXFLAGS="-ffile-prefix-map=$work=."
 src="$work/src/third_party/m110-modem"
 cmake -S "$src" -B "$work/build" -DCMAKE_BUILD_TYPE=Release "-DCMAKE_EXE_LINKER_FLAGS=-static -s" \
   > "$work/cmake.log" 2>&1 || { tail -60 "$work/cmake.log"; exit 1; }
-cmake --build "$work/build" -j"$(nproc)" --target m110_lan m110a_server > "$work/make.log" 2>&1 ||
+cmake --build "$work/build" -j"$(nproc)" --target m110_lan > "$work/make.log" 2>&1 ||
   { tail -60 "$work/make.log"; exit 1; }
 mkdir -p "$work/bundle/bin"
-cp "$work/build/bin/m110_lan" "$work/build/bin/m110a_server" "$work/bundle/bin/"
-cp "$src/test/lan/appa_dte.py" "$src/test/lan/appa_110d.py" "$src/test/server/test_output_dir.py" "$work/bundle/"
+cp "$work/build/bin/m110_lan" "$work/bundle/bin/"
+cp "$src/test/lan/appa_dte.py" "$src/test/lan/appa_110d.py" "$work/bundle/"
 cp "$here/task.py" "$here/verify.py" "$here/plan.py" "$work/bundle/"
 python3 -I - "$OUT/candidate-1228-lan-arm64.zip" "$work/bundle" <<'P'
 import os, sys, zipfile

@@ -3,12 +3,12 @@
 ## Question
 
 Do the loopback tests of the mARScom-modem merge candidate `7277795f3b98a300d80f2be224141048cc38aed0` pass on ARM64?
-They are `appa_lan_dte` and `appa_lan_110d` of the `lan` group and `server_output_dir` of the `tx` group
-(`tools/m110_modem.py`). The other compiled tests are in `candidate-1228-arm64`.
+They are `appa_lan_dte` and `appa_lan_110d` of the `lan` group (`tools/m110_modem.py`). The other compiled tests are in `candidate-1228-arm64`.
 
-Each test is the repository's own script, run against a static build of `m110_lan` or `m110a_server`. The scripts and
-the servers talk over 127.0.0.1 only, hence `network: loopback`. `appa_rx_stream` and `appa_lan_75` of the `lan` group
-need NumPy and are not run.
+Each test is the repository's own script, run against a static build of `m110_lan`. The scripts and the server
+talk over 127.0.0.1 only, hence `network: loopback`. `task.py` kills and waits for every process that a test leaves, also
+after a time limit. Not run: `appa_rx_stream` and `appa_lan_75` of the `lan` group, which need NumPy, and
+`server_output_dir` of the `tx` group, whose `m110a_server` listens on all interfaces and has no option to bind.
 
 ## Reproduce one task
 
@@ -22,8 +22,8 @@ python3 -I verify.py --task-id unit/appa_lan_110d --seed 0 --attempt-dir out --e
 
 ## What the verifier checks
 
-The test's exit status is 0, its summary line appears once, the number of `PASS` lines is the full count (125, 112 and
-12) and no line says `FAIL`. `qualify/` shows one failed check, a wrong exit status, cut output and another task's
+The test's exit status is 0, its summary line appears once, the number of `PASS` lines is the full count (125 and
+112) and no line says `FAIL`. `qualify/` shows one failed check, a wrong exit status, cut output and another task's
 result being rejected.
 
 ## What would make the answer wrong

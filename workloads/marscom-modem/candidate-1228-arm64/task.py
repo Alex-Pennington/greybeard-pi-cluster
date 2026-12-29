@@ -6,8 +6,10 @@ Writes OUT/result.json with what the programs printed or delivered, right or wro
 only when the task itself could not run (a transmitter or the channel simulator failed, a time limit passed).
 """
 import argparse
+import ctypes
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -37,15 +39,46 @@ def pcm(path):
         return w.getframerate(), w.readframes(w.getnframes())
 
 
+def end_descendants():
+    """Kill and wait for every process still below this one. As a subreaper it inherits those whose parent died."""
+    me = str(os.getpid())
+    while True:
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                if stat.read_text().rsplit(")", 1)[1].split()[1] == me:
+                    os.kill(int(stat.parent.name), signal.SIGKILL)
+            except (OSError, IndexError):
+                pass
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            return
+        time.sleep(0.01)
+
+
+def contained(argv, cwd, limit):
+    """Run a test program. On every path, also a time limit or a failed test, nothing it started outlives the call."""
+    if ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0):      # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "prctl")
+    log = Path(cwd) / "test.log"        # a file: a server left behind would hold a pipe open
+    try:
+        with open(log, "wb") as f:
+            status = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f,
+                                      stderr=subprocess.STDOUT).wait(timeout=limit)
+    finally:
+        end_descendants()
+    return status, log.read_bytes().decode("utf-8", "replace")
+
+
 def program(name):
     """A unit test or test_m75: its exit status and everything it printed."""
     argv = [a.format(here=HERE, work=Path.cwd()) for a in P.UNIT[name][0]]
     if argv[0] == "python":
         argv = [sys.executable, "-I", "-B", *argv[1:]]
-    p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=DEADLINE - time.monotonic())
-    text = p.stdout.decode("utf-8", "replace")
+    status, text = contained(argv, Path.cwd(), DEADLINE - time.monotonic())
     print(text[-4000:])
-    return dict(status=p.returncode, out=text[-P.OUT_MAX:])
+    return dict(status=status, out=text[-P.OUT_MAX:])
 
 
 def edge(mode, size, cut, channel, seed):
