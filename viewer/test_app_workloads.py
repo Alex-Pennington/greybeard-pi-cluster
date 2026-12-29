@@ -108,7 +108,7 @@ PAGE.feed((HERE / "index.html").read_text())
 def job(name, stage="finished", hours=1, who=None, pr=None, **more):
     ended = NOW - int(hours * HOUR) if stage == "finished" else None
     kind = dict(review="under-review", queued="queued", running="running", look="blocked", finished="completed")[stage]
-    return dict(dict(workload=name, kind="general", lanes=["arm64"], issue=None, pr=pr, prs=[pr] if pr else [], stage=stage,
+    return dict(dict(workload=name, kind="general", lanes=["arm64"], issue=None, pull=pr, prs=[pr] if pr else [], stage=stage,
                      state=stage + " now", disposition=kind, reason="because", since=ended, ended=ended, submitted=NOW - int(hours * HOUR),
                      submitted_from="opened", submitter=dict(name=who, detail=who, source="declared" if who else None), sent_back=False,
                      poke=False, poke_reason=None, checks=[], soaks=[], owner={}, pin={}, bundle={}, latest=None, last_finished=None,
@@ -228,7 +228,7 @@ class Page(unittest.TestCase):
         self.assertIn(("Older (1)", "true"), self.heads(out[1]))
 
     def test_hostile_text_stays_text(self):
-        bad = job(HOSTILE + "/x", "look", who=HOSTILE, state=HOSTILE, reason=HOSTILE, notes=HOSTILE, pr="1/../../evil", issue="javascript:alert(1)",
+        bad = job(HOSTILE + "/x", "look", who=HOSTILE, state=HOSTILE, reason=HOSTILE, notes=HOSTILE, pull="1/../../evil", issue="javascript:alert(1)",
                   prs=["9", 3, -1], blocker=dict(text=HOSTILE, date=HOSTILE), poke=True, poke_reason=HOSTILE, owner=dict(text=HOSTILE))
         out = self.go(answer(bad, problems={HOSTILE: HOSTILE}), ["data-open", "job:" + HOSTILE + "/x"])[1]
         whole = " ".join(t for r in out["rows"] for t in r["text"])

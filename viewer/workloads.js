@@ -102,7 +102,7 @@
     return at > 0 ? {project: w.workload.slice(0, at), job: w.workload.slice(at + 1)} : {project: null, job: w.workload};
   }
   const who = w => (w.submitter && w.submitter.name) || null;
-  const keyOf = w => (w.kind === "submission" ? "pr" + w.pr + ":" : "job:") + w.workload;
+  const keyOf = w => (w.kind === "submission" ? "pr" + w.pull + ":" : "job:") + w.workload;
   function count(r) {
     if (!r) return "";
     if (finite(r.completed) && finite(r.total) && r.total > 0) return r.completed + " of " + r.total;
@@ -113,14 +113,14 @@
   function found(w, words) {
     if (!words.length) return true;
     const text = [w.workload, who(w) || "not known", (w.submitter && w.submitter.detail) || "", w.state,
-      (w.prs || []).map(n => "pr " + n + " #" + n).join(" "), w.pr ? "pr " + w.pr + " #" + w.pr : "",
+      (w.prs || []).map(n => "pr " + n + " #" + n).join(" "), w.pull ? "pr " + w.pull + " #" + w.pull : "",
       w.issue ? "issue " + w.issue + " #" + w.issue : ""].join(" ").toLowerCase();
     return words.every(word => text.indexOf(word) >= 0);
   }
   function value(w) {
     if (view.sort === "job") return parts(w).job.toLowerCase();
     if (view.sort === "from") return who(w) && who(w).toLowerCase();
-    if (view.sort === "pr") return w.pr || w.issue;
+    if (view.sort === "pr") return w.pull || w.issue;
     if (view.sort === "state") return RANK[w.stage] + w.state.toLowerCase();
     return w.submitted;
   }
@@ -128,7 +128,7 @@
     const x = value(a), y = value(b), none = (x == null) - (y == null);
     if (none) return none;
     if (x != null && x !== y) return (x < y ? -1 : 1) * view.dir;
-    return (b.submitted || 0) - (a.submitted || 0) || (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : (b.pr || 0) - (a.pr || 0));
+    return (b.submitted || 0) - (a.submitted || 0) || (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : (b.pull || 0) - (a.pull || 0));
   }
   function groups(rows, whole) {
     const made = [], by = {};
@@ -166,7 +166,7 @@
     const from = cell("From", who(w) ? "wl-from" : "wl-from wl-none");
     from.appendChild(el("span", who(w) || "Not known"));
     const pull = cell("Pull request", "wl-pr");
-    pull.appendChild(link(w.pr, "pull") || link(w.issue, "issue") || el("span", "\u2014", "wl-none"));
+    pull.appendChild(link(w.pull, "pull") || link(w.issue, "issue") || el("span", "\u2014", "wl-none"));
     const at = cell("Submitted", finite(w.submitted) ? "wl-at" : "wl-at wl-none");
     at.appendChild(el("span", finite(w.submitted) ? when(w.submitted) : "No date"));
     const says = cell("State", "wl-state " + (has(RANK, w.stage) ? w.stage : "look"));
@@ -327,8 +327,10 @@
     if (order.value !== pick) order.value = pick;
   }
   function notes() {
-    const p = data.problems || {}, live = data.liveness || {};
-    const out = Object.keys(p).filter(k => p[k]).map(k => (has(SOURCE, k) ? SOURCE[k] : k) + ": " + p[k]);
+    const live = data.liveness || {}, out = [];
+    [data.problems || {}, data.notices || {}].forEach(p => Object.keys(p).forEach(k => {
+      if (p[k]) out.push((has(SOURCE, k) ? SOURCE[k] : k) + ": " + p[k]);
+    }));
     $("wl-problems").hidden = !out.length;
     text($("wl-problems"), out.join(" \u00B7 "));
     const r = data.rules || {};

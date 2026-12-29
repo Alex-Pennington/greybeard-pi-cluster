@@ -44,6 +44,10 @@ What the page shows first is `stage` and `state`, one short line for a reader wh
 A pull request has rows of its own (kind "submission", one per job in it) until its workload can stand for it:
 submission_rows(). One that was sent back shows only while the reviewer's list says that it is open. A workload with
 no request yet takes the facts of its pull request into its own row.
+
+The public feed's version 7 (feed7_view.py) reads this body too: `pr` stays the ledger's number, and `problems` holds only
+what must stop the feed's list. The pull request that a job came with is `pull`, and the other sources' problems are
+`notices`.
 """
 import datetime
 import hashlib
@@ -772,8 +776,8 @@ def row(server, name, ctx, now):
     with_job = set(merged) | ctx["facts"]["prs"].get(name, set()) | {
         e["pr"] for e in ctx["review"]["entries"] if name in e["jobs"] and (e["phase"] in ("merged", "done") or e is entry)}
     w["prs"] = sorted(with_job | ({led["pr"]} if led.get("pr") else set()), reverse=True)
-    w["pr"] = max(with_job, default=None) or led.get("pr")
-    w["submitted"], w["submitted_from"] = submitted(w["pr"], ctx["review"], merged, items)
+    w["pull"] = max(with_job, default=None) or led.get("pr")
+    w["submitted"], w["submitted_from"] = submitted(w["pull"], ctx["review"], merged, items)
     declared = sources.declared(dirs[name].parent) if name in dirs else None
     if entry and not declared:
         declared = ctx["heads"].get(entry["head"], {}).get("by", {}).get(name)
@@ -787,7 +791,7 @@ def row(server, name, ctx, now):
     return w
 
 
-BARE = dict(kind="unknown", lanes=[], issue=None, pr=None, prs=[], latest=None, primary=None, last_finished=None, soaks=[],
+BARE = dict(kind="unknown", lanes=[], issue=None, pr=None, pull=None, prs=[], latest=None, primary=None, last_finished=None, soaks=[],
             since=None, checks=[], poke=False, poke_reason=None, blocker=None, notes=None, retired=None, submitted=None,
             submitted_from=None, ended=None, sent_back=False,
             pin=dict(registered=False, short=None, file_short=None, matches=None),
@@ -826,7 +830,7 @@ def submission_rows(ctx, own, now):
         label, led = name or "PR %d" % e["pr"], ctx["ledger"].get(name, {})
         at, how = submitted(e["pr"], ctx["review"], {}, [])
         by = ctx["heads"].get(e["head"], {}).get("by", {}).get(name)
-        out.append(dict(BARE, workload=label, kind="submission", pr=e["pr"], prs=[e["pr"]], submitted=at, submitted_from=how,
+        out.append(dict(BARE, workload=label, kind="submission", pull=e["pr"], prs=[e["pr"]], submitted=at, submitted_from=how,
                         submitter=submitter(label, by, led) if name else BARE["submitter"], stage=found[0], state=short_line(found[1]),
                         disposition="under-review", reason=found[1], since=e["since"],
                         sent_back=e["phase"] in ("refused", "failed") and not e["merged"]))
@@ -849,7 +853,7 @@ def shape(w):
         blocker=dict(text=w["ledger"]["blocker"], date=w["ledger"].get("blocker_date"))
         if w["ledger"].get("blocker") else None,
         notes=w["ledger"].get("notes"), retired=w["ledger"].get("retired"),
-        stage=w["stage"], state=w["state"], prs=w["prs"], submitted=w["submitted"], submitted_from=w["submitted_from"],
+        stage=w["stage"], state=w["state"], pull=w["pull"], prs=w["prs"], submitted=w["submitted"], submitted_from=w["submitted_from"],
         submitter=w["submitter"], ended=w["ended"], sent_back=w["sent_back"])
 
 
@@ -937,7 +941,7 @@ def snapshot(server, now=None, background=True):
                 counts=counts, stages={s: sum(r["stage"] == s for r in rows) for s in STAGES},
                 poke=sum(r["poke"] for r in rows),
                 rules=dict(poke_after_s=POKE_AFTER_S, quiet_after_s=QUIET_AFTER_S, poke=list(POKE)),
-                problems=dict(registry=registry_problem, soaks=soak_problem, ledger=ledger_problem, submissions=review_problem,
-                              tickets=ticket_problem, history=git_problem, x86=power_problem),
+                problems=dict(registry=registry_problem, soaks=soak_problem, ledger=ledger_problem),
+                notices=dict(submissions=review_problem, tickets=ticket_problem, history=git_problem, x86=power_problem),
                 liveness=dict(available=names_live is not None, reason=live_reason, host=host,
                               checked_at=int(checked) if checked else None))

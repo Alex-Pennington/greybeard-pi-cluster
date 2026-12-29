@@ -31,7 +31,7 @@ DAY = 86400
 STATUS_KEYS = ["fleet", "general", "generated_at", "job", "queue", "recent", "soak_queue", "stale",
                "throughput", "version", "waves", "x86", "yielded"]
 ROW_KEYS = ["blocker", "bundle", "checks", "disposition", "ended", "issue", "kind", "lanes", "last_finished", "latest",
-            "notes", "owner", "pin", "poke", "poke_reason", "pr", "primary", "prs", "reason", "retired", "sent_back", "since",
+            "notes", "owner", "pin", "poke", "poke_reason", "pr", "primary", "prs", "pull", "reason", "retired", "sent_back", "since",
             "soaks", "stage", "state", "submitted", "submitted_from", "submitter", "workload"]
 
 
@@ -354,7 +354,7 @@ class Submissions(Scratch):
     def test_a_pull_request_in_review_has_a_row(self):
         self.pr(101, reviewing=True, created=NOW - 900)
         row = self.says("review", "Being reviewed now")
-        self.assertEqual((row["kind"], row["pr"], row["prs"], row["submitted"], row["submitted_from"], row["disposition"], row["poke"]),
+        self.assertEqual((row["kind"], row["pull"], row["prs"], row["submitted"], row["submitted_from"], row["disposition"], row["poke"]),
                          ("submission", 101, [101], NOW - 900, "opened", "under-review", False))
         self.assertEqual(sorted(row), ROW_KEYS)
         self.assertEqual(self.build()["stages"], dict(review=1, queued=0, running=0, finished=0, look=3))    # the special kinds
@@ -414,7 +414,7 @@ class Submissions(Scratch):
         self.says("look", "Sent back: It sleeps.")
         self.pr(102, B, jobs=None)
         row = self.only("PR 102")
-        self.assertEqual((row["submitter"]["name"], row["pr"], row["stage"]), (None, 102, "review"))
+        self.assertEqual((row["submitter"]["name"], row["pull"], row["stage"]), (None, 102, "review"))
 
     def test_merged_without_a_ticket(self):
         self.pr(101, phase="done", merge=B, since=NOW - 9000, served=NOW - 300)
@@ -435,7 +435,7 @@ class Submissions(Scratch):
         self.says("queued", "Approved, joins the queue in a few minutes")
         self.ticket("p/new", 101)
         row = self.says("queued", "Approved, joins the queue in a few minutes")
-        self.assertEqual((row["kind"], row["pr"], row["submitted"], row["submitted_from"]), ("general", 101, NOW - 950, "opened"))
+        self.assertEqual((row["kind"], row["pull"], row["submitted"], row["submitted_from"]), ("general", 101, NOW - 950, "opened"))
         self.ticket("p/new", 101, "refused", why="a pinned binary differs")
         self.says("look", "Not queued: a pinned binary differs")
         self.ticket("p/new", 101, "queued", request="1")
@@ -447,14 +447,14 @@ class Submissions(Scratch):
         self.request("p/new")
         self.pr(101)
         rows = [r for r in self.build()["rows"] if r["workload"] == "p/new"]
-        self.assertEqual(sorted((r["stage"], r["kind"], r["pr"]) for r in rows),
+        self.assertEqual(sorted((r["stage"], r["kind"], r["pull"]) for r in rows),
                          [("finished", "general", None), ("review", "submission", 101)])
 
     def test_an_unregistered_folder_with_a_pull_request_is_one_row(self):
         self.workload("p/new", register=False)
         self.pr(101, phase="refused", why="No.")
         row = self.says("look", "Sent back: No.")
-        self.assertEqual((row["kind"], row["pr"], row["sent_back"]), ("general", 101, True))
+        self.assertEqual((row["kind"], row["pull"], row["sent_back"]), ("general", 101, True))
 
     def test_states_of_runs(self):
         pin = self.workload("p/stop")
@@ -532,10 +532,10 @@ class Submissions(Scratch):
         git("checkout", "-q", "main")
         self.pr(101, head, jobs=None)
         row = self.only("p/old")
-        self.assertEqual((row["prs"], row["pr"], row["submitted"], row["submitted_from"]), ([9, 5], 9, merged, "merged"))
+        self.assertEqual((row["prs"], row["pull"], row["submitted"], row["submitted_from"]), ([9, 5], 9, merged, "merged"))
         self.assertEqual(self.only()["submitter"]["name"], "Tyr")
         self.note("p/old", pr=3)
-        self.assertEqual((self.only("p/old")["prs"], self.only("p/old")["pr"]), ([9, 5, 3], 9))
+        self.assertEqual((self.only("p/old")["prs"], self.only("p/old")["pull"]), ([9, 5, 3], 9))
 
     def test_a_damaged_source_leaves_the_page_and_says_so(self):
         self.workload("p/one")
@@ -554,17 +554,17 @@ class Submissions(Scratch):
                 spoil()
                 data = view.snapshot(server, now=NOW, background=False)
                 self.assertEqual({r["workload"] for r in data["rows"]}, good)
-                self.assertTrue(data["problems"][key])
+                self.assertTrue(data["notices"][key])
                 if path.is_symlink():
                     path.unlink()
             self.build()
             with patch.object(sources, "STATE_MAX", 5):
-                self.assertIn("too large", view.snapshot(server, now=NOW, background=False)["problems"][key])
+                self.assertIn("too large", view.snapshot(server, now=NOW, background=False)["notices"][key])
         self.power = (None, "the x86 hosts' state cannot be read (ValueError)")
-        self.assertIn("x86", self.build()["problems"]["x86"])
-        self.assertTrue(self.build()["problems"]["history"])            # the scratch folder is no repository
+        self.assertIn("x86", self.build()["notices"]["x86"])
+        self.assertTrue(self.build()["notices"]["history"])            # the scratch folder is no repository
         self.state["open_at"] = NOW - 5 * 3600
-        self.assertIn("5 h ago", self.build()["problems"]["submissions"])
+        self.assertIn("5 h ago", self.build()["notices"]["submissions"])
 
     def test_the_x86_hosts_state(self):
         import x86
@@ -573,6 +573,23 @@ class Submissions(Scratch):
                 self.assertEqual(POWER(), (want, None))
         with patch.object(x86, "state", side_effect=ValueError):
             self.assertIsNone(POWER()[0])
+
+    def test_the_public_feed_sees_none_of_it(self):
+        """feed7_view.py reads this body: what it takes is the same with pull requests, with damaged state and without either."""
+        import feed7_view
+        pin = self.workload("p/one")
+        self.request("p/one", manifest=pin)
+        taken = lambda: feed7_view.snapshot(server, NOW)["workloads"]
+        view.snapshot(server, now=NOW, background=False)
+        before = taken()
+        self.assertEqual(before["total"], 1)
+        self.pr(100, C, phase="done", jobs=["p/one"], since=NOW - 9 * DAY, merge=B)
+        self.pr(101)
+        self.pr(102, B, jobs=["p/one"], phase="refused", why="SECRET")
+        self.assertEqual(self.build()["stages"]["review"], 1)
+        self.assertEqual(taken(), before)
+        (self.pool / "submissions" / "state.json").write_text("{")
+        self.assertEqual(taken(), before)
 
 
 class Poke(Scratch):
@@ -668,7 +685,7 @@ class Endpoint(Scratch):
                     finally:
                         client.close()
                 data = json.loads(fetch("/api/workloads", 200))
-                self.assertEqual(sorted(data), ["counts", "generated_at", "liveness", "poke", "problems", "rows",
+                self.assertEqual(sorted(data), ["counts", "generated_at", "liveness", "notices", "poke", "problems", "rows",
                                                 "rows_total", "rules", "stages", "stale", "version"])
                 self.assertEqual(data["version"], 1)
                 self.assertEqual(sorted(data["counts"]), sorted(view.ORDER))
