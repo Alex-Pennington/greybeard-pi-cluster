@@ -251,6 +251,7 @@ GENERAL_ISSUES = {
     "marscom-modem/p1-ring84-hour99-arm64": 92,
     "marscom-modem/p1-ring84-hour99-arm64-v2": 93,
     "marscom-modem/p1-ring84-hour99-arm64-v3": 94,
+    "marscom-modem/p1-core1228-hour99-arm64": 96,
 }
 
 

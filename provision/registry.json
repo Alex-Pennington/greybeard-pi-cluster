@@ -30,6 +30,7 @@
   "mars-suite/modem-turbo-compare-x86": "56983c68b72dea93aa4191b671314e09e71f15efbff361566e48a9fb7a8ee79c",
   "mars-suite/receiver-timing-arm64": "fd13ffd1f569d5dae13713cdc0b30be403ae9e6e12e324abb5944cab83658c61",
   "mars-suite/receiver-timing-x86": "e6785a1d9f7b937fe5f847f972c5d83cb9d0acfe23dad080cf1e9a4691d3c4f9",
+  "marscom-modem/p1-core1228-hour99-arm64": "41f00eee1b09eebcd708c091861b84be6d2d6910fb6d5607982c4df850d2e195",
   "marscom-modem/p1-ring84-hour99-arm64": "2b0ac35e123ac92e8c9f7b2252b7618f1962c88e807bdc82ebe1f12f547b38d9",
   "marscom-modem/p1-ring84-hour99-arm64-v2": "ea20895ffb390773b67739dfbfd3ed4ed237e195faaffa13bf6b0c6a28d773f0",
   "marscom-modem/p1-ring84-hour99-arm64-v3": "bb3cb04491f8245a8a7c8b0c3254778d7cd8a0efade7920c0f76574f1a730177",
