@@ -1,0 +1,138 @@
+# One cluster job. The runner reads this file and never runs it through a shell: each command is a list of words.
+# It takes exactly these sections. workloads/README.md explains every limit.
+schema_version: 2
+project: marscom-modem         # the two folder names, lowercase-with-hyphens
+job_name: sindri-wid0-flat-arm64
+source:                  # what the bundle is built from
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  working_directory: workloads/marscom-modem/sindri-wid0-flat-arm64                  # the folder that holds the source
+bundle:
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+build:
+  architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
+  command: bash workloads/marscom-modem/sindri-wid0-flat-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-wid0-flat-arm64.zip
+  binaries:
+    paired: "0000000000000000000000000000000000000000000000000000000000000000"
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies: []
+tasks:
+  - {id: smoke, group: clean, seed: 29126400}
+  - {id: mask6, group: reproduction, seed: 4804433}
+  - {id: mask7, group: reproduction, seed: 4804433}
+  - {id: control4, group: reproduction, seed: 4905129}
+  - {id: control3, group: reproduction, seed: 4901698}
+  - {id: control2, group: reproduction, seed: 4804272}
+  - {id: control1, group: reproduction, seed: 4806238}
+  - {id: low-29126402, group: low, seed: 29126402}
+  - {id: low-29126413, group: low, seed: 29126413}
+  - {id: low-29126406, group: low, seed: 29126406}
+  - {id: low-29126407, group: low, seed: 29126407}
+  - {id: low-29126424, group: low, seed: 29126424}
+  - {id: low-29126423, group: low, seed: 29126423}
+  - {id: low-29126410, group: low, seed: 29126410}
+  - {id: low-29126404, group: low, seed: 29126404}
+  - {id: low-29126409, group: low, seed: 29126409}
+  - {id: low-29126412, group: low, seed: 29126412}
+  - {id: low-29126416, group: low, seed: 29126416}
+  - {id: low-29126418, group: low, seed: 29126418}
+  - {id: low-29126420, group: low, seed: 29126420}
+  - {id: low-29126408, group: low, seed: 29126408}
+  - {id: low-29126415, group: low, seed: 29126415}
+  - {id: low-29126422, group: low, seed: 29126422}
+  - {id: low-29126411, group: low, seed: 29126411}
+  - {id: low-29126414, group: low, seed: 29126414}
+  - {id: low-29126421, group: low, seed: 29126421}
+  - {id: low-29126417, group: low, seed: 29126417}
+  - {id: low-29126403, group: low, seed: 29126403}
+  - {id: low-29126405, group: low, seed: 29126405}
+  - {id: low-29126401, group: low, seed: 29126401}
+  - {id: low-29126419, group: low, seed: 29126419}
+  - {id: high-29126402, group: high, seed: 29126402}
+  - {id: high-29126413, group: high, seed: 29126413}
+  - {id: high-29126406, group: high, seed: 29126406}
+  - {id: high-29126407, group: high, seed: 29126407}
+  - {id: high-29126424, group: high, seed: 29126424}
+  - {id: high-29126423, group: high, seed: 29126423}
+  - {id: high-29126410, group: high, seed: 29126410}
+  - {id: high-29126404, group: high, seed: 29126404}
+  - {id: high-29126409, group: high, seed: 29126409}
+  - {id: high-29126412, group: high, seed: 29126412}
+  - {id: high-29126416, group: high, seed: 29126416}
+  - {id: high-29126418, group: high, seed: 29126418}
+  - {id: high-29126420, group: high, seed: 29126420}
+  - {id: high-29126408, group: high, seed: 29126408}
+  - {id: high-29126415, group: high, seed: 29126415}
+  - {id: high-29126422, group: high, seed: 29126422}
+  - {id: high-29126411, group: high, seed: 29126411}
+  - {id: high-29126414, group: high, seed: 29126414}
+  - {id: high-29126421, group: high, seed: 29126421}
+  - {id: high-29126417, group: high, seed: 29126417}
+  - {id: high-29126403, group: high, seed: 29126403}
+  - {id: high-29126405, group: high, seed: 29126405}
+  - {id: high-29126401, group: high, seed: 29126401}
+  - {id: high-29126419, group: high, seed: 29126419}
+  - {id: null-29126402, group: noise, seed: 29126402}
+  - {id: null-29126413, group: noise, seed: 29126413}
+  - {id: null-29126406, group: noise, seed: 29126406}
+  - {id: null-29126407, group: noise, seed: 29126407}
+  - {id: null-29126424, group: noise, seed: 29126424}
+  - {id: null-29126423, group: noise, seed: 29126423}
+  - {id: null-29126410, group: noise, seed: 29126410}
+  - {id: null-29126404, group: noise, seed: 29126404}
+  - {id: null-29126409, group: noise, seed: 29126409}
+  - {id: null-29126412, group: noise, seed: 29126412}
+  - {id: null-29126416, group: noise, seed: 29126416}
+  - {id: null-29126418, group: noise, seed: 29126418}
+  - {id: null-29126420, group: noise, seed: 29126420}
+  - {id: null-29126408, group: noise, seed: 29126408}
+  - {id: null-29126415, group: noise, seed: 29126415}
+  - {id: null-29126422, group: noise, seed: 29126422}
+  - {id: null-29126411, group: noise, seed: 29126411}
+  - {id: null-29126414, group: noise, seed: 29126414}
+  - {id: null-29126421, group: noise, seed: 29126421}
+  - {id: null-29126417, group: noise, seed: 29126417}
+  - {id: null-29126403, group: noise, seed: 29126403}
+  - {id: null-29126405, group: noise, seed: 29126405}
+  - {id: null-29126401, group: noise, seed: 29126401}
+  - {id: null-29126419, group: noise, seed: 29126419}
+commands:
+  clean:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  reproduction:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  low:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  high:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+  noise:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+smoke:
+  task: smoke
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv: [/usr/bin/python3, -I, verify.py, "{task_id}", "{seed}", "{attempt_dir}", "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 96
+  scratch_mib: 128
+  timeout_seconds: 900
+  output_mib: 1
+  min_available_mib: 560
+  expected_seconds: 40
+outputs: [result.json]
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
