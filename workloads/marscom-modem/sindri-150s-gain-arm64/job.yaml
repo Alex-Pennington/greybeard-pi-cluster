@@ -1,0 +1,91 @@
+# One cluster job. The runner reads this file and never runs it through a shell: each command is a list of words.
+# It takes exactly these sections. workloads/README.md explains every limit.
+schema_version: 2
+project: marscom-modem         # the two folder names, lowercase-with-hyphens
+job_name: sindri-150s-gain-arm64
+source:                  # what the bundle is built from
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "7104a988fde30061d75786a9efa98c5d32b40399"    # submit.py writes this pin
+  working_directory: workloads/marscom-modem/sindri-150s-gain-arm64                  # the folder that holds the source
+bundle:
+  sha256: "f3a025a52628db0952217e2826664d75ed8331f30c38c5894d36258e5e350a05"    # and this one
+build:
+  architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
+  command: bash workloads/marscom-modem/sindri-150s-gain-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-150s-gain-arm64.zip
+  binaries:
+    tx: "02428e26444c28d98002cee285b3be436367d370a4434df6b64b9f327d8924b0"
+    rx: "8d5c121548068ad2220efeba4eb20a1fa4136b82f6a252ae8be52c6f0f15292f"
+    trial: "2d8a5f3503d4429ac523fc97ee53f551233de0e8f362a4e28eeee1baac433d72"
+target:
+  architecture: arm64    # the same as build.architecture
+  os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
+  dependencies: []       # what the task needs beyond Python's standard library; it must be in the bundle
+tasks:
+  - {id: smoke, group: known, seed: 8080000}
+  - {id: rep/0, group: replay, seed: 8030101}
+  - {id: rep/1, group: replay, seed: 8030102}
+  - {id: rep/2, group: replay, seed: 8030103}
+  - {id: rep/3, group: replay, seed: 8030104}
+  - {id: rep/4, group: replay, seed: 8070101}
+  - {id: rep/5, group: replay, seed: 8070102}
+  - {id: rep/6, group: replay, seed: 8070103}
+  - {id: rep/7, group: replay, seed: 8070104}
+  - {id: fresh/0, group: replay, seed: 8080101}
+  - {id: fresh/1, group: replay, seed: 8080102}
+  - {id: fresh/2, group: replay, seed: 8080103}
+  - {id: fresh/3, group: replay, seed: 8080104}
+  - {id: fresh/4, group: replay, seed: 8080105}
+  - {id: fresh/5, group: replay, seed: 8080106}
+  - {id: fresh/6, group: replay, seed: 8080107}
+  - {id: fresh/7, group: replay, seed: 8080108}
+  - {id: fresh/8, group: replay, seed: 8080109}
+  - {id: fresh/9, group: replay, seed: 8080110}
+  - {id: fresh/10, group: replay, seed: 8080111}
+  - {id: fresh/11, group: replay, seed: 8080112}
+  - {id: fresh/12, group: replay, seed: 8080113}
+  - {id: fresh/13, group: replay, seed: 8080114}
+  - {id: fresh/14, group: replay, seed: 8080115}
+  - {id: fresh/15, group: replay, seed: 8080116}
+  - {id: fresh/16, group: replay, seed: 8080117}
+  - {id: fresh/17, group: replay, seed: 8080118}
+  - {id: fresh/18, group: replay, seed: 8080119}
+  - {id: fresh/19, group: replay, seed: 8080120}
+  - {id: fresh/20, group: replay, seed: 8080121}
+  - {id: fresh/21, group: replay, seed: 8080122}
+  - {id: fresh/22, group: replay, seed: 8080123}
+  - {id: fresh/23, group: replay, seed: 8080124}
+commands:                # one per task group
+  known:
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]      # a task that ends with another status failed and is tried again
+  replay:
+    # The first word is /usr/bin/python3, then -I and a script in the bundle; or a program of build.binaries.
+    # Placeholders: {task_id} {group} {seed} {attempt_dir} {work_dir} {param.NAME}
+    argv: [/usr/bin/python3, -I, task.py, --task-id, "{task_id}", --seed, "{seed}",
+           --attempt-dir, "{attempt_dir}", --work-dir, "{work_dir}"]
+    exit_codes: [0]      # a task that ends with another status failed and is tried again
+smoke:
+  task: smoke          # runs first and alone; it has a known answer
+  boards: 1              # 1, or 2 to qualify on two boards
+  expect_exit: 0
+verifier:                # a Python script of the bundle that judges each result, on the controller
+  # Placeholders: {task_id} {group} {seed} {attempt_dir} {exit} {param.NAME}
+  argv: [/usr/bin/python3, -I, verify.py, --task-id, "{task_id}", --seed, "{seed}",
+         --attempt-dir, "{attempt_dir}", --exit, "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 180    # at most 600
+  memory_mib: 256        # at most 1024
+resources:               # of one task
+  cpus: 1                # always 1
+  peak_ram_mib: 96       # the task is stopped above this
+  scratch_mib: 64        # attempt_dir and work_dir together
+  timeout_seconds: 480    # the task is stopped after this
+  output_mib: 4          # attempt_dir, which is returned
+  min_available_mib: 256 # free memory a board must have before the task starts
+  expected_seconds: 120    # the longest task, on a Pi 4
+outputs: [result.json]
+constraints:             # always these three
+  offline: true
+  physical_rf: false
+  privileged_access: false
