@@ -258,6 +258,7 @@ GENERAL_ISSUES = {
     "marscom-modem/sindri-i23-global-arm64": 98,
     "marscom-modem/sindri-300s-terminal-arm64": 99,
     "marscom-modem/sindri-150s-gain-arm64": 100,
+    "marscom-modem/sindri-wid0-adjacent-arm64": 101,
 }
 
 
