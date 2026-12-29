@@ -1,0 +1,6 @@
+[
+  {"name": "good", "task": "smoke", "exit": 0, "expect": "accept"},
+  {"name": "wrong-sum", "task": "smoke", "exit": 0, "expect": "reject"},
+  {"name": "other-task", "task": "smoke", "exit": 0, "expect": "reject"},
+  {"name": "no-result", "task": "smoke", "exit": 0, "expect": "reject"}
+]

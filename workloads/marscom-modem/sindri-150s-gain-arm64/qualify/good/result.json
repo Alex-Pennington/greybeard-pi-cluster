@@ -1,0 +1,1 @@
+{"task": "smoke", "seed": 8080000, "truth": "706e3db8f0e5db6d03e03cc0dcf7c5a66ad40ed4d83000b236518d96f2594d98", "score": {"stock": {"exact": 0, "wrong": 1, "errors": 2, "bad": [0]}, "trial": {"exact": 1, "wrong": 0, "errors": 0, "bad": []}, "new_bits": 0, "gain": 1, "loss": 0}}
