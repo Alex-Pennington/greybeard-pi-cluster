@@ -149,6 +149,12 @@
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52786031670",
     "try": 1
   },
+  "marscom-modem/sindri-wid0-joint-arm64": {
+    "manifest": "fa4d846d90f588b3f365b76fc3620780184b1d524ca949f8b3f0a6dc55a34158",
+    "pr": 104,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52845697378",
+    "try": 1
+  },
   "marscom-modem/tyr-85-main99-arm64": {
     "manifest": "0faba330e97a9c20d4ce76af4cda874b5b04a48c9743aa91789f952ba8d8e65a",
     "pr": 91,
