@@ -56,4 +56,5 @@ cross-platform waveform equality. Negative outcomes are valid receipts.
 Longest payload per group first. Low-SNR costs can vary.
 
 <!-- measured: submit.py writes this part -->
+Measured peak RSS 27.8 MiB and 2 s for the longest task measured, on GitHub's hosted arm64 runner: 5 of 60 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52786031670)).
 <!-- /measured -->
