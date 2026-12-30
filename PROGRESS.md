@@ -1539,3 +1539,25 @@ Session `tyr-pi-cluster-desk-1230-1622` (Tyr, job `547d3952`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-30T16:20:00Z`, exit 0, up to this entry: reqs 11; tok {"input_tokens": 22, "cache_creation_input_tokens": 120768, "cache_read_input_tokens": 1009946, "output_tokens": 14882}; peak 131499; comp 0.
+
+## 2026-12-30: tyr-pi-cluster-desk-1230-2204
+
+Session `tyr-pi-cluster-desk-1230-2204` (Tyr, job `ec6bf840`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-joint-arm64`, request `1798667339398302224-136bfe8d6edd`, on [#104](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/104#issuecomment-8236177549), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8236177844). The trial fails the README's criteria: no exact gain on 48 fresh weak pairs (16 exact, 4 wrong, 28 missing on both receivers), no loss, no new wrong delivery. All 15 reproduction tasks match the linked table, with its three gains.
+- The report flags seed 40126413 at +8 dB: a singleton replacement corrected 22 wrong bits in the released fragment, but no end marker followed. The joint test ran on 4 of the 10 fresh words with wrong bits. Where it ran on fresh signals, the trial used 3.8 times the stock CPU.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 159 accepted ZIPs and ran the job's `verify.py` on each: 159 pass, 159 exit 0, 159 distinct waves, no swap. `./fleet result --job`: 159 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (`munin.internal`, x86_64, GCC 13.3), outside the cluster queue: the job's `build.sh` and `task.py` for all 159 tasks. Wave hashes, endpoints, lengths, block counts, payload digests and vote decisions all equal the Pi results. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** the wrong words that the joint test did not reach, and seed 40126413, are Sindri's to inspect, as the report shows. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-30T21:54:00Z`, exit 0, up to this entry: reqs 9; tok {"input_tokens": 18, "cache_creation_input_tokens": 134202, "cache_read_input_tokens": 807380, "output_tokens": 16700}; peak 144933; comp 0.
