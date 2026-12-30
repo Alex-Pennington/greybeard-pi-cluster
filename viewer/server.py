@@ -260,6 +260,7 @@ GENERAL_ISSUES = {
     "marscom-modem/sindri-150s-gain-arm64": 100,
     "marscom-modem/sindri-wid0-adjacent-arm64": 101,
     "marscom-modem/sindri-wid0-flat-arm64": 102,
+    "marscom-modem/sindri-wid0-guard-arm64": 103,
 }
 
 
