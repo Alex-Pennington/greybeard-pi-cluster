@@ -5,15 +5,15 @@ project: marscom-modem         # the two folder names, lowercase-with-hyphens
 job_name: sindri-wid0-joint-arm64
 source:                  # what the bundle is built from
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"    # submit.py writes this pin
+  git_commit: "7149a25fcaad4b6b7cee9c623519e43cfccea72d"    # submit.py writes this pin
   working_directory: workloads/marscom-modem/sindri-wid0-joint-arm64                  # the folder that holds the source
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"    # and this one
+  sha256: "2e59a79a9c85148acf43d9211a66aba2df69d573b8fe34017826f7048e8bda67"    # and this one
 build:
   architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
   command: bash workloads/marscom-modem/sindri-wid0-joint-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-wid0-joint-arm64.zip
   binaries:
-    paired: "0000000000000000000000000000000000000000000000000000000000000000"
+    paired: "bdfd6994f105410b499c4f4e8432afd7aae7898d2b5bc464f07cec9239d260e9"
 target:
   architecture: arm64
   os: Raspberry Pi OS Lite 64-bit Trixie

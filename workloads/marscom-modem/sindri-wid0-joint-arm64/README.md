@@ -81,5 +81,5 @@ bit distances from hashes. Error count -1 means incomparable.
 ## Memory and time
 
 <!-- measured: submit.py writes this part -->
-Not run yet.
+Measured peak RSS 28.8 MiB and 8 s for the longest task measured, on GitHub's hosted arm64 runner: 5 of 159 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52845697378)).
 <!-- /measured -->
