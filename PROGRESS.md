@@ -1495,3 +1495,25 @@ Session `tyr-pi-cluster-desk-1229-2028` (Tyr, job `05c017be`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-29T20:28:00Z`, exit 0, up to this entry: reqs 18; tok {"input_tokens": 36, "cache_creation_input_tokens": 131635, "cache_read_input_tokens": 1807544, "output_tokens": 16602}; peak 142366; comp 0.
+
+## 2026-12-30: tyr-pi-cluster-desk-1230-0500
+
+Session `tyr-pi-cluster-desk-1230-0500` (Tyr, job `375dc291`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-flat-arm64`, request `1798588509556783349-6c338e5bd2ea`, on [#102](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/102#issuecomment-8210570269), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8210570559). The candidate fails the frozen ARM64 screen: no exact gain on 48 fresh signals (41 exact on both receivers), no loss, no new wrong delivery. The six reproductions match the published table.
+- The report flags seed 29126423 at -3 dB: no delivery on either receiver, but the candidate released 40 bits with 21 wrong where the stock bits were correct.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 79 accepted ZIPs and ran the job's `verify.py` on each: 79 pass, 79 exit 0, 79 distinct waves, no swap. `./fleet result`: 79 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (`munin.internal`, x86_64, GCC 13.3), outside the cluster queue: the job's `INPUTS` for all 79 tasks through the probe built by `kit604ab.py` at the pinned modem commit. Wave hashes, endpoints, lengths, block counts and payload digests all equal the Pi results. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** seed 29126423 is Sindri's to inspect, as the report asks. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-30T04:59:00Z`, exit 0, up to this entry: reqs 11; tok {"input_tokens": 22, "cache_creation_input_tokens": 129200, "cache_read_input_tokens": 1040967, "output_tokens": 12139}; peak 139931; comp 0.
