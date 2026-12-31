@@ -42,6 +42,7 @@
   "marscom-modem/sindri-appc-probe-arm64": "61d14ae12a53e01cf52176ee19a847286d1b0dc947bbcaaeca59d7a244cbebc0",
   "marscom-modem/sindri-completion-arm64": "a42aefd0dd3c29f9ba4d09204172e92758a637c460aefbc35de0a20b0aba9763",
   "marscom-modem/sindri-i23-global-arm64": "16f62fdc2987616dd82d60d4825d0d23d419f8194c273098fc8e19bd17964450",
+  "marscom-modem/sindri-i28-arm64": "79ac59b22ded0792127f2ab5f34355617a7906e9768a0ea0dafdf37804cc3456",
   "marscom-modem/sindri-viterbi-ring-arm64": "58499059f87ae51f67d5e9c35866c53a533ab2d5dddbb5301f08c7fe88d9012b",
   "marscom-modem/sindri-wid0-adjacent-arm64": "454559d0cc472e52a37d14c299f65c5243621bd9e7d929f564eae5c3c0b4e331",
   "marscom-modem/sindri-wid0-cw01-arm64": "35ba330b391fc8f92d165b7dc0e66287537122e5d01662dcd0c3445d2ddb2a0b",

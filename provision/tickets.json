@@ -125,6 +125,12 @@
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52442674721",
     "try": 1
   },
+  "marscom-modem/sindri-i28-arm64": {
+    "manifest": "79ac59b22ded0792127f2ab5f34355617a7906e9768a0ea0dafdf37804cc3456",
+    "pr": 107,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53027471811",
+    "try": 1
+  },
   "marscom-modem/sindri-viterbi-ring-arm64": {
     "manifest": "58499059f87ae51f67d5e9c35866c53a533ab2d5dddbb5301f08c7fe88d9012b",
     "pr": 89,
