@@ -1,0 +1,77 @@
+schema_version: 2
+project: marscom-modem
+job_name: sindri-i07-arm64
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "0000000000000000000000000000000000000000"
+  working_directory: workloads/marscom-modem/sindri-i07-arm64
+bundle:
+  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+build:
+  architecture: arm64
+  command: bash workloads/marscom-modem/sindri-i07-arm64/build.sh
+  binaries: {}
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies: []
+tasks:
+  - {id: smoke, group: paired, seed: 11029032}
+  - {id: prefix-11029000, group: paired, seed: 11029000}
+  - {id: prefix-11029001, group: paired, seed: 11029001}
+  - {id: prefix-11029002, group: paired, seed: 11029002}
+  - {id: prefix-11029003, group: paired, seed: 11029003}
+  - {id: prefix-11029004, group: paired, seed: 11029004}
+  - {id: prefix-11029005, group: paired, seed: 11029005}
+  - {id: prefix-11029006, group: paired, seed: 11029006}
+  - {id: prefix-11029007, group: paired, seed: 11029007}
+  - {id: prefix-11029008, group: paired, seed: 11029008}
+  - {id: prefix-11029009, group: paired, seed: 11029009}
+  - {id: prefix-11029010, group: paired, seed: 11029010}
+  - {id: prefix-11029011, group: paired, seed: 11029011}
+  - {id: prefix-11029012, group: paired, seed: 11029012}
+  - {id: prefix-11029013, group: paired, seed: 11029013}
+  - {id: prefix-11029014, group: paired, seed: 11029014}
+  - {id: prefix-11029015, group: paired, seed: 11029015}
+  - {id: prefix-11029016, group: paired, seed: 11029016}
+  - {id: prefix-11029017, group: paired, seed: 11029017}
+  - {id: prefix-11029018, group: paired, seed: 11029018}
+  - {id: prefix-11029019, group: paired, seed: 11029019}
+  - {id: prefix-11029020, group: paired, seed: 11029020}
+  - {id: prefix-11029021, group: paired, seed: 11029021}
+  - {id: prefix-11029022, group: paired, seed: 11029022}
+  - {id: prefix-11029023, group: paired, seed: 11029023}
+  - {id: prefix-11029024, group: paired, seed: 11029024}
+  - {id: prefix-11029025, group: paired, seed: 11029025}
+  - {id: prefix-11029026, group: paired, seed: 11029026}
+  - {id: prefix-11029027, group: paired, seed: 11029027}
+  - {id: prefix-11029028, group: paired, seed: 11029028}
+  - {id: prefix-11029029, group: paired, seed: 11029029}
+  - {id: prefix-11029030, group: paired, seed: 11029030}
+  - {id: prefix-11029031, group: paired, seed: 11029031}
+commands:
+  paired:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+smoke:
+  task: smoke
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv: [/usr/bin/python3, -I, verify.py, "{task_id}", "{seed}", "{attempt_dir}", "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 64
+  scratch_mib: 32
+  timeout_seconds: 45
+  output_mib: 1
+  min_available_mib: 160
+  expected_seconds: 3
+outputs: [result.json]
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
