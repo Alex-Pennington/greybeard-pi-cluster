@@ -56,3 +56,9 @@ The verifier recomputes the task using the same scalar code, checks
 the exact quantized input digest, all ordered transitions and scores,
 and independently checks the clean known answers. Valid adverse
 results count. Resource counters must be positive integers.
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 21.9 MiB and 0.3 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 33 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53027471811)).
+<!-- /measured -->
