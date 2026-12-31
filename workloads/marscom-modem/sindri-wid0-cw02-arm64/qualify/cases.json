@@ -1,0 +1,56 @@
+[
+  {
+    "name": "good",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "wrong-sum",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "other-task",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "no-result",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "refused",
+    "task": "nullcw-26124703",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "mask",
+    "task": "nullcw-26124703",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "fallback",
+    "task": "nullcw-26124703",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "missing-trial",
+    "task": "nullcw-26124703",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "swapped",
+    "task": "nullcw-26124703",
+    "exit": 0,
+    "expect": "reject"
+  }
+]

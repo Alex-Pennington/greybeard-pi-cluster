@@ -1,0 +1,175 @@
+# One cluster job. The runner reads this file and never runs it through a shell: each command is a list of words.
+# It takes exactly these sections. workloads/README.md explains every limit.
+schema_version: 2
+project: marscom-modem         # the two folder names, lowercase-with-hyphens
+job_name: sindri-wid0-cw02-arm64
+source:                  # what the bundle is built from
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "d498cc4975952ced8f8c17b6a71771a78b241fe3"    # submit.py writes this pin
+  working_directory: workloads/marscom-modem/sindri-wid0-cw02-arm64                  # the folder that holds the source
+bundle:
+  sha256: "119c38b7097b0ca826d31fbf17ddb0241a3294b79623ef3e0e6e00cbd115a0cc"    # and this one
+build:
+  architecture: arm64    # arm64 runs on the Pi 4 boards, x86_64 on the x86 hosts
+  command: bash workloads/marscom-modem/sindri-wid0-cw02-arm64/build.sh    # runs from the repository root and writes $OUT/sindri-wid0-cw02-arm64.zip
+  binaries:
+    paired: "79b821ba78a23955cd72b3f1e002e013d0c6c75e0134d0a374d74d77ff0eece2"           # each compiled program: path in the bundle -> 64 zeros in quotes; submit.py writes the hash
+target:
+  architecture: arm64    # the same as build.architecture
+  os: Raspberry Pi OS Lite 64-bit Trixie   # for x86_64: Ubuntu 24.04 LTS x86_64
+  dependencies: []       # what the task needs beyond Python's standard library; it must be in the bundle
+tasks:
+  - {id: smoke, group: paired, seed: 26125200}
+  - {id: cw-26124805, group: paired, seed: 26124805}
+  - {id: dual-26124805, group: paired, seed: 26124805}
+  - {id: nullcw-26124703, group: paired, seed: 26124703}
+  - {id: cw-26125100, group: paired, seed: 26125100}
+  - {id: dual-26125100, group: paired, seed: 26125100}
+  - {id: sweep-26125100, group: paired, seed: 26125100}
+  - {id: cw-26125101, group: paired, seed: 26125101}
+  - {id: dual-26125101, group: paired, seed: 26125101}
+  - {id: sweep-26125101, group: paired, seed: 26125101}
+  - {id: cw-26125102, group: paired, seed: 26125102}
+  - {id: dual-26125102, group: paired, seed: 26125102}
+  - {id: sweep-26125102, group: paired, seed: 26125102}
+  - {id: cw-26125103, group: paired, seed: 26125103}
+  - {id: dual-26125103, group: paired, seed: 26125103}
+  - {id: sweep-26125103, group: paired, seed: 26125103}
+  - {id: cw-26125104, group: paired, seed: 26125104}
+  - {id: dual-26125104, group: paired, seed: 26125104}
+  - {id: sweep-26125104, group: paired, seed: 26125104}
+  - {id: cw-26125105, group: paired, seed: 26125105}
+  - {id: dual-26125105, group: paired, seed: 26125105}
+  - {id: sweep-26125105, group: paired, seed: 26125105}
+  - {id: cw-26125106, group: paired, seed: 26125106}
+  - {id: dual-26125106, group: paired, seed: 26125106}
+  - {id: sweep-26125106, group: paired, seed: 26125106}
+  - {id: cw-26125107, group: paired, seed: 26125107}
+  - {id: dual-26125107, group: paired, seed: 26125107}
+  - {id: sweep-26125107, group: paired, seed: 26125107}
+  - {id: cw-26125108, group: paired, seed: 26125108}
+  - {id: dual-26125108, group: paired, seed: 26125108}
+  - {id: sweep-26125108, group: paired, seed: 26125108}
+  - {id: cw-26125109, group: paired, seed: 26125109}
+  - {id: dual-26125109, group: paired, seed: 26125109}
+  - {id: sweep-26125109, group: paired, seed: 26125109}
+  - {id: cw-26125110, group: paired, seed: 26125110}
+  - {id: dual-26125110, group: paired, seed: 26125110}
+  - {id: sweep-26125110, group: paired, seed: 26125110}
+  - {id: cw-26125111, group: paired, seed: 26125111}
+  - {id: dual-26125111, group: paired, seed: 26125111}
+  - {id: sweep-26125111, group: paired, seed: 26125111}
+  - {id: cw-26125112, group: paired, seed: 26125112}
+  - {id: dual-26125112, group: paired, seed: 26125112}
+  - {id: sweep-26125112, group: paired, seed: 26125112}
+  - {id: cw-26125113, group: paired, seed: 26125113}
+  - {id: dual-26125113, group: paired, seed: 26125113}
+  - {id: sweep-26125113, group: paired, seed: 26125113}
+  - {id: cw-26125114, group: paired, seed: 26125114}
+  - {id: dual-26125114, group: paired, seed: 26125114}
+  - {id: sweep-26125114, group: paired, seed: 26125114}
+  - {id: cw-26125115, group: paired, seed: 26125115}
+  - {id: dual-26125115, group: paired, seed: 26125115}
+  - {id: sweep-26125115, group: paired, seed: 26125115}
+  - {id: cw-26125116, group: paired, seed: 26125116}
+  - {id: dual-26125116, group: paired, seed: 26125116}
+  - {id: sweep-26125116, group: paired, seed: 26125116}
+  - {id: cw-26125117, group: paired, seed: 26125117}
+  - {id: dual-26125117, group: paired, seed: 26125117}
+  - {id: sweep-26125117, group: paired, seed: 26125117}
+  - {id: cw-26125118, group: paired, seed: 26125118}
+  - {id: dual-26125118, group: paired, seed: 26125118}
+  - {id: sweep-26125118, group: paired, seed: 26125118}
+  - {id: cw-26125119, group: paired, seed: 26125119}
+  - {id: dual-26125119, group: paired, seed: 26125119}
+  - {id: sweep-26125119, group: paired, seed: 26125119}
+  - {id: cw-26125120, group: paired, seed: 26125120}
+  - {id: dual-26125120, group: paired, seed: 26125120}
+  - {id: sweep-26125120, group: paired, seed: 26125120}
+  - {id: cw-26125121, group: paired, seed: 26125121}
+  - {id: dual-26125121, group: paired, seed: 26125121}
+  - {id: sweep-26125121, group: paired, seed: 26125121}
+  - {id: cw-26125122, group: paired, seed: 26125122}
+  - {id: dual-26125122, group: paired, seed: 26125122}
+  - {id: sweep-26125122, group: paired, seed: 26125122}
+  - {id: cw-26125123, group: paired, seed: 26125123}
+  - {id: dual-26125123, group: paired, seed: 26125123}
+  - {id: sweep-26125123, group: paired, seed: 26125123}
+  - {id: cw-26125124, group: paired, seed: 26125124}
+  - {id: dual-26125124, group: paired, seed: 26125124}
+  - {id: sweep-26125124, group: paired, seed: 26125124}
+  - {id: cw-26125125, group: paired, seed: 26125125}
+  - {id: dual-26125125, group: paired, seed: 26125125}
+  - {id: sweep-26125125, group: paired, seed: 26125125}
+  - {id: cw-26125126, group: paired, seed: 26125126}
+  - {id: dual-26125126, group: paired, seed: 26125126}
+  - {id: sweep-26125126, group: paired, seed: 26125126}
+  - {id: cw-26125127, group: paired, seed: 26125127}
+  - {id: dual-26125127, group: paired, seed: 26125127}
+  - {id: sweep-26125127, group: paired, seed: 26125127}
+  - {id: cw-26125128, group: paired, seed: 26125128}
+  - {id: dual-26125128, group: paired, seed: 26125128}
+  - {id: sweep-26125128, group: paired, seed: 26125128}
+  - {id: cw-26125129, group: paired, seed: 26125129}
+  - {id: dual-26125129, group: paired, seed: 26125129}
+  - {id: sweep-26125129, group: paired, seed: 26125129}
+  - {id: cw-26125130, group: paired, seed: 26125130}
+  - {id: dual-26125130, group: paired, seed: 26125130}
+  - {id: sweep-26125130, group: paired, seed: 26125130}
+  - {id: cw-26125131, group: paired, seed: 26125131}
+  - {id: dual-26125131, group: paired, seed: 26125131}
+  - {id: sweep-26125131, group: paired, seed: 26125131}
+  - {id: clean-26125132, group: paired, seed: 26125132}
+  - {id: clean-26125133, group: paired, seed: 26125133}
+  - {id: clean-26125134, group: paired, seed: 26125134}
+  - {id: clean-26125135, group: paired, seed: 26125135}
+  - {id: null-26125136, group: paired, seed: 26125136}
+  - {id: nullcw-26125136, group: paired, seed: 26125136}
+  - {id: null-26125137, group: paired, seed: 26125137}
+  - {id: nullcw-26125137, group: paired, seed: 26125137}
+  - {id: null-26125138, group: paired, seed: 26125138}
+  - {id: nullcw-26125138, group: paired, seed: 26125138}
+  - {id: null-26125139, group: paired, seed: 26125139}
+  - {id: nullcw-26125139, group: paired, seed: 26125139}
+  - {id: null-26125140, group: paired, seed: 26125140}
+  - {id: nullcw-26125140, group: paired, seed: 26125140}
+  - {id: null-26125141, group: paired, seed: 26125141}
+  - {id: nullcw-26125141, group: paired, seed: 26125141}
+  - {id: null-26125142, group: paired, seed: 26125142}
+  - {id: nullcw-26125142, group: paired, seed: 26125142}
+  - {id: null-26125143, group: paired, seed: 26125143}
+  - {id: nullcw-26125143, group: paired, seed: 26125143}
+  - {id: other-26125144, group: paired, seed: 26125144}
+  - {id: othercw-26125144, group: paired, seed: 26125144}
+  - {id: other-26125145, group: paired, seed: 26125145}
+  - {id: othercw-26125145, group: paired, seed: 26125145}
+  - {id: other-26125146, group: paired, seed: 26125146}
+  - {id: othercw-26125146, group: paired, seed: 26125146}
+  - {id: other-26125147, group: paired, seed: 26125147}
+  - {id: othercw-26125147, group: paired, seed: 26125147}
+commands:
+  paired:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+smoke:
+  task: smoke
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv: [/usr/bin/python3, -I, verify.py, "{task_id}", "{seed}", "{attempt_dir}", "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 64
+  scratch_mib: 32
+  timeout_seconds: 180
+  output_mib: 1
+  min_available_mib: 160
+  expected_seconds: 20
+outputs: [result.json]
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
