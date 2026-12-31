@@ -65,3 +65,9 @@ is the fitted frequency in millihertz, zero on bypass. The verifier
 checks consistency, not an independent analog decode. Negative scientific
 outcomes must survive verification. Smoke requires EE and no activation.
 Qualification includes an incorrect score, wrong task and absent result.
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 22.7 MiB and 0.8 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 121 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52975629173)).
+<!-- /measured -->
