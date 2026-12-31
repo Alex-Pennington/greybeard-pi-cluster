@@ -119,6 +119,12 @@
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/52268462415",
     "try": 1
   },
+  "marscom-modem/sindri-i07-arm64": {
+    "manifest": "a71d1395bc5a7142f292ff6d660b7976eed086c72a6c33da0cf211f6d397e574",
+    "pr": 108,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53035467066",
+    "try": 1
+  },
   "marscom-modem/sindri-i23-global-arm64": {
     "manifest": "16f62fdc2987616dd82d60d4825d0d23d419f8194c273098fc8e19bd17964450",
     "pr": 98,
