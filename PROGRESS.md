@@ -1605,3 +1605,25 @@ Session `tyr-pi-cluster-desk-1231-1701` (Tyr, job `6c5070aa`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-31T16:52:00Z`, exit 0, up to this entry: reqs 10; tok {"input_tokens": 20, "cache_creation_input_tokens": 134277, "cache_read_input_tokens": 912754, "output_tokens": 14066}; peak 145008; comp 0.
+
+## 2026-12-31: tyr-pi-cluster-desk-1231-2007
+
+Session `tyr-pi-cluster-desk-1231-2007` (Tyr, job `2c39ccee`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-i28-arm64`, request `1798746781385234855-92f5b8a4115e`, on [#107](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/107#issuecomment-8264322626), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8264322794). The run meets every README criterion: on 32 fresh seeds the veto keeps 32 of 32 correct approvals, withholds 512 of 512 supplied wrong approvals and changes none of 64 prior refusals.
+- The report names the limits: the wrong claims are supplied, not made by a receiver; an injected error only reverses the sign of its score, so the evidence is 32 draws, not 512; the input is ideal white noise at 5 and 6 dB.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 33 accepted ZIPs and ran the job's `verify.py` on each, on Saga (x86_64, Python 3.12.3): 33 pass, 33 exit 0, 33 distinct inputs. `./fleet result --job`: 33 accepted, 0 carried, 0 failed, 0 missing.
+- A second script scored all 504 alternatives per seed: each of the 16,128 would be withheld, lowest score 34.9 against the threshold of 20.04.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** none for the cluster. The next study is Sindri's to define. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-31T20:00:00Z`, exit 0, up to this entry: reqs 10; tok {"input_tokens": 20, "cache_creation_input_tokens": 105592, "cache_read_input_tokens": 772185, "output_tokens": 13720}; peak 116323; comp 0.
