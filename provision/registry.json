@@ -44,6 +44,7 @@
   "marscom-modem/sindri-i07-arm64": "a71d1395bc5a7142f292ff6d660b7976eed086c72a6c33da0cf211f6d397e574",
   "marscom-modem/sindri-i23-global-arm64": "16f62fdc2987616dd82d60d4825d0d23d419f8194c273098fc8e19bd17964450",
   "marscom-modem/sindri-i28-arm64": "79ac59b22ded0792127f2ab5f34355617a7906e9768a0ea0dafdf37804cc3456",
+  "marscom-modem/sindri-i28-qpsk-arm64": "b2ab2b28771c5539fac91e4387027f0a15dbcaa279ba010b893e7b866e3c48e5",
   "marscom-modem/sindri-viterbi-ring-arm64": "58499059f87ae51f67d5e9c35866c53a533ab2d5dddbb5301f08c7fe88d9012b",
   "marscom-modem/sindri-wid0-adjacent-arm64": "454559d0cc472e52a37d14c299f65c5243621bd9e7d929f564eae5c3c0b4e331",
   "marscom-modem/sindri-wid0-cw01-arm64": "35ba330b391fc8f92d165b7dc0e66287537122e5d01662dcd0c3445d2ddb2a0b",
