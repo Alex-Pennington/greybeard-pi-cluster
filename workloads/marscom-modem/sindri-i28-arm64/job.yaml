@@ -1,0 +1,77 @@
+schema_version: 2
+project: marscom-modem
+job_name: sindri-i28-arm64
+source:
+  repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
+  git_commit: "8278f81888831966f9bbb2dcf69147575a191b7c"
+  working_directory: workloads/marscom-modem/sindri-i28-arm64
+bundle:
+  sha256: "4a1315757145196495b306cc2fa06c467d7275c817cb14be05128ad5d70eef85"
+build:
+  architecture: arm64
+  command: bash workloads/marscom-modem/sindri-i28-arm64/build.sh
+  binaries: {}
+target:
+  architecture: arm64
+  os: Raspberry Pi OS Lite 64-bit Trixie
+  dependencies: []
+tasks:
+  - {id: smoke, group: paired, seed: 11027032}
+  - {id: admit-11027000, group: paired, seed: 11027000}
+  - {id: admit-11027001, group: paired, seed: 11027001}
+  - {id: admit-11027002, group: paired, seed: 11027002}
+  - {id: admit-11027003, group: paired, seed: 11027003}
+  - {id: admit-11027004, group: paired, seed: 11027004}
+  - {id: admit-11027005, group: paired, seed: 11027005}
+  - {id: admit-11027006, group: paired, seed: 11027006}
+  - {id: admit-11027007, group: paired, seed: 11027007}
+  - {id: admit-11027008, group: paired, seed: 11027008}
+  - {id: admit-11027009, group: paired, seed: 11027009}
+  - {id: admit-11027010, group: paired, seed: 11027010}
+  - {id: admit-11027011, group: paired, seed: 11027011}
+  - {id: admit-11027012, group: paired, seed: 11027012}
+  - {id: admit-11027013, group: paired, seed: 11027013}
+  - {id: admit-11027014, group: paired, seed: 11027014}
+  - {id: admit-11027015, group: paired, seed: 11027015}
+  - {id: admit-11027016, group: paired, seed: 11027016}
+  - {id: admit-11027017, group: paired, seed: 11027017}
+  - {id: admit-11027018, group: paired, seed: 11027018}
+  - {id: admit-11027019, group: paired, seed: 11027019}
+  - {id: admit-11027020, group: paired, seed: 11027020}
+  - {id: admit-11027021, group: paired, seed: 11027021}
+  - {id: admit-11027022, group: paired, seed: 11027022}
+  - {id: admit-11027023, group: paired, seed: 11027023}
+  - {id: admit-11027024, group: paired, seed: 11027024}
+  - {id: admit-11027025, group: paired, seed: 11027025}
+  - {id: admit-11027026, group: paired, seed: 11027026}
+  - {id: admit-11027027, group: paired, seed: 11027027}
+  - {id: admit-11027028, group: paired, seed: 11027028}
+  - {id: admit-11027029, group: paired, seed: 11027029}
+  - {id: admit-11027030, group: paired, seed: 11027030}
+  - {id: admit-11027031, group: paired, seed: 11027031}
+commands:
+  paired:
+    argv: [/usr/bin/python3, -I, task.py, "{task_id}", "{seed}", "{attempt_dir}", "{work_dir}"]
+    exit_codes: [0]
+smoke:
+  task: smoke
+  boards: 1
+  expect_exit: 0
+verifier:
+  argv: [/usr/bin/python3, -I, verify.py, "{task_id}", "{seed}", "{attempt_dir}", "{exit}"]
+  accept_exit: [0]
+  timeout_seconds: 60
+  memory_mib: 256
+resources:
+  cpus: 1
+  peak_ram_mib: 64
+  scratch_mib: 32
+  timeout_seconds: 45
+  output_mib: 1
+  min_available_mib: 160
+  expected_seconds: 3
+outputs: [result.json]
+constraints:
+  offline: true
+  physical_rf: false
+  privileged_access: false
