@@ -1,0 +1,20 @@
+[
+  {
+    "name": "good",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "accept"
+  },
+  {
+    "name": "bad-credit",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  },
+  {
+    "name": "bad-order",
+    "task": "smoke",
+    "exit": 0,
+    "expect": "reject"
+  }
+]
