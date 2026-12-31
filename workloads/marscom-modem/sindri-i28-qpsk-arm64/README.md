@@ -54,3 +54,9 @@ python3 -I verify.py admit-11031000 11031000 "$d" 0
 The verifier recomputes the full result using the same component,
 checks order, strict types, resource counters and known smoke
 scores. Count valid adverse primary decisions as results.
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 21.9 MiB and 0.3 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 33 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53042802707)).
+<!-- /measured -->

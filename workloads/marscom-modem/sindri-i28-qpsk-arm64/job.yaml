@@ -3,10 +3,10 @@ project: marscom-modem
 job_name: sindri-i28-qpsk-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"
+  git_commit: "dcac6a8543fc94eb1fa1a60dee1b748c26ab9b35"
   working_directory: workloads/marscom-modem/sindri-i28-qpsk-arm64
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256: "b093d5dc5a54f80d90eda2b850c54d757df2a842f0bc5240697861ba39833eef"
 build:
   architecture: arm64
   command: bash workloads/marscom-modem/sindri-i28-qpsk-arm64/build.sh
