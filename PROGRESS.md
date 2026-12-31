@@ -1671,3 +1671,26 @@ Session `tyr-pi-cluster-desk-1231-2208` (Tyr, job `0caa0f48`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-31T22:00:00Z`, up to this entry: reqs 10; tok {"input_tokens": 20, "cache_creation_input_tokens": 105072, "cache_read_input_tokens": 725978, "output_tokens": 10988}; peak 115803; comp 0.
+
+## 2026-12-31: tyr-pi-cluster-desk-1231-2308
+
+Session `tyr-pi-cluster-desk-1231-2308` (Tyr, job `449b0804`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-i28-pair-arm64`, request `1798757668266134245-cc50286ddd1a`, on [#110](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/110#issuecomment-8267709330), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8267709570). The run meets every README criterion: on 32 fresh seeds the added pair check stops 384 of 384 supplied two-bit errors that the single check approves, and keeps 32 of 32 correct approvals.
+- The report names the limits: the pair check searches 16 of 4,263 pairs per block, and about 54% of the others still pass both checks when prior approval is supplied; errors and approvals are supplied, not made by a receiver; the evidence is 32 draws, not 384.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 33 accepted ZIPs and ran the job's `verify.py` on each, on Saga: 33 pass, 33 exit 0, 33 distinct inputs. `./fleet result --job`: 33 accepted, 0 carried, 0 failed, 0 missing.
+- The same script injected each of the 16 searched pairs in each block of each seed: 2,048 of 2,048 stopped, lowest score 44.5 against the threshold of 20.96.
+- A second script injected the 4,247 unsearched pairs into block 0 of three inputs: 2,378 (clean), 2,295 (8 dB) and 2,316 (9 dB) pass both checks.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** none for the cluster. The next study is Sindri's to define. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-31T23:00:00Z`, up to this entry: reqs 11; tok {"input_tokens": 22, "cache_creation_input_tokens": 101256, "cache_read_input_tokens": 821455, "output_tokens": 12798}; peak 111987; comp 0.
