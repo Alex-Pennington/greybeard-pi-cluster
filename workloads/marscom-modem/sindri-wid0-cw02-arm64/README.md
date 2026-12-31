@@ -70,3 +70,9 @@ header on fresh noise, any noise payload attempt or output, a filtered
 non-target attempt or a changed WID 1 result. Check all arms including
 provisional results for noise, and report locks separately.
 No promotion, operational changes or field claims.
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 22.3 MiB and 0.8 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 128 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53001367355)).
+<!-- /measured -->
