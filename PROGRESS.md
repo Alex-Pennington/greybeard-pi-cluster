@@ -1561,3 +1561,25 @@ Session `tyr-pi-cluster-desk-1230-2204` (Tyr, job `ec6bf840`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-30T21:54:00Z`, exit 0, up to this entry: reqs 9; tok {"input_tokens": 18, "cache_creation_input_tokens": 134202, "cache_read_input_tokens": 807380, "output_tokens": 16700}; peak 144933; comp 0.
+
+## 2026-12-31: tyr-pi-cluster-desk-1231-1455
+
+Session `tyr-pi-cluster-desk-1231-1455` (Tyr, job `1261625b`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-cw01-arm64`, request `1798728063454639245-7c6c4579b866`, on [#105](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/105#issuecomment-8257437685), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8257437942). The trial meets the README's criteria: on 32 fresh signals with a stationary tone, stock delivers 25 exactly and the filter 32, with no loss. One gain repairs a wrong delivery (`cw-26124326`), six recover missing messages. The README allows no promotion from this job.
+- The report names the limits: the fresh seeds use the pilot's eight tone frequencies at one level and one SNR, and the wrong-delivery repair rests on one fresh case.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 121 accepted ZIPs and ran the job's `verify.py` on each: 121 pass, 121 exit 0, 121 distinct waves. `./fleet result --job`: 121 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (`munin.internal`, x86_64, GCC 13.3), outside the cluster queue: the job's `build.sh` and `task.py` for all 121 tasks. Wave hashes, verdicts, decoder counters, payload digests and fitted frequencies all equal the Pi results. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** none for the cluster. The next study is Sindri's to define. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-31T14:50:00Z`, exit 0, up to this entry: reqs 10; tok {"input_tokens": 20, "cache_creation_input_tokens": 119505, "cache_read_input_tokens": 847816, "output_tokens": 12572}; peak 130236; comp 0.
