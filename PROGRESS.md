@@ -1583,3 +1583,25 @@ Session `tyr-pi-cluster-desk-1231-1455` (Tyr, job `1261625b`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-31T14:50:00Z`, exit 0, up to this entry: reqs 10; tok {"input_tokens": 20, "cache_creation_input_tokens": 119505, "cache_read_input_tokens": 847816, "output_tokens": 12572}; peak 130236; comp 0.
+
+## 2026-12-31: tyr-pi-cluster-desk-1231-1701
+
+Session `tyr-pi-cluster-desk-1231-1701` (Tyr, job `6c5070aa`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-cw02-arm64`, request `1798735629205066547-44ae2784fa1d`, on [#106](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/106#issuecomment-8260424720), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8260424946). The trial does not meet the README's criteria: no fresh wrong delivery is repaired (stock makes none on the 32 fresh tone signals), and the fresh plain-noise input `null-26125137` gives a valid header on both receivers, with the filter off. On the 32 fresh tone signals stock delivers 27 exactly and the trial 32, with no loss. The frame check refuses every noise and WID 1 input it sees, the known 26124703 failure included.
+- The report names the limits: the pilot's eight tone frequencies at one level and one SNR, eight noise seeds and four WID 1 seeds.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 128 accepted ZIPs and ran the job's `verify.py` on each: 128 pass, 128 exit 0, 128 distinct waves. `./fleet result --job`: 128 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (`munin.internal`, x86_64, GCC 13.3), outside the cluster queue: the job's `build.sh` and `task.py` for all 128 tasks. Wave hashes, decoder counters, payload digests, frame masks and fitted frequencies all equal the Pi results. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** none for the cluster. The next study is Sindri's to define. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2026-12-31T16:52:00Z`, exit 0, up to this entry: reqs 10; tok {"input_tokens": 20, "cache_creation_input_tokens": 134277, "cache_read_input_tokens": 912754, "output_tokens": 14066}; peak 145008; comp 0.
