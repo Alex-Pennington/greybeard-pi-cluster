@@ -3,10 +3,10 @@ project: marscom-modem
 job_name: sindri-i07-arm64
 source:
   repository: https://github.com/Alex-Pennington/greybeard-pi-cluster
-  git_commit: "0000000000000000000000000000000000000000"
+  git_commit: "72a64836c2204cdd06a1ed774c2c3df7e5f2aa9f"
   working_directory: workloads/marscom-modem/sindri-i07-arm64
 bundle:
-  sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256: "3796fc576cdf4d0eb341a210b73a423003068acc6d30b443af179fe440f9941f"
 build:
   architecture: arm64
   command: bash workloads/marscom-modem/sindri-i07-arm64/build.sh

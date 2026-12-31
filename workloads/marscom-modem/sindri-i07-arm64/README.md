@@ -56,3 +56,9 @@ The verifier recomputes the full ordered result including cost
 scores and input digest with the same scalar implementation. It
 checks known counts on smoke, strict JSON types and positive
 resource counters. Valid adverse primary results must count.
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 21.9 MiB and 0.2 s for the longest task measured, on GitHub's hosted arm64 runner: 1 of 33 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53035467066)).
+<!-- /measured -->
