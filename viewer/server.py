@@ -267,6 +267,7 @@ GENERAL_ISSUES = {
     "marscom-modem/sindri-i28-arm64": 107,
     "marscom-modem/sindri-i07-arm64": 108,
     "marscom-modem/sindri-i28-qpsk-arm64": 109,
+    "marscom-modem/sindri-i28-pair-arm64": 110,
 }
 
 
