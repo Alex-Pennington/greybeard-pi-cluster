@@ -1,0 +1,81 @@
+{
+  "cpu_ns": 519502640,
+  "gate": "checked",
+  "mode": "clean",
+  "native": {
+    "counts": [
+      1,
+      1,
+      0,
+      1,
+      7,
+      1,
+      1,
+      120,
+      4
+    ],
+    "payload": "a527587d32d72957f96e7a2955652f7e2cdb972ae71ae0f1cc8f5502ee8b98e2",
+    "raw": 17,
+    "size": 15,
+    "trace": "60c7ac771086b1192ee0a0fcabeb3e9ac288de067dab32acc9aeccbfa449807c"
+  },
+  "peak_kib": 15616,
+  "prior": {
+    "counts": [
+      1,
+      1,
+      0,
+      1,
+      7,
+      1,
+      1,
+      120,
+      4
+    ],
+    "payload": "a527587d32d72957f96e7a2955652f7e2cdb972ae71ae0f1cc8f5502ee8b98e2",
+    "raw": 17,
+    "size": 15,
+    "trace": "60c7ac771086b1192ee0a0fcabeb3e9ac288de067dab32acc9aeccbfa449807c"
+  },
+  "rejected": 0,
+  "seed": 26139904,
+  "split": {
+    "counts": [
+      1,
+      1,
+      0,
+      1,
+      7,
+      1,
+      1,
+      120,
+      4
+    ],
+    "payload": "a527587d32d72957f96e7a2955652f7e2cdb972ae71ae0f1cc8f5502ee8b98e2",
+    "raw": 17,
+    "size": 15,
+    "trace": "60c7ac771086b1192ee0a0fcabeb3e9ac288de067dab32acc9aeccbfa449807c"
+  },
+  "split_ns": 542263977,
+  "task": "smoke",
+  "trial": {
+    "counts": [
+      1,
+      1,
+      0,
+      1,
+      7,
+      1,
+      1,
+      120,
+      4
+    ],
+    "payload": "a527587d32d72957f96e7a2955652f7e2cdb972ae71ae0f1cc8f5502ee8b98e2",
+    "raw": 17,
+    "size": 15,
+    "trace": "60c7ac771086b1192ee0a0fcabeb3e9ac288de067dab32acc9aeccbfa449807c"
+  },
+  "trial_ns": 488316697,
+  "truth": "a527587d32d72957f96e7a2955652f7e2cdb972ae71ae0f1cc8f5502ee8b98e2",
+  "wave": "6175928ee43cd90e61641f41390fb76544198d2fb6547124cb42aa4ad3aeb20b"
+}
