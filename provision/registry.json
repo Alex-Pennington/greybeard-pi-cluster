@@ -50,6 +50,7 @@
   "marscom-modem/sindri-wid0-adjacent-arm64": "454559d0cc472e52a37d14c299f65c5243621bd9e7d929f564eae5c3c0b4e331",
   "marscom-modem/sindri-wid0-cw01-arm64": "35ba330b391fc8f92d165b7dc0e66287537122e5d01662dcd0c3445d2ddb2a0b",
   "marscom-modem/sindri-wid0-cw02-arm64": "eb1902225b884ac49c815deb4b2ba2ad834f49aefb4ca858cb9501dc7ce2ba21",
+  "marscom-modem/sindri-wid0-cw40-arm64": "9169592c0b2ae523911143fc5c6ea374e5c0f6fc270efa127653fc9a5f48c54b",
   "marscom-modem/sindri-wid0-flat-arm64": "f0c90a42162e047e062ef43c79eeb6039e9404c514ab0fc8519ad54e509c217a",
   "marscom-modem/sindri-wid0-guard-arm64": "b0478c36bc8d593e275298f4da9f6c0c858cdb11ded09b438aeaa66fd2a78988",
   "marscom-modem/sindri-wid0-joint-arm64": "fa4d846d90f588b3f365b76fc3620780184b1d524ca949f8b3f0a6dc55a34158",
