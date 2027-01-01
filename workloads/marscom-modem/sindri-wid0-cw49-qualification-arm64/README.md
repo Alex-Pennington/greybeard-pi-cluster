@@ -35,4 +35,5 @@ The verifier regenerates truth independently. Its negative fixtures alter the pa
 ## Measured
 
 <!-- measured: submit.py writes this part -->
+Measured peak RSS 31.5 MiB and 2.3 s for the longest task measured, on GitHub's hosted arm64 runner: 3 of 5505 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53175912367)).
 <!-- /measured -->
