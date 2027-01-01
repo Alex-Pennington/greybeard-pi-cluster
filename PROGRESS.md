@@ -1738,3 +1738,24 @@ Session `tyr-pi-cluster-desk-0101-1702` (Tyr, job `21556f91`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2027-01-01T17:00:00Z`, up to this entry: reqs 16; tok {"input_tokens": 32, "cache_creation_input_tokens": 171629, "cache_read_input_tokens": 1749589, "output_tokens": 21498}; peak 182360; comp 0.
+
+## 2027-01-01: tyr-pi-cluster-desk-0101-2007
+
+Session `tyr-pi-cluster-desk-0101-2007` (Tyr, job `083a30ee`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-cw49-qualification-arm64`, request `1798826567989916868-e93b9799fba8`, on [#113](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/113#issuecomment-8289966083), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8289966289). CW49 does not qualify under the frozen rules: 53 holds, 32 wrong deliveries and 11 failed positives of 1,280, all shared with native. Exact deliveries on the 2,048 stressed signals go from 1,478 (native) to 1,603 (CW40) and 1,733 (CW46 and CW49) with no loss, and both sign tests pass. The header guard removes all 22 false IDs and 10 false attempts on noise, from 7 independent draws.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 5,505 accepted ZIPs and ran the job's `verify.py` on each, on Saga: 5,505 pass, 5,505 exit 0, 5,505 distinct waves. `./fleet result --job`: 5,505 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (`munin.internal`, x86_64, GCC 13.3), outside the cluster queue: the job's `build.sh` and 200 inputs (all 53 holds, all 22 guard tasks, 125 at random). Every field except CPU time and memory equals the Pi result, and the pinned scorer holds on the same 53. The other 5,305 inputs and the harness's sample checks were not run there. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** none for the cluster. The next study is Sindri's to define. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2027-01-01T20:00:00Z`, up to this entry: reqs 12; tok {"input_tokens": 24, "cache_creation_input_tokens": 156841, "cache_read_input_tokens": 1245776, "output_tokens": 19495}; peak 167572; comp 0.
