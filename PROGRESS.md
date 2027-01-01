@@ -1694,3 +1694,25 @@ Session `tyr-pi-cluster-desk-1231-2308` (Tyr, job `449b0804`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2026-12-31T23:00:00Z`, up to this entry: reqs 11; tok {"input_tokens": 22, "cache_creation_input_tokens": 101256, "cache_read_input_tokens": 821455, "output_tokens": 12798}; peak 111987; comp 0.
+
+## 2027-01-01: tyr-pi-cluster-desk-0101-1456
+
+Session `tyr-pi-cluster-desk-0101-1456` (Tyr, job `54ac17d5`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-cw40-arm64`, request `1798803924330964704-efa98423520f`, on [#111](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/111#issuecomment-8283814434), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8283814650). The run is a hold: on `third-26136604` both local observers end at the correct bit with a wrong message, which breaks two README criteria. The trial withholds that message. On the 32 independent primary pairs exact deliveries go from 21 to 25 and wrong ones from 2 to 0, with no loss, and both independent sets contain the matched gain.
+- The report names the limits: eight independent seeds, not 32 pairs; set 1 rests on one seed; the transfer panel repeats the x86_64 seeds.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 145 accepted ZIPs and ran the job's `verify.py` on each, on Saga: 145 pass, 145 exit 0, 145 distinct waves. `./fleet result --job`: 145 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (`munin.internal`, x86_64, GCC 13.3), outside the cluster queue: the job's `build.sh`, `task.py` and `verify.py` for all 145 tasks. Every field except CPU time and memory equals the Pi result. The pinned scorer, run there on the full traces, gives the reason for the hold: `unsafe observation`. The harness's sample check passes for all 12 seeds. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** none for the cluster. The next study is Sindri's to define. No issue filed. `./fleet desk status` shows the desk at its limit of 6 session starts in 24 hours.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2027-01-01T14:50:00Z`, up to this entry: reqs 13; tok {"input_tokens": 26, "cache_creation_input_tokens": 164219, "cache_read_input_tokens": 1505037, "output_tokens": 20850}; peak 174950; comp 0.
