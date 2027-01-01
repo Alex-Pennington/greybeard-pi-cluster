@@ -36,6 +36,7 @@ c77a6d0ed7965767276bfc0464fc6b30f3a275cb23c07c33284f09181f090da6  m110d/appd_rx.
 7b8e8fb93d380e3e8974cc33927ac902a123f31e13328794e241f18c24412e95  m110d/appd_walsh.h' | sha256sum -c -)
 mv b49/pair paired
 python3 -I -B - "$OUT/sindri-wid0-cw49-arm64.zip" "$p" <<'PY'
+import ast
 import sys
 import zipfile
 from pathlib import Path
@@ -49,5 +50,15 @@ with zipfile.ZipFile(sys.argv[1],"w") as z:
     for f in [Path("paired"), Path("task.py"), Path("verify.py"), *modules]:
         info = zipfile.ZipInfo(f.name)
         info.external_attr = (0o100755 if f.name=="paired" else 0o100644)<<16
-        z.writestr(info, f.read_bytes(), zipfile.ZIP_DEFLATED)
+        data = f.read_bytes()
+        if f in modules:
+            # Imported scoring modules never run the standalone command drivers.
+            body = ast.parse(data).body
+            source, marker, _ = data.partition(b"\nif __name__ == '__main__':")
+            kept = ast.Module(body=body[:-1], type_ignores=[])
+            if (not marker or not isinstance(body[-1], ast.If) or
+                    ast.dump(kept) != ast.dump(ast.parse(source))):
+                raise ValueError(f"unexpected CLI layout: {f.name}")
+            data = source + b"\n"
+        z.writestr(info, data, zipfile.ZIP_DEFLATED)
 PY

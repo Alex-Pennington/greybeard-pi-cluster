@@ -52,7 +52,9 @@ python3 -I verify.py combined-26139204 26139204 result 0
 
 The build fetches only the pinned public modem revision. It builds
 the prerequisite source stages without running research panels
-and checks the generated source digests. At runtime the pinned
+and checks the generated source digests. The bundle omits only the
+final standalone command block from each imported Python module.
+The build checks that the remaining syntax tree is unchanged. At runtime the pinned
 Python scorer inspects local and global observations before the
 task discards the full trace. The verifier independently derives
 the truth digest, checks identity, costs, trace structure and all four
