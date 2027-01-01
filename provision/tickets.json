@@ -185,6 +185,12 @@
     "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53159567411",
     "try": 1
   },
+  "marscom-modem/sindri-wid0-cw49-qualification-arm64": {
+    "manifest": "55deabd558d04a218ecf230e966ec58e329a0248a5b7d872e05e4afafcae2414",
+    "pr": 113,
+    "run": "https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53175912367",
+    "try": 1
+  },
   "marscom-modem/sindri-wid0-flat-arm64": {
     "manifest": "f0c90a42162e047e062ef43c79eeb6039e9404c514ab0fc8519ad54e509c217a",
     "pr": 102,
