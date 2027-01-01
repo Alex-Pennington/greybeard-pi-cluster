@@ -63,3 +63,9 @@ negative result is evidence. A hold cannot pass scientific review.
 Digest summaries cannot independently reconstruct every shadow
 decision. The qualification negatives alter one payload digest or
 one seed. No audio or decoded text is returned.
+
+## Measured
+
+<!-- measured: submit.py writes this part -->
+Measured peak RSS 30.3 MiB and 1.1 s for the longest task measured, on GitHub's hosted arm64 runner: 2 of 185 tasks, one per group ([run](https://github.com/Alex-Pennington/greybeard-pi-cluster/actions/runs/53159567411)).
+<!-- /measured -->
