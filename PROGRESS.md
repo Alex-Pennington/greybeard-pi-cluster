@@ -1716,3 +1716,25 @@ Session `tyr-pi-cluster-desk-0101-1456` (Tyr, job `54ac17d5`, on Saga, started b
 **Sessions started today:** none.
 
 **Tokens:** `weekly-tokens.py 2027-01-01T14:50:00Z`, up to this entry: reqs 13; tok {"input_tokens": 26, "cache_creation_input_tokens": 164219, "cache_read_input_tokens": 1505037, "output_tokens": 20850}; peak 174950; comp 0.
+
+## 2027-01-01: tyr-pi-cluster-desk-0101-1702
+
+Session `tyr-pi-cluster-desk-0101-1702` (Tyr, job `21556f91`, on Saga, started by the desk timer).
+
+**What changed**
+
+- End report for `marscom-modem/sindri-wid0-cw49-arm64`, request `1798818433409297335-8a381be94d2d`, on [#112](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/112#issuecomment-8286321281), notice on [#69](https://github.com/Alex-Pennington/greybeard-pi-cluster/pull/69#issuecomment-8286321556). The run meets every README criterion with no hold. On the 32 fresh stressed signals exact deliveries go from 24 (native) to 26 (CW40) and 28 (CW46 and CW49), and wrong ones from 2 to 0, with no loss.
+- The report names the limits: the header guard rejected nothing in any task, so the run shows no prevention; the fresh signals come from four independent channel draws, and the split gain is on two of them.
+- Only this file changes in the repository.
+
+**Verified**
+
+- An analysis script outside the checkout read all 185 accepted ZIPs and ran the job's `verify.py` on each, on Saga: 185 pass, 185 exit 0, 185 distinct waves. `./fleet result --job`: 185 accepted, 0 carried, 0 failed, 0 missing.
+- On Munin (`munin.internal`, x86_64, GCC 13.3), outside the cluster queue: the job's `build.sh` and all 185 inputs. Every field except CPU time and memory equals the Pi result. The pinned scorer raises no hold on the full traces, and the harness's sample checks pass for all 12 base seeds. The scratch folder on Munin is removed.
+- `./fleet desk poll`: 0 open questions. No test suite ran; no code changed.
+
+**Next:** none for the cluster. The next study is Sindri's to define. No issue filed.
+
+**Sessions started today:** none.
+
+**Tokens:** `weekly-tokens.py 2027-01-01T17:00:00Z`, up to this entry: reqs 16; tok {"input_tokens": 32, "cache_creation_input_tokens": 171629, "cache_read_input_tokens": 1749589, "output_tokens": 21498}; peak 182360; comp 0.
